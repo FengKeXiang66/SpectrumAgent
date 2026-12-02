@@ -39,6 +39,8 @@ def _resource_operation(*, restore=True, required=False):
     def decorate(method):
         @wraps(method)
         def run(self, arguments):
+            if getattr(arguments, 'method', None) == 'sam':
+                return method(self, arguments)
             resources = getattr(self.sessions, 'resources', None)
             lease = resources.lease(arguments.cube_id, required=required, restore=restore) if resources and getattr(arguments, 'cube_id', None) else nullcontext()
             with lease:return method(self, arguments)
@@ -48,6 +50,10 @@ def _resource_operation(*, restore=True, required=False):
 
 class ResolveArguments(ToolInput):
     query: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class OpenAnnotationArguments(CubeArguments):
+    method: Literal['sam', 'superpixels'] = 'sam'
 
 
 class LabelAlias(ToolInput):
@@ -71,7 +77,9 @@ class LabelsArguments(ToolInput):
 
 
 class ProposeArguments(CubeArguments):
-    class_code: Reference
+    class_code: Reference | None = None
+    method: Literal['diffusion', 'sam'] | None = None
+    view_ref: Reference | None = None
     gesture_ref: Reference | None = None
     threshold: Annotated[float,Field(ge=-1,le=1)] = DEFAULT_THRESHOLD
     queue_min_similarity: Annotated[float,Field(ge=-1,le=1)] = DEFAULT_QUEUE_MIN_SIMILARITY
@@ -83,6 +91,7 @@ class CandidateArguments(CubeArguments):
 
 class ApplyArguments(CandidateArguments):
     revision: Revision
+    class_code: Reference | None = None
 
 
 class RevisionArguments(CubeArguments):
@@ -242,6 +251,13 @@ class Workflows:
             batch_prepare = BatchPrepareService(DatasetScope(self.datasets), diffusion.superpixels, sessions)
         self.batch_prepare = batch_prepare
 
+    def open_annotation(self, arguments):
+        self.datasets.get(arguments.cube_id)
+        sam = getattr(self.sessions, 'sam_engine', None)
+        return {'cube_id': arguments.cube_id, 'annotation_method': arguments.method,
+                'status': 'ready_to_open', 'sam_available': bool(sam and sam.status()['available']),
+                'detail': '点击进入标注；SAM 模式无需生成超像素。物体轮廓由模型生成，类别由用户指定。'}
+
     def prepare_batch(self, arguments):
         return self.batch_prepare.prepare(arguments.dataset_version_id, arguments.retry_of,
                                           cube_ids=arguments.cube_ids)
@@ -360,6 +376,9 @@ class Workflows:
                 ref, item = pending[-1]
                 summary.update(latest_candidate_ref=ref, latest_candidate_class_code=item["class_code"],
                                latest_candidate_revision=item["revision"])
+            sam = getattr(self.sessions, 'sam_engine', None)
+            if sam is not None:
+                summary.update(sam_available=sam.status()['available'], sam_model='sam2.1_hiera_tiny')
             for i, (identifier, code, name, _) in enumerate(labels[:LIMIT], 1):
                 summary.update({f"class_{i}_id": identifier, f"class_{i}_code": safe_name(code),
                                 f"class_{i}_name": safe_name(name),
@@ -505,6 +524,26 @@ class Workflows:
 
     @_resource_operation()
     def propose(self, arguments):
+        if arguments.method == 'sam':
+            sam = getattr(self.sessions, 'sam_engine', None)
+            if sam is None:
+                raise DataError('SAM_NOT_INSTALLED', 'SAM 服务不可用')
+            if not arguments.gesture_ref or not arguments.view_ref:
+                return {'cube_id': arguments.cube_id, 'status': 'need_seed', 'method': 'sam',
+                        'detail': '请进入 SAM 标注界面，在当前伪彩图上点击物体；不需要生成超像素。'}
+            from spectrumagent.annotation.engines.sam import PredictRequest, SamPrompt
+            from spectrumagent.agent.tool_context import owner_session
+            seed = self.sessions.resolve_gesture(arguments.cube_id, arguments.gesture_ref)
+            if 'point' in seed:
+                prompt = SamPrompt(points=[seed['point']], point_labels=[1])
+            elif 'box' in seed:
+                prompt = SamPrompt(box=seed['box'])
+            else:
+                raise DataError('INVALID_PROMPT', 'SAM 请使用点选或框选提示')
+            return sam.predict(arguments.cube_id, PredictRequest(view_ref=arguments.view_ref,
+                revision=self.sessions._state(arguments.cube_id).revision, prompt=prompt), owner=owner_session.get())
+        if arguments.class_code is None:
+            raise DataError('LABEL_NOT_FOUND', '光谱扩散请明确目标类别')
         cube_id = arguments.cube_id
         with self.diffusion.superpixels.lock, self.sessions._lock:
             state = self.sessions._state(cube_id)
@@ -555,8 +594,19 @@ class Workflows:
                     "queue_min_similarity": arguments.queue_min_similarity,
                     "detail": "候选已预览，草稿尚未修改；相似度不是材质识别置信度。确认后才接受候选。"}
 
-    @_resource_operation(required=True)
+    @_resource_operation(required=False, restore=False)
     def apply(self, arguments):
+        sam = getattr(self.sessions, 'sam_engine', None)
+        if sam is not None:
+            with connect_database(self.sessions.database) as db:
+                is_sam = db.execute('SELECT 1 FROM annotation_sam_candidate WHERE ref=? AND cube_id=?', (arguments.candidate_ref, arguments.cube_id)).fetchone()
+            if is_sam:
+                from spectrumagent.annotation.engines.sam import AcceptRequest
+                labels = {row[1]: row[0] for row in self.sessions.drafts.labels(arguments.cube_id)}
+                if arguments.class_code not in labels:
+                    raise DataError('LABEL_NOT_FOUND', '请明确已有类别，不能由 SAM 猜测材质')
+                return sam.accept(arguments.cube_id, AcceptRequest(candidate_ref=arguments.candidate_ref,
+                    revision=arguments.revision, label_id=labels[arguments.class_code]))
         with self.sessions._lock:
             self.datasets.readable(arguments.cube_id, raw=False)
             state = self.sessions._state(arguments.cube_id)
@@ -579,6 +629,12 @@ class Workflows:
 
     @_resource_operation(restore=False)
     def reject(self, arguments):
+        sam = getattr(self.sessions, 'sam_engine', None)
+        if sam is not None:
+            with connect_database(self.sessions.database) as db:
+                is_sam = db.execute('SELECT 1 FROM annotation_sam_candidate WHERE ref=? AND cube_id=?', (arguments.candidate_ref, arguments.cube_id)).fetchone()
+            if is_sam:
+                return sam.reject(arguments.cube_id, arguments.candidate_ref)
         with self.sessions._lock:
             item = self._previews().get(arguments.candidate_ref)
             if item is None or item["cube_id"] != arguments.cube_id:
@@ -803,14 +859,15 @@ def register_workflows(registry, **services):
     registry.register("datasets.describe", DescribeArguments, "按内部 ID 查询数据集的安全名称与形状摘要",
                       (lambda a: dataset_description(datasets, a.dataset_id)) if datasets is not None else None)
     tools = [
+        ('annotations.open', OpenAnnotationArguments, '进入指定图片的标注界面，默认 method=sam（SAM 2.1 Tiny）；返回进入标注按钮，不生成超像素、不自动赋类。明确要求超像素时使用 method=superpixels', workflows.open_annotation, sessions is not None),
         ("annotations.status_batch",AnnotationStatusArguments,"只读核对明确数据列表的标注状态，每批最多32项；返回每项已保存版本、工作副本是否已保存、留白及分割状态，不生成分割、不赋类、不保存；全部范围超过32时继续下一批，不重复询问已明确范围",workflows.status_batch,sessions is not None),
         ("datasets.resolve", ResolveArguments, "按名称、唯一 UUID 前缀、D 序号或第一项解析数据集；歧义时返回匹配，不猜测", workflows.resolve, datasets is not None),
         ("annotations.context", CubeArguments, "当前标签、区域引用、草稿 revision、分割状态、最近手势、最新已保存版本；无几何和光谱", workflows.context, sessions is not None),
         ("annotations.prepare", CubeArguments, "用户授权默认参数时生成默认超像素；只分割，不识别材质", workflows.prepare, sessions is not None and diffusion is not None),
         ("annotations.prepare_batch", PrepareBatchArguments, "对本轮明确给出的cube_ids范围提交默认分割后台任务，返回accepted和task_id仅表示受理，真实进度与就绪由任务卡片查询；范围不冻结版本、不按最新或记忆补入、没有成员数上限；dataset_version_id为兼容入口，二选一不可同传；retry_of引用父任务或兼容旧回执；不识别材质、不保存标注", workflows.prepare_batch, workflows.batch_prepare is not None),
         ("annotations.ensure_labels", LabelsArguments, "确保项目共用标签及可选背景存在，不修改已有标签；project_id 指定项目，唯一项目可省略；已有 code 用 class_codes，新名称用 class_names 保留原名；仅用户明确声明的别名可通过 aliases 关联已有 code，不自动翻译或合并", workflows.ensure_labels, sessions is not None),
-        ("annotations.propose", ProposeArguments, "按现有手势原谱相似扩散，仅预览 candidate_ref；无手势返回 need_seed，不猜测 PP 材质", workflows.propose, sessions is not None and diffusion is not None),
-        ("annotations.apply_candidate", ApplyArguments, "用户接受预览后按引用与 revision 写入草稿；支持首笔 revision=0", workflows.apply, sessions is not None),
+        ("annotations.propose", ProposeArguments, "按当前画布提示生成候选；method=sam 使用 SAM 2.1 Tiny 与 view_ref，无需超像素；method=diffusion 为光谱扩散。只预览，不修改草稿，不识别材料。SAM 候选无需提前指定类别", workflows.propose, sessions is not None and diffusion is not None),
+        ("annotations.apply_candidate", ApplyArguments, "用户接受预览后按引用与 revision 写入草稿；SAM 须提供用户指定的 class_code；支持首笔 revision=0", workflows.apply, sessions is not None),
         ("annotations.reject_candidate", CandidateArguments, "用户说不要此候选时清预览引用；不修改草稿", workflows.reject, sessions is not None),
         ("annotations.set_background", RevisionArguments, "用户明确说其余背景时，仅将前景之外的留白标背景，保留已标类和不确定像素", workflows.background, sessions is not None),
         ("annotations.mark_region", MarkArguments, "按当前手势把区域标为不确定或擦除；服务器解析几何，不添加材质类别，支持首笔 revision=0", workflows.mark, sessions is not None),

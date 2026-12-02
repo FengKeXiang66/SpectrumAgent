@@ -115,6 +115,9 @@ class RequestMessage(AgentInput):
 class Workspace(AgentInput):
     cube_id: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
     gesture_ref: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")] | None = None
+    candidate_ref: Annotated[str, Field(pattern=r'^c-[a-f0-9]{32}$')] | None = None
+    view_ref: Annotated[str, Field(pattern=r'^v-[a-f0-9]{64}$')] | None = None
+    annotation_method: Literal['sam', 'superpixels'] | None = None
 
 
 class ContentMessage(RequestMessage):

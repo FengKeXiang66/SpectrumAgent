@@ -60,7 +60,7 @@ export type InferenceResult = {run_id:string;model_id:string;model_sha256:string
   files:{file_index:number;name:string;relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
     shape?:number[];edges?:{left:number;right:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 
-export type WorkspaceContext = { cube_id?: string; gesture_ref?: string };
+export type WorkspaceContext = { cube_id?: string; gesture_ref?: string; candidate_ref?: string; view_ref?: string; annotation_method?: 'sam' | 'superpixels' };
 // Local validated batch models only; AgentRequest/MessageBody wire stays unchanged.
 export type BatchMember = { cubeId: string; displayName: string; status: 'ready' | 'failed' | 'conflict' | 'not_attempted';
   action: 'generated' | 'reused' | 'restored' | 'retained' | 'none'; superpixelCount: number | null; errorCode: string | null; detail: string | null };
@@ -173,7 +173,10 @@ export const requests = {
 // may accompany a normal message; confirmation continuations retain their IDs.
 export function workspaceContext(value: WorkspaceContext): WorkspaceContext {
   return { ...(typeof value.cube_id === 'string' && value.cube_id ? { cube_id: value.cube_id } : {}),
-    ...(typeof value.gesture_ref === 'string' && value.gesture_ref ? { gesture_ref: value.gesture_ref } : {}) };
+    ...(typeof value.gesture_ref === 'string' && value.gesture_ref ? { gesture_ref: value.gesture_ref } : {}),
+    ...(typeof value.candidate_ref === 'string' && value.candidate_ref ? { candidate_ref: value.candidate_ref } : {}),
+    ...(typeof value.view_ref === 'string' && value.view_ref ? { view_ref: value.view_ref } : {}),
+    ...(value.annotation_method ? { annotation_method: value.annotation_method } : {}) };
 }
 
 export function agentClient(send: InvokeAgent = invoke) {

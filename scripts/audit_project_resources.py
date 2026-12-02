@@ -11,7 +11,7 @@ TABLES = set('''dataset_registry label label_schema label_alias sample_label
 preprocess_recipe preprocess_recipe_version project_recipe preprocess_run
 training_run classification_model classification_evaluation classification_export
 training_job experiment_dialogue model_registry inference_run sample_target
-agent_session agent_session_scope dataset_intake agent_regression_plan study_draft
+agent_session agent_session_scope dataset_intake agent_regression_plan study_draft annotation_sam_view annotation_sam_candidate
 project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request'''.split())
 
 
@@ -82,6 +82,7 @@ def document():
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
 | ReferenceBook | SRC/C/DEL 内部引用记录签发项目；不能跨项目重放 | 源引用重放拒绝 |
+| SAM 视图与候选 | 通过 cube 父资源验证项目；直接候选读取/拒绝也调用 Registry.get；对话另校验 owner_session、revision 和 view_ref | test_sam_annotation：跨项目读取/拒绝无副作用；候选跨重启及对话确认 |
 | 线程与 SSE | 每次生成器推进绑定会话项目；提交线程捕获上下文；队列按任务会话重绑 | 切项目后后台归档仍归原项目 |
 | 启动恢复 | 仅内部 maintenance 上下文跨项目恢复；不向模型/HTTP 暴露开关 | 重启中断恢复与历史读取 |
 

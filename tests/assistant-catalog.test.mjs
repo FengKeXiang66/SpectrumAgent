@@ -146,13 +146,13 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const html = render(card);
       assert.match(html, /标签类别已就绪：PP、PET、PE/);
       assert.match(html, /已保存区域标注 0 个 · 待标注 11 个/);
-      assert.match(html, /class="draft-primary"[^>]*>下一步：超像素人工标注/);
+      assert.match(html, /class="draft-primary"[^>]*>下一步：选择标注方式/);
       assert.match(html, /点选区域并保存后，才计入已保存区域标注/);
       assert.doesNotMatch(html, /<button[^>]*>进入预处理<\/button>/);
       assert.doesNotMatch(html, /aria-label="批量创建标签"/);
       assert.match(html, /<details><summary>已有区域标注文件？/);
       assert.doesNotMatch(render({ ...card, label_form_open: true }, false), /<textarea/);
-      assert.match(render({ ...card, stage: 'need_annotations' }), /返回超像素人工标注/);
+      assert.match(render({ ...card, stage: 'need_annotations' }), /返回人工标注/);
     });
     await t.test('the annotation next step renders working mode choices for the intake batch', () => {
       const card = { id, stage: 'imported', mode: 'unlabeled', image_names: ['plastic'], annotation_names: [], classes: [],
@@ -172,7 +172,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const html = renderToStaticMarkup(createElement(Probe));
       assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 1);
       assert.match(html, /本次已确定的数据，共 11 张/);
-      assert.match(html, /<button>逐张生成（推荐）<\/button>/);
+      assert.match(html, /<button>SAM 智能选物（推荐）<\/button>/);
+      assert.match(html, /<button>逐张生成超像素<\/button>/);
       assert.match(html, /<button>提前生成全部<\/button>/);
       assert.equal((html.match(/历史导入记录/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);

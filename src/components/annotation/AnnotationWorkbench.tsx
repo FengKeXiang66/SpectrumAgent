@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { DatasetRecord, DatasetReference, DatasetTransport, MeanSpectrum, Preview, SpectrumRegion } from '../datasets/types.ts';
 import { displayName } from '../datasets/types.ts';
 import { annotations } from './api.ts';
-import { describeAnnotationError, type AnnotationApi, type ExportResult, type Geometry, type JsonProjectionStatus, type LabelSchema, type Png, type Quality, type Seed, type SegmentsMap, type SuperpixelReport, type Working } from './types.ts';
+import { describeAnnotationError, type AnnotationApi, type ExportResult, type Geometry, type JsonProjectionStatus, type LabelSchema, type Png, type Quality, type Seed, type SegmentsMap, type SuperpixelReport, type Working, type SamPrompt, type SamView } from './types.ts';
 import { annotationBadge } from './annotationStatus.ts';
 import SpectrumReview from './SpectrumReview.tsx';
 import { eraseAndRefresh, formatReviewCos, formatReviewNumber } from './spectrumReview.ts';
@@ -22,6 +22,7 @@ import { candidatePreviewKey } from '../assistant/presentation.ts';
 import { createBlockEditQueue, type BlockEditQueue, type PendingBlockEdit } from './block-edits.ts';
 
 type Props = { record: DatasetRecord; records: DatasetReference[]; datasets: DatasetTransport;
+  initialMethod?: 'sam' | 'superpixels';
   api?: AnnotationApi; onNavigate(record: DatasetReference): void;
   batch?: { datasetVersionId: string | null; memberCount: number; readyCubeIds: string[]; onDemand?:boolean }; onReturnToAssistant?(): void;
   prepareOnDemand?(id:string):Promise<void>;
@@ -44,10 +45,11 @@ function loadPreferences(): Preferences {
 }
 
 export default function AnnotationWorkbench({ record, records, datasets, api = annotations, onNavigate,
-  onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange }: Props) {
+  onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange, initialMethod = 'sam' }: Props) {
   const id = record.id;
   const [working, setWorking] = useState<Working | null>(null);
   const focusCallback=useRef(onCanvasFocus);focusCallback.current=onCanvasFocus;
+  const workspaceCallback = useRef(onWorkspaceChange); workspaceCallback.current = onWorkspaceChange;
   useEffect(()=>{
     return()=>{void focusCallback.current?.(id,false).catch(()=>undefined);};
   },[id]);
@@ -68,7 +70,10 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const [spectrumBusy, setSpectrumBusy] = useState(false), [spectrumError, setSpectrumError] = useState('');
   const spectrumTicket = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null), [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [tool, setTool] = useState<Tool>('click'), [tab, setTab] = useState<'superpixels' | 'diffuse' | 'prompt' | 'review'>('superpixels');
+  const [tool, setTool] = useState<Tool>(initialMethod === 'sam' ? 'diffuse' : 'click'), [tab, setTab] = useState<'sam' | 'superpixels' | 'diffuse' | 'prompt' | 'review'>(initialMethod);
+  const [samView, setSamView] = useState<{ view_ref: string; device: string } | null>(null);
+  const [samError, setSamError] = useState(''), [samLoading, setSamLoading] = useState(false);
+  const [samPrompt, setSamPrompt] = useState<SamPrompt>({ points: [], point_labels: [] });
   const [prompt, setPrompt] = useState<PromptMode>('point'), [draft, setDraft] = useState<Geometry | null>(null);
   // Display defaults with provenance: TASK-04 §5.2, calibrated compactness.
   const [parameters, setParameters] = useState({ n_segments: 200, compactness: .5, pca_components: 5 });
@@ -111,7 +116,9 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const batchReady = !batch || !!working?.params && working.superpixel_count > 0
     && working.params.n_segments === 200 && working.params.compactness === .5 && working.params.pca_components === 5
     && working.params.k === 3 && working.params.block_size === 32 && working.params.feature_version === 'pca-global-zscore-clip3-unit-v1';
-  const ready = !!segments && !!working?.params && !dirty && synchronized && batchReady;
+  const ready = !!working && synchronized;
+  const superpixelsReady = ready && !!segments && !!working?.params && !dirty && batchReady;
+  const canvasReady = ready && (tool === 'click' || (tool === 'diffuse' && tab !== 'sam') ? superpixelsReady : true);
   const selected = selectedCandidate(working, selectedKey);
   const badge = annotationBadge(projectionStatus, Number(hasSaved));
   useEffect(() => {
@@ -119,7 +126,14 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     const key = candidatePreviewKey(working, previewCandidateRef);
     if (key !== null) { setSelectedKey(key); setDraft(null); focusedPreview.current = previewCandidateRef; }
   }, [previewCandidateRef, working]);
-  const geometry = draft ?? (selected ? { superpixels: selected.superpixels } : null);
+  const geometry = draft ?? (selected && selected.method !== 'sam' ? { superpixels: selected.superpixels } : null);
+  const samSelected = !draft && selected?.method === 'sam' && selected.view_ref === samView?.view_ref ? selected : null;
+  const samConfig = useMemo<SamView | null>(() => base ? {
+    bands: (base.bands ?? [base.band, base.band, base.band]) as [number, number, number],
+    stretch: displayStretch === 'manual' ? 'none' : 'auto',
+    ...(displayStretch === 'manual' ? displayLut : DEFAULT_LUT),
+  } : null, [base, displayStretch, displayLut]);
+  const canvasWorking = working ? { ...working, queue: working.queue.filter(c => c.method !== 'sam' || c.view_ref === samView?.view_ref) } : null;
   const validThresholds = Number.isFinite(threshold) && threshold >= -1 && threshold <= 1
     && Number.isFinite(queueMinimum) && queueMinimum >= -1 && queueMinimum <= 1;
 
@@ -130,8 +144,10 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   }, [id]);
 
   useEffect(() => {
-    onWorkspaceChange?.({ cube_id: id, gesture_ref: lastGestureRef ?? undefined });
-  }, [id, lastGestureRef, onWorkspaceChange]);
+    workspaceCallback.current?.({ cube_id: id, gesture_ref: lastGestureRef ?? undefined,
+      candidate_ref: samSelected?.candidate_ref, view_ref: samView?.view_ref,
+      annotation_method: tab === 'sam' ? 'sam' : 'superpixels' });
+  }, [id, lastGestureRef, samSelected?.candidate_ref, samView?.view_ref, tab]);
 
   const applyWorking = (next: Working) => {
     setWorking(next); setSelectedKey(previous => recoverSelection(next, previous));
@@ -198,7 +214,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           : loaded?.status === 'ready'
           ? '超像素已就绪。请选择标签，然后点击超像素块赋类；下一张将保留当前草稿。'
           : '尚未准备分割；可显式生成超像素，已有像素标注保留。');
-        if (isLive()) setSynchronized(loaded?.status === 'ready');
+        if (isLive()) setSynchronized(true);
       } catch (failure) { if (isLive()) setError(describeAnnotationError(failure)); }
       finally { if (isLive()) { setBusy(false); busyRef.current = false; } }
     })();
@@ -214,6 +230,22 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       .catch(failure => { if (!cancelled) setDisplayError(describeAnnotationError(failure)); });
     return () => { cancelled = true; };
   }, [datasets, id, displayMode, displayRgb, displayBand, displayStretch, record.dataset.shape]);
+  useEffect(() => {
+    let cancelled = false;
+    setSamView(null); setSamPrompt({ points: [], point_labels: [] }); setSamError('');
+    setLastGestureRef(null);
+    if (tab !== 'sam' || !samConfig) { setSamLoading(false); return; }
+    setSamLoading(true);
+    const timer = window.setTimeout(() => {
+      void api.samView(id, samConfig).then(value => {
+        if (cancelled) return;
+        setSamView(value);
+        setMessage(`SAM 2.1 Tiny 已就绪（${value.device}）。点击物体，再点击标签或按 Enter 确认。`);
+      }).catch(failure => { if (!cancelled) setSamError(describeAnnotationError(failure)); })
+        .finally(() => { if (!cancelled) setSamLoading(false); });
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [api, id, tab, samConfig]);
   useEffect(() => {
     spectrumTicket.current++; setSpectrum(null); setSpectrumError(''); setSpectrumBusy(false);
     return () => { spectrumTicket.current++; };
@@ -237,7 +269,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       applyRead(loaded);
       const recovered = await readWorking(api, id);
       await loadMetadata(recovered, isLive);
-      if (isLive()) { applyWorking(recovered); setSynchronized(loaded.status === 'ready'); }
+      if (isLive()) { applyWorking(recovered); setSynchronized(true); }
     } catch { /* Leave editing disabled until a successful explicit refresh. */ }
   };
   const execute = async (operation: () => Promise<unknown>, success: string, metadata = false, afterRead?: (next: Working) => void): Promise<boolean> => {
@@ -281,7 +313,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       applyWorking(attached);
       await loadMetadata(attached, isLive);
       if (!isLive()) return;
-      setSynchronized(loaded.status === 'ready');
+      setSynchronized(true);
       setMessage(loaded.status === 'ready'
         ? '工作态与超像素已刷新。'
         : '工作态已刷新；尚未准备分割，可显式生成超像素，已有像素标注保留。');
@@ -328,7 +360,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     return () => { queue.dispose(); if (clickQueue.current === queue) clickQueue.current = null; };
   }, [api, datasets, id]);
   const editBlock = (blockId: number, action: 'confirm' | 'uncertain' | 'erase') => {
-    if (!ready || (busyRef.current && !clickingRef.current)) return;
+    if (!superpixelsReady || (busyRef.current && !clickingRef.current)) return;
     if (action === 'confirm' && !selectedId) { setError('请先选择一个已登记标签。'); return; }
     clickQueue.current?.enqueue({ blockId, action, ...(action === 'confirm' ? { labelId: selectedId! } : {}) });
   };
@@ -346,12 +378,21 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       if (alive.current) setQuality(null);
     }, '已同步助手执行后的标注状态。', true);
   }, [refreshVersion, busy, id]);
-  const edit = async (action: 'confirm' | 'uncertain' | 'erase', target = geometry) => {
-    if (!ready || !target) { setError('先生成超像素并选中候选，或完成一个多边形。'); return false; }
-    if (action === 'confirm' && !selectedId) { setError('请先选择一个已登记标签。'); return false; }
+  const edit = async (action: 'confirm' | 'uncertain' | 'erase', target = geometry, labelId = selectedId) => {
+    if (!ready || (!target && !samSelected)) { setError('请先点击物体生成候选，或完成一个手工区域。'); return false; }
+    if (action === 'confirm' && !labelId) { setError('请先选择一个已登记标签。'); return false; }
+    if (samSelected && !target) {
+      if (action !== 'confirm' || draftRevision === null) return false;
+      const candidate = samSelected;
+      const done = await execute(() => api.samAccept(id, { candidate_ref: candidate.candidate_ref, revision: candidate.revision, label_id: labelId! }), '物体已标注，可继续点击下一个物体。', false, () => {
+        setSelectedKey(null); setSamPrompt({ points: [], point_labels: [] });
+      });
+      setExportStale(true); setQuality(null);
+      return done;
+    }
     setExportStale(true);
     setQuality(null);
-    const succeeded = await execute(() => api.regions(id, target, action, action === 'confirm' ? selectedId! : undefined),
+    const succeeded = await execute(() => api.regions(id, target!, action, action === 'confirm' ? labelId! : undefined),
       action === 'confirm' ? '区域已确认；工作图与统计已读回。' : action === 'uncertain' ? '区域已记为不确定（-2）。' : '区域已擦除；候选队列由 sidecar 保留。');
     if (succeeded) { setDraft(null); setQuality(null); }
     return succeeded;
@@ -378,7 +419,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     }, '分割已准备并持久化；像素标注和撤销保留。分割引用变化时，旧候选与手势已失效。')) { setDraft(null); setQuality(null); setLastSeed(null); setLastDiffusion(null); }
   };
   const diffuse = async (seed: Seed) => {
-    if (!ready || !validThresholds) return;
+    if (!superpixelsReady || !validThresholds) return;
     let admitted = false;
     await execute(async () => {
       const gesture = await drafts.storeGesture(id, seed);
@@ -391,6 +432,22 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     }, '扩散完成；右栏与高亮已按 working.queue 刷新。', false, next => {
       if (admitted && next.queue.length) setSelectedKey(candidateKey(next.queue[next.queue.length - 1]));
     });
+  };
+  const segmentObject = async (seed: Seed, negative = false, additive = false) => {
+    if (!ready || !samView || busyRef.current) return;
+    if ('doodle' in seed) { setError('SAM 请使用单击、Shift+单击补点、右键排除或框选提示。'); return; }
+    const next: SamPrompt = 'box' in seed ? { points: [], point_labels: [], box: seed.box }
+      : negative || additive ? { ...samPrompt, points: [...samPrompt.points, seed.point], point_labels: [...samPrompt.point_labels, negative ? 0 : 1] }
+      : { points: [seed.point], point_labels: [1] };
+    if (!next.box && !next.point_labels.includes(1)) { setError('请先左键点击目标物体，再右键排除区域。'); return; }
+    setSamPrompt(next);
+    await execute(async () => {
+      const current = await drafts.get(id);
+      const gesture = await drafts.storeGesture(id, seed);
+      setLastGestureRef(gesture.gesture_ref); setDraftRevision(current.revision);
+      const result = await api.samPredict(id, { view_ref: samView.view_ref, revision: current.revision, prompt: next });
+      setSelectedKey(result.candidate_ref); setDraft(null);
+    }, '物体轮廓已生成；点击标签即可标注，或先切换备选轮廓。');
   };
   const save = async (): Promise<boolean> => {
     if (!hasLabels) { setError('本图尚无已标注像素，请先确认标签后再保存并聚合。'); postSave.current = null; return false; }
@@ -443,7 +500,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       const editing = target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable="true"]');
       const action = resolveShortcut(event, labels, preferences, editing);
       if (!action || (busyRef.current && !clickingRef.current)) return;
-      if ('labelId' in action) { event.preventDefault(); setSelectedId(action.labelId); return; }
+      if ('labelId' in action) { event.preventDefault(); setSelectedId(action.labelId); if (samSelected) void edit('confirm', null, action.labelId); return; }
       if (busyRef.current) return;
       if (event.repeat && action.command !== 'pan') return;
       event.preventDefault();
@@ -514,7 +571,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     <div className="annotation-columns">
       <aside className="annotation-left">
         {working && <LabelPanel labels={labels} selectedId={selectedId}
-          disabled={busy} allowSelection={clicking} onSelect={setSelectedId} onCreate={() => leaveWorkbench(onReturnToAssistant)} onDelete={deleteLabel} />}
+          disabled={busy} allowSelection={clicking} onSelect={labelId => { setSelectedId(labelId); if (samSelected) void edit('confirm', null, labelId); }} onCreate={() => leaveWorkbench(onReturnToAssistant)} onDelete={deleteLabel} />}
         <section className="annotation-card"><h3>工具</h3><div className="annotation-tools">{(['diffuse', 'click', 'brush', 'polygon', 'erase'] as const).map(next =>
           <button key={next} disabled={busy} className={tool === next ? 'selected' : ''} aria-pressed={tool === next} onClick={() => chooseTool(next)}>{commandNames[next]} <kbd>{preferences.bindings[next]}</kbd></button>)}</div></section>
         <section className="annotation-card"><h3>本图统计</h3><dl className="annotation-statistics">
@@ -526,11 +583,17 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       </aside>
       <div className="annotation-center">
         <section className="annotation-card">
-          <div className="annotation-tabs" role="tablist" aria-label="标注分段">{([['superpixels', '超像素'], ['diffuse', '扩散'], ['prompt', '提示分割'], ['review', '谱线复核']] as const).map(([value, title]) =>
-            <button role="tab" key={value} aria-selected={tab === value} disabled={busy || (value === 'review' && !ready)} onClick={() => { setTab(value); setDraft(null); if (value === 'review') { void refreshReview(); } else if (value !== 'superpixels') { setTool('diffuse'); setPrompt(value === 'diffuse' ? 'point' : 'box'); } }}>{title}</button>)}</div>
+          <div className="annotation-tabs" role="tablist" aria-label="标注分段">{([['sam', 'SAM 智能选物'], ['superpixels', '超像素'], ['diffuse', '光谱扩散'], ['prompt', '扩散提示'], ['review', '谱线复核']] as const).map(([value, title]) =>
+            <button role="tab" key={value} aria-selected={tab === value} disabled={busy || (value === 'review' && !ready)} onClick={() => { setTab(value); setDraft(null); if (value === 'review') { void refreshReview(); } else if (value === 'superpixels') setTool('click'); else { setTool('diffuse'); setPrompt(value === 'prompt' ? 'box' : 'point'); } }}>{title}</button>)}</div>
           {tab === 'review' ? <SpectrumReview quality={quality} labels={labels} bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths}
             disabled={busy || !ready} onRefresh={() => { void refreshReview(); }} onBlockErase={blockId => { void reviewBlockErase(blockId); }} /> : <>
-          <p className="annotation-hint">{tab === 'superpixels' ? '先生成超像素；参数变化后重新生成，已有像素标注保留。' : tab === 'diffuse' ? '单击种子区域，按当前阈值扩散；候选由人工确认标签。' : '选择单击、半开框选或涂鸦提示，生成一个候选。多边形也可直接选区编辑。'}</p>
+          {tab === 'sam' && <div role="status"><p>点击物体 → 选择备选轮廓 → 点击标签或按 Enter 确认。Shift+左键补充前景，右键排除区域；普通左键开始下一个物体。</p>
+            <label>提示方式<select value={prompt === 'box' ? 'box' : 'point'} onChange={e => { setPrompt(e.target.value as PromptMode); setTool('diffuse'); }}><option value="point">点选物体</option><option value="box">框选物体</option></select></label>
+            {samLoading && <p>正在加载 SAM 2.1 Tiny 并编码当前伪彩图；首次加载耗时较长…</p>}
+            {samView && <p>SAM 已就绪 · {samView.device} · 特征随当前伪彩缓存</p>}
+            {samError && <p role="alert">{samError}。可继续使用多边形或切换超像素标注。</p>}
+          </div>}
+          {tab !== 'sam' && <><p className="annotation-hint">{tab === 'superpixels' ? '先生成超像素；参数变化后重新生成，已有像素标注保留。' : tab === 'diffuse' ? '单击种子区域，按当前阈值扩散；候选由人工确认标签。' : '选择单击、半开框选或涂鸦提示，生成一个候选。多边形也可直接选区编辑。'}</p>
           <div className="annotation-parameters">
             <label>SLIC n<input type="number" min={1} step={1} disabled={busy} value={parameters.n_segments} onChange={event => setParameters({ ...parameters, n_segments: Number(event.target.value) })} /></label>
             <label>compactness<input type="number" min={0} step="any" disabled={busy} value={parameters.compactness} onChange={event => setParameters({ ...parameters, compactness: Number(event.target.value) })} /></label>
@@ -549,6 +612,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           {!validThresholds && <p className="annotation-warning">两项余弦阈值都须为 [-1,1] 内的有限数。</p>}
           {lastDiffusion && <p className={lastDiffusion.enqueued ? 'annotation-hint' : 'annotation-warning'}>本次候选最小种子相似度 {lastDiffusion.min.toFixed(4)} · {lastDiffusion.enqueued ? '已入队' : `被护栏拦下，未入队 ${lastDiffusion.blocked} 项`}。</p>}
           <details className="annotation-hint"><summary>默认值与相似度口径</summary>SLIC 默认值来自 TASK-04 §5.2（11 cube 标定 compactness=0.5）；扩散默认 0.92 来自需求场景 S1；入队默认 0.60（原 0.80 来自 UI 原型 S05，2026-10-29 实测下调）。增长比较邻接对原谱均值；报告比较种子原谱。均为可调默认值。</details>
+          </>}
           {dirty && <p className="annotation-warning">参数已改，先重新生成超像素；已有标注按像素保留。</p>}
           {!busy && !synchronized && <p className="annotation-warning">工作态尚未成功读回，请先刷新；编辑暂不可用。</p>}
           <DisplayToolbar bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths} band={displayBand} onBand={setDisplayBand}
@@ -557,12 +621,12 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
             inspection={inspection} onInspection={setInspection} />
           {displayError && <p role="alert">{displayError}</p>}
           {base?.bands && <p>伪彩 {(['R', 'G', 'B'] as const).map((channel, i) => `${channel}${base.wavelengths?.[i] === undefined ? `#${base.bands![i]}` : `${base.wavelengths[i]} nm`}`).join(' / ')}{base.fallback ? '（自动退化）' : ''}</p>}
-          <AnnotationCanvas shape={record.dataset.shape} base={base} segmentation={segmentation} segments={segments} labels={labels} working={working} selectedKey={selectedKey}
+          <AnnotationCanvas shape={record.dataset.shape} base={base} segmentation={tab === 'sam' ? null : segmentation} segments={segments} labels={labels} working={canvasWorking} selectedKey={selectedKey}
             manualStretch={displayStretch === 'manual'} lut={displayLut}
             inspection={inspection} onSpectrum={region => { void readSpectrum(region); }}
-            tool={tool} prompt={prompt} disabled={busy || !ready} panHeld={panHeld} draft={draft} brushPrompt={tab === 'prompt'}
-            blockClicksEnabled={ready && (!busy || clicking)} pendingClicks={pendingClicks}
-            onSeed={seed => { void diffuse(seed); }} onGeometry={value => { setDraft(value); setSelectedKey(null); setMessage('多边形已选；选择标签后确认，或标记为不确定。'); }}
+            tool={tool} prompt={prompt} disabled={busy || !canvasReady || (tab === 'sam' && tool === 'diffuse' && (!samView || samLoading))} panHeld={panHeld} draft={draft} brushPrompt={tab === 'prompt'} samMode={tab === 'sam'}
+            blockClicksEnabled={superpixelsReady && (!busy || clicking)} pendingClicks={pendingClicks}
+            onSeed={(seed, negative, additive) => { if (tab === 'sam') void segmentObject(seed, negative, additive); else void diffuse(seed); }} onGeometry={value => { setDraft(value); setSelectedKey(null); setMessage('多边形已选；选择标签后确认，或标记为不确定。'); }}
             onErase={value => { void edit('erase', value); }}
             onBlockClick={(blockId, uncertain) => editBlock(blockId, uncertain ? 'uncertain' : 'confirm')}
             onBlockErase={blockId => editBlock(blockId, 'erase')} />
@@ -570,8 +634,9 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           {spectrumBusy && <p role="status">正在读取光谱…</p>}{spectrumError && <p role="alert">{spectrumError}</p>}
           {spectrum && <SpectrumReadout spectrum={spectrum} wavelengths={record.dataset.wavelengths} />}
           <div className="annotation-actions">
-            <button className="annotation-primary" disabled={busy || !ready || !geometry || !selectedId} onClick={() => { void edit('confirm'); }}>确认选中候选 / 区域</button>
-            <button disabled={busy || !ready || !lastSeed || !validThresholds} onClick={() => { if (lastSeed) void diffuse(lastSeed); }}>扩散到相似区域（按当前阈值）</button>
+            <button className="annotation-primary" disabled={busy || !ready || (!geometry && !samSelected) || !selectedId} onClick={() => { void edit('confirm'); }}>确认选中候选 / 区域</button>
+            {samSelected && <button disabled={busy} onClick={() => { void execute(() => api.samReject(id, samSelected.candidate_ref), '已取消该候选，草稿未修改。'); }}>取消此候选</button>}
+            {tab !== 'sam' && <button disabled={busy || !superpixelsReady || !lastSeed || !validThresholds} onClick={() => { if (lastSeed) void diffuse(lastSeed); }}>扩散到相似区域（按当前阈值）</button>}
             <button disabled={busy || !ready || !geometry} onClick={() => { void edit('uncertain'); }}>标记“不确定”</button>
             <button disabled={busy} onClick={() => { void undo(); }}>撤销一步</button>
           </div>
@@ -602,7 +667,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           </details>
         </section>
       </div>
-      <CandidateQueue working={working} labels={labels} selectedKey={selectedKey} disabled={busy || !ready} canSave={hasLabels}
+      <CandidateQueue working={canvasWorking} labels={labels} selectedKey={selectedKey} disabled={busy || !ready} canSave={hasLabels}
         onSelect={key => { setSelectedKey(key); setDraft(null); }} onSave={() => { postSave.current = null; void save(); }} />
     </div>
   </section>;

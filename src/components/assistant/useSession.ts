@@ -41,7 +41,7 @@ function sessionOrder(a: SessionSummary, b: SessionSummary) {
 }
 
 export default function useSession({ enabled, generation, bootId, workspace = {}, records = [], catalogPhase, displayName,
-  onWorkspaceChange, onSessionReset, onWorkspaceDisplayChange, onWorkspaceNavigate, onBatchOpen, onBatchReset, onPreviewCandidate, onDataChanged, onCatalogChanged }: {
+  onWorkspaceChange, onSessionReset, onWorkspaceDisplayChange, onWorkspaceNavigate, onBatchOpen, onBatchReset, onPreviewCandidate, onDataChanged, onCatalogChanged, onAnnotationOpen }: {
   enabled: boolean; generation: number; bootId?: string | null; workspace?: WorkspaceContext; records?: DatasetReference[]; displayName?: string;
   catalogPhase?: 'idle' | 'loading' | 'ready' | 'error';
   onSessionReset?(): void;
@@ -50,6 +50,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onWorkspaceNavigate?(selection: WorkspaceEventData): void;
   onBatchOpen?(scope: BatchScope): void;
   onBatchReset?(): void;
+  onAnnotationOpen?(cubeIds: string[], method: 'sam' | 'superpixels'): void;
   onPreviewCandidate?(cubeId: string, candidateRef: string): void;
   onDataChanged?(cubeIds: string[]): void;
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
@@ -715,6 +716,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     onDataChanged?.(result.readyMembers.map(m=>m.cubeId));
     callbacks.current.onBatchOpen?.({result,epoch:epoch.current,generation,targetCubeIds,onDemand:true,authorizationId:card.authorizationId??result.authorizationId});
   };
+  const openAnnotation = async (cubeIds: string[], method: 'sam' | 'superpixels' = 'sam') => {
+    if (!enabled || inFlight.current || state.busy || !cubeIds.length || cubeIds.some(cube => !records.some(r => r.id === cube))) return;
+    const ticket = epoch.current;
+    try {
+      const id = await ensureSession();
+      await agent.selectCube(id, cubeIds[0]);
+      if (currentTicket(ticket) && sessionId.current === id) onAnnotationOpen?.(cubeIds, method);
+    } catch (failure) { if (currentTicket(ticket)) setSyncError(requestError(failure)); }
+  };
   const retriedTask=(card:TaskCard,taskId:string,requestId:string,mode:'failed'|'remaining')=>{
     if(taskActive(card)){
       setTaskCards(current=>[...current,{...card,taskId,requestId}]);
@@ -744,7 +754,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     continueRequest:()=>request({content:'请先核对上一请求的真实执行结果，仅继续尚未执行的部分，保留已完成结果，不重复执行已完成操作。'}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
-    taskCards, taskActive, openTask, retriedTask, startAnnotation, prepareCube, focusCanvas, bootId, ensureSession };
+    taskCards, taskActive, openTask, retriedTask, startAnnotation, prepareCube, focusCanvas, bootId, ensureSession, openAnnotation };
 }
 
 export type AssistantSession = ReturnType<typeof useSession>;

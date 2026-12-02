@@ -3,14 +3,14 @@
 在仓库根目录、已激活项目 Python 虚拟环境的正常 Windows 用户终端执行：
 
 ```powershell
-python -m pytest -q --basetemp=.tmp-sample-suite
+python -m pytest -q
 node --test --test-concurrency=1 tests/*.test.mjs
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 python scripts/audit_project_resources.py --check
 ```
 
-`.tmp-sample-suite` 是专用测试临时目录，匹配仓库忽略规则；pytest 会管理并清空它，不可改成已有数据目录。固定短路径避免默认用户临时目录叠加测试名、模型和推理 UUID 以及原子写入临时文件名后触及 Windows 传统长路径限制。不能将这一类文件写入失败解释为模型数值回归。
+`pytest.ini` 默认指定仓库内的 `.tmp-pytest`，是专用测试临时目录，匹配仓库忽略规则；pytest 会管理并清空它，不可改成已有数据目录。固定短路径减少默认用户临时目录叠加测试名、模型和推理 UUID 以及原子写入临时文件名后触及 Windows 传统长路径限制的情况；深层仓库仍应通过 `--basetemp` 指定更短的专用目录。并发启动多次 pytest 时，各进程必须显式指定不同的 `--basetemp`，避免相互清理。不能将这一类文件写入失败解释为模型数值回归。
 
 后端测试还包含仅针对临时测试密钥的 DPAPI 往返，需要正常 Windows 用户上下文。项目数据、实际模型服务密钥和真实训练任务不参与测试。
 
@@ -76,3 +76,21 @@ python -m pytest -q tests/test_windows_replace.py tests/test_file_handle_lifecyc
 ```
 
 失败时先记录原始 WinError、源/目标存在性、文件占用者和是否需要 GC，再决定修复；不能先将测试标记 flaky 或把失败排除出通过率。
+
+## 2026-12-01：SAM 后续修复与复核
+
+之前“Python 相关回归通过”仅能描述当时选择的模块，不能代表完整回归通过。本轮先在短路径复现 `test_chat_labels.py` 的两处失败，再同步测试与行为：推荐 SAM 的文案、保存时不要求也不恢复 SLIC，并断言保存后的超像素光谱检查为“不适用”。创建标签后的后端引导也统一为 SAM 优先，仍保留显式超像素入口。
+
+`pytest.ini` 已默认使用 `.tmp-pytest`；Vite 同时忽略 `.tmp-*` 测试产物，避免测试生成 HTML 导致开发窗口重载。此配置减少测试路径长度，不表示产品已支持任意深度的 Windows 路径。
+
+SAM 候选新增八邻域连通区域数、最大区域占比和全图覆盖率。前端对多个不连通区域、超过半图或预测分数低于 0.80 提示核对，仍保留全部有效备选和原始孔洞；该分数不是实际分割准确率。旧数据库候选缺少诊断字段时读回补算。直接读取/拒绝候选增加 cube 所属项目检查，新增跨项目无副作用用例。统计依赖 SciPy 延迟加载，启动及健康检查仍不加载算法库。
+
+真实 PE 数据在独立输出目录复跑，三个候选分别为 3383、1107、113130 像素；按八邻域统计为 1、6、374 个区域。邻域定义不同会影响区域数量，不能与四邻域统计直接比较。推荐结果的像素与此前一致，孔洞保留。验证脚本读取当前草稿 revision，已在保存后的 revision 1 工作区复跑成功，并在 `result.json` 输出候选诊断。测试目录与原始 ENVI 数据分开。
+
+专项命令：`python -m pytest -q tests/test_engine_startup.py tests/test_sam_annotation.py tests/test_chat_labels.py --basetemp=.tmp-sam-verified --tb=short`，**29 通过**。前端完整命令 `node --test --test-concurrency=1 tests/*.test.mjs`，**42 通过**；`npm run build` 通过（保留现有体积与混合导入提示）；Rust 离线库测试 **96 通过**；依赖检查无冲突，资源清单检查通过。
+
+受限进程的首轮完整后端回归为 **300 通过、1 跳过、2 失败**。启动用例发现本轮新增的顶层 SciPy 导入，已改为延迟加载且专项复跑通过；另一项是密钥测试中的 Windows DPAPI `CryptProtectData` 返回 `WinError 2`，同一受限上下文单独复跑仍为 **7 通过、1 失败**。只对临时虚构密钥执行正常 Windows 用户上下文对照，`tests/test_router_settings.py` **8 项全部通过**。未修改加密实现或将该项跳过。
+
+修复后再次完整执行 `python -u -m pytest -q --basetemp=.tmp-pf --tb=short`，最终为 **302 通过、1 跳过、1 失败**（597.12 秒）。唯一失败仍是上述受限上下文的 DPAPI 用例；原有跳过项需要显式配置本地冻结安装版数据路径。完整回归包括 SAM 全部 9 项、对话标签全部 19 项和启动检查。不能将正常用户上下文的 8 项与本轮数字相加，或将该完整命令称为全绿。
+
+原始日志保存在仓库 `.temp/sam-python-final.log`、`.temp/sam-node-verified.log`、`.temp/sam-rust-regression.log` 和 `.temp/sam-build.log`（均不进入 Git）。GPU 性能、冻结后端与 EXE 安装包尚未在本轮验证。

@@ -18,9 +18,10 @@ type Props = {
   inspection: InspectionMode; onSpectrum(region: SpectrumRegion): void;
   selectedKey: string | null; tool: Tool; prompt: PromptMode; disabled: boolean; panHeld: boolean;
   brushPrompt: boolean;
+  samMode?: boolean;
   blockClicksEnabled?: boolean; pendingClicks?: readonly PendingBlockEdit[];
   draft: Geometry | null;
-  onSeed(seed: Seed): void; onGeometry(geometry: Geometry): void; onErase(geometry: Geometry): void;
+  onSeed(seed: Seed, negative?: boolean, additive?: boolean): void; onGeometry(geometry: Geometry): void; onErase(geometry: Geometry): void;
   onBlockClick(id: number, uncertain: boolean): void; onBlockErase(id: number): void;
 };
 
@@ -227,7 +228,7 @@ export default function AnnotationCanvas(props: Props) {
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples);
           const pan = panHeld || event.button === 1;
           const click = tool === 'click' && props.inspection === 'edit';
-          if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || !p || (event.button !== 0 && !(click && event.button === 2)))) return;
+          if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || !p || (event.button !== 0 && !((click || (props.samMode && tool === 'diffuse')) && event.button === 2)))) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = { startX: x, startY: y, button: event.button, shiftKey: event.shiftKey,
             view: viewport, points: p ? [p] : [], pan, click };
@@ -277,9 +278,10 @@ export default function AnnotationCanvas(props: Props) {
             if (geometry) props.onGeometry(geometry); else setError('请手绘闭合轮廓，至少经过三个像素；或用单击选择一个像素。');
             return;
           }
+          if (props.samMode && current.button === 2) { props.onSeed({ point: last }, true); return; }
           if (tool === 'brush' || prompt === 'doodle') { props.onSeed({ doodle: current.points }); return; }
           if (prompt === 'box') { props.onSeed({ box: boxFromPoints(first, last) }); return; }
-          props.onSeed({ point: last });
+          props.onSeed({ point: last }, props.samMode && current.button === 2, current.shiftKey);
         }}
         onPointerCancel={() => { drag.current = null; setPoints([]); }}
         onPointerLeave={() => setPointer(null)} />

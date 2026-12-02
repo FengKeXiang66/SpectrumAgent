@@ -68,6 +68,11 @@ def create_app(paths, identity):
     app.state.segmentation_resources = SegmentationResources(paths, app.state.superpixel_engine,
                                                             app.state.annotation_sessions)
     app.state.diffusion_engine = DiffusionEngine(app.state.superpixel_engine, app.state.annotation_sessions)
+    from spectrumagent.annotation.engines.sam import SamEngine
+    from spectrumagent.api.sam import make_router as make_sam_router
+    app.state.sam_engine = SamEngine(registry, app.state.annotation_sessions, app.state.superpixel_engine, paths)
+    app.state.annotation_sessions.sam_engine = app.state.sam_engine
+    app.include_router(make_sam_router(app.state.sam_engine))
     app.include_router(make_label_router(LabelStore(paths.database), app.state.superpixel_engine,
                                         app.state.annotation_sessions, app.state.diffusion_engine))
     app.state.preprocess_runner = RunEngine(registry, paths)

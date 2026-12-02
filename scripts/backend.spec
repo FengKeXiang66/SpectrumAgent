@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import sys
+import importlib.util
 
 from PyInstaller.config import CONF
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
@@ -27,6 +28,13 @@ hiddenimports = (collect_submodules("rasterio", filter=(lambda name: runtime_mod
 # Python modules and package data are separate collections. In particular the
 # catalog is read during database migration, before the readiness handshake.
 datas = collect_data_files("rasterio") + collect_data_files("spectrumagent")
+if importlib.util.find_spec('sam2') is not None:
+    hiddenimports += collect_submodules('sam2', filter=lambda name: not any(part in name for part in ('automatic_mask_generator', 'sam2_video_predictor')))
+    hiddenimports += collect_submodules('hydra') + collect_submodules('omegaconf')
+    datas += collect_data_files('sam2') + collect_data_files('hydra')
+    checkpoint = ROOT / 'models' / 'sam2.1_hiera_tiny.pt'
+    if checkpoint.is_file():
+        datas.append((str(checkpoint), 'models'))
 a = Analysis(
     [str(ROOT / "backend" / "__main__.py")],
     pathex=[str(ROOT), str(ROOT / "src-python")], binaries=[], datas=datas,

@@ -4,6 +4,7 @@ node_modules/
 .toolchains/
 .cargo-home/
 .npm-cache/
+models/*.pt
 
 # Build output and frozen backend binaries
 artifacts/

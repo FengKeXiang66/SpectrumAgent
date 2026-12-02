@@ -59,6 +59,8 @@ export default function App() {
   const [refreshVersions, setRefreshVersions] = useState<Record<string, number>>({});
   const [navigation, setNavigation] = useState<WorkspaceEventData | null>(null);
   const [annotationBatch, setAnnotationBatch] = useState<BatchScope | null>(null);
+  const [annotationTargets, setAnnotationTargets] = useState<string[] | null>(null);
+  const [annotationMethod, setAnnotationMethod] = useState<'sam' | 'superpixels'>('sam');
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
   const [previewCandidates, setPreviewCandidates] = useState<Record<string, string>>({});
@@ -82,6 +84,7 @@ export default function App() {
   const session = useSession({ enabled: status.phase === 'Ready', generation: status.generation_id, bootId: status.boot_id,
     workspace, records, catalogPhase: catalog.phase, displayName: workspaceName, onWorkspaceChange: changeWorkspace,
     onSessionReset: () => {
+      setAnnotationTargets(null);
       openingTicket.current++; setOpening(false); setSelected(null); setPreviewCandidates({});
       setNavigation(null); setNavigationError(''); setWorkspaceName(''); localDisplay.current={}; setScreen('s01');
     },
@@ -94,12 +97,19 @@ export default function App() {
       annotationBatchRef.current = null; setAnnotationBatch(null); setNavigation(selection);
     },
     onBatchReset: () => { annotationBatchRef.current = null; setAnnotationBatch(null); },
+    onAnnotationOpen: (cubeIds, method) => {
+      if (annotationNavigationBlocked.current) { setNavigationError('请先完成或清除当前未提交区域。'); return; }
+      annotationBatchRef.current = null; setAnnotationBatch(null);
+      setAnnotationTargets(cubeIds); setAnnotationMethod(method);
+      setNavigation({ cube_id: cubeIds[0], stage: 'annotation' });
+    },
     onBatchOpen: scope => {
       if (scope.generation !== statusRef.current.generation_id || statusRef.current.phase !== 'Ready') return;
       if(annotationNavigationBlocked.current){setNavigationError('请先完成当前标注提交，或确认、清除未提交的区域后再打开任务。');return;}
       const target = scope.result.openCubeId;
       if (!target || !scope.result.readyMembers.some(item => item.cubeId === target)) return;
       annotationBatchRef.current = scope; setAnnotationBatch(scope);
+      setAnnotationTargets(null); setAnnotationMethod('superpixels');
       setNavigation({ cube_id: target, stage: 'annotation' });
     },
     onPreviewCandidate: (cubeId, candidateRef) => setPreviewCandidates(current => ({ ...current, [cubeId]: candidateRef })),
@@ -263,7 +273,7 @@ export default function App() {
     if(annotationNavigationBlocked.current){setNavigationError('请等待标注提交完成，并确认或清除未提交的区域后再切换。');return;}
     openingTicket.current++; setOpening(false);
     setNavigation(null); setNavigationError('');
-    if (next === 's04' || next === 's05') { annotationBatchRef.current = null; setAnnotationBatch(null); }
+    if (next === 's04' || next === 's05') { annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); }
     if (run !== undefined) setRunId(run);
     if (next === 's04' || next === 's05') {
       const id = record?.id ?? workspace.cube_id ?? selected?.id ?? records.find(row => row.available)?.id;
@@ -300,7 +310,8 @@ export default function App() {
       case 's04': return selected ? <S04 key={selected.id} record={selected} api={datasets} onClose={() => setScreen('s03')} />
         : <section aria-label="S04 数据查看器"><p>请先在数据屏选择数据集。</p><button onClick={() => setScreen('s03')}>返回数据屏</button></section>;
       case 's05': return selected ? <AnnotationWorkbench key={selected.id} record={selected}
-        records={annotationBatch ? (annotationBatch.targetCubeIds??annotationBatch.result.readyMembers.map(item=>item.cubeId)).flatMap(id => records.filter(row => row.id === id && row.available)) : records.filter(row => row.available)} datasets={datasets}
+        initialMethod={annotationMethod}
+        records={annotationBatch ? (annotationBatch.targetCubeIds??annotationBatch.result.readyMembers.map(item=>item.cubeId)).flatMap(id => records.filter(row => row.id === id && row.available)) : records.filter(row => row.available && (!annotationTargets || annotationTargets.includes(row.id)))} datasets={datasets}
         batch={annotationBatch ? { datasetVersionId: annotationBatch.result.datasetVersionId, memberCount: annotationBatch.targetCubeIds?.length??annotationBatch.result.memberCount,
           readyCubeIds: annotationBatch.result.readyMembers.map(item => item.cubeId), onDemand:annotationBatch.onDemand } : undefined}
         prepareOnDemand={annotationBatch?.onDemand ? id=>session.prepareCube(id,annotationBatch.authorizationId) : undefined}

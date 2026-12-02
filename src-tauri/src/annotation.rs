@@ -48,6 +48,11 @@ where
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnnotationRequest {
+    SamStatus {},
+    SamView { id: String, body: Value },
+    SamPredict { id: String, body: Value },
+    SamAccept { id: String, body: Value },
+    SamReject { id: String, body: Value },
     GetSuperpixels {
         id: String,
     },
@@ -222,6 +227,8 @@ pub fn parse_request(value: Value) -> Result<AnnotationRequest, ForwardError> {
 impl AnnotationRequest {
     fn id(&self) -> Option<&str> {
         match self {
+            Self::SamView { id, .. } | Self::SamPredict { id, .. } | Self::SamAccept { id, .. } | Self::SamReject { id, .. } => Some(id),
+            Self::SamStatus {} => None,
             Self::Superpixels { id, .. }
             | Self::GetSuperpixels { id }
             | Self::Diffuse { id, .. }
@@ -245,6 +252,7 @@ impl AnnotationRequest {
             uuid(id, "INVALID_DATASET_ID")?;
         }
         let valid = match self {
+            Self::SamView { body, .. } | Self::SamPredict { body, .. } | Self::SamAccept { body, .. } | Self::SamReject { body, .. } => body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::Superpixels {
                 n_segments,
                 compactness,
@@ -355,6 +363,15 @@ impl AnnotationRequest {
         }
         // R21: management operations have no dataset id and use literal paths.
         match self {
+            Self::SamStatus {} => {
+                url.set_path("/api/v1/annotations/sam/status");
+                return Ok((url, Method::GET, None));
+            }
+            Self::SamView { id, body } | Self::SamPredict { id, body } | Self::SamAccept { id, body } | Self::SamReject { id, body } => {
+                let action = match self { Self::SamView { .. } => "view", Self::SamPredict { .. } => "predict", Self::SamAccept { .. } => "accept", _ => "reject" };
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/sam/{action}"));
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
             Self::Projects {} => {
                 url.set_path("/api/v1/projects");
                 return Ok((url, Method::GET, None));
@@ -440,11 +457,12 @@ impl AnnotationRequest {
 
 pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
-    let client = crate::http_client::shared("domain-short", || Client::builder()
+    let sam = matches!(request, AnnotationRequest::SamView { .. } | AnnotationRequest::SamPredict { .. });
+    let client = crate::http_client::shared(if sam { "sam-local" } else { "domain-short" }, || Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(500))
-        .timeout(Duration::from_secs(30)))
+        .timeout(Duration::from_secs(if sam { 180 } else { 30 })))
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
     if let Some(body) = body {
@@ -516,6 +534,25 @@ pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sam_routes_are_fixed_and_body_is_unwrapped() {
+        use serde_json::json;
+        let id = "10000000-0000-4000-8000-000000000001";
+        for (op, action, body) in [
+            ("sam_view", "view", json!({"bands":[5,3,1],"stretch":"auto"})),
+            ("sam_predict", "predict", json!({"view_ref":format!("v-{}","a".repeat(64)),"revision":0,"prompt":{"points":[[4,7]],"point_labels":[1]}})),
+            ("sam_accept", "accept", json!({"candidate_ref":format!("c-{}","a".repeat(32)),"revision":0,"label_id":id})),
+            ("sam_reject", "reject", json!({"candidate_ref":format!("c-{}","a".repeat(32))})),
+        ] {
+            let request = super::parse_request(json!({"op":op,"id":id,"body":body})).unwrap();
+            let (url, method, forwarded) = request.destination(12345).unwrap();
+            assert_eq!(url.as_str(), format!("http://127.0.0.1:12345/api/v1/datasets/{id}/annotations/sam/{action}"));
+            assert_eq!(method, reqwest::Method::POST);
+            assert_eq!(forwarded, Some(body));
+        }
+        assert!(super::parse_request(json!({"op":"sam_view","id":"../bad","body":{}})).is_err());
+        assert!(super::parse_request(json!({"op":"sam_status","url":"https://example.com"})).is_err());
+    }
     use super::*;
     use serde_json::json;
     use std::{

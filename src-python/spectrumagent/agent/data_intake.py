@@ -489,8 +489,8 @@ class DatasetIntake:
                     **{f'label_{i}_name': label['name'] for i, label in enumerate(labels, 1)}})
                 if state['imported_ids']:
                     remaining = len(state['imported_ids']) - len(state['ready_ids'])
-                    next_step = (f'标签类别已就绪，尚有 {remaining} 个样品未保存区域标注。下一步请点击“下一步：超像素人工标注”，'
-                                 '选择逐张生成或提前生成全部，再在画布上点选区域并赋予标签。' if remaining else
+                    next_step = (f'标签类别已就绪，尚有 {remaining} 个样品未保存区域标注。下一步进入人工标注，'
+                                 '推荐选择“SAM 智能选物”，点击物体后再点击标签确认；也可显式选择逐张或提前生成全部超像素。' if remaining else
                                  '本批样品已有可用区域标注，下一步可在对话中配置预处理与训练；也可调整区域。')
                 else:
                     next_step = '导入图片后即可使用这些标签进行标注。'
@@ -510,9 +510,9 @@ class DatasetIntake:
                 store.save_context(sid, context)
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
-                answer = finish(f'下一步：为本次导入的 {len(targets)} 个样品进行超像素人工标注。'
-                    '请在下方选择“逐张生成（推荐）”或“提前生成全部”；分割就绪后点击任务卡片的“进入标注”，'
-                    '在画布中选择标签、点选超像素并保存区域标注。创建标签本身不会产生区域标注。')
+                answer = finish(f'下一步：为本次导入的 {len(targets)} 个样品进行人工标注。'
+                    '推荐在下方选择“SAM 智能选物”：点击物体生成轮廓，再点击标签确认，无需生成超像素。'
+                    '也可选择逐张或提前生成全部超像素。创建标签本身不会产生区域标注。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return

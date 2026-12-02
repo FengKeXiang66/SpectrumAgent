@@ -265,7 +265,10 @@ export default function AssistantBar({session,onHistory,onViewer}:{
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
             </div>
-          </li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
+          </li>,entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='annotations.open'&&typeof entry.data.result_summary.cube_id==='string'&&
+            <li key={`annotation-open:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble"><p>选择物体轮廓后，一键确认类别。</p>
+              <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
+            </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
             <li key={`result:${index}`} className="agent-msg agent-msg-ai" data-event="local-result"><ResultCard summary={entry.data.result_summary}/></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
@@ -296,7 +299,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
             <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><section aria-label="开始人工点选标注" className="batch-prepare-card">
-              <p>使用超像素人工点选标注。范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。</p>
+              <p>选择 SAM 智能选物，或使用超像素点选。范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。</p>
               {choice.selected?<p>已选择{choice.selected==='per_image'?'逐张生成':'提前生成全部'}。</p>:!scope.cubeIds.length?
                 choice.active?<form className="annotation-range-choice" onSubmit={event=>{
                   event.preventDefault();
@@ -305,20 +308,24 @@ export default function AssistantBar({session,onHistory,onViewer}:{
                   const range=choiceScope(input.value,records,choices,session.workspace?.cube_id,true);
                   if(!range?.cubeIds.length){input.setCustomValidity('请选择全部已导入数据，或填写有效范围，例如 D1–D5');input.reportValidity();return;}
                   if(mode==='per_image'||mode==='all')void session.startAnnotation(mode,range.cubeIds);
+                  if(mode==='sam')void session.openAnnotation(range.cubeIds, 'sam');
                 }}>
-                  <p>先选择标注范围，再点击生成方式：</p>
+                  <p>先选择标注范围，再选择标注方式：</p>
                   <label>数据范围<input name="annotation-range" aria-label="标注数据范围" required placeholder="全部已导入数据或 D1–D5"
                     disabled={!enabled||state.busy||!!state.pending} onInput={event=>event.currentTarget.setCustomValidity('')}/></label>
                   <button type="button" disabled={!enabled||state.busy||!!state.pending||!records.length} onClick={event=>{
                     const input=event.currentTarget.form?.elements.namedItem('annotation-range') as HTMLInputElement|null;
                     if(input){input.value='全部已导入数据';input.setCustomValidity('');input.focus();}
                   }}>全部已导入数据（{records.length} 张）</button>
-                  <button type="submit" name="annotation-mode" value="per_image" disabled={!enabled||state.busy||!!state.pending||!records.length}>逐张生成（推荐）</button>
+                  <button type="submit" name="annotation-mode" value="sam" disabled={!enabled||state.busy||!!state.pending||!records.length}>SAM 智能选物（推荐）</button>
+                  <button type="submit" name="annotation-mode" value="per_image" disabled={!enabled||state.busy||!!state.pending||!records.length}>逐张生成超像素</button>
                   <button type="submit" name="annotation-mode" value="all" disabled={!enabled||state.busy||!!state.pending||!records.length}>提前生成全部</button>
                 </form>:<p>本轮未选择范围，可在后续对话中继续。</p>:<>
-                <p>请选择生成方式：</p>
+                <p>请选择标注方式：</p>
                 <button disabled={!choice.active||!enabled||state.busy||!!state.pending||!scope.cubeIds.length}
-                  onClick={()=>void session.startAnnotation('per_image',scope.cubeIds)}>逐张生成（推荐）</button>
+                  onClick={()=>void session.openAnnotation(scope.cubeIds, 'sam')}>SAM 智能选物（推荐）</button>
+                <button disabled={!choice.active||!enabled||state.busy||!!state.pending||!scope.cubeIds.length}
+                  onClick={()=>void session.startAnnotation('per_image',scope.cubeIds)}>逐张生成超像素</button>
                 <button disabled={!choice.active||!enabled||state.busy||!!state.pending||!scope.cubeIds.length}
                   onClick={()=>void session.startAnnotation('all',scope.cubeIds)}>提前生成全部</button>
               </>}

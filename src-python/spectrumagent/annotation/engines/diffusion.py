@@ -204,6 +204,8 @@ class DiffusionEngine:
             if resources is not None:
                 resources.ensure(segmentation.segments.nbytes*4+len(segmentation.mean_spectra)*512+8*1024**2,cube=cube_id)
             candidate = grow(segmentation, seed, threshold=threshold)
+            from uuid import uuid4
+            candidate['candidate_ref'] = 'c-' + uuid4().hex
             self.sessions.set_segmentation(cube_id, segmentation)
             state = self.sessions._state(cube_id)
             admitted = candidate["min_similarity"] >= queue_min_similarity

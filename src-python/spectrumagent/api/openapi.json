@@ -7299,6 +7299,229 @@
           }
         }
       }
+    },
+    "/api/v1/annotations/sam/status": {
+      "get": {
+        "tags": [
+          "sam"
+        ],
+        "summary": "Status",
+        "operationId": "status_api_v1_annotations_sam_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/sam/view": {
+      "post": {
+        "tags": [
+          "sam"
+        ],
+        "summary": "Prepare",
+        "operationId": "prepare_api_v1_datasets__identifier__annotations_sam_view_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SamView"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/sam/predict": {
+      "post": {
+        "tags": [
+          "sam"
+        ],
+        "summary": "Predict",
+        "operationId": "predict_api_v1_datasets__identifier__annotations_sam_predict_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PredictRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/sam/accept": {
+      "post": {
+        "tags": [
+          "sam"
+        ],
+        "summary": "Accept",
+        "operationId": "accept_api_v1_datasets__identifier__annotations_sam_accept_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/sam/reject": {
+      "post": {
+        "tags": [
+          "sam"
+        ],
+        "summary": "Reject",
+        "operationId": "reject_api_v1_datasets__identifier__annotations_sam_reject_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12415,6 +12638,45 @@
               }
             ],
             "title": "Gesture Ref"
+          },
+          "candidate_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^c-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Ref"
+          },
+          "view_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^v-[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Ref"
+          },
+          "annotation_method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sam",
+                  "superpixels"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annotation Method"
           }
         },
         "additionalProperties": false,
@@ -12993,6 +13255,170 @@
           "second_id"
         ],
         "title": "ExperimentComparison"
+      },
+      "RejectRequest": {
+        "properties": {
+          "candidate_ref": {
+            "type": "string",
+            "pattern": "^c-[a-f0-9]{32}$",
+            "title": "Candidate Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "candidate_ref"
+        ],
+        "title": "RejectRequest"
+      },
+      "SamView": {
+        "properties": {
+          "bands": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Bands"
+          },
+          "stretch": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "none"
+            ],
+            "title": "Stretch",
+            "default": "auto"
+          },
+          "black": {
+            "type": "number",
+            "maximum": 128.0,
+            "minimum": 0.0,
+            "title": "Black",
+            "default": 0
+          },
+          "white": {
+            "type": "number",
+            "maximum": 255.0,
+            "minimum": 128.0,
+            "title": "White",
+            "default": 255
+          },
+          "gamma": {
+            "type": "number",
+            "maximum": 5.0,
+            "minimum": 0.2,
+            "title": "Gamma",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "bands"
+        ],
+        "title": "SamView"
+      },
+      "PredictRequest": {
+        "properties": {
+          "view_ref": {
+            "type": "string",
+            "pattern": "^v-[a-f0-9]{64}$",
+            "title": "View Ref"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/SamPrompt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view_ref",
+          "revision",
+          "prompt"
+        ],
+        "title": "PredictRequest"
+      },
+      "AcceptRequest": {
+        "properties": {
+          "candidate_ref": {
+            "type": "string",
+            "pattern": "^c-[a-f0-9]{32}$",
+            "title": "Candidate Ref"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "label_id": {
+            "type": "string",
+            "title": "Label Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "candidate_ref",
+          "revision",
+          "label_id"
+        ],
+        "title": "AcceptRequest"
+      },
+      "SamPrompt": {
+        "properties": {
+          "points": {
+            "items": {
+              "items": {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Points"
+          },
+          "point_labels": {
+            "items": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ]
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Point Labels"
+          },
+          "box": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SamPrompt"
       }
     }
   }

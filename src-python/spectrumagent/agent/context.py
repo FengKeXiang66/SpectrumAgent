@@ -22,7 +22,7 @@ _VERSION_REF = re.compile(r'''(?:dataset_version_id["']?\s*[:=]\s*["']?|(?:冻�
 _REF = re.compile(r"(?<![a-zA-Z0-9_-])([DdCcPpRr])(\d+)(?![a-zA-Z0-9_-])")
 _KINDS = {"数据": "dataset", "数据集": "dataset", "份": "dataset", "候选": "candidate",
           "配方": "recipe", "方案": "recipe", "区域": "region", "块": "region"}
-CLEAR_ON_DATASET = frozenset({"gesture_ref", "annotation_version_id", "recipe_version_id", "last_run_id",
+CLEAR_ON_DATASET = frozenset({"view_ref", "annotation_method", "gesture_ref", "annotation_version_id", "recipe_version_id", "last_run_id",
     "revision", "candidate_ref", "accepted_candidate_ref", "rejected_candidate_ref",
     "save_requested", "save_denied", "authorization_cube_id"})
 CLEAR_ON_CANDIDATE = frozenset({"candidate_ref", "accepted_candidate_ref", "rejected_candidate_ref"})
@@ -253,6 +253,22 @@ def remember_user(state, content, workspace=None, last_tool=None, *, recent_roun
             state['task_selection_source'] = 'user'
         if workspace.get("gesture_ref") and state.get('selected_cube_id') == workspace['cube_id']:
             state["gesture_ref"] = workspace["gesture_ref"]
+        if workspace.get('candidate_ref') and re.search(r'这个|选中|刚才|当前|标为|标注', content):
+            select(state, workspace['cube_id'])
+            set_candidate(state, {'id': workspace['candidate_ref'], 'display': '画布选中物体'})
+            if workspace.get('gesture_ref'):
+                state['gesture_ref'] = workspace['gesture_ref']
+        if state.get('selected_cube_id') == workspace['cube_id']:
+            if (state.get('annotation_method') == 'sam' or workspace.get('annotation_method') == 'sam') and not workspace.get('candidate_ref'):
+                for key in CLEAR_ON_CANDIDATE:
+                    state.pop(key, None)
+                if state.get('catalogs'):
+                    state['catalogs'] = {key: value for key, value in state['catalogs'].items() if key != 'candidate'}
+                if not workspace.get('gesture_ref'):
+                    state.pop('gesture_ref', None)
+            for key in ('view_ref', 'annotation_method'):
+                if workspace.get(key):
+                    state[key] = workspace[key]
     confirmation = content.strip() in {"就是这个", "是它", "是的", "就这个"}
     if reference_request(state, content):
         kind, item, clarify = resolve_reference(state, content, last_tool, recent_round_ids=recent_round_ids)
@@ -403,6 +419,9 @@ def observe(state, tool, arguments, result, round_id=None):
         state["last_error"] = result["error"]
         return state
     state.pop("last_error", None)
+    if tool == 'annotations.open':
+        select(state, result['cube_id'])
+        state['annotation_method'] = result.get('annotation_method', 'sam')
     if tool in {'preprocess.run','preprocess.run_default','preprocess.run_batch','preprocess.draft_execute'}:
         if result.get('submission_ref'):
             state['last_preprocess_submission_ref'] = result['submission_ref']

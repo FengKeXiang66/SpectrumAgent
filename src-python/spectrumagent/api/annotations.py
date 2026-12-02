@@ -398,13 +398,24 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
                 project_id = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (str(identifier),)).fetchone()[0]
             state = sessions._state(identifier)
             context = {"project_id": project_id, "queue": deepcopy(state.candidates)}
-            if state.segments is None:
-                return {"superpixel_count": 0, "params": None, "statistics": {}, "overlay": None,
-                        "blocks": {"label": [], "purity": [], "label_count": []}, **context}
+            sam = getattr(sessions, 'sam_engine', None)
+            if sam is not None:
+                context['queue'].extend(sam.pending(identifier, state.revision))
             working = snapshot if snapshot is not None else sessions._working_snapshot(identifier)
-            return {"superpixel_count": len(np.unique(state.segments)), "params": working["params"],
+            if sam is not None and any(item.get('method') == 'sam' for item in context['queue']):
+                # Pixel union, never a sum of overlapping alternative-mask areas.
+                from spectrumagent.annotation.raster import decode_rle
+                from spectrumagent.annotation.engines.sam import unpacked
+                pending = np.zeros(state.label_map.shape, dtype=bool)
+                for item in context['queue']:
+                    if item.get('method') == 'sam':
+                        pending |= decode_rle(unpacked(sam.candidate(identifier, item['candidate_ref'])[2])['rows'], pending.shape)
+                    elif state.segments is not None:
+                        pending |= np.isin(state.segments, item['superpixels'])
+                working['statistics']['pending_pixels'] = int(pending.sum())
+            return {"superpixel_count": len(np.unique(state.segments)) if state.segments is not None else 0, "params": working["params"] if state.segments is not None else None,
                     "statistics": working["statistics"],
-                    "blocks": block_summary(state.segments, working["label_map"], engine.resources),
+                    "blocks": block_summary(state.segments, working["label_map"], engine.resources) if state.segments is not None else {"label": [], "purity": [], "label_count": []},
                     **({"overlay": label_overlay(working["label_map"], working["label_index"], colors())}
                        if with_overlay else {}), **context}
 
@@ -508,7 +519,11 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
 
     @router.post("/datasets/{identifier}/annotations/regions")
     def regions(identifier: UUID, request: AnnotationRegionRequest):
-        with current_segmentation(identifier) as state:
+        lease = current_segmentation(identifier) if isinstance(request.geometry, SuperpixelGeometry) else (
+            engine.resources.lease(identifier, required=False, restore=False) if engine.resources else nullcontext())
+        with lease:
+            engine.registry.readable(identifier, raw=False)
+            state = sessions._state(identifier)
             snapshot = sessions.edit(identifier, geometry_mask(state, request.geometry),
                                      action=request.action, label_id=request.label_id, geometry=request.geometry.model_dump())
             return working_view(identifier, with_overlay=False, snapshot=snapshot)
@@ -524,14 +539,12 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
 
     @router.post("/datasets/{identifier}/annotations/validate", dependencies=[Depends(no_body)])
     def validate(identifier: UUID):
-        with current_segmentation(identifier):
-            return sessions.validate(identifier)
+        return sessions.validate(identifier)
 
     @router.post("/datasets/{identifier}/annotations/save")
     def save(identifier: UUID, request: SaveRequest):
-        with current_segmentation(identifier):
-            saved = sessions.save(identifier, note=request.note)
-            return {key: value for key, value in saved.items() if key != "version_no"}
+        saved = sessions.save(identifier, note=request.note)
+        return {key: value for key, value in saved.items() if key != "version_no"}
 
     @router.get("/datasets/{identifier}/annotations")
     def current_annotation(identifier: UUID):

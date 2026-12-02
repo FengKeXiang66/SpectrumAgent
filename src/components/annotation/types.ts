@@ -15,6 +15,11 @@ export type LabelBody =
   | { project_id: string; schema: SchemaInput }
   | { project_id: string; name: string; color_hex: string };
 export type AnnotationRequest =
+  | { op: 'sam_status' }
+  | { op: 'sam_view'; id: string; body: SamView }
+  | { op: 'sam_predict'; id: string; body: { view_ref: string; revision: number; prompt: SamPrompt } }
+  | { op: 'sam_accept'; id: string; body: { candidate_ref: string; revision: number; label_id: string } }
+  | { op: 'sam_reject'; id: string; body: { candidate_ref: string } }
   | { op: 'get_superpixels'; id: string }
   | ({ op: 'superpixels'; id: string } & SuperpixelOptions)
   | ({ op: 'diffuse'; id: string; seed: Seed } & DiffuseOptions)
@@ -45,7 +50,13 @@ export type Png = { width: number; height: number; mime?: 'image/png'; png_base6
 export type SegmentsMap = { png: string; shape: [number, number]; counts: number[] };
 export type Blocks = { label: number[]; purity: number[]; label_count: number[] };
 export type Parameters = { n_segments: number; compactness: number; pca_components: number; k: number; block_size: number; feature_version: string; pca_batch_size: number };
-export type Candidate = { candidate_ref?: string; superpixels: number[]; pixel_count: number; seed_superpixels: number[]; min_similarity: number; avg_similarity: number; cos_s: number[]; overlay: Png };
+export type DiffusionCandidate = { method?: 'diffusion'; candidate_ref?: string; superpixels: number[]; pixel_count: number; seed_superpixels: number[]; min_similarity: number; avg_similarity: number; cos_s: number[]; overlay: Png };
+export type SamCandidate = { method: 'sam'; candidate_ref: string; view_ref: string; revision: number; group_ref: string; pixel_count: number; predicted_iou: number; model_name: string; overlay: Png;
+  component_count?: number; largest_component_fraction?: number; image_fraction?: number };
+export type Candidate = DiffusionCandidate | SamCandidate;
+export type SamView = { bands: [number, number, number]; stretch: 'auto' | 'none'; black: number; white: number; gamma: number };
+export type SamPrompt = { points: Pixel[]; point_labels: (0 | 1)[]; box?: [number, number, number, number] };
+export type SamStatus = { model_name: string; available: boolean; loaded: boolean; runtime_installed: boolean; weights_installed: boolean; device: string | null; detail: string };
 export type Statistics = {
   n_pixels: number; labeled_pixels: number; uncertain_pixels: number; blank_pixels: number;
   labeled_percent: number; uncertain_percent: number; blank_percent: number;
@@ -101,7 +112,7 @@ export function parseSuperpixelView(value: unknown, id: string): SuperpixelView 
   return value as SuperpixelView;
 }
 export type DiffuseReport = {
-  candidate: Candidate; candidates: Candidate[]; queue: Candidate[]; enqueued: boolean;
+  candidate: DiffusionCandidate; candidates: DiffusionCandidate[]; queue: DiffusionCandidate[]; enqueued: boolean;
   not_queued_reasons: { below_queue_min_similarity: number }; params: Required<DiffuseOptions>;
   feature_bytes: number; mean_spectra_bytes: number; peak_rss_bytes: number; elapsed_seconds: number;
 };
@@ -114,7 +125,7 @@ export type Quality = {
 };
 export type SaveNote = { event: 'save' | 'overwrite'; at: string; text?: string };
 export type SavedAnnotation = { id: string; cube_id: string; snapshot_ref: string; n_pixels: number;
-  labeled_pixels: number; auto_ratio: number; params: Parameters; note: SaveNote | null; created_at: string };
+  labeled_pixels: number; auto_ratio: number; params: Parameters | { block_size: number; source: string } | null; note: SaveNote | null; created_at: string };
 // Disk truth for exports/<cube_id>/manifest.json; optional for older engines.
 export type JsonProjectionStatus = {
   exists: boolean; path: string | null; filename: string | null;
@@ -132,6 +143,11 @@ export type LabelSchemaRow = { id: string; project_id: string; name: string; tre
   unit: string | null; config: Json; created_at: string };
 export type LabelSchema = LabelSchemaRow & { labels: Label[] };
 export type AnnotationApi = {
+  samStatus(): Promise<SamStatus>;
+  samView(id: string, body: SamView): Promise<{ view_ref: string; device: string; elapsed_seconds: number }>;
+  samPredict(id: string, body: { view_ref: string; revision: number; prompt: SamPrompt }): Promise<{ candidate_ref: string; revision: number; elapsed_seconds: number }>;
+  samAccept(id: string, body: { candidate_ref: string; revision: number; label_id: string }): Promise<unknown>;
+  samReject(id: string, candidate_ref: string): Promise<unknown>;
   getSuperpixels(id: string): Promise<SuperpixelView>;
   superpixels(id: string, options?: SuperpixelOptions): Promise<SuperpixelReport>;
   diffuse(id: string, seed: Seed, options?: DiffuseOptions): Promise<DiffuseReport>;

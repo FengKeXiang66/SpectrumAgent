@@ -47,6 +47,7 @@ class Region(Input):
     geometry: Annotated[Polygon | PixelSet, Field(discriminator="type")]
     source: Literal["manual", "algorithm", "library", "migration", "model"]
     created_at: Nonempty
+    provenance: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("created_at")
     @classmethod
@@ -212,7 +213,7 @@ class DraftStore:
         return self._change(cube_id, revision, lambda old, next_revision: (deepcopy(document), {}),
                             allocation=len(json.dumps(document).encode('utf-8'))*32)
 
-    def add(self, cube_id, revision, *, geometry, op="add", class_code=None, confidence=None, source="manual"):
+    def add(self, cube_id, revision, *, geometry, op="add", class_code=None, confidence=None, source="manual", provenance=None):
         if op not in {"add", "uncertain", "erase"}:
             raise invalid()
         if not isinstance(geometry, dict):
@@ -222,6 +223,8 @@ class DraftStore:
         def change(document, next_revision):
             region = {"region_id": f"r-{next_revision:04d}", "op": op, "geometry": deepcopy(geometry),
                       "source": source, "created_at": now()}
+            if provenance is not None:
+                region["provenance"] = deepcopy(provenance)
             if op == "add":
                 index = next((c["index"] for c in document["classes"] if c["code"] == class_code), None)
                 if index is None:

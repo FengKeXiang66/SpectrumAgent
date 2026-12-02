@@ -5,6 +5,7 @@ from .workflow import RECOVERABLE
 TASK_RESULTS = ("working", "needs_input", "needs_review", "succeeded", "failed", "cancelled", "modeling_succeeded")
 TASK_SCHEMA_VERSION = 1
 CONTEXT_KEYS = frozenset({
+    'view_ref', 'annotation_method',
     'last_preprocess_submission_ref','recipe_editing',
     "accepted_candidate_ref", "annotation_version_id", "authorization_cube_id", "auto_execute",
     "candidate_ref", "class_codes", "dataset_catalog", "display_name", "gesture_ref",

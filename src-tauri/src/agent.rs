@@ -104,6 +104,12 @@ pub struct WorkspaceContext {
         skip_serializing_if = "Option::is_none"
     )]
     gesture_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    annotation_method: Option<String>,
 }
 
 fn gesture_reference(value: &str) -> bool {
@@ -117,6 +123,11 @@ fn gesture_reference(value: &str) -> bool {
 
 impl WorkspaceContext {
     fn validate(&self) -> Result<(), ForwardError> {
+        if self.candidate_ref.as_ref().is_some_and(|v| self.cube_id.is_none() || v.len()!=34 || !v.starts_with("c-") || !v[2..].bytes().all(|b| b.is_ascii_hexdigit()))
+            || self.view_ref.as_ref().is_some_and(|v| self.cube_id.is_none() || v.len()!=66 || !v.starts_with("v-") || !v[2..].bytes().all(|b| b.is_ascii_hexdigit()))
+            || self.annotation_method.as_ref().is_some_and(|v| v!="sam" && v!="superpixels") {
+            return Err(invalid_request());
+        }
         if let Some(cube) = &self.cube_id {
             uuid(cube)?;
         }

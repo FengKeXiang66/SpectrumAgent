@@ -183,8 +183,7 @@ export function entryBusiness(entries: ChatEntry[], index: number): { label: str
 
 export function selectWorkspace(current: WorkspaceContext, next: WorkspaceContext): WorkspaceContext {
   // A gesture belongs to one cube. Switching selection never carries it over.
-  if (next.cube_id !== current.cube_id) return { ...(next.cube_id ? { cube_id: next.cube_id } : {}),
-    ...(next.gesture_ref ? { gesture_ref: next.gesture_ref } : {}) };
+  if (next.cube_id !== current.cube_id) return { ...next };
   return { ...current, ...next };
 }
 

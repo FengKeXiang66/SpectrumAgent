@@ -11,6 +11,7 @@ from .open_access import OPEN_ACCESS
 
 # Explicit, closed catalogue. Never authorize by a prefix.
 POLICIES = {
+    'annotations.open': 'cube',
     'workspace.current':'global', 'workspace.recipe_edit':'public', 'workspace.save_annotation':'cube', 'workspace.preprocess':'global',
     'workspace.classify':'global', 'workspace.preflight':'global',
     'datasets.list':'discovery', 'datasets.describe':'cube', 'datasets.resolve':'discovery',
@@ -151,6 +152,7 @@ class ScopedToolRegistry:
                       else '生成|分割|准备|超像素' if name in {'annotations.prepare','annotations.prepare_batch','annotations.configure'}
                       else '接受|应用|确认' if name=='annotations.apply_candidate'
                       else '预处理|执行|运行' if name in {'preprocess.run','preprocess.run_default','preprocess.run_batch','preprocess.draft_execute'}
+                      else '用?[Ss][Aa][Mm]|视觉分割|智能选物' if name=='annotations.propose' and args.get('method')=='sam'
                       else '扩散' if name=='annotations.propose' else None)
             text=unquoted(self.user_content or (self.call_round or {}).get('user_message',''))
             if action and re.search(r'(?:不要|不用|暂不|先不|先别|禁止|别)\s*(?:再|先|自动|进行|做|执行)?\s*(?:'+action+r')',text):
@@ -437,6 +439,14 @@ class ScopedToolRegistry:
             raise _failure('SESSION_SCOPE_MISMATCH','手势不属于本会话的当前样品',409)
         candidate=args.get('candidate_ref')
         if candidate:
+            sam = getattr(self.annotations, 'sam_engine', None)
+            if sam is not None:
+                with connect_database(self.service.database) as db:
+                    row = db.execute('SELECT owner_session,status FROM annotation_sam_candidate WHERE ref=? AND cube_id=?', (candidate,cube)).fetchone()
+                if row is not None:
+                    if row[0] != self.session_id or context.get('candidate_ref') != candidate or row[1] not in ('pending','accepted'):
+                        raise _failure('SESSION_SCOPE_MISMATCH','候选不属于本会话的当前样品',409)
+                    return
             preview=getattr(self.annotations,'_orchestration_previews',{}).get(candidate)
             actual=next((c for c in state.candidates if c.get('candidate_ref')==candidate),None)
             if not (preview and preview.get('cube_id')==cube or actual) or context.get('candidate_ref')!=candidate or not self.owns_candidate(candidate):
@@ -447,6 +457,9 @@ class ScopedToolRegistry:
 
     def owns_candidate(self, reference):
         with connect_database(self.service.database) as db:
+            if getattr(self.annotations, 'sam_engine', None) is not None:
+                if db.execute('SELECT 1 FROM annotation_sam_candidate WHERE ref=? AND owner_session=?', (reference,self.session_id)).fetchone():
+                    return True
             return bool(db.execute("SELECT 1 FROM agent_step WHERE session_id=? AND tool='annotations.propose' AND status='ok' AND json_extract(result_summary,'$.candidate_ref')=? LIMIT 1",(self.session_id,reference)).fetchone())
 
     def effective_arguments(self, name, args, *, live_references=True):
@@ -466,6 +479,13 @@ class ScopedToolRegistry:
             context=self.service.store.context(self.session_id)
             if context.get('selected_cube_id')==result.get('cube_id'):
                 result['gesture_ref']=context.get('gesture_ref')
+        if name=='annotations.propose':
+            context=self.service.store.context(self.session_id)
+            if context.get('selected_cube_id') == result.get('cube_id'):
+                if not result.get('method'):
+                    result['method'] = 'diffusion' if context.get('annotation_method') == 'superpixels' or '扩散' in (self.user_content or '') else 'sam'
+                if result.get('method') == 'sam' and not result.get('view_ref'):
+                    result['view_ref'] = context.get('view_ref')
         if self.work and name=='annotations.prepare_batch' and result.get('dataset_version_id') is None:
             result['dataset_version_id']=self.binding['dataset_version_ref']
         self._check(name,result,live_references=live_references)
@@ -534,6 +554,11 @@ class ScopedToolRegistry:
                 self.service.registry.get(workspace['cube_id'])
                 self.service.remember_canvas(self.session_id, workspace['cube_id'])
             if self.work:self.member(workspace['cube_id'])
+            if workspace.get('candidate_ref'):
+                sam = getattr(self.annotations, 'sam_engine', None)
+                if sam is None:
+                    raise _failure('SESSION_REFERENCE_INVALID','SAM 候选服务不可用',409)
+                sam.bind(workspace['cube_id'], workspace['candidate_ref'], self.session_id)
             if workspace.get('gesture_ref'):
                 state=self.annotations._states.get(workspace['cube_id']) if self.annotations else None
                 if not state or workspace['gesture_ref'] not in state.gestures:
@@ -701,7 +726,7 @@ class ScopedToolRegistry:
             # as preprocess_run, or update canvas/selection from a model result.
             return result
         if name=='annotations.propose' and not args.get('gesture_ref'):
-            return {'cube_id':args['cube_id'],'status':'need_seed','class_code':args['class_code'],
+            return {'cube_id':args['cube_id'],'status':'need_seed','class_code':args.get('class_code'),
                     'detail':'本会话没有有效种子，请在画布重新指认；共享草稿不继承其他会话手势。'}
         if self.work and name=='datasets.list':
             rows=self.service.members(self.session_id,limit=20)['members']

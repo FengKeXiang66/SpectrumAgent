@@ -18,7 +18,7 @@ export async function editThenRead(api: Pick<AnnotationApi, 'working'>, id: stri
 export function statistics(working: Working | null): Statistics | null {
   return working && typeof working.statistics.n_pixels === 'number' ? working.statistics as Statistics : null;
 }
-export function candidateKey(candidate: Candidate): string { return candidate.superpixels.join(','); }
+export function candidateKey(candidate: Candidate): string { return candidate.candidate_ref ?? (candidate.method !== 'sam' ? candidate.superpixels.join(',') : ''); }
 export function selectedCandidate(working: Working | null, key: string | null): Candidate | null {
   return working?.queue.find(candidate => candidateKey(candidate) === key) ?? null;
 }

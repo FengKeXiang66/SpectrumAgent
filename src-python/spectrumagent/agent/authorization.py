@@ -9,7 +9,7 @@ from spectrumagent.data import DataError
 NEGATION = r'不要|不需要|不用|无需|暂不|先不|不能|禁止|别(?=再|对|给|用|做|生成|准备|执行|分割|开始)|勿|取消|停止|不(?:对|给|生成|准备|执行|分割)'
 QUERY = r'查看|查询|列出|检查|核对|解释|介绍'
 QUESTION = r'怎么|如何|是否|是不是|能否|能不能|为什么|什么|怎样|多久|哪里|哪种|多少|有没有|举例|例如|假如|如果|吗|[？?]'
-ACTION_TEXT = {'prepare': '超像素分割', 'save': '保存标注', 'diffuse': '扩散'}
+ACTION_TEXT = {'prepare': '超像素分割', 'save': '保存标注', 'diffuse': '扩散', 'sam': 'SAM 视觉分割'}
 
 
 def task_target_hash(pairs):
@@ -94,7 +94,10 @@ def operations(content):
     for clause in clauses:
         if re.search(NEGATION + '|' + QUERY, clause):
             continue
-        if re.search(r'(?:生成|准备|执行|进行|开始|重试|分割|逐张)', clause) and re.search(r'超像素|分割|逐张', clause):
+        sam = bool(re.search(r'(?<![A-Za-z])SAM(?![A-Za-z])|智能选物|视觉分割', clause, re.I))
+        if sam and re.search(r'用|生成|准备|执行|进行|开始|重试|分割|标注|选中', clause):
+            result.add('sam')
+        if not sam and re.search(r'(?:生成|准备|执行|进行|开始|重试|分割|逐张)', clause) and re.search(r'超像素|分割|逐张', clause):
             result.add('prepare')
         if re.search(r'扩散|种子', clause) and re.search(r'生成|进行|使用|执行|开始|扩散', clause):
             result.add('diffuse')
@@ -125,6 +128,7 @@ class AnnotationAuthorization:
                 continue
             if re.search(r'分割|超像素|逐张', clause): denied.add('prepare')
             if re.search(r'扩散|种子', clause): denied.add('diffuse')
+            if re.search(r'(?<![A-Za-z])SAM(?![A-Za-z])|智能选物|视觉分割', clause, re.I): denied.add('sam')
             if '保存' in clause: denied.add('save')
         if denied:
             if 'prepare' in denied:
@@ -270,6 +274,8 @@ class AnnotationAuthorization:
     def require(self, sid, state, name, args, batch=None):
         operation = {'annotations.prepare': 'prepare', 'annotations.prepare_batch': 'prepare',
                      'annotations.propose': 'diffuse', 'annotations.draft_confirm': 'save'}.get(name)
+        if name == 'annotations.propose' and args.get('method') == 'sam':
+            operation = 'sam'
         if operation is None:
             return None
         grant = self.service.authorization_records.get((state.get('operation_authorization') or {}).get('authorization_id'), {})

@@ -10,9 +10,9 @@ export default defineConfig({
   optimizeDeps: { entries: ['index.html'] },
   server: {
     host: '127.0.0.1', port: 1420, strictPort: true,
-    // .temp / .runtime hold agent scratch trees (multi-GB pytest temp dirs). Watching them
+    // Scratch trees and pytest's .tmp-* directories can hold multi-GB outputs. Watching them
     // costs thousands of chokidar handles and has hung the dev server's optimizer outright.
-    watch: { ignored: [/[\\/](?:\.venv|\.cargo-home|\.npm-cache|\.toolchains|\.temp|\.runtime|artifacts|src-tauri|build)[\\/]/] },
+    watch: { ignored: [/[\\/](?:\.venv|\.cargo-home|\.npm-cache|\.toolchains|\.temp|\.tmp-[^\\/]+|\.runtime|artifacts|src-tauri|build)[\\/]/] },
   },
   clearScreen: false,
 });

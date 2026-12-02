@@ -27,7 +27,16 @@ def validate(registry, cube_id, label_map, segments, label_ids, params, *, thres
         raise DataError("INVALID_LABEL_MAP", "label_index 超出项目映射")
     if aggregates is None:
         aggregates = aggregate_spectra(registry, cube_id, label_map,
-                                       block_size=params["block_size"], segments=segments)
+                                       block_size=32, segments=segments)
+    if segments is None:
+        return _json_safe({"threshold": float(threshold), "threshold_level": "实现层默认、可调",
+            "reference": "当前工作态原始光谱；尚未执行超像素诊断", "suspicious": [], "comparisons": [],
+            "high_variance": {"d_s": [], "tau": None, "superpixel_ids": []},
+            "completeness": map_statistics(label_map, label_ids),
+            "not_applicable": {"超像素光谱检查": "未生成超像素，未执行此项检查"},
+            "checks": {"pixel_statistics": "completed", "superpixel_spectra": "not_applicable"},
+            "references": [{"label_index": label, "mean": moments.mean}
+                           for label, moments in sorted(aggregates.labels.items())]})
     comparisons = []
     for (segment, label), moments in sorted(aggregates.parts.items()):
         comparisons.append({"superpixel_id": segment, "label_index": label,

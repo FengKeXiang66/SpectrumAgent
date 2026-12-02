@@ -69,7 +69,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         <button disabled={!canAct} onClick={() => void choose(false)}>选择文件</button>
         {card.stage === 'need_annotations' && <button disabled={!canAct} onClick={() => send(command('检查同目录标注'))}>与原图同目录</button>}
         {card.stage === 'need_annotations' && card.imported_count > 0 &&
-          <button disabled={!canAct} onClick={() => send(command('进入人工标注'))}>返回超像素人工标注</button>}
+          <button disabled={!canAct} onClick={() => send(command('进入人工标注'))}>返回人工标注</button>}
       </div>
     </>}
     {card.stage === 'review' && <>
@@ -89,8 +89,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       <p>已登记 {card.imported_count} 个数据集 · 已保存区域标注 {card.ready_count} 个 · 待标注 {remaining} 个</p>
       {!!card.labels?.length && <p role="status">标签类别已就绪：{card.labels.map(label => label.name).join('、')}</p>}
       {remaining > 0 && <p className="draft-todo">{card.labels?.length
-        ? '下一步：生成超像素，在画布中选择标签并点选区域，保存后即可在对话中配置预处理与训练。'
-        : '下一步：先创建标签类别，再生成超像素并在画布中点选区域。'}</p>}
+        ? '下一步：选择 SAM 智能选物，点击物体后确认类别；也可选择超像素标注。保存后即可配置预处理与训练。'
+        : '下一步：先创建标签类别，再选择 SAM 智能选物或超像素标注。'}</p>}
       {remaining > 0 && <p>创建标签只准备类别名称；点选区域并保存后，才计入已保存区域标注。</p>}
       <div className="work-actions">
         {card.ready_count > 0 && <button className="draft-primary" disabled={!canAct} onClick={() => send(command('配置预处理与训练'))}>配置预处理与训练</button>}
@@ -98,7 +98,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         <button type="button" className={card.labels?.length ? undefined : 'draft-primary'} disabled={!canAct} aria-expanded={labelForm}
           onClick={() => { setError(''); setLabelForm(value => !value); }}>{card.labels?.length ? '添加标签' : '创建标签'}</button>
         <button className={remaining > 0 && card.labels?.length ? 'draft-primary' : undefined} disabled={!canAct}
-          onClick={() => send(command('进入人工标注'))}>{remaining > 0 ? '下一步：超像素人工标注' : '调整人工标注'}</button>
+          onClick={() => send(command('进入人工标注'))}>{remaining > 0 ? '下一步：选择标注方式' : '调整人工标注'}</button>
         {card.issue_count > 0 && <button disabled={!canAct} onClick={() => send(command('查看导入异常'))}>查看接入异常</button>}
       </div>
       <details><summary>已有区域标注文件？</summary>

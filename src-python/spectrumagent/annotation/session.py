@@ -121,7 +121,8 @@ def map_statistics(label_map, label_ids, candidates=(), segments=None):
     pending = np.zeros(label_map.shape, dtype=bool)
     if segments is not None:
         for candidate in candidates:
-            pending |= np.isin(segments, candidate["superpixels"])
+            if candidate.get("method") != "sam":
+                pending |= np.isin(segments, candidate["superpixels"])
     largest = max(range(len(label_ids)), key=lambda i: counts[str(i)], default=None)
     return {"n_pixels": int(label_map.size), "labeled_pixels": labeled,
             "uncertain_pixels": uncertain, "blank_pixels": blank,
@@ -258,7 +259,7 @@ class SessionStore:
             if segmentation.segments.shape != state.label_map.shape:
                 raise DataError("INVALID_SEGMENTS", "超像素图与工作态不同形")
             actual = dict(segmentation.report["params"])
-            if state.params is not None and any(state.params[key] != actual[key]
+            if state.segments is not None and state.params is not None and any(state.params.get(key) != actual[key]
                                                 for key in ("n_segments", "compactness", "pca_components")):
                 state.candidates.clear()
             state.segments = segmentation.segments.copy()
@@ -266,7 +267,7 @@ class SessionStore:
             state.segmentation_content_hash = getattr(segmentation, "content_hash", None)
             state.segmentation_algorithm_version = getattr(segmentation, "algorithm_version", None)
 
-    @managed()
+    @managed(required=False, restore=False)
     def store_gesture(self, cube_id, seed):
         with self._lock:
             state = self._state(cube_id)
@@ -277,7 +278,7 @@ class SessionStore:
             state.gestures[reference] = {"seed": deepcopy(seed), "created_at": now()}
             return reference
 
-    @managed(required=True)
+    @managed(required=False, restore=False)
     def resolve_gesture(self, cube_id, gesture_ref):
         with self._lock:
             entry = self._state(cube_id).gestures.get(gesture_ref)
@@ -287,8 +288,8 @@ class SessionStore:
                 raise error
             return deepcopy(entry["seed"])
 
-    @managed()
-    def edit(self, cube_id, mask, *, action, label_id=None, geometry=None, source=None, confidence=None):
+    @managed(required=False, restore=False)
+    def edit(self, cube_id, mask, *, action, label_id=None, geometry=None, source=None, confidence=None, provenance=None):
         """Apply an explicit human selection; no automatic label assignment."""
         with self._lock:
             state = self._state(cube_id)
@@ -303,7 +304,7 @@ class SessionStore:
             else:
                 raise DataError("INVALID_REGION_ACTION", "操作须为 confirm/erase/uncertain")
             if geometry is None or "superpixels" in geometry:
-                actual = {"type": "pixel_set", "rows": encode_rle(mask), "segments_fingerprint": state.params}
+                actual = {"type": "pixel_set", "rows": encode_rle(mask), "segments_fingerprint": state.params if source != "model" and state.segments is not None else None}
             else:
                 actual = {"type": "polygon", "points": geometry["polygon"]}
             if self.resources is not None:
@@ -311,15 +312,15 @@ class SessionStore:
             self.drafts.add(cube_id, state.revision, geometry=actual,
                             op="add" if action == "confirm" else action,
                             class_code=json.loads(state.document_json)["classes"][value]["code"] if action == "confirm" else None,
-                            source=source or "manual", confidence=confidence)
+                            source=source or "manual", confidence=confidence, provenance=provenance)
             state.undo_stack.append((state.document_json, state.label_map.copy()))
             if action != "erase" and state.segments is not None:
                 # Consume explicitly selected candidates; generation belongs to 10.3.5.
                 state.candidates[:] = [candidate for candidate in state.candidates
-                                      if not np.all(mask[np.isin(state.segments, candidate["superpixels"])])]
+                                      if candidate.get("method") == "sam" or not np.all(mask[np.isin(state.segments, candidate["superpixels"])])]
             return self.working(cube_id)
 
-    @managed()
+    @managed(required=False, restore=False)
     def undo(self, cube_id):
         with self._lock:
             state = self._state(cube_id)
@@ -331,12 +332,11 @@ class SessionStore:
             if label_map is not None:state.label_map = label_map.copy()
             return self.working(cube_id)
 
-    @managed(required=True)
+    @managed(required=False, restore=False)
     def validate(self, cube_id, *, threshold=None):
         from .quality import validate
         with self._lock:
             state = self._state(cube_id)
-            self._require_segments(state)
             return validate(self.registry, cube_id, state.label_map, state.segments,
                             state.label_ids, state.params, threshold=threshold)
 
@@ -345,7 +345,7 @@ class SessionStore:
         if state.segments is None:
             raise DataError("SUPERPIXELS_REQUIRED", "请先生成超像素分割")
 
-    @managed(required=True)
+    @managed(required=False, restore=False)
     def save(self, cube_id, *, overwrite=False, confirm=False, note: str | None = None, frozen=None):
         return self._save(cube_id, note=note, frozen=frozen)
 
@@ -357,9 +357,7 @@ class SessionStore:
             state = self._state(cube_id) if frozen is None else replace(
                 self._states[cube_id], document_json=frozen[0], label_map=frozen[1], revision=frozen[2],
                 label_ids=self._label_ids(cube_id))
-            if not external:
-                self._require_segments(state)
-            elif not state.document_json or not json.loads(state.document_json)['regions']:
+            if external and (not state.document_json or not json.loads(state.document_json)['regions']):
                 raise DataError('EXTERNAL_ANNOTATION_INVALID', '外部标注没有有效区域')
             with connect_database(self.database) as db:
                 latest = db.execute("SELECT id,version_no,created_at FROM annotation_version "
@@ -370,7 +368,7 @@ class SessionStore:
             started = perf_counter()
             dataset, _ = self.registry.get(cube_id)
             aggregates = aggregate_spectra(self.registry, cube_id, state.label_map,
-                                           block_size=state.params["block_size"], segments=state.segments)
+                                           block_size=32, segments=state.segments)
             from .quality import validate
             quality = (dict(completeness=map_statistics(state.label_map, state.label_ids),
                             source='external_roi', not_applicable={'超像素检查': '外部标注直接接入，未生成超像素'})

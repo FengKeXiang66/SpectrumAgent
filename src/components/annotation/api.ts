@@ -70,6 +70,11 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
   // The only annotation invoke in the frontend. No URL/port/token parameters.
   const forward = <T>(request: AnnotationRequest) => send<T>('annotations_forward', { request });
   return {
+    samStatus: () => forward({ op: 'sam_status' }),
+    samView: (id, body) => forward({ op: 'sam_view', id, body: { ...body, bands: [...body.bands] } }),
+    samPredict: (id, body) => forward({ op: 'sam_predict', id, body }),
+    samAccept: (id, body) => forward({ op: 'sam_accept', id, body }),
+    samReject: (id, candidate_ref) => forward({ op: 'sam_reject', id, body: { candidate_ref } }),
     getSuperpixels: async id => parseSuperpixelView(await forward(requests.getSuperpixels(id)), id),
     superpixels: (id, p) => forward(requests.superpixels(id, p)),
     diffuse: (id, seed, p) => forward(requests.diffuse(id, seed, p)),

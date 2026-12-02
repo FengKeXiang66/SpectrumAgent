@@ -38,6 +38,8 @@ def region_from_gesture(sessions, cube_id, gesture_ref, *, op, class_code=None, 
 
 
 def select_candidates(sessions, diffusion, cube_id, *, method, class_code, params, expected_revision=None):
+    if method == 'SAM':
+        raise DataError('LEGACY_SAM_UNSUPPORTED', '旧 SAM 占位接口已停用，请使用 SAM 智能选物或 annotations.propose(method=sam)')
     lease = sessions.resources.lease(cube_id) if sessions.resources else nullcontext()
     with lease, diffusion.superpixels.lock, sessions._lock:
         state = sessions._state(cube_id)

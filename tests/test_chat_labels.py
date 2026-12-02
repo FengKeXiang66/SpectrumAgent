@@ -163,13 +163,14 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         assert len(application.state.dataset_registry.catalog()['datasets']) == 11
         assert result['data_intake']['ready_count'] == 0
         assert '11 个样品未保存区域标注' in result['content']
-        assert '下一步：超像素人工标注' in result['content']
-        # The next step offers generation modes for this intake's actual scope,
-        # without opening an unprepared canvas or silently starting a task.
+        assert 'SAM 智能选物' in result['content']
+        # The next step offers SAM and explicit SLIC modes for the actual scope,
+        # without silently starting a segmentation task.
         selected = post(f'进入人工标注 {card["id"]}')
         targets = selected['annotation_target_cube_ids']
         assert targets == context['last_imported_cube_ids']
-        assert '逐张生成' in selected['content'] and '提前生成全部' in selected['content']
+        assert 'SAM 智能选物' in selected['content'] and '无需生成超像素' in selected['content']
+        assert '逐张' in selected['content'] and '提前生成全部超像素' in selected['content']
         assert not selected.get('annotation_task_id')
         assert not application.state.agent_sessions.annotation_tasks.receipts
         assert not store.context(sid).get('pending_clarify')
@@ -214,7 +215,9 @@ def test_manual_saved_annotations_refresh_intake_count_and_path_detour_can_retur
     assert sessions._states[cube].segments is None
     with patch.object(resources, 'lease', wraps=resources.lease) as lease:
         saved = sessions.save(cube)
-    lease.assert_called_once_with(cube, required=True, restore=True)
+    lease.assert_called_once_with(cube, required=False, restore=False)
+    assert sessions._states[cube].segments is None
+    assert saved['quality']['checks']['superpixel_spectra'] == 'not_applicable'
     assert saved['quality']['completeness']['labeled_pixels'] == 64
     # The original intake persisted zero external annotations. A later manual
     # save must count, and reopening the label form must not erase the result.
