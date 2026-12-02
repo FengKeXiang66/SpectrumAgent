@@ -92,8 +92,8 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
     result = manager.result(owner,identifier)
     assert result['folds']==3 and result['group_count']==12 and len(result['candidates'])==12
     recommended = next(row for row in result['candidates'] if row['id']==result['recommended'])
-    viable = [row for row in result['candidates'] if row.get('cv_f1',-1)>=result['one_se_threshold']]
-    assert recommended['n_components']==min(row['n_components'] for row in viable)
+    assert result['recommended']==result['best'] and result['one_se_threshold'] is None
+    assert result['recommendation_rule']=='best_cv_f1'
     valid = [row for row in result['candidates'] if 'cv_f1' in row]
     assert len({round(row['cv_f1'],4) for row in valid})>1
     assert [row['cv_f1'] for row in valid]==sorted([row['cv_f1'] for row in valid],reverse=True)
@@ -120,6 +120,30 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
     chat(fresh,owner,'确认执行')
     task = wait_task(stored.tasks,owner,stored.tasks.latest(owner))
     assert task['status']=='succeeded',task
+
+
+def test_pixel_precision_recall_follow_fold_and_pooled_sklearn_metrics(tmp_path,monkeypatch):
+    from sklearn import cross_decomposition
+    from sklearn.metrics import precision_recall_fscore_support
+    from test_study_sample_scoring import synthetic, RuleEstimator
+
+    config,data,folds,opts=synthetic(tmp_path)
+    class Asymmetric(RuleEstimator):
+        def predict(self,X):
+            pred=np.where(X[:,2]==0,1,X[:,0])
+            return np.column_stack((pred==1,pred==2)).astype(float)
+    monkeypatch.setattr(cross_decomposition,'PLSRegression',Asymmetric)
+    row=study.evaluate(config,data,folds,{**opts,'components':[1],'evaluation_target':'pixel'},lambda **_:None)['candidates'][0]
+    predictions=Asymmetric(1).predict(data.X).argmax(axis=1)+1
+    def metrics(indices):
+        return precision_recall_fscore_support(data.y[indices],predictions[indices],labels=[1,2],average='macro',zero_division=0)[:2]
+    per_fold=np.array([metrics(validation) for _,validation in folds])
+    pooled=metrics(slice(None))
+    for col,metric in enumerate(('precision','recall')):
+        for prefix in ('cv_','pixel_fold_'):
+            assert row[prefix+metric]==pytest.approx(per_fold[:,col].mean())
+            assert row[prefix+metric+'_sd']==pytest.approx(per_fold[:,col].std(ddof=1))
+        assert row['pixel_oof_'+metric]==pytest.approx(pooled[col])
 
 
 def test_study_cancel_recovery_and_exploratory_confirmation(application,tmp_path,monkeypatch):

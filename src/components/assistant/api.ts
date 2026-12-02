@@ -10,8 +10,10 @@ export type StudyCandidate = {id:number;name:string;n_components:number;preproce
   fold_f1_mean?:number;fold_f1_sd?:number;error_code?:string;
   sample_oof?:import('./sample-evaluation-form').SampleRole & {defined:boolean;missing_classes:number[]};
   sample_folds?:(import('./sample-evaluation-form').SampleRole & {fold:number;defined:boolean;missing_classes:number[]})[];
+  cv_precision?:number;cv_precision_sd?:number;cv_recall?:number;cv_recall_sd?:number;
+  pixel_oof_precision?:number;pixel_oof_recall?:number;
   cv_f1?:number;cv_f1_sd?:number;cv_accuracy?:number;cv_accuracy_sd?:number;train_f1?:number;train_accuracy?:number;error?:string};
-export type StudyResult = {study_id:string;best:number|null;recommended:number|null;one_se_threshold:number|null;folds:number;
+export type StudyResult = {study_id:string;best:number|null;recommended?:number|null;one_se_threshold?:number|null;folds:number;
   evaluation_target?:'sample'|'pixel';scoring?:string;recommendation_rule?:string;ranking_status?:string;
   sample_evaluation?:{mode:string;minimum_valid:number}|null;pixel_ranking?:number[];
   classes?:Record<string,string>;

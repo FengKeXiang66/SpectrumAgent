@@ -66,6 +66,9 @@ def test_same_candidates_dual_ranks_and_pooled_oof_match_hand_calculation(tmp_pa
     assert one['pixel_oof_f1']==pytest.approx(20/24)
     assert two['pixel_oof_f1']==pytest.approx(4/24)
     assert one['cv_f1']==pytest.approx(1/3) and two['cv_f1']==pytest.approx(2/3)
+    for row in (one,two):
+        for metric in ('precision','recall'):
+            assert row['cv_'+metric]==row['sample_oof']['metrics']['macro_'+metric]
     assert two['sample_oof']['metrics']['n']==18 and two['sample_oof']['metrics']['correct']==12
     assert two['sample_oof']['metrics']['evaluation_unit']=='sample'
     assert two['sample_oof']['metrics']['purpose']=='training_oof_validation'
@@ -225,18 +228,30 @@ def test_three_fold_conversation_adopt_report_inherit_restart_and_no_holdout(app
     assert {p.name:p.read_bytes() for p in folder.iterdir() if p.is_file()}==before
 
 
-def test_legacy_result_gets_pixel_projection_without_rewriting_archive(application,tmp_path):
+@pytest.mark.parametrize('target',['pixel','sample'])
+def test_legacy_projection_without_rewriting_archive(application,tmp_path,target):
     base=application.state.agent_tools.experiment_dialogue
     owner=AgentStore(base.database).create_session()['id'];identifier=str(uuid4());folder=base.study.root/identifier
     from spectrumagent.storage import guard
     guard.mkdir(folder,parents=True)
     original=dict(study_id=identifier,candidates=[],best=1,recommended=1,one_se_threshold=.9)
+    row={'id':1,'cv_f1':.8}
+    if target=='sample':
+        original['evaluation_target']='sample'
+        row['sample_oof']={'metrics':{'macro_precision':.83,'macro_recall':.78}}
+    original['candidates']=[row]
     write_json(folder/'result.json',original)
     write_json(folder/'status.json',dict(session_id=owner,status='succeeded',result_sha256=sha256(folder/'result.json')))
     content=(folder/'result.json').read_bytes()
     base.study = study.StudyService(base)  # Index a genuine legacy archive at startup.
     projected=base.study.result(owner,identifier)
-    assert projected['evaluation_target']=='pixel' and projected['scoring']=='fold_mean_macro_f1'
+    assert projected['evaluation_target']==target
+    if target=='sample':
+        assert projected['candidates'][0]['cv_precision']==.83
+        assert projected['candidates'][0]['cv_recall']==.78
+    else:
+        assert projected['scoring']=='fold_mean_macro_f1'
+        assert 'cv_precision' not in projected['candidates'][0] and 'cv_recall' not in projected['candidates'][0]
     assert (folder/'result.json').read_bytes()==content
 
 

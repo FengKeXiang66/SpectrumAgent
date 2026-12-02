@@ -248,7 +248,7 @@ def make_folds(data, kind, opts, config):
 
 def evaluate(config, data, folds, opts, progress, groups=None):
     from sklearn.cross_decomposition import PLSRegression
-    from sklearn.metrics import accuracy_score, f1_score
+    from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_support
 
     labels = np.array(sorted(config.classes))
     total = len(opts['preparations'])*len(opts['components'])
@@ -302,10 +302,11 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                 except (ValueError,FloatingPointError,np.linalg.LinAlgError):
                     row['error'] = f'第 {index} 折的 PLS-DA 拟合或预测无效'
                     break
+                precision, recall, f1, _ = precision_recall_fscore_support(
+                    v, estimations[1], labels=labels, average="macro", zero_division=0)
                 scores.append([f1_score(y,estimations[0],labels=labels,average='macro',zero_division=0),
                                accuracy_score(y,estimations[0]),
-                               f1_score(v,estimations[1],labels=labels,average='macro',zero_division=0),
-                               accuracy_score(v,estimations[1])])
+                               f1, accuracy_score(v,estimations[1]), precision, recall])
                 validation=folds[index-1][1]
                 oof[validation]=estimations[1]; np.add.at(assigned,validation,1)
                 if scorer:
@@ -315,9 +316,13 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                 continue
             means, stds = np.mean(scores,axis=0), np.std(scores,axis=0,ddof=1)
             if not np.all(assigned==1): raise ValueError('OOF验证预测须恰好覆盖每条训练观测一次')
+            precision, recall, f1, _ = precision_recall_fscore_support(
+                data.y, oof, labels=labels, average="macro", zero_division=0)
             row.update(train_f1=float(means[0]),train_accuracy=float(means[1]),pixel_fold_f1=float(means[2]),
                        pixel_fold_accuracy=float(means[3]),pixel_fold_f1_sd=float(stds[2]),pixel_fold_accuracy_sd=float(stds[3]),
-                       pixel_oof_f1=float(f1_score(data.y,oof,labels=labels,average='macro',zero_division=0)),
+                       pixel_fold_precision=float(means[4]),pixel_fold_precision_sd=float(stds[4]),
+                       pixel_fold_recall=float(means[5]),pixel_fold_recall_sd=float(stds[5]),
+                       pixel_oof_f1=float(f1),pixel_oof_precision=float(precision),pixel_oof_recall=float(recall),
                        pixel_oof_accuracy=float(accuracy_score(data.y,oof)))
             if scorer:
                 pooled=scorer.score(oof)
@@ -327,19 +332,19 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                     continue
                 fs=[fold['metrics']['macro_f1'] for fold in object_folds]
                 ac=[fold['metrics']['accuracy'] for fold in object_folds]
-                row.update(cv_f1=pooled['metrics']['macro_f1'],cv_accuracy=pooled['metrics']['accuracy'],
+                row.update(cv_precision=pooled['metrics']['macro_precision'],cv_recall=pooled['metrics']['macro_recall'],
+                           cv_f1=pooled['metrics']['macro_f1'],cv_accuracy=pooled['metrics']['accuracy'],
                            fold_f1_mean=float(np.mean(fs)),fold_f1_sd=float(np.std(fs,ddof=1)),
                            fold_accuracy_mean=float(np.mean(ac)),fold_accuracy_sd=float(np.std(ac,ddof=1)))
             else:
-                row.update(cv_f1=float(means[2]),cv_accuracy=float(means[3]),cv_f1_sd=float(stds[2]),cv_accuracy_sd=float(stds[3]))
+                row.update(cv_precision=row['pixel_fold_precision'],cv_precision_sd=row['pixel_fold_precision_sd'],
+                           cv_recall=row['pixel_fold_recall'],cv_recall_sd=row['pixel_fold_recall_sd'],
+                           cv_f1=float(means[2]),cv_accuracy=float(means[3]),cv_f1_sd=float(stds[2]),cv_accuracy_sd=float(stds[3]))
     valid = [row for row in rows if 'cv_f1' in row]
     if not valid:
         if target!='sample': raise ValueError('没有能在全部折评测的候选，请调整范围')
-    simplicity = lambda row: (row['n_components'],len(row['preprocessing']),-row['cv_f1'],row['id'])
-    ranked = sorted(valid,key=lambda row:(-row['cv_f1'],*simplicity(row)))
+    ranked = sorted(valid,key=lambda row:(-row['cv_f1'],row['n_components'],len(row['preprocessing']),row['id']))
     best = ranked[0] if ranked else None
-    threshold = best['cv_f1'] - best['cv_f1_sd']/np.sqrt(len(folds)) if best and target=='pixel' else None
-    recommended = (min((row for row in valid if row['cv_f1'] >= threshold),key=simplicity) if threshold is not None else best)
     pixel_ranked=sorted((row for row in rows if 'pixel_oof_f1' in row),key=lambda row:(-row['pixel_oof_f1'] if target=='sample' else -row['pixel_fold_f1'],row['n_components'],len(row['preprocessing']),row['id']))
     for rank,row in enumerate(pixel_ranked,1):row['pixel_rank']=rank
     for rank,row in enumerate(ranked,1):row['sample_rank' if target=='sample' else 'rank']=rank
@@ -348,10 +353,10 @@ def evaluate(config, data, folds, opts, progress, groups=None):
             row['rank_change']=row['pixel_rank']-row['sample_rank'] if 'sample_rank' in row else None
     upper = opts['components'][-1]
     return dict(candidates=ranked+[row for row in rows if 'error' in row],best=best['id'] if best else None,
-                recommended=recommended['id'] if recommended else None,one_se_threshold=float(threshold) if threshold is not None else None,
+                recommended=best['id'] if best else None,one_se_threshold=None,
                 evaluation_target=target,scoring='pooled_oof_sample_macro_f1' if target=='sample' else 'fold_mean_macro_f1',
                 protocol='study_sample_oof_v1' if target=='sample' else 'study_pixel_fold_v1',
-                recommendation_rule='best_pooled_oof' if target=='sample' else 'one_se',pixel_ranking=[row['id'] for row in pixel_ranked],
+                recommendation_rule='best_pooled_oof' if target=='sample' else 'best_cv_f1',pixel_ranking=[row['id'] for row in pixel_ranked],
                 ranking_status='ready' if best else 'sample_metric_undefined',component_upper=upper,
                 component_upper_reached=bool(best and best['n_components']==upper and upper<min(64,len(config.wavelengths_nm))))
 
@@ -516,7 +521,8 @@ class StudyService:
         if settings['evaluation_target']=='sample':
             notice += (f' 有效观测阈值 N={config.sample_evaluation.minimum_valid}，作用于质量筛选／抽样后保存的观测，不等于原图全部前景。真值须唯一，所有视图观测合并投票，平票排除。'
                        ' 排序目标为实物级 pooled OOF Macro-F1；每折排除后必须覆盖全部类别，否则候选无效，绝不降级。'
-                       '同时展示观测级 pooled OOF 排名与逐实物投票。折间标准差仅辅助，不用于1-SE；最高分优先，同分取较少潜变量、较少算子及较小编号。小样本排名差异不代表显著优劣。')
+                       '同时展示观测级 pooled OOF 排名与逐实物投票。小样本排名差异不代表显著优劣。')
+        notice += ' 折间标准差仅作波动参考；最高分优先，同分取较少潜变量、较少算子及较小编号。'
         sampling = sampling_text(config.train)
         axis_notice = hint+'\n' if hint else ''
         overview = f'{settings["folds"]} 折 · {grouping_text} · {len(settings["preparations"])*len(settings["components"])} 个候选'
@@ -692,6 +698,12 @@ class StudyService:
         result.setdefault('scoring','fold_mean_macro_f1')
         result.setdefault('recommendation_rule','one_se')
         result.setdefault('protocol','study_pixel_fold_v1')
+        if result['evaluation_target'] == 'sample':
+            for row in result['candidates']:
+                metrics = (row.get('sample_oof') or {}).get('metrics') or {}
+                for metric in ('precision', 'recall'):
+                    if 'macro_' + metric in metrics:
+                        row.setdefault('cv_' + metric, metrics['macro_' + metric])
         return result
 
     def adopt(self, owner, identifier, choice):

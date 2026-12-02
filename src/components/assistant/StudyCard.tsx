@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from './api';
-import { CandidateTable, candidateCommand, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
-import { compatibleCandidates } from './study-ranking';
+import { CandidateSort, CandidateTable, candidateCommand, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
+import { compatibleCandidates, hasPrecisionRecall, sortCandidates, type CandidateSortKey } from './study-ranking';
 
 const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const grouping:Record<string,string>={image:'按原图探索性分组（实物独立性未知）',sample:'实物分组',batch:'批次分组',npz_group:'NPZ 分组字段',exploratory:'探索性分层，实物分组未知'};
@@ -47,24 +47,20 @@ function Curve({rows}:{rows:StudyCandidate[]}) {
 
 export function StudyHighlights({result,enabled,send}:{result:StudyResult;enabled:boolean;send:(text:string)=>void}) {
   const candidates=compatibleCandidates(result);
-  const recommended = candidates.find(row=>row.id===result.recommended);
   const best = candidates.find(row=>row.id===result.best);
-  const id = result.study_id;
-  if(result.evaluation_target==='sample')return best?<section><h4>实物 pooled OOF 最高分候选 {best.id}</h4><p>{best.name} · {best.n_components} 潜变量 · 实物 Macro-F1 {pct(best.cv_f1)} · 准确率 {pct(best.cv_accuracy)}</p>
-    <p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>
-    <button disabled={!enabled} onClick={()=>send('采用最高分方案新建正式训练 '+id)}>采用最高分方案新建正式训练</button></section>:<p>没有有效实物候选，不能采用；请查看各折缺失类别与排除明细。</p>;
-  return <div className="study-highlights">
-        {([['1-SE 推荐候选',recommended,'推荐方案'],['最高分候选',best,'最高分方案']] as const).map(([title,row,command])=>row&&
-          <section key={title}><h4>{title}</h4><p>{row.name} · {row.n_components} 潜变量</p>
-            <p>CV Macro-F1 {pct(row.cv_f1)} ± {pct(row.cv_f1_sd)}<br/>CV 准确率 {pct(row.cv_accuracy)}</p>
-            {(command==='推荐方案'||result.recommended!==result.best)&&<button disabled={!enabled}
-              onClick={()=>send('采用'+command+'新建正式训练 '+id)}>采用{command}新建正式训练</button>}
-          </section>)}
-      </div>;
+  const sample=result.evaluation_target==='sample';
+  if(!best)return <p>没有有效候选，不能采用；请查看各折缺失类别与排除明细。</p>;
+  return <section className="study-highlights"><h4>{sample?'实物 pooled OOF ':''}最高分候选 {best.id}</h4>
+    <p>{best.name} · {best.n_components} 潜变量</p>
+    <p>{sample?'实物 OOF':'CV'} Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
+    {sample&&<p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>}
+    <button disabled={!enabled} onClick={()=>send('采用最高分方案新建正式训练 '+result.study_id)}>采用最高分方案新建正式训练</button>
+  </section>;
 }
 
 export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:string;id:string;enabled:boolean;
   send:(text:string)=>void;onView:(result:StudyResult)=>void}) {
+  const [sort,setSort]=useState<CandidateSortKey>('balanced');
   const [state,setState]=useState<StudyStatus|null>(null),[result,setResult]=useState<StudyResult|null>(null);
   const [choice,setChoice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
   useEffect(()=>{
@@ -77,7 +73,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:
         setState(status);
         if(status.status==='succeeded'){
           const saved=await agent.studyResult(sessionId,id);
-          if(active){setResult(saved);setChoice(saved.candidates.find(row=>row.id===saved.recommended)?.name??'');}
+          if(active){setResult(saved);setChoice(saved.candidates.find(row=>row.id===saved.best)?.name??'');}
         }else if(status.status==='queued'||status.status==='running')timer=setTimeout(()=>void poll(),700);
       }catch{if(active)setError('无法读取寻优记录，请重试。');}
     };
@@ -85,6 +81,8 @@ export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:
     return()=>{active=false;clearTimeout(timer);};
   },[sessionId,id,enabled,revision]);
   const candidates=result?compatibleCandidates(result):[];
+  const available=hasPrecisionRecall(candidates);
+  const sortKey=available?sort:'balanced';
   const curve=candidates.filter(row=>row.name===choice&&row.cv_f1!==undefined);
   const ranked=candidates.filter(row=>row.cv_f1!==undefined);
   return <section className="experiment-task-card" aria-label="训练集寻优">
@@ -100,14 +98,15 @@ export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:
     {error&&<button disabled={!enabled} onClick={()=>setRevision(v=>v+1)}>重新读取</button>}
     {result&&<>
       <StudyProtocol result={result}/>
-      <p>{result.folds} 折 · {result.sample_evaluation&&result.sample_evaluation.mode!=='MIXED'&&['image','sample'].includes(result.grouping)?`实物定义 ${result.sample_evaluation.mode}`:grouping[result.grouping]}{result.group_count!==null&&`（${result.group_count} 组）`} · {result.samples} {result.evaluation_unit==='center_pixel'?'中心像元':'条光谱'}。{result.evaluation_target!=='sample'&&`1-SE 下界 ${pct(result.one_se_threshold)}。`}</p>
+      <p>{result.folds} 折 · {result.sample_evaluation&&result.sample_evaluation.mode!=='MIXED'&&['image','sample'].includes(result.grouping)?`实物定义 ${result.sample_evaluation.mode}`:grouping[result.grouping]}{result.group_count!==null&&`（${result.group_count} 组）`} · {result.samples} {result.evaluation_unit==='center_pixel'?'中心像元':'条光谱'}。</p>
       <StudyHighlights result={result} enabled={enabled} send={send}/>
       {result.component_upper_reached&&<p role="status">最高分潜变量已触及本次上界，可扩宽潜变量范围继续寻优。</p>}
       {result.evaluation_target!=='sample'&&<><label>曲线方案 <select value={choice} onChange={event=>setChoice(event.target.value)}>
         {[...new Set(ranked.map(row=>row.name))].map(name=><option key={name}>{name}</option>)}
       </select></label>
       {curve.length>0&&<Curve rows={curve}/>}</>}
-      <CandidateTable result={result} rows={topCandidates(candidates,result.recommended)} title="候选前十"
+      <CandidateSort value={sortKey} rows={candidates} onChange={setSort}/>
+      <CandidateTable sortKey={sortKey} result={result} rows={topCandidates(sortCandidates(candidates,sortKey))} title="候选前十"
         enabled={enabled} adopt={row=>send(candidateCommand(result.study_id,row.id))}/>
       <button onClick={()=>onView(result)}>查看全部候选（共 {candidates.length} 条）</button>
     </>}
