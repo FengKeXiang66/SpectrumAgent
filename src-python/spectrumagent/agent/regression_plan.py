@@ -68,6 +68,13 @@ class RegressionPlans:
                 revision INTEGER NOT NULL, document TEXT NOT NULL,
                 status TEXT NOT NULL, review TEXT, digest TEXT, run_id TEXT, boot_id TEXT, error TEXT)''')
 
+    def has_active(self, sid):
+        with connect_database(self.database) as db:
+            return db.execute(
+                "SELECT 1 FROM agent_regression_plan WHERE session_id=? "
+                "AND status IN ('draft','reviewed','running','failed','interrupted')", (sid,),
+            ).fetchone() is not None
+
     def _read(self, sid):
         with connect_database(self.database) as db:
             db.row_factory = sqlite3.Row

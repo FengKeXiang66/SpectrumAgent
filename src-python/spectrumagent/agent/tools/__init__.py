@@ -39,6 +39,13 @@ class NoArguments(ToolInput):
     pass
 
 
+ENABLE_KIT = "tools.enable_kit"
+
+
+class EnableKitArguments(ToolInput):
+    kit: Literal["annotation", "preprocess_recipe", "regression", "admin"]
+
+
 class DescribeArguments(ToolInput):
     dataset_id: Reference
 
@@ -171,22 +178,30 @@ def _parameters(adapter):
     schema = adapter.json_schema()
     definitions = schema.pop("$defs", {})
     def expand(node, ancestors=()):
-        if isinstance(node, dict):
-            # Discriminator mappings only restate the oneOf branches as '#/$defs'
-            # pointers: after inlining they dangle, and the pointer text itself
-            # trips the G1 deny scan. The branch literals already discriminate.
-            node = {key: value for key, value in node.items() if key != "discriminator"}
-            if "$ref" in node:
-                reference = node["$ref"]
-                prefix = "#/$defs/"
-                if not reference.startswith(prefix) or reference in ancestors:
-                    raise ValueError("tool schema refs must be local and acyclic")
-                target = definitions[reference[len(prefix):]]
-                node = {**expand(target, (*ancestors, reference)), **{k: v for k, v in node.items() if k != "$ref"}}
-            return {key: expand(value, ancestors) for key, value in node.items()}
-        if isinstance(node, list):
-            return [expand(value, ancestors) for value in node]
-        return node
+        if not isinstance(node, dict):
+            return node
+        result = {}
+        if "$ref" in node:
+            reference = node["$ref"]
+            prefix = "#/$defs/"
+            if not reference.startswith(prefix) or reference in ancestors:
+                raise ValueError("tool schema refs must be local and acyclic")
+            result.update(expand(definitions[reference[len(prefix):]], (*ancestors, reference)))
+        for key, value in node.items():
+            # Inline oneOf branches still discriminate by their literal tags.
+            # The original discriminator pointers would dangle after inlining.
+            if key in {"$ref", "title", "discriminator"}:
+                continue
+            if key in {"properties", "patternProperties", "dependentSchemas", "$defs", "definitions"}:
+                # The keys here are names, including legitimate fields called "title".
+                value = {name: expand(child, ancestors) for name, child in value.items()}
+            elif key in {"allOf", "anyOf", "oneOf", "prefixItems"}:
+                value = [expand(child, ancestors) for child in value]
+            elif key in {"items", "additionalProperties", "propertyNames", "contains", "not",
+                         "if", "then", "else", "unevaluatedItems", "unevaluatedProperties"}:
+                value = expand(value, ancestors)
+            result[key] = value
+        return result
     return expand(schema)
 
 
@@ -374,7 +389,13 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
                       (lambda arguments: export(sessions, arguments)) if sessions is not None else None, estimate_ms=650)
     registry.register("settings.llm_get", NoArguments, "LLM 设置（无 key）", settings if database is not None else None)
     if catalogue_version == 2:
-        registry.hidden_names.update({"annotations.draft_add_region", "annotations.draft_select_candidates"})
+        registry.hidden_names.update({
+            "annotations.draft_add_region", "annotations.draft_select_candidates",
+            "modeling.classification_infer", "modeling.classification_result", "modeling.classification_task",
+            "workspace.preflight",
+        })
+        registry.register(ENABLE_KIT, EnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
+                          lambda arguments: {"kit": arguments.kit, "enabled": True})
         from .workflows import register_workflows
         register_workflows(registry, datasets=datasets, runner=runner, comparison=comparison,
                            sessions=sessions, diffusion=diffusion, batch_prepare=batch_prepare)

@@ -11,6 +11,7 @@ from . import context as memory
 from .llm import _json, validate_tool_response
 from .open_access import OPEN_ACCESS
 from .execution import RequestCancelled, numerical_confirmation
+from .tools import ENABLE_KIT
 
 
 READ_TOOLS = {"datasets.list", "datasets.resolve", "datasets.describe", "annotations.context",
@@ -22,7 +23,7 @@ READ_TOOLS = {"datasets.list", "datasets.resolve", "datasets.describe", "annotat
 READ_TOOLS.add('preprocess.draft_get')
 READ_TOOLS.update({'preprocess.runs','preprocess.operators','modeling.targets','ui.show'})
 READ_TOOLS.add('modeling.classification_result')
-READ_TOOLS.add('modeling.regression_plan_get')
+READ_TOOLS.update({'modeling.regression_plan_get', ENABLE_KIT})
 RECOVERABLE = {"DRAFT_REVISION_CONFLICT", "SUPERPIXELS_REQUIRED", "LABEL_NOT_FOUND", "LABEL_REMOVED", "GESTURE_NOT_FOUND",
                "GESTURE_EXPIRED", "GESTURE_NOT_CURRENT", "CANDIDATE_STALE", "SEGMENTATION_STALE", "CANDIDATE_NOT_FOUND", "ANNOTATION_VERSION_REQUIRED"}
 
@@ -100,6 +101,9 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
                    'sources.scan 和 datasets.import 仍可用于已登记的数据源，但不能要求路径导入用户先去设置页。\n'
                    '4. 前后一致地说明当前路线的入口。工作台已导入数据集为 0 只描述工作台状态，不能据此要求路线 A 先登记。'
                    '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。'})
+    result.append({'role': 'system', 'content':
+        '工具默认只加载核心套件，按当前任务展开其他套件。若所需工具未展开，调用 tools.enable_kit 并继续：'
+        'annotation 标注、preprocess_recipe 高级配方、regression 回归建模、admin 系统设置。'})
     if state.get('preprocess_selection'):
         result.append({'role':'system','content':_json({'confirmed_preprocess_inputs':state['preprocess_selection']['inputs'],
             'policy':'本轮用户明确选择已展示方案后，服务端绑定的完整版本范围。执行须显式传入这些引用，不换为最新，不添加成员。'})})
@@ -121,21 +125,71 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
     return result
 
 
-def request_tools(tools, content, state=None):
-    """Recipe composition has no annotation/data dependency; execution does."""
-    # Explicit train/test collection has its own reviewed, session-owned flow.
-    tools = [tool for tool in tools if not tool['function']['name'].startswith('experiments.')]
-    if ((re.search(r'配方|算子|SNV|SG|平滑|导数', content or '', re.I) or (state or {}).get('recipe_editing'))
-            and not re.search(r'预处理|执行|运行|标注|查询数据|查看数据|分割|训练|建模|回归|测量|连续量|含量|展示|结果|对比|比较|导出|(?:使用|采用|用)(?:默认|上述|这个|该)(?:配方|方案)', content or '')):
-        names = {'preprocess.recipes', 'preprocess.recipe_ensure', 'preprocess.recipe_create',
-                 'preprocess.recipe_version_add', 'preprocess.recipe_delete', 'preprocess.recipe_restore',
-                 'preprocess.draft_get', 'preprocess.draft_update', 'preprocess.draft_save',
-                 'preprocess.recipe_select', 'preprocess.operators', 'workspace.current', 'workspace.recipe_edit',
-                 'datasets.list', 'datasets.describe'}
-        if (state or {}).get('recipe_editing'):
-            names-={'preprocess.recipe_create','preprocess.recipe_version_add'}
-        return [t for t in tools if t['function']['name'] in names]
-    return tools
+CORE_TOOLS = {
+    'datasets.list', 'datasets.describe', 'datasets.resolve', 'datasets.import', 'datasets.delete_preview', 'datasets.delete',
+    'sources.list', 'sources.scan', 'labels.create', 'labels.update', 'labels.delete', 'labels.merge', 'labels.samples',
+    'annotations.open', 'workspace.current', 'ui.show', ENABLE_KIT,
+}
+KIT_KEYWORDS = {
+    'annotation': re.compile(r'标注|画布|超像素|(?<![a-z])SAM(?![a-z])|分割|背景|区域|选区|擦除|撤销', re.I),
+    'preprocess_recipe': re.compile(r'配方|算子|预处理|SNV|(?<![a-z])SG\d?(?![a-z])|平滑|导数', re.I),
+    'regression': re.compile(r'回归|连续量|含量|定量|目标值|(?<![a-z])(?:PLSR|KS)(?![a-z])|模型注册|注册模型|阶段', re.I),
+    'admin': re.compile(r'设置(?!\s*(?:当前|这个|该|默认|高级)?(?:配方|算子))|数据源根|输出根|路径配置|模型服务|(?<![a-z])(?:API|temperature|max_tokens|timeout)(?![a-z])', re.I),
+}
+RECIPE_EDIT_TOOLS = {
+    'preprocess.recipes', 'preprocess.recipe_ensure', 'preprocess.recipe_create',
+    'preprocess.recipe_delete', 'preprocess.recipe_restore', 'preprocess.draft_get',
+    'preprocess.draft_update', 'preprocess.draft_save', 'preprocess.recipe_select',
+    'preprocess.operators', 'workspace.current', 'workspace.recipe_edit',
+    'datasets.list', 'datasets.describe', ENABLE_KIT,
+}
+
+
+def tool_kit(name):
+    # This classifies visibility only. Scope and authorization remain with the registry.
+    if name in CORE_TOOLS:
+        return 'core'
+    if name.startswith('annotations.') or name == 'workspace.save_annotation':
+        return 'annotation'
+    if name.startswith('preprocess.') or name in {'workspace.recipe_edit', 'workspace.preprocess'}:
+        return 'preprocess_recipe'
+    if name.startswith('modeling.') or name == 'labels.continuous_create':
+        return 'regression'
+    if name in {'projects.paths_get', 'projects.paths_set', 'settings.llm_get', 'settings.llm_set'}:
+        return 'admin'
+    return None  # experiments.* have their own flows.
+
+
+def request_tools(tools, content, state=None, *, enabled_kits=(), active_regression=False):
+    """Select the per-call subset of the already scope-filtered live catalogue."""
+    state, content = state or {}, content or ''
+    matching = {kit for kit, pattern in KIT_KEYWORDS.items() if pattern.search(content)}
+    active = {'core', *enabled_kits, *matching}
+    if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref')) or state.get('stage') == 'annotation':
+        active.add('annotation')
+    if state.get('recipe_editing'):
+        active.add('preprocess_recipe')
+    if active_regression:
+        active.add('regression')
+
+    # Recipe composition has no annotation/data dependency. Explicitly enabled
+    # kits remain available even when the existing recipe-only subset applies.
+    recipe_only = (
+        not (matching - {'preprocess_recipe'})
+        and (re.search(r'配方|算子|SNV|SG|平滑|导数', content, re.I) or state.get('recipe_editing'))
+        and not re.search(r'预处理|执行|运行|标注|查询数据|查看数据|分割|训练|建模|回归|测量|连续量|含量|展示|结果|对比|比较|导出|(?:使用|采用|用)(?:默认|上述|这个|该)(?:配方|方案)', content)
+    )
+    result = []
+    for tool in tools:
+        name = tool['function']['name']
+        kit = tool_kit(name)
+        if kit not in active:
+            continue
+        if recipe_only and kit not in enabled_kits:
+            if name not in RECIPE_EDIT_TOOLS or (state.get('recipe_editing') and name == 'preprocess.recipe_create'):
+                continue
+        result.append(tool)
+    return result
 
 
 def draft_parameter_stall(machine, turn_id, step, result):
@@ -230,6 +284,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # the two can disagree after an upgrade, and only the live catalogue describes
         # what the model may actually call. Prompt and examples still come from the skill.
         tools = machine.tools.snapshot()
+        available_names = {tool['function']['name'] for tool in tools}
+        enabled_kits = set()
+        active_regression = getattr(machine.tools, 'has_active_regression_plan', lambda: False)()
         state = memory.upgrade_context(store.context(session_id))
         if hasattr(machine.tools, 'hydrate'):
             state = machine.tools.hydrate(state)
@@ -362,6 +419,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             row = resumed
             turn_id = row.get("turn_id") or row["id"]
             content = row["user_message"]
+            enabled_kits.update(
+                json.loads(step['arguments_json'])['kit']
+                for batch in store.turn_rounds(session_id, turn_id)
+                for step in store.steps(session_id, batch['id'])
+                if step['tool'] == ENABLE_KIT and step['status'] == 'ok'
+            )
             if plan is not None:
                 action, step_ref, reason = plan
                 if action != "approve":
@@ -407,6 +470,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if error:
                     raise error
+        if not active_regression and content:
+            from .router import regression_inference
+            # The router recognizes project-owned model IDs and recent regression
+            # results even when the user does not say “回归”.
+            active_regression = regression_inference(machine, content)
         while True:
             visible = current_workspace()
             if visible and visible != workspace_sent:
@@ -416,7 +484,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 machine.state = State.PARSE if row is None else State.INTERPRET
                 if getattr(machine, 'control', None) is not None:
                     yield 'progress', {'phase': 'model'}
-                offered_tools = request_tools(tools, content, state)
+                offered_tools = request_tools(tools, content, state, enabled_kits=enabled_kits,
+                                              active_regression=active_regression)
+                offered_names = {tool['function']['name'] for tool in offered_tools}
                 reply = machine._chat(_messages(machine, version, state, content, turn_id,
                                                 reasoning_by_round=reasoning_by_round), offered_tools)
                 validate_tool_response(reply)
@@ -455,8 +525,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     try:
                         if index >= MAX_TOOL_CALLS or step_count + index >= MAX_WORKFLOW_STEPS:
                             raise DataError("TOOL_SEQUENCE_LIMIT", "工具序列超限")
-                        if call.name not in {tool["function"]["name"] for tool in offered_tools}:
+                        if call.name not in offered_names:
                             machine.tools.resolve(call.name)  # work scope still rejects forged global/unknown calls
+                            kit = tool_kit(call.name)
+                            if call.name in available_names and kit and kit != 'core':
+                                raise DataError("TOOL_KIT_NOT_ENABLED",
+                                                f"请先调用 tools.enable_kit，kit={kit}，再在后续调用使用该工具")
                             raise DataError("TOOL_NOT_FOUND", "工具未在当前会话中提供")
                         arguments = machine.tools.validate(call.name, call.arguments_json).model_dump(
                             mode="json", exclude_unset=call.name == 'modeling.regression_plan_update')
@@ -485,7 +559,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if reply.reasoning_content is not None:
                     reasoning_by_round[row["id"]] = reply.reasoning_content
                 for name, arguments, error, elapsed in rejected:
-                    yield machine._step_event(store.add_step(row, name, arguments, "rejected", safe_error(error), elapsed))
+                    summary = safe_error(error)
+                    if error.code == 'TOOL_KIT_NOT_ENABLED':
+                        # This message was assembled above from the closed kit names.
+                        summary['detail'] = error.payload.detail
+                    yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
                 invalid = next((error for _, _, error, _ in rejected if error.code in PARAMETER_ERRORS), None)
                 if invalid is not None:
                     if needs_plan:
@@ -583,6 +661,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if getattr(machine, 'control', None) is not None:
                     yield 'progress', {'phase': 'tool', 'tool': call['name']}
                 step, error = machine._execute(row, call)
+                if call['name'] == ENABLE_KIT and not error:
+                    enabled_kits.add(call['arguments']['kit'])
+                    yield machine._step_event(step)
+                    continue
                 canvas_touched |= not error and call['name'] in memory.CANVAS_ANNOTATION_TOOLS
                 result = json.loads(step["result_summary"])
                 if not error and call['name'] in memory.CANVAS_ANNOTATION_TOOLS and result.get('cube_id') and result.get('status') not in {'accepted','need_seed','failed'}:

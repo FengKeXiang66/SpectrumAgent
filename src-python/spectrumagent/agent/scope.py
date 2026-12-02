@@ -11,23 +11,20 @@ from .open_access import OPEN_ACCESS
 
 # Explicit, closed catalogue. Never authorize by a prefix.
 POLICIES = {
-    'annotations.open': 'cube',
+    'annotations.open': 'cube', 'tools.enable_kit':'public',
     'workspace.current':'global', 'workspace.recipe_edit':'public', 'workspace.save_annotation':'cube', 'workspace.preprocess':'global',
-    'workspace.classify':'global', 'workspace.preflight':'global',
+    'workspace.preflight':'global',
     'datasets.list':'discovery', 'datasets.describe':'cube', 'datasets.resolve':'discovery',
     'annotations.draft_get':'cube', 'annotations.draft_add_region':'cube',
     'annotations.status_batch':'nested',
-    'annotations.draft_select_candidates':'cube', 'annotations.draft_confirm':'cube',
-    'preprocess.run':'cube', 'preprocess.compare':'cube', 'training_mat.export':'cube',
+    'annotations.draft_select_candidates':'cube',
     'settings.llm_get':'public', 'annotations.context':'cube', 'annotations.prepare':'cube',
     'annotations.prepare_batch':'batch', 'annotations.ensure_labels':'cube',
     'annotations.propose':'cube', 'annotations.apply_candidate':'cube',
     'annotations.reject_candidate':'cube', 'annotations.set_background':'cube',
     'annotations.mark_region':'cube', 'annotations.edit_region':'cube', 'annotations.undo':'cube',
     'preprocess.recipes':'public', 'preprocess.recipe_ensure':'public',
-    'preprocess.run_default':'cube', 'preprocess.run_get':'run', 'preprocess.run_batch':'nested',
-    'versions.list':'bound_version', 'versions.preview':'global', 'versions.confirm':'global',
-    'modeling.preflight':'modeling_write', 'modeling.classify':'modeling_write',
+    'preprocess.run_get':'run',
     'modeling.training_task':'modeling_read',
     'modeling.runs':'modeling_read', 'modeling.run':'modeling_read',
     'modeling.registry':'modeling_read', 'modeling.coefficients':'modeling_read',
@@ -40,15 +37,12 @@ POLICIES = {
     # stay in global sessions; recipe composition and settings are not dataset-bound.
     'sources.list':'public', 'sources.scan':'public', 'datasets.import':'global',
     'datasets.delete_preview':'global', 'datasets.delete':'global',
-    'preprocess.recipe_create':'public', 'preprocess.recipe_version_add':'public',
+    'preprocess.recipe_create':'public',
     'preprocess.run_export':'run',
     'modeling.register':'modeling_write', 'modeling.set_stage':'modeling_write',
     'modeling.infer':'modeling_write',
-    'training_sets.candidates':'global', 'training_sets.preview':'global',
-    'training_sets.confirm':'global', 'training_sets.list':'global', 'training_sets.members':'global',
     'settings.llm_set':'public', 'projects.paths_get':'public',
     'preprocess.draft_get':'public','preprocess.draft_update':'public','preprocess.draft_save':'public',
-    'preprocess.draft_confirm':'nested','preprocess.draft_execute':'nested',
     'preprocess.recipe_delete':'public','preprocess.recipe_restore':'public',
 }
 POLICIES.update({
@@ -64,7 +58,7 @@ POLICIES.update({
     'modeling.targets_import':'global','modeling.regress':'global','labels.create':'public',
     'labels.update':'public','labels.continuous_create':'public','ui.show':'public',
     'annotations.configure':'cube','annotations.task':'public',
-    'labels.delete':'public','labels.merge':'public','labels.tree_preview':'public','labels.tree_apply':'public','labels.samples':'public',
+    'labels.delete':'public','labels.merge':'public','labels.samples':'public',
     'annotations.review':'cube',
 })
 
@@ -326,6 +320,10 @@ class ScopedToolRegistry:
 
     def snapshot(self):
         return [t for t in self.base.snapshot() if self.allowed(t['function']['name'])]
+
+    def has_active_regression_plan(self):
+        plans = getattr(self.base, 'regression_plans', None)
+        return bool(plans and self.allowed('modeling.regression_plan_get') and plans.has_active(self.session_id))
 
     def validate(self, name, arguments):
         self.resolve(name)

@@ -295,10 +295,13 @@ def validate_tool_response(result):
 
 def _workflow_wire(messages, tools):
     """Use portable function names at the provider boundary, retain domain names locally."""
-    if not any(tool['function']['name'] == 'annotations.prepare'
+    if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit'}
                or tool['function']['name'].startswith('experiments.') for tool in tools or []):
         return messages, tools, {}
-    mapping = {tool["function"]["name"]: "sa_" + tool["function"]["name"].replace(".", "__") for tool in tools}
+    def wire_name(name):
+        return "sa_" + name.replace(".", "__")
+
+    mapping = {tool["function"]["name"]: wire_name(tool["function"]["name"]) for tool in tools}
     if len(set(mapping.values())) != len(mapping):
         raise LLMError("LLM_TOOL_PROTOCOL", "http_error")
     wire_tools = [{**tool, "function": {**tool["function"], "name": mapping[tool["function"]["name"]]}} for tool in tools]
@@ -307,7 +310,8 @@ def _workflow_wire(messages, tools):
         item = dict(message)
         if "tool_calls" in item:
             item["tool_calls"] = [{**call, "function": {**call["function"],
-                                  "name": mapping.get(call["function"]["name"], call["function"]["name"])}}
+                                  "name": wire_name(call["function"]["name"]) if "." in call["function"]["name"]
+                                  else mapping.get(call["function"]["name"], call["function"]["name"])}}
                                  for call in item["tool_calls"]]
         wire_messages.append(item)
     return wire_messages, wire_tools, {wire: name for name, wire in mapping.items()}
