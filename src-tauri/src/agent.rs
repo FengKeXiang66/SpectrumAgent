@@ -390,7 +390,7 @@ impl AgentRequest {
             Self::ExperimentResult { id, task_id } => { uuid(id)?; uuid(task_id) }
             Self::ExperimentPlot { id, task_id, name } | Self::ArchivedExperimentPlot { id, experiment_id: task_id, name } => {
                 uuid(id)?; uuid(task_id)?;
-                if !["train_input.png","train_processed.png","test_input.png","test_processed.png"].contains(&name.as_str()) { return Err(invalid_request()); }
+                if !["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png"].contains(&name.as_str()) { return Err(invalid_request()); }
                 Ok(())
             }
             Self::ExperimentExport { id, task_id, kind, destination } | Self::ArchivedExperimentExport { id, experiment_id: task_id, kind, destination } => {
@@ -1410,11 +1410,11 @@ mod streaming_tests {
         let tid = "00000000-0000-0000-0000-000000000002";
         let request = parse_request(json!({"op":"experiment_result","id":sid,"task_id":tid}))?;
         assert_eq!(request.destination(1234)?.0.path(), format!("/api/v1/agent/sessions/{sid}/experiments/{tid}/result"));
-        for name in ["train_input.png","train_processed.png","test_input.png","test_processed.png"] {
+        for name in ["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png"] {
             let request = parse_request(json!({"op":"experiment_plot","id":sid,"task_id":tid,"name":name}))?;
             assert_eq!(request.destination(1234)?.0.path(), format!("/api/v1/agent/sessions/{sid}/experiments/{tid}/plots/{name}"));
         }
-        for name in ["../model.joblib", "model.joblib", "test_input.png?other=1"] {
+        for name in ["../model.joblib", "model.joblib", "test_input.png?other=1", "wavelength_importance.json"] {
             assert!(parse_request(json!({"op":"experiment_plot","id":sid,"task_id":tid,"name":name})).is_err());
         }
         let path = std::env::temp_dir().join("report.html");
@@ -1458,6 +1458,7 @@ mod streaming_tests {
         for (op,suffix,extra) in [
             ("archived_experiment_result","result",json!({})),
             ("archived_experiment_plot","plots/test_input.png",json!({"name":"test_input.png"})),
+            ("archived_experiment_plot","plots/wavelength_importance.png",json!({"name":"wavelength_importance.png"})),
             ("archived_experiment_export","export/report",json!({"kind":"report","destination":std::env::temp_dir().join("report.html")})),
         ] {
             let mut value=json!({"op":op,"id":sid,"experiment_id":eid});

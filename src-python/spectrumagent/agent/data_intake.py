@@ -572,9 +572,15 @@ class DatasetIntake:
                        '可在对话中配置预处理与训练。其余样品可补充标注。'))
                 return
             if action == '选择导入方式':
-                if state['stage'] not in {'choose_mode', 'need_images'} or command[3] is None:
+                switch_to_unlabeled = (command[3] == '未标注' and state['stage'] in {'review', 'need_annotations'}
+                                       and not state['imported_ids'])
+                if command[3] is None or (not switch_to_unlabeled and state['stage'] not in {'choose_mode', 'need_images'}):
                     yield finish('导入方式已经确定，请使用当前步骤的操作。')
                     return
+                if switch_to_unlabeled:
+                    state.update(stage='need_images', annotations=[], pairs=[], issues=[], unused=[])
+                    for key in ('headers', 'annotation_retry', 'annotation_label_issues'):
+                        state.pop(key, None)
                 choice = 'unlabeled' if command[3] == '未标注' else 'labeled'
             if choice:
                 state['mode'] = choice

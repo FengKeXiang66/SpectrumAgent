@@ -113,13 +113,18 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const card = { id, stage: 'choose_mode', mode: null, image_names: ['plastic'], annotation_names: [], classes: [],
         image_count: 11, paired_count: 9, missing_count: 2, issue_count: 1, imported_count: 11, ready_count: 9,
         pairs: [{ image_name: 'sample.hdr', annotation_name: 'sample.json', region_count: 3, labels: ['pe'] }] };
-      const render = (stage, active = true) => renderToStaticMarkup(createElement(DataIntakeCard, {
-        card: { ...card, stage }, active, enabled: true, send() {}, edit() {},
+      const render = (stage, active = true, imported_count = card.imported_count) => renderToStaticMarkup(createElement(DataIntakeCard, {
+        card: { ...card, stage, imported_count }, active, enabled: true, send() {}, edit() {},
       }));
       const choose = render('choose_mode');
       assert.match(choose, /尚未标注/); assert.match(choose, /已有标注/);
       assert.doesNotMatch(choose, /进入预处理/);
       assert.match(render('need_annotations'), /与原图同目录/);
+      for (const stage of ['need_annotations','review']) {
+        assert.match(render(stage, true, 0), /<button>按未标注直接导入<\/button>/);
+        assert.match(render(stage, false, 0), /<button disabled="">按未标注直接导入<\/button>/);
+        assert.doesNotMatch(render(stage), /按未标注直接导入/);
+      }
       const review = render('review');
       assert.match(review, /使用成功配对的 9 个标注/);
       assert.match(review, /sample\.hdr/); assert.match(review, /sample\.json/);

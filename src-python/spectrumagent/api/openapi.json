@@ -6092,6 +6092,27 @@
               }
             }
           }
+        },
+        "x-agent-tools": {
+          "experiments.workspace_split": {
+            "additionalProperties": false,
+            "properties": {
+              "test_numbers": {
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "minItems": 1,
+                "title": "Test Numbers",
+                "type": "array"
+              }
+            },
+            "required": [
+              "test_numbers"
+            ],
+            "title": "WorkspaceSplit",
+            "type": "object"
+          }
         }
       }
     },
@@ -12849,13 +12870,29 @@
                 },
                 {
                   "$ref": "#/components/schemas/PCA"
+                },
+                {
+                  "$ref": "#/components/schemas/Absorbance"
+                },
+                {
+                  "$ref": "#/components/schemas/MSC"
+                },
+                {
+                  "$ref": "#/components/schemas/Continuum"
+                },
+                {
+                  "$ref": "#/components/schemas/BandSelect"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
+                  "absorbance": "#/components/schemas/Absorbance",
+                  "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
+                  "continuum": "#/components/schemas/Continuum",
                   "l2": "#/components/schemas/L2",
+                  "msc": "#/components/schemas/MSC",
                   "pca": "#/components/schemas/PCA",
                   "savgol": "#/components/schemas/SG",
                   "snv": "#/components/schemas/SNV",
@@ -12867,7 +12904,26 @@
             "title": "Preprocessing"
           },
           "model": {
-            "$ref": "#/components/schemas/PLSDAConfig"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PLSDAConfig"
+              },
+              {
+                "$ref": "#/components/schemas/SVMConfig"
+              },
+              {
+                "$ref": "#/components/schemas/RandomForestConfig"
+              }
+            ],
+            "title": "Model",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "plsda": "#/components/schemas/PLSDAConfig",
+                "rf": "#/components/schemas/RandomForestConfig",
+                "svm": "#/components/schemas/SVMConfig"
+              }
+            }
           },
           "additional_metrics": {
             "items": {
@@ -13060,6 +13116,12 @@
       },
       "PLSDAConfig": {
         "properties": {
+          "kind": {
+            "type": "string",
+            "const": "plsda",
+            "title": "Kind",
+            "default": "plsda"
+          },
           "n_components": {
             "type": "integer",
             "exclusiveMinimum": 0.0,
@@ -13419,6 +13481,261 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SamPrompt"
+      },
+      "Absorbance": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "absorbance",
+            "title": "Op"
+          },
+          "epsilon": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Epsilon",
+            "default": 1e-06
+          },
+          "clip": {
+            "type": "boolean",
+            "title": "Clip",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op"
+        ],
+        "title": "Absorbance"
+      },
+      "MSC": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "msc",
+            "title": "Op"
+          },
+          "epsilon": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Epsilon",
+            "default": 1e-12
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op"
+        ],
+        "title": "MSC"
+      },
+      "Continuum": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "continuum",
+            "title": "Op"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "convex_hull",
+              "endpoints"
+            ],
+            "title": "Method",
+            "default": "convex_hull"
+          },
+          "epsilon": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Epsilon",
+            "default": 1e-12
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op"
+        ],
+        "title": "Continuum"
+      },
+      "BandSelect": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "band_select",
+            "title": "Op"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "vip",
+              "spa"
+            ],
+            "title": "Method"
+          },
+          "top_k": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top K"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Components"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "method"
+        ],
+        "title": "BandSelect"
+      },
+      "RandomForestConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "rf",
+            "title": "Kind"
+          },
+          "n_estimators": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "N Estimators"
+          },
+          "max_depth": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Depth"
+          },
+          "min_samples_leaf": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Min Samples Leaf",
+            "default": 1
+          },
+          "class_weight": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "balanced"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class Weight"
+          },
+          "random_state": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Random State",
+            "default": 42
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "n_estimators"
+        ],
+        "title": "RandomForestConfig"
+      },
+      "SVMConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "svm",
+            "title": "Kind"
+          },
+          "kernel": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "rbf"
+            ],
+            "title": "Kernel"
+          },
+          "C": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "C"
+          },
+          "gamma": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scale",
+                  "auto"
+                ]
+              },
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              }
+            ],
+            "title": "Gamma",
+            "default": "scale"
+          },
+          "class_weight": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "balanced"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class Weight"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "kernel",
+          "C"
+        ],
+        "title": "SVMConfig"
       }
     }
   }

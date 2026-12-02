@@ -5,6 +5,11 @@ import type { OpenInferenceView } from './InferenceResultsView';
 import SampleEvaluationCard from './SampleEvaluationCard';
 
 const number=(value:number|null|undefined)=>value==null?'未定义':value.toFixed(6);
+const scoreNotes:Record<string,string>={
+  uncalibrated_pls_response:'PLS 响应未经概率校准。',
+  uncalibrated_svm_margin:'SVM 决策分数不是概率。',
+  rf_tree_vote_fraction:'随机森林分数为各树叶节点类别频率的平均值，未经概率校准。',
+};
 const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
 type ResultProps = Reference & {sessionId:string;enabled:boolean;onInfer?:(modelId:string)=>void;onCommand?:(content:string)=>void|Promise<void>;onInferenceView?:OpenInferenceView};
@@ -17,8 +22,38 @@ function Plot({sessionId,taskId,experimentId,name,enabled}:ResultProps & {name:s
     }).catch(()=>{if(active)setError('曲线读取失败或产物校验未通过。');});
     return()=>{active=false;};
   },[sessionId,taskId,experimentId,name,enabled,retry]);
+  const alt=name==='wavelength_importance.png'?'关键波段权重图':
+    name.includes('processed')?'各类别处理后均值与标准差曲线':'各类别输入均值与标准差曲线';
   return error?<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取曲线</button></p>
-    :image?<img className="experiment-plot" alt={name.includes('processed')?'各类别处理后均值与标准差曲线':'各类别输入均值与标准差曲线'} src={image}/>:<p role="status">正在读取已保存的曲线…</p>;
+    :image?<img className="experiment-plot" alt={alt} src={image}/>:<p role="status">正在读取已保存的曲线…</p>;
+}
+
+function WavelengthImportance({result,...reference}:ResultProps & {result:ExperimentResult}) {
+  const importance = result.wavelength_importance;
+  if (!importance) return null;
+  const vip=importance.method==='plsda_vip';
+  const labels:Record<string,[string,string]>={
+    plsda_vip:['关键波段贡献（VIP）','VIP'],
+    rf_gini_importance:['随机森林波段重要性','基尼重要性'],
+    svm_linear_weight:['线性 SVM 波段权重','权重范数'],
+  };
+  const [title,metric]=labels[importance.method]??['关键波段贡献','分数'];
+  return <section aria-label="关键波段贡献">
+    <h4>{title}</h4>
+    {vip&&importance.above_one_count!=null&&
+      <p>VIP ≥ 1.0 的波段 {importance.above_one_count} / {importance.band_count}。图中系数使用 PLS 拟合尺度。</p>}
+    {result.has_importance_plot&&<Plot {...reference} name="wavelength_importance.png"/>}
+    <div className="experiment-table"><table>
+      <caption>{metric} 排名前 15 的波段</caption>
+      <thead><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr></thead>
+      <tbody>{importance.top_wavelengths.map(row=><tr key={row.rank}>
+        <th scope="row">{row.rank}</th><td>{row.wavelength_nm}</td><td>{number(vip?row.vip:row.score)}</td>
+      </tr>)}</tbody>
+    </table></div>
+    {!!importance.selected_wavelengths_nm?.length&&<details><summary>冻结入选波段（nm）</summary>
+      <p>{importance.selected_wavelengths_nm.join('、')}</p>
+    </details>}
+  </section>;
 }
 
 export default function ExperimentResults({sessionId,taskId,experimentId,enabled,onInfer,onCommand,onInferenceView}:ResultProps) {
@@ -47,6 +82,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   }
   if(error)return <p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取结果</button></p>;
   if(!result)return <p role="status">正在读取本地实验结果…</p>;
+  const reference=experimentId!==undefined?{experimentId}:{taskId};
   const score=result.metrics[role],max=Math.max(1,...score.confusion.flat());
   return <section className="experiment-results" aria-label="实验结果">
     <h4>{result.name} · 训练与测试结果</h4>
@@ -59,7 +95,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <details className="experiment-model"><summary>归档模型与处理方案（实验阶段）</summary>
       <p>模型编号：{result.model.model_id}<br/>SHA-256：{result.model.sha256}</p>
       <p>目标波长：{result.model.wavelengths_nm[0]}–{result.model.wavelengths_nm.at(-1)} nm，共 {result.model.wavelengths_nm.length} 个通道；空间邻域：{result.model.neighborhood}。</p>
-      <pre>{JSON.stringify({输入阶段:result.model.input_stage,预处理:result.model.preprocessing,PLSDA参数:result.model.parameters},null,2)}</pre>
+      <pre>{JSON.stringify({输入阶段:result.model.input_stage,预处理:result.model.preprocessing,模型参数:result.model.parameters},null,2)}</pre>
       <p>模型保留训练时拟合的预处理参数。推理复用此方案，不重新训练。</p>
     </details>
     <InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>
@@ -76,7 +112,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <div className="experiment-table"><table><caption>各类别指标</caption><thead><tr><th>类别</th><th>真值样本数</th><th>精确率</th><th>召回率</th><th>F1</th></tr></thead><tbody>
       {score.per_class.map(row=><tr key={row.label}><th>{row.name}</th><td>{row.support}</td><td>{number(row.precision)}</td><td>{number(row.recall)}</td><td>{number(row.f1)}</td></tr>)}
     </tbody></table></div>
-    <p>宏平均仅包括真值中出现的类别；无定义指标显示“未定义”。PLS响应未经概率校准。</p>
+    <p>宏平均仅包括真值中出现的类别；无定义指标显示“未定义”。{scoreNotes[result.score_definition]??'模型分数未经概率校准。'}</p>
     <div className="experiment-table"><table><caption>混淆矩阵：行是真值，列是预测；单元格为计数</caption><thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{result.classes[String(id)]??id}</th>)}</tr></thead><tbody>
       {score.confusion.map((row,i)=><tr key={score.confusion_labels[i]}><th>{result.classes[String(score.confusion_labels[i])]}</th>{row.map((value,j)=><td key={j} style={{backgroundColor:`rgba(30,130,210,${.04+.5*value/max})`}}>{value}</td>)}</tr>)}
     </tbody></table></div>
@@ -86,8 +122,11 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <h4>各类别代表性曲线</h4>
     <div role="group" aria-label="光谱处理阶段"><button aria-pressed={stage==='input'} onClick={()=>setStage('input')}>输入光谱</button><button aria-pressed={stage==='processed'} onClick={()=>setStage('processed')}>处理后曲线</button></div>
     <p>横轴：{stage==='processed'&&result.processed_axis==='component'?'PCA主成分序号':'波长（nm）'}。按每个观测等权求均值，阴影为总体标准差（ddof=0）。</p>
-    <Plot sessionId={sessionId} {...(experimentId!==undefined?{experimentId}:{taskId})} name={`${role}_${stage}.png`} enabled={enabled}/>
+    {stage==='processed'&&result.wavelength_importance?.selected_wavelengths_nm&&result.processed_wavelengths_nm&&
+      <p>处理后使用冻结入选的 {result.processed_wavelengths_nm.length} 个物理波段。</p>}
+    <Plot sessionId={sessionId} {...reference} name={`${role}_${stage}.png`} enabled={enabled}/>
     <p>图例编号：{Object.entries(result.classes).map(([id,name])=>`${id}=${name}`).join('，')}</p>
+    <WavelengthImportance sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
     <button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>
     <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
     <p>导出包包含报告、指标、混淆矩阵、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p>

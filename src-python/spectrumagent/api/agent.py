@@ -9,6 +9,7 @@ from starlette.responses import Response
 
 from spectrumagent.agent.llm import OpenAICompatibleClient, _json
 from spectrumagent.agent.state import AgentStore, StateMachine
+from spectrumagent.agent.tools.experiments import WorkspaceSplit
 from spectrumagent.agent.skill import active_skill, ensure_workflow_skill, _write
 from backend.database import connect_database
 from spectrumagent.storage import guard
@@ -602,6 +603,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         return history.cancel(session_id, request_id)
 
     @router.post("/sessions/{session_id}/messages", response_class=StreamingResponse,
+                 openapi_extra={"x-agent-tools": {"experiments.workspace_split": WorkspaceSplit.model_json_schema()}},
                  responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}})
     def message(session_id: str, body: ContentMessage | CheckMessage | PlanMessage, request: Request, progress: bool = False):
         queries(request,{'progress'})

@@ -113,10 +113,45 @@ class PCA(InputModel):
     n_components: Annotated[int, Field(gt=0)]
 
 
-Step = Annotated[Union[SG, L2, Center, Standard, SNV, PCA], Field(discriminator="op")]
+class Absorbance(InputModel):
+    op: Literal["absorbance"]
+    epsilon: Annotated[FiniteFloat, Field(gt=0)] = 1e-6
+    clip: bool = True
+
+
+class MSC(InputModel):
+    op: Literal["msc"]
+    epsilon: Annotated[FiniteFloat, Field(gt=0)] = 1e-12
+
+
+class Continuum(InputModel):
+    op: Literal["continuum"]
+    method: Literal["convex_hull", "endpoints"] = "convex_hull"
+    epsilon: Annotated[FiniteFloat, Field(gt=0)] = 1e-12
+
+
+class BandSelect(InputModel):
+    op: Literal["band_select"]
+    method: Literal["vip", "spa"]
+    top_k: Annotated[int, Field(ge=2)] | None = None
+    threshold: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    n_components: Annotated[int, Field(ge=1)] | None = None
+
+    @model_validator(mode="after")
+    def valid_selection(self):
+        if self.method == "spa":
+            if self.top_k is None or self.threshold is not None or self.n_components is not None:
+                raise ValueError("SPA 需要 top_k，仅 VIP 支持 threshold 和 n_components")
+        elif self.top_k is None and self.threshold is None:
+            raise ValueError("VIP 至少需要 top_k 或 threshold")
+        return self
+
+
+Step = Annotated[Union[SG, L2, Center, Standard, SNV, PCA, Absorbance, MSC, Continuum, BandSelect], Field(discriminator="op")]
 
 
 class PLSDAConfig(InputModel):
+    kind: Literal["plsda"] = "plsda"
     n_components: Annotated[int, Field(gt=0)]
     scale: bool
     max_iter: Annotated[int, Field(gt=0)]
@@ -134,6 +169,26 @@ def grid_hint(waves):
                 '该轴不支持 SG 导数。要比较 SG1/SG2，请先在训练草稿设置等间隔目标波长网格'
                 '（起点、终点、间隔）及映射窗口、最近波长容差。')
     return ''
+
+
+class SVMConfig(InputModel):
+    kind: Literal["svm"]
+    kernel: Literal["linear", "rbf"]
+    C: Annotated[FiniteFloat, Field(gt=0)]
+    gamma: Literal["scale", "auto"] | Annotated[FiniteFloat, Field(gt=0)] = "scale"
+    class_weight: Literal["balanced"] | None = None
+
+
+class RandomForestConfig(InputModel):
+    kind: Literal["rf"]
+    n_estimators: Annotated[int, Field(ge=1, le=1000)]
+    max_depth: Annotated[int, Field(ge=1)] | None = None
+    min_samples_leaf: Annotated[int, Field(ge=1)] = 1
+    class_weight: Literal["balanced"] | None = None
+    random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
+
+
+ClassifierConfig = Annotated[Union[PLSDAConfig, SVMConfig, RandomForestConfig], Field(discriminator="kind")]
 
 
 class SplitManifest(InputModel):
@@ -192,7 +247,7 @@ class ExperimentConfig(InputModel):
     classes: dict[int, str]
     class_colors: dict[int, Annotated[str, Field(pattern=r'^#[0-9a-fA-F]{6}$')]] = Field(default_factory=dict)
     preprocessing: list[Step]
-    model: PLSDAConfig
+    model: ClassifierConfig
     additional_metrics: list[Metric] = Field(default_factory=list)
     test_usage: Literal["independent_test", "development_regression"]
     notes: str = ""
@@ -212,6 +267,11 @@ class ExperimentConfig(InputModel):
             return converted
         return value
 
+    @field_validator("model", mode="before")
+    @classmethod
+    def legacy_classifier(cls, value):
+        return {"kind": "plsda", **value} if isinstance(value, dict) else value
+
     @model_validator(mode="after")
     def consistent(self):
         if set(self.class_colors) - set(self.classes):
@@ -228,12 +288,22 @@ class ExperimentConfig(InputModel):
         if self.train.evaluation_unit != self.test.evaluation_unit:
             raise ValueError("训练与测试的评价单位必须一致")
         axis = np.asarray(self.wavelengths_nm)
+        band_limit = len(axis)
         for step in self.preprocessing:
             if step.op == "savgol":
                 if axis is None or not np.allclose(np.diff(axis), step.delta_nm, rtol=1e-8, atol=1e-10):
-                    raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差")
+                    raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差")
                 if step.window > len(axis):
                     raise ValueError("SG窗口不得大于输入波段数")
+            if step.op == "band_select":
+                if band_limit is None:
+                    raise ValueError("波段选择须在 PCA 前执行，输入必须对应物理波长")
+                if step.top_k is not None:
+                    if step.top_k > band_limit:
+                        raise ValueError("波段选择 top_k 不得超过输入波段数")
+                    band_limit = step.top_k
             if step.op == "pca":
+                band_limit = None
+            if step.op in ("pca", "band_select"):
                 axis = None
         return self

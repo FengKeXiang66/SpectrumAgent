@@ -76,7 +76,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         {result.kind==='envi'&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>打开对比报告（HTML）</button>}
       </div>
       <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
-      <p>{result.kind==='npz'?'包含逐光谱分类CSV和含原始PLS响应的NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
+      <p>{result.kind==='npz'?'包含逐光谱分类CSV和含逐类模型分数的NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
     </>}
     {message&&<p role="status">{message}</p>}
     <p>停止对话不会取消推理。记录与结果跨重启保留；运行中退出后不自动续跑。</p>

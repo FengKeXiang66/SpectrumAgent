@@ -4,13 +4,17 @@ def number(value):
 
 
 def pipeline(steps):
-    names = {'l2':'L2 归一化','center':'中心化','standard_scale':'标准化','snv':'SNV'}
+    names = {'l2':'L2 归一化','center':'中心化','standard_scale':'标准化','snv':'SNV',
+             'absorbance':'吸光度变换','msc':'MSC 散射校正','continuum':'连续统去除'}
     derivatives = {0:'SG 平滑',1:'SG 一阶导',2:'SG 二阶导'}
     parts = []
     for step in steps:
         op = step['op']
         if op == 'savgol':
             parts.append(f"{derivatives[step['derivative']]} (W{step['window']}, {step['polyorder']}阶, Δ{number(step['delta_nm'])} nm)")
+        elif op == 'band_select':
+            settings = [f'{key}={step[key]}' for key in ('top_k','threshold','n_components') if step.get(key) is not None]
+            parts.append('特征波段选择 (' + ', '.join([step['method'].upper(), *settings]) + ')')
         elif op == 'pca':
             parts.append(f"PCA ({step['n_components']} 分量)")
         else:

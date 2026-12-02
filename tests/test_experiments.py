@@ -10,6 +10,7 @@ import tempfile
 import joblib
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from fastapi.testclient import TestClient
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.preprocessing import StandardScaler
@@ -21,7 +22,10 @@ from backend.identity import EngineIdentity
 from backend.paths import AppPaths
 from spectrumagent.data import DataError
 from spectrumagent.experiments.inputs import load_input, mapping_weights
-from spectrumagent.experiments.schema import ExperimentConfig, ImageInput
+from spectrumagent.experiments.inference_presentation import display_groups
+from spectrumagent.experiments.pipeline import SpectralPipeline
+from spectrumagent.experiments.report import wavelength_importance
+from spectrumagent.experiments.schema import Absorbance, BandSelect, Continuum, ExperimentConfig, ImageInput, MSC
 from spectrumagent.experiments.service import ExperimentService
 from spectrumagent.storage import guard
 
@@ -86,6 +90,273 @@ def test_train_only_fit_matches_sklearn_and_artifacts_survive_reload(tmp_path, w
     with pytest.raises(DataError) as caught:
         service.artifact(result["experiment_id"], "report.html")
     assert caught.value.code == "EXPERIMENT_ARTIFACT_CHANGED"
+
+
+def test_absorbance_clips_and_converts_reflectance_to_float64():
+    reflectance = np.array([[1, .1, 0, -.1]], dtype=np.float32)
+    pipe = SpectralPipeline([Absorbance(op="absorbance", epsilon=.01)])
+    actual = pipe.fit_transform(reflectance)
+    assert actual.dtype == np.float64
+    assert pipe.fitted == [None]
+    np.testing.assert_allclose(actual, [[0, 1, 2, 2]])
+    strict = SpectralPipeline([Absorbance(op="absorbance", clip=False)])
+    with pytest.raises(DataError, match="反射率严格为正") as caught:
+        strict.fit_transform(reflectance)
+    assert caught.value.code == "EXPERIMENT_DEGENERATE"
+    positive = np.array([[1., .1, 1e-7]])
+    np.testing.assert_allclose(strict.fit_transform(positive), -np.log10(positive))
+
+
+def test_msc_reuses_only_the_frozen_training_reference():
+    from spectrumagent.preprocess.operators.scatter import msc
+
+    train = np.array([[.4, .8, .5, .9], [.3, .65, .4, .74], [.45, .83, .61, .95]])
+    test = np.array([[.5, .9, .55, 1.], [.7, 1.2, .75, 1.3]])
+    reference = train.mean(axis=0)
+    pipe = SpectralPipeline([MSC(op="msc")])
+    expected_train, _ = msc(train, {"reference": reference})
+    np.testing.assert_allclose(pipe.fit_transform(train), expected_train, atol=1e-12)
+    for prediction_input in (test, test * 4 + np.array([1, 3, 2, 2])):
+        expected, _ = msc(prediction_input, {"reference": reference})
+        np.testing.assert_allclose(pipe.transform(prediction_input), expected, atol=1e-12)
+        np.testing.assert_array_equal(pipe.fitted[0], reference)
+    pipe.fitted[0] = None
+    with pytest.raises(DataError) as caught:
+        pipe.transform(test)
+    assert caught.value.code == "EXPERIMENT_MODEL_INVALID"
+
+
+@pytest.mark.parametrize(("train", "message"), [
+    ([[1., 1., 1.], [2., 2., 2.]], "波段间变化过小"),
+    ([[2., 2., 2.], [1., 2., 4.]], "回归斜率为零或过小"),
+])
+def test_msc_rejects_degenerate_reference_or_slope(train, message):
+    with pytest.raises(DataError, match=message) as caught:
+        SpectralPipeline([MSC(op="msc")]).fit_transform(train)
+    assert caught.value.code == "EXPERIMENT_DEGENERATE"
+
+
+@pytest.mark.parametrize("method", ["convex_hull", "endpoints"])
+def test_continuum_matches_shared_operator_and_rejects_small_baseline(method):
+    from spectrumagent.preprocess.operators.continuum import continuum
+
+    spectra = [[.6, .3, .8, .4, .5], [.3, .4, .7, .4, .5]]
+    pipe = SpectralPipeline([Continuum(op="continuum", method=method)])
+    expected, _ = continuum(spectra, {"method": method})
+    np.testing.assert_allclose(pipe.fit_transform(spectra), expected)
+    assert pipe.fitted == [None]
+    for small in (0, 1e-13):
+        with pytest.raises(DataError, match="包络线包含零值或过小值") as caught:
+            pipe.transform([[small, .2, .3]])
+        assert caught.value.code == "EXPERIMENT_DEGENERATE"
+
+
+def test_operator_schema_preserves_sg_axis_validation(tmp_path):
+    body = config_for(tmp_path)
+    sg = {"op": "savgol", "window": 5, "polyorder": 2, "derivative": 1, "delta_nm": 5}
+    steps = [{"op": "absorbance"}, {"op": "msc"}, {"op": "continuum"}]
+    for chain in ([*steps, sg], [sg, *steps]):
+        assert len(ExperimentConfig.model_validate({**body, "preprocessing": chain}).preprocessing) == 4
+    body["wavelengths_nm"][1] += .01
+    with pytest.raises(ValidationError, match="等间隔波长轴"):
+        ExperimentConfig.model_validate({**body, "preprocessing": [*steps, sg]})
+
+
+def test_absorbance_msc_sg_experiment_predictions_survive_joblib_reload(tmp_path, workspace):
+    body = config_for(tmp_path)
+    for role in ("train", "test"):
+        path = Path(body[role]["paths"][0])
+        with np.load(path) as archive:
+            values = {key: archive[key] for key in archive.files}
+        values["X"] = .1 + .25 / (1 + np.exp(-values["X"] + values["X"].mean()))
+        np.savez(path, **values)
+    body["preprocessing"] = [
+        {"op": "absorbance"}, {"op": "msc"},
+        {"op": "savgol", "window": 5, "polyorder": 2, "derivative": 1, "delta_nm": 5},
+    ]
+    config = ExperimentConfig.model_validate(body)
+    service = ExperimentService(workspace)
+    result = service.run(config)
+    identifier = result["experiment_id"]
+    folder = service.folder(identifier)
+    saved = ExperimentConfig.model_validate_json((folder / "config.json").read_bytes())
+    assert saved.preprocessing == config.preprocessing
+    model = joblib.load(service.artifact(identifier, "model.joblib"))
+    test = load_input(config.test, config.wavelengths_nm, config.classes)
+    with np.load(folder / "test_predictions.npz") as actual:
+        np.testing.assert_array_equal(model.predict(test.X, config.wavelengths_nm), actual["prediction"])
+        np.testing.assert_array_equal(model.decision_function(test.X, config.wavelengths_nm), actual["responses"])
+    steps = [step.model_dump() for step in saved.preprocessing] + [{"op": "continuum"}]
+    groups = display_groups({}, {"preprocessing": steps})
+    assert groups["光谱处理"]["复用训练预处理"][1] == (
+        "吸光度变换 → MSC 散射校正 → SG 一阶导 (W5, 2阶, Δ5 nm) → 连续统去除"
+    )
+
+
+@pytest.mark.parametrize("class_count", [2, 3])
+@pytest.mark.parametrize("kernel", ["linear", "rbf"])
+def test_svm_response_matrix_matches_native_predictions(tmp_path, class_count, kernel):
+    from spectrumagent.experiments.service import ExperimentModel
+
+    body = config_for(tmp_path)
+    body.update(classes={2*index+5: str(index) for index in range(class_count)}, preprocessing=[],
+                model=dict(kind="svm", kernel=kernel, C=1.))
+    config = ExperimentConfig.model_validate(body)
+    model = ExperimentModel(config)
+    y = np.tile(sorted(config.classes), 12)
+    X = np.random.default_rng(62).normal(size=(len(y), len(config.wavelengths_nm))) + y[:, None]
+    model.fit(X, y)
+    responses = model.decision_function(X, config.wavelengths_nm)
+    assert responses.shape == (len(X), class_count)
+    np.testing.assert_array_equal(model.classes_[responses.argmax(axis=1)], model.estimator.predict(X))
+    if class_count == 2:
+        margins = model.estimator.decision_function(X)
+        np.testing.assert_array_equal(responses, np.column_stack((-margins, margins)))
+
+
+def test_binary_svm_exact_boundary_keeps_native_class_order(tmp_path):
+    from spectrumagent.experiments.service import ExperimentModel
+
+    body = config_for(tmp_path)
+    body.update(preprocessing=[], model=dict(kind="svm", kernel="linear", C=1.))
+    config = ExperimentConfig.model_validate(body)
+    model = ExperimentModel(config)
+    X = np.zeros((4, len(config.wavelengths_nm)))
+    X[:, 0] = [-2, -1, 1, 2]
+    model.fit(X, np.array([1, 1, 2, 2]))
+    boundary = np.zeros_like(X[:1])
+    assert model.estimator.decision_function(boundary)[0] == 0
+    np.testing.assert_array_equal(model.predict(boundary, config.wavelengths_nm), model.estimator.predict(boundary))
+
+
+def test_multiclass_vip_ranks_informative_bands_and_reports_fit_scale_coefficients():
+    rng = np.random.default_rng(34)
+    labels = np.tile([1, 2, 3], 100)
+    classes = {1: "A", 2: "B", 3: "C"}
+    wavelengths = np.arange(1100, 1160, 5)
+    X = rng.normal(size=(len(labels), len(wavelengths)))
+    hot = labels[:, None] == [1, 2, 3]
+    X[:, :3] = 5 * hot + .1 * X[:, :3]
+    estimator = PLSRegression(n_components=2, scale=True).fit(X, hot.astype(float))
+    report = wavelength_importance(estimator, wavelengths, classes)
+    assert report["method"] == "plsda_vip"
+    assert {row["wavelength_nm"] for row in report["top_wavelengths"][:3]} == set(wavelengths[:3])
+    assert min(report["vip"][:3]) > 1.5 and max(report["vip"][3:]) < 1
+    np.testing.assert_allclose(np.mean(np.square(report["vip"])), 1)
+    expected = (estimator.x_rotations_ @ estimator.y_loadings_.T).T
+    np.testing.assert_allclose([row["coefficients"] for row in report["coefficients_by_class"]], expected)
+    np.testing.assert_allclose(report["mean_absolute_coefficient"], np.abs(expected).mean(axis=0))
+    assert wavelength_importance(estimator, None, classes) is None
+    assert wavelength_importance(estimator, wavelengths[:-1], classes) is None
+    estimator.y_loadings_[:] = 0
+    assert wavelength_importance(estimator, wavelengths, classes) is None
+
+
+@pytest.mark.parametrize("settings", [
+    {"method": "spa"}, {"method": "spa", "top_k": 2, "threshold": 1.0},
+    {"method": "spa", "top_k": 2, "n_components": 1}, {"method": "vip"},
+    {"method": "vip", "top_k": 1}, {"method": "vip", "threshold": 0.},
+])
+def test_band_selection_requires_method_specific_parameters(settings):
+    with pytest.raises(ValidationError):
+        BandSelect(op="band_select", **settings)
+
+
+def test_band_selection_schema_requires_physical_axis_and_sg_first(tmp_path):
+    body = config_for(tmp_path)
+    select = {"op": "band_select", "method": "spa", "top_k": 3}
+    sg = {"op": "savgol", "window": 5, "polyorder": 2, "derivative": 1, "delta_nm": 5}
+    pca = {"op": "pca", "n_components": 3}
+    ExperimentConfig.model_validate({**body, "preprocessing": [sg, select, pca]})
+    for steps, message in (([select, sg], "波段选择前"), ([pca, select], "PCA 前"),
+                           ([{**select, "top_k": 10}], "超过输入波段数"),
+                           ([select, {**select, "top_k": 4}], "超过输入波段数")):
+        with pytest.raises(ValidationError, match=message):
+            ExperimentConfig.model_validate({**body, "preprocessing": steps})
+
+
+def test_spa_selects_independent_bands_and_freezes_the_physical_axis():
+    a, b, c = np.array([[1., -1, 1, -1], [1., 1, -1, -1], [1., -1, -1, 1]])
+    X = np.column_stack([3*a, 2*a, 2*b, 1.5*c, b+.1*c])
+    pipe = SpectralPipeline([BandSelect(op="band_select", method="spa", top_k=3)])
+    for _ in range(2):
+        np.testing.assert_array_equal(pipe.fit_transform(X), X[:, [0, 2, 3]])
+        np.testing.assert_array_equal(pipe.fitted[0], [0, 2, 3])
+        assert pipe.fitted[0].dtype == np.int64
+    holdout = np.roll(X, 1, axis=1)
+    np.testing.assert_array_equal(pipe.transform(holdout), holdout[:, [0, 2, 3]])
+    assert pipe.output_wavelengths([100, 110, 120, 130, 140]) == [100, 120, 130]
+    tied = SpectralPipeline([BandSelect(op="band_select", method="spa", top_k=2)])
+    tied.fit_transform(np.column_stack([a, a, b, b]))
+    np.testing.assert_array_equal(tied.fitted[0], [0, 2])
+    bound = SpectralPipeline([BandSelect(op="band_select", method="spa", top_k=4)])
+    with pytest.raises(DataError, match="线性独立") as caught:
+        bound.fit_transform(X)
+    assert caught.value.code == "EXPERIMENT_DEGENERATE"
+    pipe.fitted[0] = None
+    with pytest.raises(DataError) as caught:
+        pipe.transform(holdout)
+    assert caught.value.code == "EXPERIMENT_MODEL_INVALID"
+
+
+def test_vip_selection_filters_then_truncates_and_requires_training_labels():
+    rng = np.random.default_rng(73)
+    y = np.tile([1, 2], 60)
+    X = rng.normal(size=(len(y), 8))
+    X[:, :3] = (y[:, None] == 1) * 8 + .1 * X[:, :3]
+    pipe = SpectralPipeline([BandSelect(op="band_select", method="vip", threshold=1., top_k=2)])
+    with pytest.raises(DataError, match="训练子集的标签"):
+        pipe.fit_transform(X)
+    with pytest.raises(DataError, match="至少有两类"):
+        pipe.fit_transform(X, np.ones(len(X)))
+    actual = pipe.fit_transform(X, y, default_components=1)
+    indices = pipe.fitted[0]
+    assert len(indices) == 2 and 0 <= indices[0] < indices[1] < 3
+    np.testing.assert_array_equal(actual, X[:, indices])
+    holdout = X[:, ::-1]
+    np.testing.assert_array_equal(pipe.transform(holdout), holdout[:, indices])
+    restrictive = SpectralPipeline([BandSelect(op="band_select", method="vip", threshold=4.)])
+    with pytest.raises(DataError, match="少于 2 个波段") as caught:
+        restrictive.fit_transform(X, y)
+    assert caught.value.code == "EXPERIMENT_DEGENERATE"
+
+
+@pytest.mark.parametrize("method", ["vip", "spa"])
+def test_band_selected_experiment_archives_physical_axes_and_reload_predictions(tmp_path, workspace, method):
+    body = config_for(tmp_path)
+    body["preprocessing"] = [{"op": "band_select", "method": method, "top_k": 4}]
+    config = ExperimentConfig.model_validate(body)
+    service = ExperimentService(workspace)
+    result = service.run(config)
+    identifier = result["experiment_id"]
+    folder = service.folder(identifier)
+    wavelengths = result["wavelength_importance"]["selected_wavelengths_nm"]
+    assert len(wavelengths) == result["wavelength_importance"]["band_count"] == 4
+    model = joblib.load(service.artifact(identifier, "model.joblib"))
+    expected = np.asarray(config.wavelengths_nm)[model.pipeline.fitted[0]]
+    np.testing.assert_array_equal(wavelengths, expected)
+    assert wavelengths == result["processed_wavelengths_nm"]
+    test = load_input(config.test, config.wavelengths_nm, config.classes)
+    with np.load(folder / "test_predictions.npz") as predictions:
+        np.testing.assert_array_equal(model.predict(test.X, config.wavelengths_nm), predictions["prediction"])
+    curves = json.loads((folder / "curves.json").read_bytes())
+    assert curves["train_processed"]["axis"] == curves["test_processed"]["axis"] == wavelengths
+    assert curves["test_input"]["axis"] == config.wavelengths_nm
+    groups = display_groups({}, {"preprocessing": [step.model_dump() for step in config.preprocessing]})
+    assert groups["光谱处理"]["复用训练预处理"][1] == f"特征波段选择 ({method.upper()}, top_k=4)"
+
+
+def test_pca_result_keeps_component_axis_without_wavelength_importance(tmp_path, workspace):
+    body = config_for(tmp_path)
+    body["preprocessing"] = [{"op": "pca", "n_components": 3}]
+    service = ExperimentService(workspace)
+    result = service.run(ExperimentConfig.model_validate(body))
+    assert "wavelength_importance" not in result and "processed_wavelengths_nm" not in result
+    assert "wavelength_importance.png" not in result["artifacts"]
+    folder = service.folder(result["experiment_id"])
+    curves = json.loads((folder / "curves.json").read_bytes())
+    assert curves["test_processed"]["axis"] == [1, 2, 3]
+    assert "wavelength_importance.png" not in (folder / "report.html").read_text("utf-8")
 
 
 @pytest.mark.parametrize("overlap", ["same_file", "copied_file", "identical_spectra", "same_sample_id"])

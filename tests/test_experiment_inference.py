@@ -47,6 +47,91 @@ def input_file(tmp_path):
     return path,X,waves
 
 
+@pytest.mark.parametrize(("params", "score_definition", "method", "report_title"), [
+    (dict(kind="svm", kernel="linear", C=1.), "uncalibrated_svm_margin", "svm_linear_weight", "线性 SVM 波段权重"),
+    (dict(kind="svm", kernel="rbf", C=1.), "uncalibrated_svm_margin", None, None),
+    (dict(kind="rf", n_estimators=12), "rf_tree_vote_fraction", "rf_gini_importance", "随机森林波段重要性"),
+])
+def test_classifier_archive_reload_and_unlabelled_inference(application, tmp_path, params, score_definition, method, report_title):
+    from spectrumagent.experiments.inference import InferenceConfig
+
+    service = application.state.experiments
+    body = config_for(tmp_path)
+    body["model"] = params
+    record = service.run(ExperimentConfig.model_validate(body))
+    assert record["score_definition"] == score_definition
+    model_id = record["model_id"]
+    model = service.archive.load_model(model_id)
+    path, X, waves = input_file(tmp_path)
+    expected = model.estimator.predict(model.pipeline.transform(X))
+    inference = application.state.agent_tools.experiment_dialogue.inference.service
+    owner = AgentStore(service.paths.database).create_session()["id"]
+    config = InferenceConfig.model_validate(dict(model_id=model_id, input=dict(
+        kind="npz", paths=[str(path)], spectra_key="X", wavelengths_key="wavelengths_nm", input_stage="spectra",
+        neighborhood=1, evaluation_unit="spectrum",
+    )))
+    run = inference.submit(owner, config, inference.inspect(config))["inference_run_id"]
+    state = wait(inference, model_id, run)
+    assert state["status"] == "succeeded", state
+    result = inference.result(model_id, run)
+    assert result["score_definition"] == score_definition and "accuracy" not in result
+    with np.load(inference.artifact(model_id, run, "0.npz")) as prediction:
+        assert prediction["responses"].shape == (len(X), 2)
+        np.testing.assert_array_equal(prediction["prediction"], expected)
+        np.testing.assert_array_equal(prediction["responses"], model.decision_function(X, waves))
+        if params["kind"] == "rf":
+            np.testing.assert_allclose(prediction["responses"].sum(axis=1), 1.)
+
+    html = service.artifact(model_id, "report.html").read_text("utf-8")
+    assert "VIP ≥ 1.0" not in html
+    if method:
+        assert record["wavelength_importance"]["method"] == method and report_title in html
+        assert service.artifact(model_id, "wavelength_importance.png").read_bytes().startswith(b"\x89PNG")
+        payload = json.loads(service.artifact(model_id, "wavelength_importance.json").read_bytes())
+        features = (model.estimator.feature_importances_ if params["kind"] == "rf" else
+                    np.linalg.norm(model.estimator.coef_, axis=0))
+        np.testing.assert_allclose(payload["score"], features)
+        assert all("score" in row and "vip" not in row for row in payload["top_wavelengths"])
+    else:
+        assert "wavelength_importance" not in record and "wavelength_importance.png" not in record["artifacts"]
+
+
+def test_archive_without_classifier_discriminator_or_score_definition_loads(application, tmp_path):
+    import hashlib
+    import joblib
+
+    from spectrumagent.experiments.service import encode, sha256, write_json
+
+    service = application.state.experiments
+    body = config_for(tmp_path)
+    assert "kind" not in body["model"]
+    assert ExperimentConfig.model_validate(body).model.kind == "plsda"
+    result = service.run(ExperimentConfig.model_validate(body))
+    model_id = result["model_id"]
+    model = service.archive.load_model(model_id)
+    _, X, waves = input_file(tmp_path)
+    prediction = model.predict(X, waves)
+
+    folder = service.folder(model_id)
+    del model.score_definition
+    del model.config.model.__dict__["kind"]
+    model.config.model.__pydantic_fields_set__.discard("kind")
+    joblib.dump(model, folder / "model.joblib")
+    result["config"]["model"].pop("kind")
+    result.pop("score_definition")
+    write_json(folder / "config.json", result["config"])
+    result["config_sha256"] = hashlib.sha256(encode(result["config"]).encode()).hexdigest()
+    result["model_sha256"] = sha256(folder / "model.joblib")
+    for name in ("config.json", "model.joblib"):
+        artifact = folder / name
+        result["artifacts"][name] = {"sha256": sha256(artifact), "bytes": artifact.stat().st_size}
+    write_json(folder / "result.json", result)
+    reloaded = service.archive.load_model(model_id)
+    assert not hasattr(reloaded, "score_definition")
+    assert service.archive.model_metadata(model_id)["score_definition"] == "uncalibrated_pls_response"
+    np.testing.assert_array_equal(reloaded.predict(X, waves), prediction)
+
+
 def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     body = config_for(tmp_path)
     body['classes'] = {1:'PE', 2:'PET'}

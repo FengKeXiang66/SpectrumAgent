@@ -11,18 +11,26 @@ import pytest
 from test_experiment_tasks import application, workspace, prepared, wait_task
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.data import DataError
-from spectrumagent.experiments.results import ExperimentResults, FILES, PLOTS
-from spectrumagent.experiments.service import ExperimentModel
+from spectrumagent.experiments.results import ExperimentResults, FILES, OPTIONAL_FILES, OPTIONAL_PLOTS, PLOTS
+from spectrumagent.experiments.service import ExperimentModel, write_json
 
 
-def test_result_plots_and_offline_exports_match_saved_artifacts(application, tmp_path, monkeypatch):
+@pytest.mark.parametrize("has_importance", [True, False], ids=["new-vip", "legacy"])
+def test_result_plots_and_offline_exports_match_saved_artifacts(application, tmp_path, monkeypatch, has_importance):
+    if not has_importance:
+        monkeypatch.setattr("spectrumagent.experiments.service.wavelength_importance", lambda *_: None)
     dialogue, session = prepared(application, tmp_path)
     task = dialogue.tasks.submit(session, '确认执行', 'turn')
     row = wait_task(dialogue.tasks, session, task['task_id'])
     assert row['status'] == 'succeeded', row
     record = dialogue.service.get(row['experiment_id'])
     folder = dialogue.service.folder(row['experiment_id'])
+    if not has_importance:
+        record.pop('processed_wavelengths_nm')
+        write_json(folder / 'result.json', record)
     original = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    plots = PLOTS + (OPTIONAL_PLOTS if has_importance else ())
+    files = FILES + (OPTIONAL_FILES if has_importance else ())
 
     def cannot_train(*args):
         raise AssertionError('Reading or exporting results must not retrain')
@@ -40,7 +48,19 @@ def test_result_plots_and_offline_exports_match_saved_artifacts(application, tmp
         assert summary['classes'] == record['config']['classes']
         assert summary['processed_axis'] == 'wavelength_nm'
         assert 'paths' not in json.dumps(summary)
-        for name in PLOTS:
+        assert summary['has_importance_plot'] is has_importance
+        assert ('wavelength_importance' in summary) is has_importance
+        assert ('processed_wavelengths_nm' in summary) is has_importance
+        if has_importance:
+            assert summary['wavelength_importance'] == record['wavelength_importance']
+            importance = json.loads(original['wavelength_importance.json'])
+            assert importance['wavelengths_nm'] == summary['processed_wavelengths_nm']
+            assert importance['top_wavelengths'] == summary['wavelength_importance']['top_wavelengths']
+            assert original['wavelength_importance.png'].startswith(b'\x89PNG\r\n\x1a\n')
+        else:
+            missing = client.get(root + '/plots/wavelength_importance.png', headers=headers)
+            assert missing.json()['error'] == 'EXPERIMENT_ARTIFACT_NOT_FOUND'
+        for name in plots:
             response = client.get(root + '/plots/' + name, headers=headers)
             assert response.status_code == 200, response.text
             assert base64.b64decode(response.json()['png_base64']) == original[name]
@@ -48,17 +68,18 @@ def test_result_plots_and_offline_exports_match_saved_artifacts(application, tmp
         assert report.status_code == 200
         assert report.headers['content-type'] == 'application/octet-stream'
         html = report.content.decode('utf-8')
-        assert html.count('src="data:image/png;base64,') == 4
-        for name in PLOTS:
+        assert html.count('src="data:image/png;base64,') == len(plots)
+        assert ('关键波段贡献（VIP）' in html) is has_importance
+        for name in plots:
             assert f'src="{name}"' not in html
             assert base64.b64encode(original[name]).decode('ascii') in html
         bundle = client.get(root + '/export/bundle', headers=headers)
         assert bundle.status_code == 200
         with ZipFile(BytesIO(bundle.content)) as archive:
-            assert set(archive.namelist()) == {'report.html', 'result.json', *FILES}
+            assert set(archive.namelist()) == {'report.html', 'result.json', *files}
             assert archive.read('report.html') == report.content
             assert json.loads(archive.read('result.json')) == record
-            for name in FILES:
+            for name in files:
                 assert archive.read(name) == original[name]
         other = AgentStore(dialogue.database).create_session()['id']
         foreign = root.replace(session, other)
@@ -70,11 +91,17 @@ def test_result_plots_and_offline_exports_match_saved_artifacts(application, tmp
 
     # Changes to saved metrics, curves or report must never be presented/exported.
     results = ExperimentResults(dialogue)
-    for name, read in (
+    checked = [
         ('metrics.json', lambda: results.summary(session, task['task_id'])),
         ('test_input.png', lambda: results.plot(session, task['task_id'], 'test_input.png')),
         ('report.html', lambda: results.export(session, task['task_id'], 'report')),
-    ):
+    ]
+    if has_importance:
+        checked.extend([
+            ('wavelength_importance.png', lambda: results.export(session, task['task_id'], 'report')),
+            ('wavelength_importance.json', lambda: results.export(session, task['task_id'], 'bundle')),
+        ])
+    for name, read in checked:
         (folder / name).write_bytes(b'changed')
         with pytest.raises(DataError) as caught:
             read()

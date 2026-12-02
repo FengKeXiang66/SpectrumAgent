@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend.identity import EngineIdentity
 from test_experiment_conversation import application, machine_for, patch_for, ScriptedModel, tool, wait_task, workspace
+from test_experiments import config_for
 from test_experiment_inference import train, wait
 from test_group_split import demo_data
 from spectrumagent.agent.state import AgentStore
@@ -77,9 +78,9 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
         if isinstance(file,(str,Path)) and Path(file)==test:
             assert not block_holdout, 'Study opened the holdout'
         return real_load(file,*args,**kwargs)
-    def fit(pipe,array):
+    def fit(pipe,array,*args,**kwargs):
         fitting.append(np.array(array))
-        return real_fit(pipe,array)
+        return real_fit(pipe,array,*args,**kwargs)
     monkeypatch.setattr(np,'load',load)
     monkeypatch.setattr(SpectralPipeline,'fit_transform',fit)
     proposal = chat(application,owner,'分析一下哪种预处理和潜变量准确率最高，折数 3，潜变量 1-3；预处理候选：原谱、SG1；归一化候选：无、L2')
@@ -104,6 +105,21 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
         for observed in fitting:
             assert any(np.array_equal(observed,X[assignment!=fold]) for fold in range(1,4))
     assert str(test) not in json.loads((manager.folder(identifier)/'sources.json').read_bytes())
+    # Exercise old saved candidates and plans, both of which lacked a model tag.
+    folder = manager.folder(identifier)
+    legacy = json.loads((folder/'result.json').read_bytes())
+    for row in legacy['candidates']:
+        for key in ('model_kind','model_params','model_label','model_complexity'):
+            row.pop(key)
+    write_json(folder/'result.json',legacy)
+    plan = json.loads((folder/'plan.json').read_bytes())
+    plan['config']['model'].pop('kind')
+    for key in ('model_kinds','other_models'):
+        plan['options'].pop(key)
+    write_json(folder/'plan.json',plan)
+    state = json.loads((folder/'status.json').read_bytes())
+    state.update(result_sha256=study.sha256(folder/'result.json'), plan_sha256=study.sha256(folder/'plan.json'))
+    write_json(folder/'status.json',state)
     block_holdout = False
     identity = EngineIdentity()
     fresh = create_app(base.service.paths,identity)
@@ -120,6 +136,204 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
     chat(fresh,owner,'确认执行')
     task = wait_task(stored.tasks,owner,stored.tasks.latest(owner))
     assert task['status']=='succeeded',task
+
+
+def test_study_classifier_grid_is_explicit_and_model_parameters_have_defaults(tmp_path):
+    config = ExperimentConfig.model_validate(config_for(tmp_path))
+    waves = config.wavelengths_nm
+    default = study.options("寻优，潜变量 1-3；SVM C：无效", waves, [])
+    models = study.model_candidates(config, default)
+    assert [(model["kind"], model["n_components"]) for model in models] == [("plsda", 1), ("plsda", 2), ("plsda", 3)]
+    explicit = study.options("模型候选：SVM、随机森林；SVM C：0.1、1、10；RF 树数：5、10；RF 最大深度：不限、3", waves, [])
+    models = study.model_candidates(config, explicit)
+    assert explicit["components"] == []
+    assert [(model["kernel"], model["C"]) for model in models if model["kind"]=="svm"] == [
+        (kernel,cost) for kernel in ("linear","rbf") for cost in (.1,1.,10.)]
+    assert [(model["n_estimators"], model["max_depth"]) for model in models if model["kind"]=="rf"] == [
+        (5,None), (5,3), (10,None), (10,3)]
+    assert all(model["random_state"]==42 for model in models if model["kind"]=="rf")
+    with pytest.raises(ValueError):
+        study.options("模型候选：RF；RF 树数：1001", waves, [])
+
+
+@pytest.mark.parametrize(("option", "message"), [
+    ("SVM 核函数：poly", "SVM 核函数只支持 linear 或 rbf。"),
+    ("SVM C：0", "SVM C 须为大于 0 的有限数。"),
+    ("SVM C：nan", "SVM C 须为大于 0 的有限数。"),
+    ("RF 树数：1001", "随机森林树数须为 1–1000 的整数。"),
+    ("RF 树数：2.5", "随机森林树数须为 1–1000 的整数。"),
+    ("RF 最大深度：-1", "随机森林最大深度须为正整数或“不限”。"),
+])
+def test_classifier_options_report_invalid_values_in_chinese(option, message):
+    with pytest.raises(ValueError) as caught:
+        study.classifier_options(f"模型候选：SVM、RF；{option}")
+    assert type(caught.value) is ValueError and str(caught.value) == message
+
+
+def test_invalid_classifier_study_shows_only_the_safe_parameter_error(application,tmp_path):
+    _,owner,_,_ = grouped_draft(application,tmp_path)
+    events = chat(application,owner,"发起寻优；模型候选：RF；RF 树数：1001")
+    assert events[-1][0] == "clarify"
+    assert events[-1][1]["question"] == "寻优 · 随机森林树数须为 1–1000 的整数。"
+
+
+def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application,tmp_path,monkeypatch):
+    base,owner,training,holdout = grouped_draft(application,tmp_path)
+    manager = base.study
+    calls = []
+    fit = SpectralPipeline.fit_transform
+    load = np.load
+    block_holdout = True
+    def observe_fit(pipe, X, y=None, **kwargs):
+        calls.append((X.copy(), y.copy()))
+        return fit(pipe, X, y, **kwargs)
+    def observe_load(path,*args,**kwargs):
+        assert not block_holdout or not isinstance(path,(str,Path)) or Path(path)!=holdout
+        return load(path,*args,**kwargs)
+    monkeypatch.setattr(SpectralPipeline,'fit_transform',observe_fit)
+    monkeypatch.setattr(np,'load',observe_load)
+
+    events = chat(application,owner,'发起寻优，折数 3，潜变量 1-2；预处理候选：原谱；归一化候选：无；'
+                  '模型候选：PLS-DA、SVM、RF；SVM 核函数：linear；SVM C：1；RF 树数：8；RF 最大深度：3')
+    assert 'SVM · linear · C=1' in events[-1][1]['question'] and 'RF · 8树' in events[-1][1]['question']
+    identifier = base.confirmation(owner)[2]
+    chat(application,owner,'确认寻优')
+    completed = until(manager,owner,identifier)
+    assert completed['status']=='succeeded',completed
+    result = manager.result(owner,identifier)
+    assert len(result['candidates'])==4 and len(calls)==3
+    with load(manager.folder(identifier)/'training_cache.npz') as archive:
+        for index,(X,y) in enumerate(calls,1):
+            training_side=archive['fold_assignment']!=index
+            np.testing.assert_array_equal(X,archive['X'][training_side])
+            np.testing.assert_array_equal(y,archive['y'][training_side])
+    assert result['evaluation_target']=='pixel'
+    assert all('cv_f1' in row for row in result['candidates'])
+
+    block_holdout = False
+    for kind in ('svm','rf'):
+        candidate = next(row for row in result['candidates'] if row['model_kind']==kind)
+        assert candidate['n_components'] is None
+        events = chat(application,owner,f'采用候选 {candidate["id"]}新建正式训练 {identifier}')
+        assert '确认执行' in events[-1][1]['question'],events
+        assert base._config(base._read(owner)).model.model_dump()==candidate['model_params']
+        chat(application,owner,'确认执行')
+        task = wait_task(base.tasks,owner,base.tasks.latest(owner))
+        assert task['status']=='succeeded',task
+        assert base.service.get(task['experiment_id'])['config']['model']==candidate['model_params']
+
+
+def test_study_new_operators_are_opt_in():
+    waves = np.arange(1100, 1175, 5)
+    options = study.options("", waves, [])
+    expected = []
+    for profile in ("原谱", "SG1(W9)", "SG1(W15)", "SG2(W9)", "SG2(W15)"):
+        spectral = []
+        if profile.startswith("SG"):
+            spectral = [dict(op="savgol", polyorder=2, derivative=int(profile[2]),
+                             delta_nm=5., window=int(profile[5:-1]))]
+        for name, normalization in (("无", []), ("L2", [{"op": "l2"}]), ("SNV", [{"op": "snv"}])):
+            expected.append({"name": f"{profile} / {name}", "steps": spectral + normalization + [{"op": "center"}]})
+    assert options["preparations"] == expected
+    native = waves.astype(float)
+    native[1] += .01
+    assert study.options("", native, [])["preparations"] == expected[:3]
+
+
+def test_study_fits_msc_for_each_training_fold_with_explicit_operators(tmp_path, monkeypatch):
+    config = ExperimentConfig.model_validate(config_for(tmp_path))
+    waves = config.wavelengths_nm
+    opts = study.options("预处理候选：原谱、吸光度、连续统、SG1；归一化候选：无、MSC；"
+                         "SG窗口 5、9；潜变量 1-1", waves, [])
+    preparations = opts["preparations"]
+    assert len(preparations) == 10
+    assert [prep["name"] for prep in preparations if any(step["op"] == "msc" for step in prep["steps"])] == [
+        "原谱 / MSC", "吸光度 / MSC", "连续统 / MSC", "SG1(W5) / MSC", "SG1(W9) / MSC",
+    ]
+    assert [step["window"] for prep in preparations for step in prep["steps"] if step["op"] == "savgol"] == [5, 5, 9, 9]
+    assert all("window" not in step for prep in preparations for step in prep["steps"] if step["op"] != "savgol")
+
+    rng = np.random.default_rng(479)
+    labels = np.tile([1, 2], 24)
+    X = np.linspace(.25, .8, len(waves)) + rng.normal(0, .03, (len(labels), len(waves)))
+    X += (labels[:, None] == 2) * .05 * np.sin(np.arange(len(waves)))
+    origins = [{"sample_id": f"object-{index // 4}"} for index in range(len(labels))]
+    data = inputs.Samples(X, labels, origins, {}, "spectrum")
+    _, folds, _, _ = study.make_folds(data, "npz_group", opts, config)
+
+    expected = []
+    for prep in preparations:
+        steps = ExperimentConfig.model_validate({**config.model_dump(), "preprocessing": prep["steps"]}).preprocessing
+        for index, step in enumerate(steps):
+            if step.op == "msc":
+                for train, _ in folds:
+                    before_msc = SpectralPipeline(steps[:index]).fit_transform(X[train])
+                    expected.append(before_msc.mean(axis=0))
+
+    references = []
+    apply = SpectralPipeline._step
+    def observe(array, step, fitted=None):
+        transformed, result = apply(array, step, fitted)
+        if step.op == "msc":
+            references.append((fitted is None, result.copy()))
+        return transformed, result
+
+    monkeypatch.setattr(SpectralPipeline, "_step", staticmethod(observe))
+    result = study.evaluate(config, data, folds, opts, lambda **_: None)
+    assert len(references) == 2 * len(expected)
+    assert len(expected) == 5 * len(folds)
+    assert not np.allclose(expected[0], expected[1])
+    for index, reference in enumerate(expected):
+        fit, validation = references[2*index:2*index+2]
+        assert fit[0] and not validation[0]
+        np.testing.assert_allclose(fit[1], reference)
+        np.testing.assert_array_equal(validation[1], fit[1])
+    assert len(result["candidates"]) == 10
+    assert all("cv_f1" in candidate and "error" not in candidate for candidate in result["candidates"])
+    assert result["best"] == result["candidates"][0]["id"]
+
+
+@pytest.mark.parametrize("method", ["vip", "spa"])
+def test_study_band_selection_freezes_each_training_fold_without_validation(tmp_path, monkeypatch, method):
+    from spectrumagent.experiments import band_selection
+
+    config = ExperimentConfig.model_validate(config_for(tmp_path))
+    rng = np.random.default_rng(52)
+    labels = np.tile([1, 2], 24)
+    X = rng.normal(size=(len(labels), len(config.wavelengths_nm)))
+    X[:, :3] += 2 * (labels[:, None] == 2)
+    origins = [{"sample_id": f"object-{index // 4}"} for index in range(len(labels))]
+    data = inputs.Samples(X, labels, origins, {}, "spectrum")
+    opts = study.options("折数 3，潜变量 1-2", config.wavelengths_nm, [])
+    opts["preparations"] = [{"name": method, "steps": [{"op": "band_select", "method": method, "top_k": 4}]}]
+    _, folds, _, _ = study.make_folds(data, "npz_group", opts, config)
+
+    actual = []
+    real_select = band_selection.select_bands
+    def observed(fold_X, step, fold_y, default_components):
+        indices = real_select(fold_X, step, fold_y, default_components)
+        actual.append((fold_X.copy(), fold_y.copy(), default_components, indices))
+        return indices
+
+    slices = []
+    real_step = SpectralPipeline._step
+    def observed_slice(matrix, step, fitted=None):
+        values, saved = real_step(matrix, step, fitted)
+        slices.append((matrix.copy(), values.copy()))
+        return values, saved
+
+    monkeypatch.setattr(band_selection, "select_bands", observed)
+    monkeypatch.setattr(SpectralPipeline, "_step", staticmethod(observed_slice))
+    result = study.evaluate(config, data, folds, opts, lambda **_: None)
+    expected = [(lv, train, validation) for lv in ([1, 2] if method == "vip" else [1]) for train, validation in folds]
+    assert len(actual) == len(expected) and len(slices) == 2 * len(expected)
+    for i, ((features, truth, components, indices), (lv, train, validation)) in enumerate(zip(actual, expected)):
+        assert components == lv
+        np.testing.assert_array_equal(features, X[train])
+        np.testing.assert_array_equal(truth, labels[train])
+        np.testing.assert_array_equal(slices[2*i+1][0], X[validation])
+        np.testing.assert_array_equal(slices[2*i+1][1], X[validation][:, indices])
+    assert all("cv_f1" in row for row in result["candidates"])
 
 
 def test_pixel_precision_recall_follow_fold_and_pooled_sklearn_metrics(tmp_path,monkeypatch):
@@ -164,10 +378,10 @@ def test_study_cancel_recovery_and_exploratory_confirmation(application,tmp_path
     assert '确认探索性寻优' in chat(application,owner,'确认执行')[-1][1]['question']
     entered,release = Event(),Event()
     original = SpectralPipeline.fit_transform
-    def blocked(pipe,X):
+    def blocked(pipe,X,*args,**kwargs):
         entered.set()
         assert release.wait(7)
-        return original(pipe,X)
+        return original(pipe,X,*args,**kwargs)
     monkeypatch.setattr(SpectralPipeline,'fit_transform',blocked)
     task = chat(application,owner,'确认探索性寻优')
     identifier = next(payload['result_summary']['study_id'] for kind,payload in task if kind=='step')

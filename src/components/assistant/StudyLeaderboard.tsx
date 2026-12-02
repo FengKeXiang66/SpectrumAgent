@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { StudyCandidate, StudyResult } from './api';
-import { candidateCommand, candidatePage, candidatePageSize, compatibleCandidates, filterCandidates, hasPrecisionRecall, sortCandidates, type CandidateSortKey } from './study-ranking';
+import { candidateCommand, candidatePage, candidatePageSize, compatibleCandidates, filterCandidates, modelLabel, hasPrecisionRecall, sortCandidates, type CandidateSortKey } from './study-ranking';
 import { sampleReasons } from './sample-evaluation-form';
 export { candidateCommand, topCandidates } from './study-ranking';
 export const pct = (value?:number|null) => value==null?'—':(value*100).toFixed(2)+'%';
@@ -53,16 +53,16 @@ export function CandidateTable({rows,result,title,enabled,adopt,sortKey}:{sortKe
   const arrow=(key:CandidateSortKey)=>key===sortKey?' ↓':'';
   rows=rows.filter(row=>(row.evaluation_target??'pixel')===(result.evaluation_target??'pixel'));
   if(result.evaluation_target==='sample')return <>
-    <div className="experiment-table"><table><caption>{title} · 实物 pooled OOF 主排名（折间波动仅辅助）</caption><thead><tr><th>候选</th><th>预处理</th><th>潜变量</th><th>实物 OOF Macro-F1{arrow('balanced')}</th><th>实物 OOF 精确率{arrow('precision')}</th><th>实物 OOF 召回率{arrow('recall')}</th><th>实物 OOF 准确率</th><th>实物纳入／总数</th><th>观测 OOF F1</th><th>观测／实物排名</th><th>折 F1 均值 ± SD（辅助）</th><th>操作</th></tr></thead><tbody>
-      {rows.map(row=><tr key={row.id} className={row.id===result.best?'study-recommendation':undefined}><th>{row.id}{row.id===result.best&&<small>OOF 最高分</small>}</th><td>{row.name}</td><td>{row.n_components}</td><td>{pct(row.cv_f1)}</td><td>{pct(row.cv_precision)}</td><td>{pct(row.cv_recall)}</td><td>{pct(row.cv_accuracy)}</td>
+    <div className="experiment-table"><table><caption>{title} · 实物 pooled OOF 主排名（折间波动仅辅助）</caption><thead><tr><th>候选</th><th>预处理</th><th>模型 / 参数</th><th>实物 OOF Macro-F1{arrow('balanced')}</th><th>实物 OOF 精确率{arrow('precision')}</th><th>实物 OOF 召回率{arrow('recall')}</th><th>实物 OOF 准确率</th><th>实物纳入／总数</th><th>观测 OOF F1</th><th>观测／实物排名</th><th>折 F1 均值 ± SD（辅助）</th><th>操作</th></tr></thead><tbody>
+      {rows.map(row=><tr key={row.id} className={row.id===result.best?'study-recommendation':undefined}><th>{row.id}{row.id===result.best&&<small>OOF 最高分</small>}</th><td>{row.name}</td><td>{modelLabel(row)}</td><td>{pct(row.cv_f1)}</td><td>{pct(row.cv_precision)}</td><td>{pct(row.cv_recall)}</td><td>{pct(row.cv_accuracy)}</td>
         <td>{row.sample_oof?`${row.sample_oof.included} / ${row.sample_oof.total}`:'—'}</td><td>{pct(row.pixel_oof_f1)}</td><td>{row.pixel_rank??'—'}／{row.sample_rank??'无效'}</td><td>{pct(row.fold_f1_mean)} ± {pct(row.fold_f1_sd)}</td>
         <td>{row.error?<span role="status">{row.error}</span>:<button disabled={!enabled||row.cv_f1===undefined} onClick={()=>adopt(row)}>采用</button>}</td></tr>)}
     </tbody></table></div>{rows.map(row=><StudyCandidateDetails key={row.id} row={row} classes={result.classes}/>)}</>;
   return <div className="experiment-table"><table><caption>{title} · CV 折间均值 ± 标准差</caption>
-    <thead><tr><th>候选</th><th>预处理</th><th>潜变量</th><th>CV Macro-F1{arrow('balanced')}</th><th>CV 精确率{arrow('precision')}</th><th>CV 召回率{arrow('recall')}</th><th>CV 准确率</th><th>训练 Macro-F1</th><th>训练准确率</th><th>操作</th></tr></thead>
+    <thead><tr><th>候选</th><th>预处理</th><th>模型 / 参数</th><th>CV Macro-F1{arrow('balanced')}</th><th>CV 精确率{arrow('precision')}</th><th>CV 召回率{arrow('recall')}</th><th>CV 准确率</th><th>训练 Macro-F1</th><th>训练准确率</th><th>操作</th></tr></thead>
     <tbody>{rows.map(row=><tr key={row.id} className={row.id===result.best?'study-recommendation':undefined}>
       <th>{row.id}{row.id===result.best&&<small>最高分</small>}</th>
-      <td>{row.name}</td><td>{row.n_components}</td>{row.error?<td colSpan={7}>{row.error}</td>:<>
+      <td>{row.name}</td><td>{modelLabel(row)}</td>{row.error?<td colSpan={7}>{row.error}</td>:<>
         <td>{pct(row.cv_f1)} ± {pct(row.cv_f1_sd)}</td><td>{pct(row.cv_precision)} ± {pct(row.cv_precision_sd)}</td><td>{pct(row.cv_recall)} ± {pct(row.cv_recall_sd)}</td><td>{pct(row.cv_accuracy)} ± {pct(row.cv_accuracy_sd)}</td>
         <td>{pct(row.train_f1)}</td><td>{pct(row.train_accuracy)}</td>
         <td><button disabled={!enabled} onClick={()=>adopt(row)}>采用</button></td></>}
@@ -86,7 +86,7 @@ export default function StudyLeaderboard({result,enabled,send}:{result:StudyResu
       <select aria-label="筛选预处理" value={name} onChange={event=>{setName(event.target.value);setPage(0);}}>
         <option value="">全部预处理</option>{[...new Set(candidates.map(row=>row.name))].map(option=><option key={option}>{option}</option>)}
       </select>
-      <input aria-label="搜索候选" value={search} placeholder="按候选编号、预处理搜索"
+      <input aria-label="搜索候选" value={search} placeholder="按编号、预处理或模型搜索"
         onChange={event=>{setSearch(event.target.value);setPage(0);}}/>
       <CandidateSort value={sortKey} rows={candidates} onChange={key=>{setSort(key);setPage(0);}}/>
     </div>

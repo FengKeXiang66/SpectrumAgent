@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
+from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .conversation import PATHS, merge
 from .inference import InferenceConfig, InferenceService
 from .inference_presentation import change_list, display_groups
@@ -243,7 +244,8 @@ class InferenceDialogue:
         if model:
             details['模型 SHA-256'] = model['sha256']
             details['复用的模型参数'] = {key:model[key] for key in ('preprocessing','parameters','wavelengths_nm')}
-        science = '复用已拟合模型。无真值标签时不输出准确率，PLS 响应不是概率。'
+        score_definition = (model or {}).get('score_definition', SCORE_DEFINITIONS['plsda'])
+        science = '复用已拟合模型。无真值标签时不输出准确率。'+SCORE_NOTES[score_definition]
         if shown.get('input',{}).get('kind')=='envi':
             science += ' 整图邻域可能跨材质边界，前景筛除与闭集分类均不能识别未知类别。'
         def display(label, value):
@@ -309,7 +311,7 @@ class InferenceDialogue:
                     lines.append(f'可继承上次已核验的 ENVI 预设（推理 {seed[:8]}）。以上显示本次实际生效值。')
             plan='\n'.join(lines)
             plan += '\n复用训练时已拟合预处理：'+json.dumps(model['preprocessing'],ensure_ascii=False)
-            plan += '\n只执行推理，不重新训练。无真值标签，不输出准确率；PLS响应不是概率。'
+            plan += '\n只执行推理，不重新训练。无真值标签，不输出准确率。'+SCORE_NOTES[model['score_definition']]
             if config.input.kind=='envi':
                 plan += '\n整图推理无训练ROI材质隔离，邻域可能跨材质边界；只输出已知类别，未实现背景或未知类拒识。'
             question = '请核对模型、数据与方案；单独回复“确认推理”后执行。'

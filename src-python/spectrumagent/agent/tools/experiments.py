@@ -5,7 +5,7 @@ from pydantic import Field, FiniteFloat, model_validator
 
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session
-from spectrumagent.experiments.schema import L2, Center, Standard, SNV, Metric, SampleDefinition
+from spectrumagent.experiments.schema import Absorbance, BandSelect, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard
 
 
 class ArchiveDraft(ToolInput):
@@ -60,10 +60,20 @@ class SGDraft(ToolInput):
 
 
 class ModelDraft(ToolInput):
+    kind: Literal["plsda", "svm", "rf"] | None = None
     n_components: int | None = None
     scale: bool | None = None
     max_iter: int | None = None
     tol: FiniteFloat | None = None
+
+    kernel: Literal["linear", "rbf"] | None = None
+    C: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    gamma: Literal["scale", "auto"] | Annotated[FiniteFloat, Field(gt=0)] | None = None
+    class_weight: Literal["balanced"] | None = None
+    n_estimators: Annotated[int, Field(ge=1, le=1000)] | None = None
+    max_depth: Annotated[int, Field(ge=1)] | None = None
+    min_samples_leaf: Annotated[int, Field(ge=1)] | None = None
+    random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] | None = None
 
 
 class PCADraft(ToolInput):
@@ -113,7 +123,7 @@ class GridAxis(ToolInput):
     step_nm: Annotated[FiniteFloat, Field(gt=0)]
 
 
-PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft], Field(discriminator='op')]
+PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelect], Field(discriminator='op')]
 
 
 class PreprocessingEdit(ToolInput):
@@ -169,6 +179,16 @@ class CompareExperiments(ToolInput):
     second_id: Reference
 
 
+class WorkspaceSplit(ToolInput):
+    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)]
+
+
+def workspace_split(dialogue, args):
+    from spectrumagent.experiments.workspace_training import split
+
+    return split(dialogue, owner_session.get(), args.test_numbers)
+
+
 def register_experiments(registry, dialogue):
     registry.experiment_dialogue = dialogue
     from ..sample_evaluation import register as register_sample_evaluation
@@ -187,6 +207,9 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.draft_get', NoArguments,
                       '读取本会话的训练测试实验草稿、修订号、方案与待补字段',
                       lambda args: dialogue.view(owner_session.get()))
+    registry.register('experiments.workspace_split', WorkspaceSplit,
+                      '按当前工作台草稿的图片清单编号设置完整测试集，其余图片留作训练。只改划分，不训练或寻优。',
+                      lambda args: workspace_split(dialogue, args))
     registry.register('experiments.input_inspect', InspectInput,
                       '检查用户提供的输入源引用；只返回文件类型、NPZ字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))

@@ -17,6 +17,7 @@ from backend.paths import AppPaths
 from spectrumagent.app import create_app
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.data import DataError
+from spectrumagent.experiments.results import OPTIONAL_PLOTS, PLOTS
 from spectrumagent.experiments.schema import ExperimentConfig
 from spectrumagent.experiments.service import ExperimentModel, write_json
 from spectrumagent.storage import guard
@@ -98,7 +99,9 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
         assert summary.json()['model']['preprocessing'] == original['config']['preprocessing']
         assert client.get(base + f'/experiment-history/{identifier}/plots/test_input.png').status_code == 200
         html = client.get(base + f'/experiment-history/{identifier}/export/report')
-        assert html.status_code == 200 and html.content.count(b'data:image/png;base64,') == 4
+        expected_plots = PLOTS + tuple(name for name in OPTIONAL_PLOTS if name in original['artifacts'])
+        assert html.status_code == 200 and html.content.count(b'data:image/png;base64,') == len(expected_plots)
+        assert b'VIP' in html.content and 'wavelength_importance.png' in expected_plots
         selected = client.post(base + '/experiment-history/selection', json={'experiment_id': identifier})
         assert selected.status_code == 200, selected.text
         assert selected.json()['archived_experiment_id'] == identifier

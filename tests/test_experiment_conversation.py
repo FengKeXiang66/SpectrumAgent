@@ -362,7 +362,13 @@ def test_retraining_finished_draft_uses_new_focused_archive(application,tmp_path
     assert draft.confirmation(owner) is None
 
 
-def test_change_one_operator_and_explicitly_replace_multiple_steps(application,tmp_path):
+@pytest.mark.parametrize(("request_text", "steps", "expected_text"), [
+    ("把预处理改成 L2 + 标准化", ["l2", "standard_scale"], "训练集标准化"),
+    ("把预处理改成先吸光度再MSC，最后做连续统去除", ["absorbance", "msc", "continuum"], "连续统去除"),
+    ("把预处理改成先做SG一阶导数，再用VIP选4个波段",
+     ["savgol", "band_select"], "训练集特征波段选择"),
+])
+def test_change_one_operator_and_explicitly_replace_multiple_steps(application,tmp_path,request_text,steps,expected_text):
     body, patch = patch_for(tmp_path)
     base = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(base.database).create_session()['id']
@@ -377,11 +383,61 @@ def test_change_one_operator_and_explicitly_replace_multiple_steps(application,t
                 if kind=='step' and data['tool']=='experiments.draft_presentation')
     assert card['draft_ready'] and '移除原第 1 步 l2' in card['draft_changes'] and '加入第 1 步 snv' in card['draft_changes']
     assert [row['op'] for row in base._read(owner)['document']['preprocessing']]==['snv','center']
+    parameters = {'savgol': {'window': 5, 'polyorder': 2, 'derivative': 1, 'delta_nm': 5},
+                  'band_select': {'method': 'vip', 'top_k': 4}}
     multiple = ScriptedModel(tool('experiments.draft_update',{'expected_revision':2,
-        'preprocessing':[{'op':'l2'},{'op':'standard_scale'}]}))
-    events = list(machine_for(application,owner,multiple).message(content='把预处理改成 L2 + 标准化'))
-    assert events[-1][0]=='clarify'
-    assert [row['op'] for row in base._read(owner)['document']['preprocessing']]==['l2','standard_scale']
+        'preprocessing':[{'op':op, **parameters.get(op,{})} for op in steps]}))
+    events = list(machine_for(application,owner,multiple).message(content=request_text))
+    assert events[-1][0]=='clarify' and expected_text in events[-1][1]['question']
+    assert [row['op'] for row in base._read(owner)['document']['preprocessing']]==steps
+
+
+def test_composite_edit_can_replace_two_steps_with_one_absorbance(application, tmp_path):
+    body, patch = patch_for(tmp_path)
+    train = Path(body['train']['paths'][0])
+    with np.load(train) as archive:
+        values = {key: archive[key] for key in archive.files}
+    np.savez(train, **values, X1=values['X'])
+    base = application.state.agent_tools.experiment_dialogue
+    owner = AgentStore(base.database).create_session()['id']
+    base.capture(owner, f'训练数据 "{train}" 测试数据 "{body["test"]["paths"][0]}"')
+    patch['preprocessing'] = [{'op':'l2'}, {'op':'center'}]
+    base.update(owner, DraftUpdate.model_validate(patch))
+    update = dict(expected_revision=1, train=dict(kind='npz', spectra_key='X1'),
+                  preprocessing=[dict(op='absorbance', clip=False)])
+    model = ScriptedModel(tool('experiments.draft_update', update))
+    events = list(machine_for(application,owner,model).message(
+        content='把训练集特征键改为 X1，预处理只做吸光度变换（clip 设为 false）'))
+    assert events[-1][0]=='clarify' and base.view(owner)['can_run'],events
+    document = base._read(owner)['document']
+    assert document['train']['spectra_key']=='X1'
+    assert document['preprocessing']==[dict(op='absorbance',clip=False)]
+
+    # A local edit still rejects an unintended full replacement, including on retry.
+    update = dict(expected_revision=2, preprocessing=[dict(op='snv')])
+    model = ScriptedModel(tool('experiments.draft_update', update), tool('experiments.draft_update', update))
+    events = list(machine_for(application,owner,model).message(content='把第1步的 clip 改为 true'))
+    assert events[-1][0]=='error'
+    assert '保留其他步骤。已保存' in events[-1][1]['detail']
+    assert '。。' not in events[-1][1]['detail'] and '。，' not in events[-1][1]['detail']
+
+
+def test_classifier_switch_and_partial_edits_do_not_mix_parameter_blocks(application,tmp_path):
+    body, patch = patch_for(tmp_path)
+    base = application.state.agent_tools.experiment_dialogue
+    owner = AgentStore(base.database).create_session()['id']
+    base.capture(owner, f'训练数据 "{body["train"]["paths"][0]}" 测试数据 "{body["test"]["paths"][0]}"')
+    base.update(owner,DraftUpdate.model_validate(patch))
+    view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=1, model=dict(kind="svm", C=2.))))
+    assert not view["can_run"] and "核函数 待补充" in view["plan"] and "kernel" in view["question"]
+    view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=2, model=dict(kernel="rbf"))))
+    assert view["can_run"]
+    assert base._config(base._read(owner)).model.model_dump() == dict(kind="svm", kernel="rbf", C=2., gamma="scale", class_weight=None)
+    view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=3, model=dict(kind="rf", n_estimators=10,max_depth=3))))
+    assert view["can_run"] and "随机森林" in view["plan"]
+    base.update(owner,DraftUpdate.model_validate(dict(expected_revision=4, model=dict(max_depth=None))))
+    assert base._config(base._read(owner)).model.model_dump() == dict(
+        kind="rf", n_estimators=10, max_depth=None, min_samples_leaf=1, class_weight=None, random_state=42)
 
 
 def test_input_inspection_directory_and_session_isolation(tmp_path, application):

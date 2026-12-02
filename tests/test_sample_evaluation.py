@@ -204,6 +204,29 @@ def test_form_works_offline_and_native_tools_open_same_persisted_report(applicat
     assert dialogue.service.sample_evaluations.view(identifier)['report']['status']=='not_applicable'
 
 
+def test_natural_followup_uses_the_open_sample_evaluation_form(application, tmp_path):
+    base = application.state.agent_tools.experiment_dialogue
+    identifier = base.service.run(roi_config(tmp_path))['experiment_id']
+    from spectrumagent.agent.state import AgentStore
+    owner = AgentStore(base.database).create_session()['id']
+    open_form = ScriptedModel(tool('experiments.history_list', {'limit':1}),
+                              tool('experiments.sample_evaluation_get', {'experiment_id':identifier}))
+    events = list(machine_for(application,owner,open_form).message(content='打开上次实验的实物级评价报告'))
+    assert events[-1][0]=='done'
+    assert base.focus(owner) is None
+    update = ScriptedModel(tool('experiments.sample_evaluation_update', dict(
+        experiment_id=identifier, expected_revision=0, mode='IMAGE', minimum_valid=100)))
+    events = list(machine_for(application,owner,update).message(content='一图一物，有效观测阈值100'))
+    assert events[-1][0]=='done',events
+    assert any(payload['tool']=='experiments.sample_evaluation_update' and payload['status']=='ok'
+               for kind,payload in events if kind=='step')
+    context = next(json.loads(row['content'])['sample_evaluation_form'] for row in update.requests[0][0]
+                   if row['role']=='system' and row['content'].startswith('{"sample_evaluation_form"'))
+    assert context['experiment_id']==identifier and context['revision']==0
+    view = base.service.sample_evaluations.view(identifier)
+    assert view['definition']['mode']=='IMAGE' and view['definition']['minimum_valid']==100
+
+
 def test_history_without_origins_is_unavailable_instead_of_inventing_objects(application,tmp_path,monkeypatch):
     service=application.state.agent_tools.experiment_dialogue.service
     record=service.run(roi_config(tmp_path))

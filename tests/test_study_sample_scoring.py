@@ -80,6 +80,20 @@ def test_same_candidates_dual_ranks_and_pooled_oof_match_hand_calculation(tmp_pa
     assert pixel['candidates'][0]['cv_f1']==one['pixel_fold_f1']
 
 
+def test_sample_study_compares_all_classifiers_on_the_same_objects(tmp_path):
+    config,data,folds,opts=synthetic(tmp_path)
+    choices=study.options("模型候选：PLS-DA、SVM、RF；SVM 核函数：linear；SVM C：1；RF 树数：8",
+                          config.wavelengths_nm, [])
+    opts.update(model_kinds=choices["model_kinds"], other_models=choices["other_models"])
+    result=study.evaluate(config,data,folds,opts,lambda **_:None,groups=physical_ids(config,data.origins))
+    rows=result["candidates"]
+    assert {row["model_kind"] for row in rows}=={"plsda","svm","rf"}
+    assert all(row["sample_oof"]["included"]==18 for row in rows)
+    assert all([fold["included"] for fold in row["sample_folds"]]==[6,6,6] for row in rows)
+    assert [row["cv_f1"] for row in rows]==sorted((row["cv_f1"] for row in rows),reverse=True)
+    assert all(row["sample_rank"]==rank for rank,row in enumerate(rows,1))
+
+
 def test_pooled_oof_is_not_mean_of_fold_sample_scores(tmp_path,monkeypatch):
     from sklearn import cross_decomposition
     config,data,folds,opts=synthetic(tmp_path)

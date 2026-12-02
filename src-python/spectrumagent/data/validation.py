@@ -58,8 +58,9 @@ _SEGMENTS = frozenset('''
     header_ref roi_ref sample_id batch data_ref centers_ref neighborhood sampling_stride max_per_class sampling_seed
     wavelength_unit mapping_window_nm nearest_tolerance_nm
     classes label preprocessing preprocessing_edit index step savgol derivative delta_nm center standard_scale
-    l2 epsilon ddof pca model n_components scale max_iter tol model_id reset additional_metrics test_usage
+    l2 epsilon ddof pca absorbance clip msc continuum model n_components scale max_iter tol model_id reset additional_metrics test_usage
     sample_evaluation minimum_valid mapping evaluation_target study_selection definition_digest scoring
+    test_numbers band_select vip spa top_k plsda svm rf kernel C gamma class_weight n_estimators max_depth min_samples_leaf random_state
     quality min_mean min_std max_zero_fraction saturation
     foreground brightness_edges none wavelengths_nm threshold left_min right_min edge_search_columns
     edge_bad_fraction edge_low edge_high exclusions exclusions_ref name_fragments prefixes

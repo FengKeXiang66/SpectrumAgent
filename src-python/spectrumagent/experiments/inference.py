@@ -28,6 +28,7 @@ from spectrumagent.annotation.palette import model_colors
 from spectrumagent.data.readers import open_envi
 from spectrumagent.storage import guard as storage
 from . import inference_report
+from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .inputs import CheckedStream, file_snapshot, record_source, check_sources, mapping_weights, sha256
 from .schema import InputModel, Quality
 from .exclusions import ExclusionRules
@@ -421,16 +422,18 @@ class InferenceService:
                     progress(completed_files=index+1, completed_rows=state['total_rows'])
             progress(phase='reporting')
             write_json(folder / 'sources.json', sources)
+            score_definition = getattr(model, 'score_definition', SCORE_DEFINITIONS['plsda'])
             result = {'run_id': run_id, 'model_id': config.model_id, 'kind': config.input.kind,
                       'created_at': datetime.now(timezone.utc).isoformat(), 'model_sha256': current['model_sha256'],
-                      'classes': model.config.model_dump(mode='json')['classes'], 'files': rows,
+                      'classes': {str(label): name for label, name in model.config.classes.items()}, 'files': rows,
                       'colors': {key:'#%02x%02x%02x' % color for key,color in class_palette(model.classes_, model.config.classes, model.config.class_colors).items()},
                       'background_colors': {key:'#%02x%02x%02x' % color for key,color in BACKGROUND_COLORS.items()}
                       if config.input.kind == 'envi' else None,
-                      'evaluation_unit': model.config.train.evaluation_unit, 'score_definition': 'uncalibrated_pls_response',
+                      'evaluation_unit': model.config.train.evaluation_unit, 'score_definition': score_definition,
                       'foreground': config.input.foreground.model_dump(mode='json') if config.input.kind=='envi' else None,
                       'excluded_files': current['excluded_files'],
-                      'note': '闭集分类；无真值标签，不计算准确率。PLS响应不是概率。未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'}
+                      'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
+                               +'未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。')}
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
                                    for path in folder.iterdir() if path.is_file() and path.name not in {'status.json', 'result.json'}}
             for info in images.values():

@@ -86,6 +86,28 @@ def test_unlabeled_import_choice_and_resume_do_not_infer_labels(application, tmp
     assert str(images) not in json.dumps(history, ensure_ascii=False)
 
 
+@pytest.mark.parametrize("adjust_path", [False, True])
+def test_empty_annotation_review_can_switch_to_unlabeled_import(application, tmp_path, adjust_path):
+    images, _ = source(tmp_path)
+    owner, send = session(application)
+    reply, _ = send(f'导入 "{images}"')
+    assert reply['data_intake']['stage'] == 'choose_mode'
+    identifier = reply['data_intake']['id']
+    reply, _ = send(f'检查同目录标注 {identifier}')
+    card = reply['data_intake']
+    assert card['stage'] == 'review' and card['paired_count'] == 0 and card['imported_count'] == 0
+    assert application.state.dataset_registry.catalog()['total'] == 0
+    if adjust_path:
+        reply, _ = send(f'调整标注路径 {identifier}')
+        assert reply['data_intake']['stage'] == 'need_annotations'
+    reply, _ = send(f'选择导入方式 {identifier} 未标注')
+    assert reply['data_intake']['stage'] == 'imported' and reply['data_intake']['imported_count'] == 2
+    assert reply['data_intake']['ready_count'] == 0
+    state = application.state.agent_tools.data_intake.read(owner)
+    assert state['mode'] == 'unlabeled' and not any(state[key] for key in ('annotations','pairs','issues','unused'))
+    assert application.state.dataset_registry.catalog()['total'] == 2
+
+
 def test_external_annotations_reach_preprocessing_without_superpixels(application, tmp_path, monkeypatch):
     images, annotations = source(tmp_path)
     sid, send = session(application)

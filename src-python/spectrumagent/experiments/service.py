@@ -18,8 +18,9 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.storage import guard as storage
 from .inputs import CheckedStream, check_sources, check_split, enforce_split, load_input, record_source, sha256, split_preflight
+from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for
 from .pipeline import SpectralPipeline
-from .report import metrics, representative_curves, curve_plot, html_report
+from .report import curve_plot, html_report, importance_plot, metrics, representative_curves, wavelength_importance
 from .schema import ExperimentConfig, TrainingSampling
 
 
@@ -78,22 +79,23 @@ def save_arrays(path, *, check=None, **arrays):
 class ExperimentModel:
     """Only self-produced trusted joblib artifacts should be loaded by callers."""
     def __init__(self, config):
-        from sklearn.cross_decomposition import PLSRegression
-
         self.config = config
         self.pipeline = SpectralPipeline(config.preprocessing)
         self.classes_ = np.asarray(sorted(config.classes), dtype=np.int64)
-        self.estimator = PLSRegression(**config.model.model_dump())
+        self.score_definition = SCORE_DEFINITIONS[config.model.kind]
+        self.estimator = make_estimator(config.model.kind, config.model.model_dump())
 
     def fit(self, X, y):
-        features = self.pipeline.fit_transform(X)
-        rank = int(np.linalg.matrix_rank(features-features.mean(axis=0)))
-        if self.config.model.n_components > min(rank, len(X)-1, features.shape[1]):
-            raise DataError("EXPERIMENT_LV_INVALID", "潜变量数量超出训练样本或特征秩", rank=rank)
-        hot = (y[:, None] == self.classes_).astype(float)
+        components = getattr(self.config.model, "n_components", None)
+        features = self.pipeline.fit_transform(X, y, default_components=components)
+        kind = getattr(self.config.model, "kind", "plsda")
+        if kind == "plsda":
+            rank = int(np.linalg.matrix_rank(features-features.mean(axis=0)))
+            if components > min(rank, len(X)-1, features.shape[1]):
+                raise DataError("EXPERIMENT_LV_INVALID", "潜变量数量超出训练样本或特征秩", rank=rank)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            self.estimator.fit(features, hot)
+            fit_estimator(self.estimator, kind, features, y, self.classes_)
         self.fit_warnings = [str(item.message) for item in caught]
         return features
 
@@ -103,10 +105,8 @@ class ExperimentModel:
         X = np.asarray(X)
         if X.ndim != 2 or X.shape[1] != len(wavelengths_nm) or not np.isfinite(X).all():
             raise DataError("EXPERIMENT_INPUT_INVALID", "预测需有限且维度匹配的数值光谱")
-        values = self.estimator.predict(self.pipeline.transform(X))
-        if not np.isfinite(values).all():
-            raise DataError("EXPERIMENT_DEGENERATE", "模型响应包含非有限值")
-        return values
+        features = self.pipeline.transform(X)
+        return responses_for(self.estimator, getattr(self.config.model, "kind", "plsda"), features, self.classes_)
 
     def predict(self, X, wavelengths_nm):
         return self.classes_[self.decision_function(X, wavelengths_nm).argmax(axis=1)]
@@ -307,9 +307,9 @@ class ExperimentService:
                        {'sampling':data.sampling, 'origins':data.origins} if data.sampling else data.origins)
         if progress:
             progress('reporting')
+        processed_wavelengths = model.pipeline.output_wavelengths(config.wavelengths_nm)
+        axis = processed_wavelengths if processed_wavelengths is not None else list(range(1, train_features.shape[1]+1))
         for role, data, features in (("train", train, train_features), ("test", test, test_features)):
-            axis = (list(range(1, features.shape[1]+1)) if any(s.op == "pca" for s in config.preprocessing)
-                    else config.wavelengths_nm)
             for stage, matrix, x_axis in (("input", data.X, config.wavelengths_nm), ("processed", features, axis)):
                 name = role + "_" + stage
                 curves[name] = representative_curves(matrix, data.y, config.classes, x_axis)
@@ -332,12 +332,24 @@ class ExperimentService:
         result = {"experiment_id": identifier, "model_id": identifier, "status": "succeeded", "protocol": "explicit_train_test_v1",
                   "created_at": datetime.now(timezone.utc).isoformat(), "config": config_document,
                   "config_sha256": hashlib.sha256(encode(config_document).encode()).hexdigest(),
-                  "model_sha256": sha256(model_path), "score_definition": "uncalibrated_pls_response",
+                  "model_sha256": sha256(model_path), "score_definition": getattr(model, "score_definition", SCORE_DEFINITIONS["plsda"]),
                   "metrics": scores, "datasets": summaries, "fit_warnings": model.fit_warnings,
                   "split_checks": split_checks,
                   "environment": {"python": platform.python_version(), "numpy": np.__version__,
                                   "scipy": scipy.__version__, "sklearn": sklearn.__version__, "joblib": joblib.__version__},
                   "code_sha256": {p.name: sha256(p) for p in sorted(Path(__file__).parent.glob("*.py"))}}
+        if processed_wavelengths is not None:
+            result["processed_wavelengths_nm"] = processed_wavelengths
+            importance = wavelength_importance(model.estimator, processed_wavelengths, config.classes)
+            if importance is not None:
+                summary = {key: importance[key] for key in ("method", "band_count", "above_one_count", "top_wavelengths") if key in importance}
+                if any(step.op == "band_select" for step in config.preprocessing):
+                    summary["selected_wavelengths_nm"] = processed_wavelengths
+                    importance["selected_wavelengths_nm"] = processed_wavelengths
+                result["wavelength_importance"] = summary
+                write_json(folder / "wavelength_importance.json", importance)
+                importance_plot(importance, storage.resolve_write(folder / "wavelength_importance.png",
+                                                                  kind="EXPERIMENT_PLOT"), importance["title"])
         write_json(folder / "curves.json", curves)
         write_json(folder / "metrics.json", scores)
         storage.resolve_write(folder / "report.html", kind="EXPERIMENT_REPORT").write_text(html_report(result), encoding="utf-8")

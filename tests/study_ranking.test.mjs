@@ -29,6 +29,23 @@ test('ties use F1, fewer components, fewer steps and smaller ID; missing metrics
   assert.deepEqual(sortCandidates(input,'precision').map(row=>row.id),[2,3,5,6,4,1]);
 });
 
+test('mixed model rankings handle null LV and search model names or families',()=>{
+  const base={name:'原谱',preprocessing:[],cv_f1:.8,cv_precision:.7,cv_recall:.6};
+  const models=[
+    {...base,id:1,n_components:null,model_kind:'rf',model_label:'RF · 200树',model_complexity:[2,200,1,0]},
+    {...base,id:2,n_components:null,model_kind:'svm',model_label:'SVM · rbf · C=10',model_complexity:[1,1,10]},
+    {...base,id:3,n_components:4},
+    {...base,id:4,n_components:null,model_kind:'rf',model_label:'RF · 100树',model_complexity:[2,100,1,0]},
+    {...base,id:5,n_components:null,model_kind:'svm',model_label:'SVM · linear · C=1',model_complexity:[1,0,1]},
+  ];
+  for(const key of ['balanced','precision','recall']){
+    assert.deepEqual(sortCandidates(models,key).map(row=>row.id),[3,5,2,4,1]);
+  }
+  assert.deepEqual(filterCandidates(models,'','svm').map(row=>row.id),[2,5]);
+  assert.deepEqual(filterCandidates(models,'','随机森林').map(row=>row.id),[1,4]);
+  assert.deepEqual(filterCandidates(models,'','100树').map(row=>row.id),[4]);
+});
+
 test('full ranking filters metadata and pages in groups of twenty',()=>{
   assert.equal(candidatePage(rows,0).length,20);
   assert.equal(candidatePage(rows,1)[0].id,21);
@@ -63,6 +80,20 @@ test('Study highlights render the highest F1 choice and the viewer renders a twe
     assert.match(full,/最高分/);
     assert.match(full,/225 条/);
     assert.match(full,/evaluation_target: pixel/);
+    const mixed={...result,best:2,candidates:[
+      rows[0],
+      {...rows[1],n_components:null,model_kind:'svm',model_label:'SVM · rbf · C=10'},
+      {...rows[2],n_components:null,model_kind:'rf',model_label:'RF · 100树'},
+    ]};
+    const mixedProps={...props,result:mixed};
+    const mixedTable=renderToStaticMarkup(createElement(StudyLeaderboard,mixedProps));
+    assert.match(mixedTable,/模型 \/ 参数/);
+    assert.match(mixedTable,/SVM · rbf · C=10/);
+    assert.match(mixedTable,/RF · 100树/);
+    assert.match(mixedTable,/2 潜变量/);
+    const mixedSummary=renderToStaticMarkup(createElement(StudyHighlights,mixedProps));
+    assert.match(mixedSummary,/SVM · rbf · C=10/);
+    assert.doesNotMatch(mixedSummary,/null 潜变量/);
   } finally {await server.close();}
 });
 

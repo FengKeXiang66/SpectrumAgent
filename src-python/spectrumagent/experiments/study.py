@@ -15,9 +15,10 @@ from spectrumagent import projects
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
+from .classifiers import MODEL_NAMES, fit_estimator, make_estimator, responses_for
 from .inputs import check_sources, load_input, sha256
 from .pipeline import SpectralPipeline
-from .schema import ExperimentConfig, grid_hint
+from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, grid_hint
 from .service import read_json, save_arrays, write_json
 
 CONFIRM = re.compile(r'确认(?:探索性)?(?:运行)?\s*(?:寻优|Study)[。！!\s]*',re.I)
@@ -46,6 +47,73 @@ def sampling_text(spec):
     return text + (f' · 抽样种子 {spec.sampling_seed}' if limit is not None else '')
 
 
+def classifier_options(text):
+    def values(field, default):
+        matches = re.findall(field+r'[^\S\n]*[:：][^\S\n]*([^；;。\n]*)', text, re.I)
+        if not matches:
+            return default
+        items = [item.strip().casefold() for item in re.split(r'[、,，]', matches[-1])]
+        if not all(items):
+            raise ValueError('请用顿号分隔模型候选参数，用分号分隔不同参数项')
+        return list(dict.fromkeys(items))
+
+    def checked(field, defaults, convert, valid, message):
+        try:
+            parsed = list(dict.fromkeys(convert(value) for value in values(field, defaults)))
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(message) from None
+        if not all(valid(value) for value in parsed):
+            raise ValueError(message)
+        return parsed
+
+    aliases = {'pls-da':'plsda', 'plsda':'plsda', 'svm':'svm', 'rf':'rf', '随机森林':'rf'}
+    names = values('模型候选', ['pls-da'])
+    if any(name not in aliases for name in names):
+        raise ValueError('模型候选可用 PLS-DA、SVM、RF（随机森林）')
+    kinds = list(dict.fromkeys(aliases[name] for name in names))
+    other_models = []
+    if 'svm' in kinds:
+        kernels = checked(r'SVM\s*核函数', ['linear','rbf'], str, lambda value: value in ('linear','rbf'),
+                          'SVM 核函数只支持 linear 或 rbf。')
+        costs = checked(r'SVM\s*C', [1.,10.], float, lambda value: np.isfinite(value) and value > 0,
+                        'SVM C 须为大于 0 的有限数。')
+        other_models.extend(SVMConfig(kind='svm',kernel=kernel,C=cost).model_dump()
+                            for kernel in kernels for cost in costs)
+    if 'rf' in kinds:
+        trees = checked(r'RF\s*树数', [100,200], int, lambda value: 1 <= value <= 1000,
+                        '随机森林树数须为 1–1000 的整数。')
+        depths = checked(r'RF\s*最大深度', [None], lambda value: None if value in ('不限', None) else int(value),
+                         lambda value: value is None or value > 0, '随机森林最大深度须为正整数或“不限”。')
+        other_models.extend(RandomForestConfig(kind='rf',n_estimators=count,max_depth=depth).model_dump()
+                            for count in trees for depth in depths)
+    return kinds, other_models
+
+
+def model_candidates(config, options):
+    # Existing Study plans only stored the PLS component range.
+    models = []
+    if 'plsda' in options.get('model_kinds', ['plsda']):
+        params = config.model.model_dump() if getattr(config.model, 'kind', 'plsda') == 'plsda' else {}
+        base = PLSDAConfig.model_validate({'scale':False,'max_iter':1000,**params,'n_components':1}).model_dump()
+        models.extend({**base,'n_components':count} for count in options['components'])
+    return models + options.get('other_models', [])
+
+
+def model_description(params):
+    kind = params['kind']
+    if kind == 'plsda':
+        components = params['n_components']
+        return f'PLS-DA · LV {components}', [0, components]
+    if kind == 'svm':
+        kernel, cost = params['kernel'], params['C']
+        return f'SVM · {kernel} · C={cost:g}', [1, int(kernel=='rbf'), cost]
+    count, depth = params['n_estimators'], params['max_depth']
+    label = f'RF · {count}树'
+    if depth is not None:
+        label += f' · 深度 {depth}'
+    return label, [2, count, int(depth is None), depth or 0]
+
+
 def options(text, waves, current, default_target='pixel'):
     def number(pattern, default):
         values = re.findall(pattern, text)
@@ -56,9 +124,10 @@ def options(text, waves, current, default_target='pixel'):
     if not 2 <= folds <= 10:
         raise ValueError('折数须为 2 至 10')
     seed = number(r'(?:随机)?种子\s*[:：为=]?\s*(\d+)', 42)
+    model_kinds, other_models = classifier_options(text)
     matches = re.findall(r'潜变量\s*(?:范围)?\s*[:：为=]?\s*(\d+)\s*(?:\.\.|[-–~～到至])\s*(\d+)',text)
     low, high = tuple(map(int, matches[-1])) if matches else (2, min(16, len(waves)))
-    if not 1 <= low <= high <= min(64, len(waves)) or not 0 <= seed < 2**32:
+    if ('plsda' in model_kinds and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
         raise ValueError('请指定合法的潜变量范围和 32 位非负随机种子')
     delta = np.diff(waves)
     uniform = np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10)
@@ -74,23 +143,30 @@ def options(text, waves, current, default_target='pixel'):
         for derivative in (1,2):
             variants[f'SG{derivative}'] = [dict(op='savgol',polyorder=2,
                                                derivative=derivative,delta_nm=float(delta[0]))]
-    norms = {'无':[], 'L2':[{'op':'l2'}], 'SNV':[{'op':'snv'}]}
-    def choose(pattern, allowed):
+    default_profiles = list(variants)
+    variants.update({'吸光度':[{'op':'absorbance'}], '连续统':[{'op':'continuum'}]})
+    default_norms = ['无', 'L2', 'SNV']
+    norms = {'无':[], 'L2':[{'op':'l2'}], 'SNV':[{'op':'snv'}], 'MSC':[{'op':'msc'}]}
+
+    def choose(pattern, allowed, defaults):
         matches = re.findall(pattern, text, re.I)
         if not matches:
-            return list(allowed)
+            return defaults
         names = [value.strip() for value in re.split(r'[、,，/]',matches[-1]) if value.strip()]
         names = [next((name for name in allowed if name.casefold()==value.casefold()), value) for value in names]
         if not names or set(names)-allowed.keys():
             raise ValueError('候选取值可用 '+ '、'.join(allowed))
         return list(dict.fromkeys(names))
-    profiles = choose(r'(?:预处理候选|光谱候选)\s*[:：]\s*([^；;。\n]+)',variants)
-    normalization = choose(r'归一化候选\s*[:：]\s*([^；;。\n]+)',norms)
+
+    profiles = choose(r'(?:预处理候选|光谱候选)\s*[:：]\s*([^；;。\n]+)',variants,default_profiles)
+    normalization = choose(r'归一化候选\s*[:：]\s*([^；;。\n]+)',norms,default_norms)
     center = [] if '不中心化' in text else [{'op':'center'}]
     preparations = []
     for name in profiles:
-        for window in windows if name!='原谱' else [None]:
-            steps = [dict(step,window=window) for step in variants[name]]
+        variant = variants[name]
+        variant_windows = windows if any(step['op']=='savgol' for step in variant) else [None]
+        for window in variant_windows:
+            steps = [dict(step,window=window) if step['op']=='savgol' else step.copy() for step in variant]
             label = f'{name}(W{window})' if window and len(windows)>1 else name
             preparations.extend({'name':label+' / '+norm, 'steps':steps+norms[norm]+center} for norm in normalization)
     if '加入当前预处理' in text:
@@ -99,7 +175,9 @@ def options(text, waves, current, default_target='pixel'):
         'sample' if re.search(r'按(?:实物|样品)(?!(?:级)?(?:评分|排序|选优))',text) else 'auto')
     targets = re.findall(r'(?:评价目标|评分目标)\s*[:：=]\s*(sample|pixel)|按(实物|像元|像素|观测)(?:级)?(?:评分|排序|选优)',text,re.I)
     target = ('sample' if (targets[-1][0].lower()=='sample' or targets[-1][1]=='实物') else 'pixel') if targets else default_target
-    return dict(folds=folds,seed=seed,components=list(range(low,high+1)),preparations=preparations,grouping=grouping,evaluation_target=target)
+    components = list(range(low,high+1)) if 'plsda' in model_kinds else []
+    return dict(folds=folds,seed=seed,components=components,preparations=preparations,
+                grouping=grouping,evaluation_target=target,model_kinds=model_kinds,other_models=other_models)
 
 
 def group_kind(config, settings):
@@ -247,11 +325,12 @@ def make_folds(data, kind, opts, config):
 
 
 def evaluate(config, data, folds, opts, progress, groups=None):
-    from sklearn.cross_decomposition import PLSRegression
     from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_support
 
     labels = np.array(sorted(config.classes))
-    total = len(opts['preparations'])*len(opts['components'])
+    classifiers = model_candidates(config, opts)
+    total = len(opts['preparations'])*len(classifiers)
+    check_rank = any(params['kind']=='plsda' for params in classifiers)
     rows = []
     target=opts.get('evaluation_target','pixel')
     scorer=None
@@ -261,46 +340,60 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         if groups is None or not np.array_equal(groups,scorer.groups):
             raise ValueError('Study实物编号与评分定义不一致')
         if any(set(groups[t]) & set(groups[v]) for t,v in folds): raise ValueError('发现同实物跨折，停止评分')
-    for prep in opts['preparations']:
+    def prepare_folds(steps, candidate_id, components, model_label):
         transformed = []
-        prep_error = None
+        for fold, (train, validation) in enumerate(folds, 1):
+            progress(candidate=candidate_id, total=total, component=components, model_label=model_label, fold=fold, folds=len(folds))
+            pipe = SpectralPipeline(steps)
+            X = pipe.fit_transform(data.X[train], data.y[train], default_components=components)
+            V = pipe.transform(data.X[validation])
+            rank = np.linalg.matrix_rank(X-X.mean(axis=0)) if check_rank else None
+            transformed.append((X, V, data.y[train], data.y[validation], rank))
+        return transformed
+
+    for prep in opts['preparations']:
+        transformed, prep_error, fitted_key = None, None, None
         try:
             candidate = ExperimentConfig.model_validate({**config.model_dump(), 'preprocessing':prep['steps']})
-            for train, validation in folds:
-                progress(candidate=len(rows)+1, total=total, component=opts['components'][0],
-                         fold=len(transformed)+1, folds=len(folds))
-                pipe = SpectralPipeline(candidate.preprocessing)
-                X = pipe.fit_transform(data.X[train])
-                V = pipe.transform(data.X[validation])
-                rank = np.linalg.matrix_rank(X-X.mean(axis=0))
-                transformed.append((X, V, data.y[train], data.y[validation], rank))
-        except (ValueError, DataError, np.linalg.LinAlgError) as error:
-            if isinstance(error, DataError) and error.code == 'STUDY_CANCELLED':
-                raise
-            prep_error = '预处理无法在全部折计算'
-        for components in opts['components']:
-            row = dict(id=len(rows)+1, preprocessing=prep['steps'], name=prep['name'], n_components=components,evaluation_target=target)
+            steps = candidate.preprocessing
+            depends_on_components = any(step.op=='band_select' and step.method=='vip' and step.n_components is None
+                                        for step in steps)
+        except ValueError:
+            prep_error = '预处理方案无效'
+        for params in classifiers:
+            kind, components = params['kind'], params.get('n_components')
+            label, complexity = model_description(params)
+            row = dict(id=len(rows)+1, preprocessing=prep['steps'], name=prep['name'],
+                       n_components=components, evaluation_target=target, model_kind=kind,
+                       model_params=params, model_label=label, model_complexity=complexity)
             rows.append(row)
-            if prep_error or any(components > fold[-1] for fold in transformed):
-                row['error'] = prep_error or '潜变量超出至少一折的训练特征秩'
+            fold_error = prep_error
+            key = components if not prep_error and depends_on_components else None
+            if not prep_error and (transformed is None or fitted_key != key):
+                try:
+                    transformed = prepare_folds(steps, row['id'], components, label)
+                    fitted_key = key
+                except (ValueError, DataError, np.linalg.LinAlgError) as error:
+                    if isinstance(error, DataError) and error.code == 'STUDY_CANCELLED':
+                        raise
+                    fold_error = '预处理无法在全部折计算'
+                    if not depends_on_components:
+                        prep_error = fold_error
+            if fold_error or (components is not None and any(components > fold[-1] for fold in transformed)):
+                row['error'] = fold_error or '潜变量超出至少一折的训练特征秩'
                 continue
-            params = config.model.model_dump()
-            params['n_components'] = components
             scores = []
             oof=np.empty(len(data.y),dtype=data.y.dtype)
             assigned=np.zeros(len(data.y),dtype=np.int16)
             object_folds=[]
             for index,(X,V,y,v,_) in enumerate(transformed,1):
-                progress(candidate=row['id'],total=total,component=components,fold=index,folds=len(folds))
+                progress(candidate=row['id'],total=total,component=components,model_label=label,fold=index,folds=len(folds))
                 try:
-                    model = PLSRegression(**params)
-                    model.fit(X,(y[:,None]==labels).astype(float))
-                    predictions = [model.predict(samples) for samples in (X,V)]
-                    if not all(np.isfinite(values).all() for values in predictions):
-                        raise ValueError('nonfinite prediction')
-                    estimations = [labels[values.argmax(axis=1)] for values in predictions]
-                except (ValueError,FloatingPointError,np.linalg.LinAlgError):
-                    row['error'] = f'第 {index} 折的 PLS-DA 拟合或预测无效'
+                    model = make_estimator(kind, params)
+                    fit_estimator(model, kind, X, y, labels)
+                    estimations = [labels[responses_for(model, kind, samples, labels).argmax(axis=1)] for samples in (X,V)]
+                except (ValueError, DataError, FloatingPointError, np.linalg.LinAlgError):
+                    row['error'] = f'第 {index} 折的 {MODEL_NAMES[kind]} 拟合或预测无效'
                     break
                 precision, recall, f1, _ = precision_recall_fscore_support(
                     v, estimations[1], labels=labels, average="macro", zero_division=0)
@@ -343,22 +436,22 @@ def evaluate(config, data, folds, opts, progress, groups=None):
     valid = [row for row in rows if 'cv_f1' in row]
     if not valid:
         if target!='sample': raise ValueError('没有能在全部折评测的候选，请调整范围')
-    ranked = sorted(valid,key=lambda row:(-row['cv_f1'],row['n_components'],len(row['preprocessing']),row['id']))
+    ranked = sorted(valid,key=lambda row:(-row['cv_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))
     best = ranked[0] if ranked else None
-    pixel_ranked=sorted((row for row in rows if 'pixel_oof_f1' in row),key=lambda row:(-row['pixel_oof_f1'] if target=='sample' else -row['pixel_fold_f1'],row['n_components'],len(row['preprocessing']),row['id']))
+    pixel_ranked=sorted((row for row in rows if 'pixel_oof_f1' in row),key=lambda row:(-row['pixel_oof_f1'] if target=='sample' else -row['pixel_fold_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))
     for rank,row in enumerate(pixel_ranked,1):row['pixel_rank']=rank
     for rank,row in enumerate(ranked,1):row['sample_rank' if target=='sample' else 'rank']=rank
     for row in rows:
         if target=='sample' and 'pixel_rank' in row:
             row['rank_change']=row['pixel_rank']-row['sample_rank'] if 'sample_rank' in row else None
-    upper = opts['components'][-1]
+    upper = opts['components'][-1] if opts['components'] else None
     return dict(candidates=ranked+[row for row in rows if 'error' in row],best=best['id'] if best else None,
                 recommended=best['id'] if best else None,one_se_threshold=None,
                 evaluation_target=target,scoring='pooled_oof_sample_macro_f1' if target=='sample' else 'fold_mean_macro_f1',
                 protocol='study_sample_oof_v1' if target=='sample' else 'study_pixel_fold_v1',
                 recommendation_rule='best_pooled_oof' if target=='sample' else 'best_cv_f1',pixel_ranking=[row['id'] for row in pixel_ranked],
                 ranking_status='ready' if best else 'sample_metric_undefined',component_upper=upper,
-                component_upper_reached=bool(best and best['n_components']==upper and upper<min(64,len(config.wavelengths_nm))))
+                component_upper_reached=bool(best and best['model_kind']=='plsda' and best['n_components']==upper and upper<min(64,len(config.wavelengths_nm))))
 
 
 class StudyService:
@@ -522,15 +615,22 @@ class StudyService:
             notice += (f' 有效观测阈值 N={config.sample_evaluation.minimum_valid}，作用于质量筛选／抽样后保存的观测，不等于原图全部前景。真值须唯一，所有视图观测合并投票，平票排除。'
                        ' 排序目标为实物级 pooled OOF Macro-F1；每折排除后必须覆盖全部类别，否则候选无效，绝不降级。'
                        '同时展示观测级 pooled OOF 排名与逐实物投票。小样本排名差异不代表显著优劣。')
-        notice += ' 折间标准差仅作波动参考；最高分优先，同分取较少潜变量、较少算子及较小编号。'
+        notice += ' 折间标准差仅作波动参考；最高分优先，同分依次比较模型复杂度、算子数及候选编号。'
+        if len(settings['model_kinds']) > 1:
+            notice += ' 跨模型同分按 PLS-DA、SVM、随机森林顺序；各模型内部按参数复杂度升序。'
         sampling = sampling_text(config.train)
         axis_notice = hint+'\n' if hint else ''
-        overview = f'{settings["folds"]} 折 · {grouping_text} · {len(settings["preparations"])*len(settings["components"])} 个候选'
+        models = model_candidates(config, settings)
+        overview = f'{settings["folds"]} 折 · {grouping_text} · {len(settings["preparations"])*len(models)} 个候选'
+        model_notes = []
+        if settings['components']:
+            model_notes.append(f'PLS-DA 潜变量 {settings["components"][0]} 至 {settings["components"][-1]}')
+        model_notes.extend(model_description(params)[0] for params in models if params['kind']!='plsda')
         overview += ' · '+('实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值')
         reply = (f'{base}寻优方案 · {settings["folds"]} 折，{grouping_text}，分折种子 {settings["seed"]}。\n'
                 + (fold_note+'\n' if fold_note else '') + f'预处理候选 {candidates}。'+ ('SG 窗口 '+'、'.join(map(str,windows))+'，二阶多项式。' if windows else '') +
                 ('包含中心化。' if '不中心化' not in text else '') +
-                f'潜变量 {settings["components"][0]} 至 {settings["components"][-1]}。\n{sampling}。\n{axis_notice}{notice}\n'
+                f'模型候选 {"、".join(model_notes)}。\n{sampling}。\n{axis_notice}{notice}\n'
                 f'可说“调整寻优，折数 3，潜变量 2-8”或提供“SG窗口：9、15；预处理候选：原谱、SG1；归一化候选：无、L2”。审阅后回复“{confirmation}”。')
 
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
@@ -734,7 +834,10 @@ class StudyService:
             if plan['sample_specification'] is not None: document['sample_evaluation']=plan['sample_specification']
             else: document.pop('sample_evaluation',None)
         if plan['config'].get('study_selection'): document['study_selection']=plan['config']['study_selection']
-        document.update(preprocessing=candidate['preprocessing'],model={**plan['config']['model'],'n_components':candidate['n_components']})
+        params = candidate.get('model_params')
+        if params is None:
+            params = {**plan['config']['model'], 'n_components':candidate['n_components']}
+        document.update(preprocessing=candidate['preprocessing'], model=params)
         document['notes'] = (document.get('notes','') + f'\n参数来自训练集内寻优 {identifier}，候选 {choice}。').strip()
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')

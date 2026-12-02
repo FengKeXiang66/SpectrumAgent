@@ -1,0 +1,74 @@
+"""Select physical bands from the current training matrix."""
+import numpy as np
+
+from spectrumagent.data import DataError
+
+
+def select_bands(X, step, y, default_components):
+    if step.top_k is not None and step.top_k > X.shape[1]:
+        raise DataError("EXPERIMENT_DEGENERATE", "波段选择 top_k 超过当前输入波段数")
+    if step.method == "spa":
+        indices = _spa(X, step.top_k)
+    else:
+        indices = _vip(X, y, step, default_components)
+    return np.asarray(sorted(indices), dtype=np.int64)
+
+
+def _vip(X, y, step, default_components):
+    from sklearn.cross_decomposition import PLSRegression
+
+    from .report import vip_scores
+
+    target = np.asarray(y)
+    if target.shape != (len(X),) or len(np.unique(target)) < 2:
+        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要当前训练子集的标签，且至少有两类")
+    rank = np.linalg.matrix_rank(X - X.mean(axis=0))
+    components = min(step.n_components or default_components or 8, rank, len(X)-1, X.shape[1])
+    if components < 1:
+        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要至少一个有效训练特征")
+    one_hot = (target[:, None] == np.unique(target)).astype(float)
+    estimator = PLSRegression(n_components=int(components)).fit(X, one_hot)
+    scores = vip_scores(estimator)
+    if scores is None:
+        raise DataError("EXPERIMENT_DEGENERATE", "训练子集无法计算有效的 VIP")
+    ranked = np.argsort(-scores, kind="stable")
+    if step.threshold is not None:
+        ranked = ranked[scores[ranked] >= step.threshold]
+    indices = ranked[:step.top_k]
+    if len(indices) < 2:
+        raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择后少于 2 个波段")
+    return indices
+
+
+def _spa(X, top_k):
+    # Use the thin R factor. Its columns have the same Gram matrix as centered X.
+    R = np.linalg.qr(X - X.mean(axis=0), mode="r")
+    norms = np.einsum("ij,ij->j", R, R)
+    tolerance = norms.max() * (np.finfo(X.dtype).eps * max(X.shape))**2
+    best_indices, best_score = None, -np.inf
+    for start in range(R.shape[1]):
+        residual = R.copy()
+        available = norms.copy()
+        indices, score = [], 0.
+        column = start
+        for _ in range(top_k):
+            norm_squared = available[column]
+            if norm_squared <= tolerance:
+                break
+            indices.append(column)
+            score += np.log(norm_squared)
+            if len(indices) == top_k:
+                break
+            direction = residual[:, column] / np.sqrt(norm_squared)
+            residual -= direction[:, None] * (direction @ residual)
+            available = np.einsum("ij,ij->j", residual, residual)
+            available[indices] = -1.
+            column = int(np.argmax(available))
+        if len(indices) == top_k:
+            subset = tuple(sorted(indices))
+            tied = np.isclose(score, best_score, rtol=0, atol=1e-12)
+            if best_indices is None or (subset < best_indices if tied else score > best_score):
+                best_indices, best_score = subset, score
+    if best_indices is None:
+        raise DataError("EXPERIMENT_DEGENERATE", "SPA 找不到足够多的线性独立波段，请降低 top_k")
+    return best_indices

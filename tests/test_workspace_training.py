@@ -5,7 +5,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from test_experiment_conversation import application, wait_task, workspace
+from test_experiment_conversation import application, machine_for, tool, wait_task, workspace
+from test_agent_router import RoutingModel
 from backend.database import connect_database
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.data import DataError
@@ -49,12 +50,33 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
                     train={'kind': 'roi_images', 'sampling_stride': 2}))
     assert 'test' not in dialogue._read(owner)['document']
     # Explicit numbered split persists and keeps all training classes.
-    events = chat(application, owner, '将第2、4张设为测试，其余用于训练')
+    model = RoutingModel(json.dumps(dict(intent='group_split', explain_result=False, confidence='high')),
+                         tool('experiments.workspace_split', {'test_numbers': [2,4]}))
+    events = list(machine_for(application, owner, model).message(content='2、4测试，其他用来训练'))
+    route_scope = json.loads(model.routing_requests[0][-1]['content'])['state']
+    assert route_scope['has_workspace_selection'] is True
+    assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok' for kind,data in events),events
+    assert not any(kind=='step' and data['tool']=='experiments.group_split' for kind,data in events)
+    draft = json.loads(model.requests[0][0][1]['content'])['experiment_draft']
+    assert [row['number'] for row in draft['workspace_selection']] == list(range(1,7))
+    assert {key for row in draft['workspace_selection'] for key in row} == {'number','class_counts','role'}
     assert events[-1][0] == 'clarify', events
     record = dialogue._read(owner)
     assert len(record['document']['train']['members']) == 4
     assert len(record['document']['test']['members']) == 2
     assert dialogue.view(owner)['can_run']
+    model = RoutingModel(json.dumps(dict(intent='experiment_draft_edit', explain_result=False, confidence='high')),
+                         tool('experiments.workspace_split', {'test_numbers': [6]}))
+    events = list(machine_for(application, owner, model).message(content='每类最后一张当测试'))
+    assert events[-1][0]=='clarify'
+    current = dialogue.workspace_selection(owner)
+    assert [item['number'] for item in current if item['role']=='test'] == [6]
+    from spectrumagent.experiments.workspace_training import split
+    with pytest.raises(DataError) as invalid:
+        split(dialogue, owner, [7])
+    assert invalid.value.code=='INVALID_SPLIT'
+    split(dialogue, owner, [2,4])
+    record = dialogue._read(owner)
     members = {role: record['document'][role]['members'] for role in ('train', 'test')}
     dialogue.update(owner, DraftUpdate(expected_revision=record['revision'],
                     train={'kind': 'roi_images', 'neighborhood': 3, 'sampling_stride': 1}))

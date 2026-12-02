@@ -76,8 +76,11 @@ class ExperimentArchive:
             raise DataError('EXPERIMENT_MODEL_NOT_READY', '只有成功实验才有可复用的完整模型')
         self.service.artifact(identifier, 'model.joblib',check=check)
         config = json.loads(self.service.artifact(identifier, 'config.json',check=check).read_text('utf-8'))
+        kind = config['model'].get('kind', 'plsda')
+        from .classifiers import SCORE_DEFINITIONS
         return {'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
-                'name': config['name'], 'stage': 'experiment', 'format': 'explicit_plsda_joblib_v1',
+                'name': config['name'], 'stage': 'experiment', 'format': f'explicit_{kind}_joblib_v1',
+                'score_definition': record.get('score_definition', SCORE_DEFINITIONS[kind]),
                 'sha256': record['model_sha256'], 'classes': config['classes'],
                 'wavelengths_nm': config['wavelengths_nm'], 'preprocessing': config['preprocessing'],
                 'parameters': config['model'], 'input_stage': config['train'].get('input_stage', 'roi_images'),
@@ -103,7 +106,14 @@ class ExperimentArchive:
             else:
                 model = joblib.load(path)
             config = self.service.get(identifier)['config']
-            if not isinstance(model, ExperimentModel) or model.config.model_dump(mode='json') != config:
+            if not isinstance(model, ExperimentModel):
+                raise ValueError('model type mismatch')
+            saved_config = model.config.model_dump(mode='json', exclude={'model'})
+            saved_config['model'] = model.config.model.model_dump(mode='json')
+            # Old archives can lack the discriminator in both the JSON and the pickle.
+            for document in (config, saved_config):
+                document['model'] = {'kind': 'plsda', **document['model']}
+            if saved_config != config:
                 raise ValueError('model/config mismatch')
             if not np.array_equal(model.classes_, sorted(map(int, metadata['classes']))):
                 raise ValueError('class mismatch')

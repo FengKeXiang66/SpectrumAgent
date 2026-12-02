@@ -10,6 +10,20 @@ export function hasPrecisionRecall(rows:StudyCandidate[]) {
   return rows.some(row=>!row.error && Number.isFinite(row.cv_precision) && Number.isFinite(row.cv_recall));
 }
 
+export const modelLabel = (row:StudyCandidate) => row.model_label ?? (
+  row.n_components == null ? ({svm:'SVM',rf:'随机森林',plsda:'PLS-DA'}[row.model_kind ?? 'plsda']) : `${row.n_components} 潜变量`
+);
+
+function compareComplexity(a:StudyCandidate,b:StudyCandidate) {
+  const order={plsda:0,svm:1,rf:2};
+  const key=(row:StudyCandidate)=>row.model_complexity ?? [order[row.model_kind??'plsda'],row.n_components??0];
+  const left=key(a), right=key(b);
+  for(let i=0;i<Math.min(left.length,right.length);i++){
+    if(left[i]!==right[i])return left[i]-right[i];
+  }
+  return left.length-right.length;
+}
+
 export function sortCandidates(rows:StudyCandidate[], sortKey:CandidateSortKey) {
   const metric = {balanced:'cv_f1', precision:'cv_precision', recall:'cv_recall'} as const;
   const score = (row:StudyCandidate, key:'cv_f1'|'cv_precision'|'cv_recall') =>
@@ -18,7 +32,7 @@ export function sortCandidates(rows:StudyCandidate[], sortKey:CandidateSortKey) 
   const valid = (row:StudyCandidate) => !row.error && Number.isFinite(row[key]);
   return [...rows].sort((a,b)=>Number(valid(b))-Number(valid(a))
     || score(b,key)-score(a,key) || score(b,'cv_f1')-score(a,'cv_f1')
-    || a.n_components-b.n_components || a.preprocessing.length-b.preprocessing.length || a.id-b.id);
+    || compareComplexity(a,b) || a.preprocessing.length-b.preprocessing.length || a.id-b.id);
 }
 
 export function topCandidates(rows:StudyCandidate[]) {
@@ -30,7 +44,7 @@ export const candidateCommand = (studyId:string, id:number) => '采用候选 '+i
 export function filterCandidates(rows:StudyCandidate[], name:string, search:string) {
   const query = search.trim().toLowerCase();
   return rows.filter(row=>(!name||row.name===name)
-    && (!query || [row.id,row.name,row.n_components,row.error??''].some(value=>String(value).toLowerCase().includes(query))));
+    && (!query || [row.id,row.name,row.n_components??'',modelLabel(row),row.model_kind??'plsda',row.model_kind==='rf'?'随机森林':'',row.error??''].some(value=>String(value).toLowerCase().includes(query))));
 }
 
 export const candidatePageSize = 20;

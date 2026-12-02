@@ -44,6 +44,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     } catch { setError('无法打开文件选择器，请输入本地路径。'); }
     finally { setPicking(false); }
   };
+  const importUnlabeled = card.imported_count === 0 &&
+    <button disabled={!canAct} onClick={() => send(command('选择导入方式') + ' 未标注')}>按未标注直接导入</button>;
   return <section className="draft-review" aria-label="数据接入">
     <strong>数据接入</strong>
     {projectName && <p className="intake-project">所属项目：<strong>{projectName}</strong> · 数据可在本项目的其他对话中继续使用</p>}
@@ -68,6 +70,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         <button disabled={!canAct} onClick={() => void choose(true)}>选择目录</button>
         <button disabled={!canAct} onClick={() => void choose(false)}>选择文件</button>
         {card.stage === 'need_annotations' && <button disabled={!canAct} onClick={() => send(command('检查同目录标注'))}>与原图同目录</button>}
+        {card.stage === 'need_annotations' && importUnlabeled}
         {card.stage === 'need_annotations' && card.imported_count > 0 &&
           <button disabled={!canAct} onClick={() => send(command('进入人工标注'))}>返回人工标注</button>}
       </div>
@@ -82,6 +85,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       <div className="work-actions">
         <button disabled={!canAct || !card.paired_count} onClick={() => send(command('使用已配对标注'))}>使用成功配对的 {card.paired_count} 个标注</button>
         <button disabled={!canAct} onClick={() => send(command('调整标注路径'))}>调整标注路径</button>
+        {importUnlabeled}
         <button disabled={!canAct} onClick={() => send(command('查看导入异常'))}>查看异常与未配对原图</button>
       </div>
     </>}

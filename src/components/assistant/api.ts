@@ -2,9 +2,11 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import type { AgentEvent, PlanDecision } from './sse.ts';
 
 export type StudyStatus = {study_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
-  phase:string;candidate?:number;total?:number;component?:number;fold?:number;folds?:number;
+  phase:string;candidate?:number;total?:number;component?:number|null;model_label?:string;fold?:number;folds?:number;
   file_index?:number;file_total?:number;rows_done?:number;rows_total?:number;error?:string};
-export type StudyCandidate = {id:number;name:string;n_components:number;preprocessing:{op:string;[key:string]:unknown}[];
+export type StudyCandidate = {id:number;name:string;n_components?:number|null;preprocessing:{op:string;[key:string]:unknown}[];
+  model_kind?:'plsda'|'svm'|'rf';model_label?:string;model_complexity?:number[];
+  model_params?:Record<string,number|boolean|string|null>;
   evaluation_target?:'sample'|'pixel';pixel_rank?:number;sample_rank?:number;rank_change?:number|null;
   pixel_oof_f1?:number;pixel_oof_accuracy?:number;pixel_fold_f1?:number;pixel_fold_f1_sd?:number;
   fold_f1_mean?:number;fold_f1_sd?:number;error_code?:string;
@@ -18,7 +20,7 @@ export type StudyResult = {study_id:string;best:number|null;recommended?:number|
   sample_evaluation?:{mode:string;minimum_valid:number}|null;pixel_ranking?:number[];
   classes?:Record<string,string>;
   grouping:string;group_count:number|null;samples:number;evaluation_unit:string;candidates:StudyCandidate[];
-  component_upper?:number;component_upper_reached?:boolean};
+  component_upper?:number|null;component_upper_reached?:boolean};
 export type ForegroundProbe = {sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
   note:string;estimated_left?:number;estimated_right?:number;sample_retained?:number;current:boolean};
 
@@ -31,13 +33,17 @@ export type ExperimentScore = {n:number;correct:number;accuracy:number;macro_pre
   confusion:number[][];confusion_labels:number[];macro_labels:number[];
   per_class:{label:number;name:string;support:number;precision:number|null;recall:number|null;f1:number|null}[]};
 export type ExperimentResult = {experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
+  processed_wavelengths_nm?:number[];
+  wavelength_importance?:{method:string;band_count:number;above_one_count?:number|null;
+    top_wavelengths:{rank:number;wavelength_nm:number;vip?:number;score?:number}[];selected_wavelengths_nm?:number[]}|null;
+  has_importance_plot?:boolean;
   sample_evaluation?:import('./sample-evaluation-form').SampleView;
   training_sampling?:{max_per_class:number;sampling_seed:number;class_counts:Record<string,{eligible:number;selected:number}>}|null;
   split_checks:{status:string;conflicts?:string[];duplicate_test_spectra?:number|null;physical_sample_independence?:string};
   split_check_text:string;split_warning?:string|null;
   metrics:Record<'train'|'test',ExperimentScore>;score_definition:string;
   model:{model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
-    parameters:Record<string,number|boolean>;input_stage:string;neighborhood:number;evaluation_unit:string}};
+    parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string}};
 export type ArchivedExperiment = {experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
   train_accuracy?:number|null;test_accuracy?:number|null;evaluation_unit?:string;test_usage?:string;phase?:string|null;error?:string|null};
 export type PairingSection = 'pairs' | 'unused' | 'issues';

@@ -5,11 +5,14 @@ import json
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from spectrumagent.data import DataError
+from .classifiers import SCORE_DEFINITIONS
 from .inputs import independent_duplicate_warning, split_check_text
 from .report import split_warning_banner
 
 PLOTS = ('train_input.png', 'train_processed.png', 'test_input.png', 'test_processed.png')
 FILES = ('metrics.json', 'curves.json', 'config.json', 'sources.json', *PLOTS)
+OPTIONAL_PLOTS = ('wavelength_importance.png',)
+OPTIONAL_FILES = ('wavelength_importance.json', *OPTIONAL_PLOTS)
 LIMIT = 16 * 1024 * 1024
 
 
@@ -45,19 +48,21 @@ class ExperimentResults:
         record = self.record(owner, task_id, experiment_id=experiment_id)
         scores = json.loads(self.read(record, 'metrics.json'))
         checks = record.get('split_checks') or {'status':'unavailable'}
-        return {'experiment_id': record['experiment_id'], 'name': record['config']['name'],
+        optional = {key: record[key] for key in ('wavelength_importance', 'processed_wavelengths_nm') if key in record}
+        return {**optional, 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
                 'metrics': scores, 'classes': record['config']['classes'],
                 'processed_axis': 'component' if any(step['op'] == 'pca' for step in record['config']['preprocessing']) else 'wavelength_nm',
-                'score_definition': record['score_definition'],
+                'has_importance_plot': OPTIONAL_PLOTS[0] in (record.get('artifacts') or {}),
+                'score_definition': record.get('score_definition', SCORE_DEFINITIONS['plsda']),
                 'training_sampling': record['config'].get('training_sampling'),
                 'split_checks': checks, 'split_check_text': split_check_text(checks),
                 'split_warning': independent_duplicate_warning(record['config']['test_usage'], checks),
                 'model': self.service.archive.model_metadata(record['experiment_id'])}
 
     def plot(self, owner, task_id, name, *, experiment_id=None):
-        if name not in PLOTS:
-            raise DataError('EXPERIMENT_ARTIFACT_NOT_FOUND', '只能读取本实验的四幅代表性曲线')
+        if name not in PLOTS + OPTIONAL_PLOTS:
+            raise DataError('EXPERIMENT_ARTIFACT_NOT_FOUND', '只能读取本实验的代表性曲线与关键波段贡献图')
         data = self.read(self.record(owner, task_id, experiment_id=experiment_id), name)
         if len(data) > 4 * 1024 * 1024:
             raise DataError('EXPERIMENT_RESULT_TOO_LARGE', '图像超过界面展示上限，请核对实验产物')
@@ -77,10 +82,13 @@ class ExperimentResults:
             report = report.replace('</html>', '<p>'+escape(split_check_text(record.get('split_checks')))+'</p></html>')
         if 'data-split-warning=' not in report:
             report = report.replace('</html>', split_warning_banner(record['config']['test_usage'], record.get('split_checks'))+'</html>')
+        artifacts = record.get('artifacts') or {}
+        plots = PLOTS + tuple(name for name in OPTIONAL_PLOTS if name in artifacts)
+        extra_files = tuple(name for name in OPTIONAL_FILES if name in artifacts)
         report_size = len(report.encode('utf-8'))
-        embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in PLOTS)
+        embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in plots)
         if embedded_size <= LIMIT:
-            for name in PLOTS:
+            for name in plots:
                 encoded = base64.b64encode(self.read(record, name)).decode('ascii')
                 report = report.replace(f'src="{name}"', f'src="data:image/png;base64,{encoded}"')
         data = report.encode('utf-8')
@@ -94,6 +102,6 @@ class ExperimentResults:
             archive.writestr('result.json', json.dumps(record, ensure_ascii=False, indent=2))
             if sample_view['report']:
                 archive.writestr('sample_evaluation.json', json.dumps(sample_view, ensure_ascii=False, indent=2))
-            for name in FILES:
+            for name in FILES + extra_files:
                 archive.write(self.service.artifact(record['experiment_id'], name), name)
         return target.getvalue() if output is None else None

@@ -9,6 +9,7 @@ from spectrumagent.experiments.conversation import PATHS, CONFIRM, CANCEL, EXPLA
 from spectrumagent.experiments import inference_dialogue as infer
 from .experiment_flow import generate as experiment
 from .inference_flow import generate as inference
+from .sample_evaluation import recent_form
 from .llm import ABSOLUTE_FRAGMENT, LLMError, _DENY_TEXT, _egress_blocked, _json
 
 
@@ -29,10 +30,11 @@ PROMPT = """
 intent 取值：
 pairing_intake 收集或修正 ENVI 和外部标注目录；
 pairing_preview 请求检查目录或看配对结果；paired_to_training 用已配对数据新建训练草稿；
-group_split 重新按组划分训练测试；study_tune 让程序自动比较或寻找预处理和模型参数；
+group_split 根据外部数据目录或既有外部清单重新按组划分训练测试；study_tune 让程序自动比较或寻找预处理和模型参数；
+has_workspace_selection 为 true 且未提供新路径时，指定工作台清单编号或按清单规则选测试图（如“每类最后一张当测试”）属于 experiment_draft_edit，交主模型核对清单。
 experiment_draft_edit 手动改实验参数、准备新训练或重训；
 experiment_explain 解释已有结果、错分、指标；
-experiment_history 查询归档或历史实验；
+experiment_history 查询归档或历史实验，或继续填写已打开的实物评价表单。has_sample_evaluation_form 为 true 时，结合上次表单理解对实物定义和阈值的续答。
 inference 用训练好的模型预测、配置前景或查推理；annotation_workspace 画布、标注、数据工作台、回归和高级配方编辑处理；
 general_qa 普通咨询。将“为什么错分而且要改一下方案”分类为 experiment_draft_edit 且 explain_result 为 true。
 没有明确授权时只选建议相关的问题，不把讨论解释成执行。确认动作由本机单独处理。
@@ -45,6 +47,7 @@ SPECTRA = re.compile(r'\[[^\[\]\r\n]*\d[^\[\]\r\n]*\]|'
                      r'(?<!\w)[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?'
                      r'(?:\s*[,，;；、\s]\s*[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)+')
 NUMBER = re.compile(r'(?<![A-Za-z])[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?')
+SAMPLE_DEFINITION = re.compile(r'一图一物|多图一物|一图多物|有效观测阈值|(?ai:\b(?:IMAGE|MAPPED|MIXED)\b)')
 JSON_FENCE = re.compile(r'```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```', re.IGNORECASE | re.DOTALL)
 HAN_SLASH = re.compile(r'(?<=[\u3400-\u4dbf\u4e00-\u9fff])/(?=[\u3400-\u4dbf\u4e00-\u9fff])')
 SPECTRAL_TERM = r'(?:SG1|SG2|L2|SNV|PE|PP|PET|EPS)'
@@ -53,7 +56,7 @@ SPECTRAL_TERM_LIST = re.compile(
 )
 
 
-def classify(machine, dialogue, content, workspace):
+def classify(machine, dialogue, content, workspace, sample_form=None):
     route_chat = getattr(machine.llm,'route_chat',None)
     if not callable(route_chat):
         return None
@@ -77,6 +80,8 @@ def classify(machine, dialogue, content, workspace):
         'has_pairing_preview':bool(dialogue.pairing_preview_id(owner)),
         'has_pairing_intake_draft':bool(pairing_intake.draft(dialogue.database,owner).get('listening')),
         'has_experiment_draft':bool(record.get('document')),
+        'has_workspace_selection':bool((record.get('document') or {}).get('workspace_selection')),
+        'has_sample_evaluation_form':bool(sample_form),
         'draft_run_status':record.get('run_status'),
         'pending_confirmation_flow':confirmation[0] if confirmation else None,
         'has_archived_experiments':bool(dialogue.service.archive.folders()),
@@ -187,6 +192,18 @@ def workspace_training_entry(machine, dialogue, content):
 
 
 def dispatch(machine, dialogue, content, workspace=None):
+    owner = machine.session_id
+    form = recent_form(machine.store, owner) if hasattr(machine.store, 'rounds') else None
+    has_paths = bool(PATHS.search(content))
+    if SAMPLE_DEFINITION.search(content) and not has_paths and not study.requested(content):
+        explicit = EXPERIMENT_UUID.search(content)
+        focus = dialogue.focus(owner) if not form and not explicit else None
+        if explicit and (not form or form['experiment_id'] != explicit[0]):
+            target = {'experiment_id': explicit[0]}
+        else:
+            target = form or ({'experiment_id': focus[1]} if focus and focus[0]=='experiment' else None)
+        if target:
+            return experiment(machine, content, sample_form=target)
     if re.search(r'实物(?:级)?(?:评价|报告|指标|结果|准确率|混淆矩阵)|逐实物', content) and not study.requested(content):
         return experiment(machine, content)
     if regression_inference(machine, content):
@@ -198,10 +215,6 @@ def dispatch(machine, dialogue, content, workspace=None):
             and re.search(r'配方|草稿|算子|SG|SNV|平滑|导数|预处理|处理状态', content, re.I)):
         if not re.search(r'分类|Study|寻优|推理|新建训练方案', content, re.I):
             return None
-    from spectrumagent.experiments.workspace_training import SPLIT
-    record = dialogue._read(machine.session_id)
-    if record and record['document'].get('workspace_selection') and SPLIT.fullmatch(content.strip()):
-        return experiment(machine, content, workspace_split=True)
     local = direct(machine,dialogue,content)
     if local is not None:
         return local
@@ -209,10 +222,11 @@ def dispatch(machine, dialogue, content, workspace=None):
         entry = workspace_training_entry(machine, dialogue, content)
         if entry is not None:
             return entry
-    route = classify(machine,dialogue,content,workspace)
+    route = classify(machine,dialogue,content,workspace,form)
     if route is None:
         return fallback(machine,dialogue,content)
-    owner = machine.session_id
+    record = dialogue._read(owner) or {}
+    workspace_selection = (record.get('document') or {}).get('workspace_selection')
     if route.intent in {'study_tune', 'experiment_draft_edit'}:
         entry = workspace_training_entry(machine, dialogue, content)
         if entry is not None:
@@ -225,21 +239,22 @@ def dispatch(machine, dialogue, content, workspace=None):
         case 'paired_to_training':
             return experiment(machine,content,paired_training='load')
         case 'group_split':
-            return experiment(machine,content,group_split=True)
+            return experiment(machine,content) if workspace_selection and not has_paths else experiment(machine,content,group_split=True)
         case 'study_tune':
             if (not EXPERIMENT_UUID.search(content) and not dialogue.focus(owner)
                     and not (dialogue._read(owner) or {}).get('document') and dialogue.has_paired_inputs(owner)):
                 return experiment(machine,content,paired_training='offer')
             return experiment(machine,content,study=True)
         case 'experiment_draft_edit':
-            source_supplied = bool(PATHS.search(content))
-            return experiment(machine,content,retrain=not source_supplied and bool(
-                (dialogue._read(owner) or {}).get('document') or dialogue.focus(owner)),
+            if workspace_selection and not has_paths and record.get('run_status') == 'idle':
+                return experiment(machine,content,explain_with_edit=route.explain_result)
+            return experiment(machine,content,retrain=not has_paths and bool(
+                record.get('document') or dialogue.focus(owner)),
                 explain_with_edit=route.explain_result)
         case 'experiment_explain':
             return experiment(machine,content,explain=True)
         case 'experiment_history':
-            return experiment(machine,content)
+            return experiment(machine,content,sample_form=form) if form else experiment(machine,content)
         case 'inference':
             return inference(machine,content)
         case _:
@@ -253,6 +268,9 @@ def fallback(machine, dialogue, content):
     semantic = PATHS.sub('输入源',text)
     has_paths = bool(PATHS.search(text))
     if group_split.requested(content,PATHS):
+        record = dialogue._read(owner) or {}
+        if not has_paths and (record.get('document') or {}).get('workspace_selection'):
+            return experiment(machine,content)
         pairing_intake.save(dialogue.database,owner,{})
         return experiment(machine,content,group_split=True)
     if action := pairing_intake.route(dialogue,owner,content):

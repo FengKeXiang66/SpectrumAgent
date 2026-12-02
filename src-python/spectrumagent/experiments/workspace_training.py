@@ -3,7 +3,6 @@ from copy import deepcopy
 from contextlib import nullcontext
 import json
 from pathlib import Path
-import re
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -16,7 +15,6 @@ from .inputs import WAVELENGTH_UNITS
 from .service import save_arrays, sha256, write_json
 
 OPEN = '使用当前已标注数据新建训练方案'
-SPLIT = re.compile(r'(?:将|把)?\s*(?:第)?\s*([\d、，,\s]+)\s*张?\s*(?:图|样品)?\s*(?:设为|作为|用于)测试(?:集)?(?:[，,；;\s]*其余(?:用于|作为|为)训练(?:集)?)?[。！!\s]*')
 
 
 def verified_output(path, digest):
@@ -145,14 +143,13 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     return document
 
 
-def split(dialogue, owner, text):
-    match = SPLIT.fullmatch(text)
+def split(dialogue, owner, test_numbers):
     record = dialogue._read(owner)
-    if not match or not record or not record['document'].get('workspace_selection'):
-        return False
+    if not record or not record['document'].get('workspace_selection'):
+        raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，暂不能修改划分。')
-    selected = {int(value) for value in re.findall(r'\d+', match[1])}
+    selected = set(test_numbers)
     document = deepcopy(record['document'])
     members = {item['roi_ref']: item for role in ('train', 'test') for item in document.get(role, {}).get('members', [])}
     rows = document['workspace_selection']
@@ -176,7 +173,7 @@ def split(dialogue, owner, text):
         if not updated.rowcount:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
         dialogue.clear_confirmation(db, owner)
-    return True
+    return {'training_count': len(rows)-len(selected), 'test_count': len(selected)}
 
 
 def sides(document, sources):

@@ -70,7 +70,9 @@ def test_router_uses_original_locally_and_only_sends_safe_classification(applica
     assert captured[0][1][mode]
     payload = json.loads(model.routing_requests[0][-1]['content'])
     assert text in payload['text']
-    assert len(payload['state'])==8
+    assert len(payload['state'])==10
+    assert payload['state']['has_workspace_selection'] is False
+    assert payload['state']['has_sample_evaluation_form'] is False
     assert '仅侧栏显示的会话标题' not in json.dumps(model.routing_requests,ensure_ascii=False)
     assert not any(token in payload['text'] for token in ('private','secret','0.12345','0.45678','D:'))
 

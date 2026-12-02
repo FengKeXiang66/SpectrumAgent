@@ -166,7 +166,7 @@ def aggregate(parts, classes, definition, declared_sources=None):
     return dict(protocol=PROTOCOL, status='ready', definition=definition, total_objects=len(sides), roles=roles,
         truth_basis='已保存预测对应观测的真值；未通过质量筛选或未被抽样的区域不参与本报告。',
         observation_note='阈值作用于保存的有效像元／中心像元观测，不等于原图全部前景像元。',
-        macro_definition='与像素指标一致：仅在纳入评价的真值中出现的类别上宏平均；PLS响应不是概率。')
+        macro_definition='与像素指标一致：仅在纳入评价的真值中出现的类别上宏平均。')
 
 
 class SampleEvaluations:

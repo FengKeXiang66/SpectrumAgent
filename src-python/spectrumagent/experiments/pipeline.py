@@ -23,6 +23,41 @@ class SpectralPipeline:
             if np.any(std <= 1e-12):
                 raise DataError("EXPERIMENT_DEGENERATE", "SNV包含零方差光谱")
             X = (X-X.mean(axis=1, keepdims=True))/std
+        elif step.op == "absorbance":
+            if step.clip:
+                X = np.maximum(X, step.epsilon)
+            elif np.any(X <= 0):
+                raise DataError("EXPERIMENT_DEGENERATE", "吸光度变换要求反射率严格为正")
+            X = -np.log10(X)
+        elif step.op == "msc":
+            reference = X.mean(axis=0) if fitted is None else fitted
+            reference_mean = reference.mean()
+            centered = reference - reference_mean
+            denominator = float(np.dot(centered, centered))
+            if not np.isfinite(denominator) or denominator <= step.epsilon:
+                raise DataError("EXPERIMENT_DEGENERATE", "MSC 参考谱包含非有限值或波段间变化过小")
+            if fitted is None:
+                fitted = reference.copy()
+            means = X.mean(axis=1, keepdims=True)
+            slopes = ((X - means) @ centered)[:, None] / denominator
+            if np.any(np.abs(slopes) <= step.epsilon):
+                raise DataError("EXPERIMENT_DEGENERATE", "MSC 回归斜率为零或过小")
+            intercepts = means - slopes * reference_mean
+            X = (X - intercepts) / slopes
+        elif step.op == "band_select":
+            X = X[:, fitted]
+        elif step.op == "continuum":
+            from spectrumagent.preprocess.operators.continuum import upper_hull
+
+            bands = np.arange(X.shape[1])
+            output = np.empty_like(X)
+            for index, row in enumerate(X):
+                vertices = upper_hull(row) if step.method == "convex_hull" else [0, len(row)-1]
+                baseline = np.interp(bands, vertices, row[vertices])
+                if np.any(np.abs(baseline) <= step.epsilon):
+                    raise DataError("EXPERIMENT_DEGENERATE", "连续统包络线包含零值或过小值")
+                output[index] = row / baseline
+            X = output
         else:
             if fitted is None:
                 from sklearn.decomposition import PCA
@@ -35,11 +70,16 @@ class SpectralPipeline:
             raise DataError("EXPERIMENT_DEGENERATE", "预处理产生非有限数值", op=step.op)
         return X, fitted
 
-    def fit_transform(self, X):
+    def fit_transform(self, X, y=None, *, default_components=None):
         X = np.asarray(X, dtype=np.float64)
         self.fitted = []
         for step in self.steps:
-            X, fitted = self._step(X, step)
+            fitted = None
+            if step.op == "band_select":
+                from .band_selection import select_bands
+
+                fitted = select_bands(X, step, y, default_components)
+            X, fitted = self._step(X, step, fitted)
             self.fitted.append(fitted)
         return X
 
@@ -48,7 +88,20 @@ class SpectralPipeline:
             raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合")
         X = np.asarray(X, dtype=np.float64)
         for step, fitted in zip(self.steps, self.fitted):
-            if step.op in {'center','standard_scale','pca'} and fitted is None:
+            if step.op in {'center','standard_scale','pca','msc','band_select'} and fitted is None:
                 raise DataError('EXPERIMENT_MODEL_INVALID', '归档预处理缺少训练时拟合参数，拒绝在推理数据上重新拟合')
             X, _ = self._step(X, step, fitted)
         return X
+
+    def output_wavelengths(self, wavelengths_nm):
+        if self.fitted is None or len(self.fitted) != len(self.steps):
+            raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合")
+        axis = np.asarray(wavelengths_nm, dtype=np.float64)
+        for step, fitted in zip(self.steps, self.fitted):
+            if step.op == "pca":
+                return None
+            if step.op == "band_select":
+                if fitted is None:
+                    raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段索引")
+                axis = axis[fitted]
+        return axis.tolist()

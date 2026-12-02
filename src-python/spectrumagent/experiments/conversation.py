@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
+from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import grid_hint, ExperimentConfig
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 
@@ -21,7 +22,7 @@ START = re.compile(r'PLS[-_ ]?DA|训练.*测试|train.*test|训练(?:数据|集)
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?(?:数值)?实验[。！!\s]*')
 HISTORY = re.compile(r'(?:历史|上次|最近|归档).{0,8}实验|(?:实验|训练测试)(?:结果|报告)|(?:比较|对比).{0,20}实验|实验.{0,8}(?:历史|归档)')
 RETRAIN = re.compile(r'重训|重新训练|再训|调整.{0,20}(?:训练|实验)方案')
-PARAMETER_EDIT = re.compile(r'(?:把|将|修改|调整|更改|改|换|增加|添加|删除).{0,32}(?:预处理|S\s*G|窗口|潜变量|第\s*\d+\s*步)|(?:预处理|S\s*G|窗口|潜变量).{0,20}(?:改成|设为|改为|调整)', re.I)
+PARAMETER_EDIT = re.compile(r'(?:把|将|修改|调整|更改|改|换|增加|添加|删除)[^，,。；;\n]{0,32}(?:预处理|S\s*G|窗口|潜变量|第\s*\d+\s*步)|(?:预处理|S\s*G|窗口|潜变量)[^，,。；;\n]{0,20}(?:改成|设为|改为|调整)', re.I)
 EXPLAIN_RESULT = re.compile(r'(?:为什么|为何|解释|分析|怎么会|如何理解|哪些).{0,70}(?:预测|误判|错分|混淆|准确率|召回率|分类结果)|(?:预测|分类|推理|测试)结果.{0,30}(?:原因|解释|怎么看)')
 
 
@@ -32,7 +33,12 @@ class DraftIssue(ValueError):
 def merge(old, patch):
     result = deepcopy(old)
     for key, value in patch.items():
-        if value is None and key == 'saturation':
+        if key == 'model' and isinstance(value, dict):
+            previous = result.get(key) or {}
+            kind = value.get('kind')
+            changes = {field: item for field, item in value.items() if field != 'kind' or item is not None}
+            result[key] = merge(previous if kind in (None, previous.get('kind', 'plsda')) else {}, changes)
+        elif value is None and key == 'saturation':
             result[key] = None
         elif value is None:
             result.pop(key, None)
@@ -212,7 +218,9 @@ def describe(document):
                      + unit_names.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
     lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in classes) or '待补充'))
-    operations = {'savgol': 'SG', 'l2': 'L2归一化', 'center': '训练集均值中心化', 'standard_scale': '训练集标准化', 'snv': 'SNV', 'pca': 'PCA'}
+    operations = {'savgol': 'SG', 'l2': 'L2归一化', 'center': '训练集均值中心化', 'standard_scale': '训练集标准化', 'snv': 'SNV', 'pca': 'PCA',
+                  'absorbance': '吸光度变换', 'msc': '训练集参考MSC', 'continuum': '连续统去除',
+                  'band_select': '训练集特征波段选择'}
     if 'preprocessing' not in document:
         lines.append('预处理：待补充（可明确选择不加步骤）')
     elif not document['preprocessing']:
@@ -221,8 +229,18 @@ def describe(document):
         parameters = '，'.join(key + '=' + str(value) for key, value in step.items() if key != 'op')
         lines.append(f"预处理第{index}步：" + operations[step['op']] + ('，' + parameters if parameters else ''))
     model = document.get('model', {})
-    lines.append('PLS-DA：潜变量 ' + str(model.get('n_components', '待补充')) + '，内部缩放 ' + str(model.get('scale', '待补充'))
-                 + '，最大迭代 ' + str(model.get('max_iter', '待补充')) + '，收敛容差 ' + str(model.get('tol', 1e-6)))
+    kind = model.get('kind', 'plsda')
+    if kind == 'svm':
+        kernel = model.get('kernel', '待补充')
+        gamma = f"，gamma {model.get('gamma', 'scale')}" if kernel == 'rbf' else ''
+        lines.append(f"SVM：核函数 {kernel}，C {model.get('C', '待补充')}{gamma}，类别权重 {model.get('class_weight') or '无'}")
+    elif kind == 'rf':
+        lines.append(f"随机森林：树数 {model.get('n_estimators', '待补充')}，最大深度 {model.get('max_depth') or '不限'}，"
+                     f"叶节点最少样本 {model.get('min_samples_leaf', 1)}，类别权重 {model.get('class_weight') or '无'}，"
+                     f"随机种子 {model.get('random_state', 42)}")
+    else:
+        lines.append('PLS-DA：潜变量 ' + str(model.get('n_components', '待补充')) + '，内部缩放 ' + str(model.get('scale', '待补充'))
+                     + '，最大迭代 ' + str(model.get('max_iter', '待补充')) + '，收敛容差 ' + str(model.get('tol', 1e-6)))
     axis = document.get('axis', {})
     if axis.get('kind') == 'grid':
         lines.append(f"目标波长：{axis['start_nm']:g}至{axis['stop_nm']:g} nm，间隔{axis['step_nm']:g} nm")
@@ -245,7 +263,7 @@ def describe(document):
 
 def field_name(location):
     names = {'name': '实验名称', 'train': '训练数据', 'test': '测试数据', 'paths': '输入源',
-             'preprocessing': '预处理步骤', 'model': 'PLS-DA参数', 'classes': '类别编号与名称',
+             'preprocessing': '预处理步骤', 'model': '分类模型参数', 'classes': '类别编号与名称',
              'wavelengths_nm': '目标波长（nm）', 'test_usage': '测试用途', 'spectra_key': '光谱字段',
              'labels_key': '标签字段', 'wavelengths_key': '波长字段', 'input_stage': '输入已完成的处理阶段',
              'neighborhood': '空间邻域大小', 'evaluation_unit': '评价单位', 'n_components': '潜变量或PCA分量数',
@@ -543,13 +561,15 @@ class ExperimentDialogue:
         axis = document.pop('axis', None)
         if training_only:
             document.pop('test', None)
+            # Study candidates carry their own classifier parameters. Keep the
+            # PLS defaults/base parameters for the legacy PLS-only search.
+            current_model = document.get('model') or {}
+            params = dict(n_components=1, scale=False, max_iter=1000)
+            if current_model.get('kind', 'plsda') == 'plsda':
+                params.update({key: current_model[key] for key in ('scale', 'max_iter', 'tol')
+                               if current_model.get(key) is not None})
             document.update(name=document.get('name') or '训练集寻优', preprocessing=[],
-                            model=dict(n_components=1, scale=False, max_iter=1000, **{
-                                key:value for key,value in (document.get('model') or {}).items()
-                                if key not in {'n_components','scale','max_iter'}}),
-                            test_usage='development_regression')
-            document['model'].update({key:value for key,value in (record['document'].get('model') or {}).items()
-                                      if key in {'scale','max_iter'} and value is not None})
+                            model=params, test_usage='development_regression')
             if axis and axis.get('role') == 'test':
                 raise DraftIssue('寻优波长轴须来自训练输入或显式网格')
         split_id = document.pop('split_id', None)
@@ -870,7 +890,7 @@ class ExperimentDialogue:
                 plan += '\n实物口径：用户声明每幅图对应独立实物。'
             plan += f'\n已核验目标波长：{len(waves)}个，{waves[0]:g}至{waves[-1]:g} nm。'
             plan += '\n默认输出准确率、宏平均precision/recall/F1、各类指标、混淆矩阵、分类均值与标准差曲线。'
-            plan += '\nPLS响应不作为校准概率；中心化、标准化和PCA仅在训练集拟合。'
+            plan += '\n'+SCORE_NOTES[SCORE_DEFINITIONS[config.model.kind]]+' 拟合型预处理仅使用训练集。'
         if issues:
             question = '请补充或修正：\n' + '\n'.join('• ' + item for item in issues[:16])
             if can_study and shown.get('workspace_selection') and not shown.get('test'):
@@ -889,6 +909,15 @@ class ExperimentDialogue:
                 'plan': self.redact(session_id, plan), 'question': self.redact(session_id, question),
                 'missing_count': len(issues), 'can_run': config is not None and record['run_status'] == 'idle',
                 'run_status': record['run_status'], 'experiment_id': record['experiment_id'], 'can_study': can_study}
+
+    def workspace_selection(self, session_id):
+        document = (self._read(session_id) or {}).get('document') or {}
+        rows = document.get('workspace_selection') or []
+        if not rows:
+            return []
+        test_refs = {item['roi_ref'] for item in (document.get('test') or {}).get('members', [])}
+        return [{'number': item['number'], 'class_counts': item['counts'],
+                 'role': 'test' if item['roi_ref'] in test_refs else 'train'} for item in rows]
 
     def _saved_sides(self, document, session_id):
         if document.get('workspace_selection'):
