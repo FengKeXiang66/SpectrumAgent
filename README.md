@@ -85,11 +85,16 @@ py -3.12 -m venv .venv
 
 npm.cmd ci
 cargo build --manifest-path '.\src-tauri\Cargo.toml' --locked
+
+# 可选：SAM 智能选物。下载约 350MB 运行库与官方权重，装完可离线使用。
+& '.\scripts\install_sam.ps1'
 ```
 
 每条命令成功后再执行下一条。若未安装 `py` 启动器，使用自己安装的 Python 3.12.13 的完整路径替代 `py -3.12`。
 Python、npm 和 Cargo 依赖分别锁定在 `requirements-lock.txt`、`package-lock.json` 和 `src-tauri/Cargo.lock`。
 首次安装需要下载依赖，不能直接启用 Cargo 离线模式；已有依赖的本机可跳过安装步骤。
+
+**上述依赖不含 SAM 运行库和权重。** 跳过最后一条命令时，超像素点选、光谱扩散和手工多边形仍可正常使用，SAM 页签会提示缺失原因；需要 SAM 时再执行该命令，安装内容、环境变量和画布操作见 [SAM 物体标注](docs/sam-annotation.md)。
 
 ## 开发启动与前端构建
 
