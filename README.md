@@ -239,7 +239,7 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 
 `node --test tests/annotation-clicks.test.mjs` 覆盖快速连点、标签快照、刷新期间新增点击、失败停止及卸载边界。`scripts/benchmark_annotation_clicks.py --source <数据源> --output <全新绝对目录> --refresh-every 4` 测量真实标注请求，并记录每一步像素图、撤销图及最终光谱摘要。
 
-当前分割仍使用整图 PCA/SLIC。框选提示只选择已有超像素，不等同于局部分割；面向目标物体的 ROI 掩膜分割需独立实现，并将区域信息纳入缓存与持久化标识。
+当前超像素分割仍使用整图 PCA/SLIC。框选提示只选择已有超像素，不等同于局部分割。面向目标物体的掩膜分割由 SAM 智能选物提供，独立于超像素：区域以像素 RLE 写入草稿，并记录伪彩视图、模型权重和提示来源，见 [SAM 物体标注](docs/sam-annotation.md)。
 
 ## 重新生成发布安装包
 
