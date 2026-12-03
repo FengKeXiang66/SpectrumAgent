@@ -10,6 +10,7 @@ from spectral.io import envi
 
 from test_experiment_conversation import application, machine_for, ScriptedModel, workspace
 from backend.database import connect_database
+from spectrumagent import projects
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.preprocess.current import CurrentWorkspace
@@ -106,6 +107,74 @@ def test_empty_annotation_review_can_switch_to_unlabeled_import(application, tmp
     state = application.state.agent_tools.data_intake.read(owner)
     assert state['mode'] == 'unlabeled' and not any(state[key] for key in ('annotations','pairs','issues','unused'))
     assert application.state.dataset_registry.catalog()['total'] == 2
+
+
+
+@pytest.mark.parametrize('from_annotation_choice', [False, True])
+def test_failed_intake_shows_first_reason_and_retry_replaces_issues(application, tmp_path, from_annotation_choice):
+    images, _ = source(tmp_path)
+    if from_annotation_choice:
+        database = application.state.experiments.paths.database
+        other = projects.Projects(database).create('不可见项目')['id']
+        with projects.bind(other):
+            foreign = application.state.dataset_registry.import_path(str(images)).datasets
+        reason = '资源不存在或不属于当前项目'
+    else:
+        for path in images.glob('*.hdr'):
+            path.write_text('ENVI\nmissing-equals\n', 'utf-8')
+        reason = '头字段必须为key=value，花括号必须配对'
+
+    sid, send = session(application)
+    reply, _ = send(f'导入 "{images}"')
+    card = reply['data_intake']
+    if from_annotation_choice:
+        reply, _ = send(f'选择导入方式 {card["id"]} 已有标注')
+        assert reply['data_intake']['stage'] == 'need_annotations'
+
+    reply, _ = send(f'选择导入方式 {card["id"]} 未标注')
+    assert f'plastic0.hdr：登记失败，{reason}' in reply['content']
+    assert '共 2 条异常' in reply['content'] and '。。' not in reply['content']
+    assert str(images) not in reply['content'] and '不可见项目' not in reply['content']
+    assert reply['data_intake']['issue_count'] == 2
+    assert reply['data_intake']['stage'] == ('need_images' if from_annotation_choice else 'choose_mode')
+    assert reply['data_intake']['imported_count'] == 0
+
+    client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
+    response = client.post(f'/api/v1/agent/sessions/{sid}/messages', json={
+        'ui_action': {'kind': 'intake_view_issues', 'intake_id': card['id']}, 'request_id': str(uuid4())})
+    assert response.status_code == 200, response.text
+    details = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')][-1]['content']
+    assert details.splitlines() == [f'plastic{i}.hdr：登记失败，{reason}' for i in range(2)]
+    if from_annotation_choice:
+        assert all(str(record.id) not in details for record in foreign)
+
+    # A retry reuses the intake ID, so stale issues would otherwise accumulate.
+    reply, _ = send(f'原图位置为 "{images}"')
+    assert reply['data_intake']['id'] == card['id'] and reply['data_intake']['issue_count'] == 2
+    fresh = tmp_path / 'replacement'
+    fresh.mkdir()
+    replacement, _ = source(fresh, 1)
+    reply, _ = send(f'原图位置为 "{replacement}"')
+    assert reply['data_intake']['id'] == card['id'] and reply['data_intake']['stage'] == 'imported'
+    assert reply['data_intake']['issue_count'] == 0 and reply['data_intake']['imported_count'] == 1
+    assert application.state.agent_tools.data_intake.read(sid)['issues'] == []
+
+
+def test_training_prerequisite_keeps_failed_intake_out_of_reply(application, tmp_path):
+    header = tmp_path / 'broken.hdr'
+    header.write_text('ENVI\nmissing-equals\n', 'utf-8')
+    sid, send = session(application)
+    reply, _ = send(f'导入未标注原图 "{header}"')
+    assert reply['data_intake']['issue_count'] == 1
+    assert '共 1 条异常' not in reply['content']
+
+    intake = application.state.agent_tools.data_intake
+    failed_card = intake.read(sid)
+    reply, _ = send('使用当前已标注数据新建训练方案')
+    assert reply['content'] == '暂无法建立训练方案：请先保存至少一张图片的区域标注。'
+    assert '数据接入未完成' not in reply['content'] and '。。' not in reply['content']
+    assert 'data_intake' not in reply
+    assert intake.read(sid) == failed_card
 
 
 def test_external_annotations_reach_preprocessing_without_superpixels(application, tmp_path, monkeypatch):

@@ -47,6 +47,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   };
   const importUnlabeled = card.imported_count === 0 &&
     <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>按未标注直接导入</button>;
+  const viewIssues = card.issue_count > 0 &&
+    <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看接入异常</button>;
   return <section className="draft-review" aria-label="数据接入">
     <strong>数据接入</strong>
     {projectName && <p className="intake-project">所属项目：<strong>{projectName}</strong> · 数据可在本项目的其他对话中继续使用</p>}
@@ -63,6 +65,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>尚未标注</button>
         <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'labeled'})}>已有标注</button>
         <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>检查目录中的标注文件</button>
+        {viewIssues}
       </div>
     </>}
     {(card.stage === 'need_images' || card.stage === 'need_annotations') && <>
@@ -74,6 +77,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         {card.stage === 'need_annotations' && importUnlabeled}
         {card.stage === 'need_annotations' && card.imported_count > 0 &&
           <button disabled={!canAct} onClick={() => act('intake_enter_annotation')}>返回人工标注</button>}
+        {viewIssues}
       </div>
     </>}
     {card.stage === 'review' && <>
@@ -104,7 +108,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
           onClick={() => { setError(''); setLabelForm(value => !value); }}>{card.labels?.length ? '添加标签' : '创建标签'}</button>
         <button className={remaining > 0 && card.labels?.length ? 'draft-primary' : undefined} disabled={!canAct}
           onClick={() => act('intake_enter_annotation')}>{remaining > 0 ? '下一步：选择标注方式' : '调整人工标注'}</button>
-        {card.issue_count > 0 && <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看接入异常</button>}
+        {viewIssues}
       </div>
       <details><summary>已有区域标注文件？</summary>
         <p>如果已有 ROI JSON，可提供路径直接接入；在画布中人工标注无需填写标注路径。</p>

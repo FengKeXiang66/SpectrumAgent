@@ -20,12 +20,14 @@ from spectrumagent.annotation.raster import encode_rle
 from spectrumagent.experiments.conversation import PATHS
 from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.experiments.pairing import resolve_annotation_header
+from .llm import ABSOLUTE_FRAGMENT
 
 
 COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配对标注|调整标注路径|进入预处理|配置预处理与训练|进入人工标注|查看导入异常|取消数据导入)\s+([0-9a-f-]{36})(?:\s+(未标注|已有标注))?[。！!\s]*$')
 UNLABELED = re.compile(r'未标注|尚未标注|没有标注|不带标注|不含标注|无标注|没有标签|不带标签')
 LABELED = re.compile(r'已有标注|带有标注|带标注|有标注|标注好|已标注|带标签|有标签')
 VIEW = re.compile(r'(?:请|帮我)?(?:查看|列出|显示)(?:全部|所有)?(?:已导入|已登记)(?:的)?(?:数据|数据集|样品)[。！!\s]*$')
+TRAIN_ACTIONS = {'统一训练', '配置预处理与训练', '进入预处理'}
 IMPORT_REQUEST = re.compile(r'^(?:(?:请你|请|帮我|麻烦|我想|我要|需要|希望|现在)\s*)*(?:导入|接入|重新导入|开始导入)')
 LABEL_COMMAND = re.compile(r'^创建导入标签\s+([0-9a-f-]{36})\s+([\s\S]+)$')
 LABEL_NAMES = re.compile(r'^(?:(?:请|帮我|我要|我想|需要)\s*)*(?:为(?:刚导入|本次导入|这批|当前)(?:的)?数据)?'
@@ -256,13 +258,23 @@ class DatasetIntake:
         records = []
         # Labeled imports use the exact preview membership. Newly appearing
         # files require another preview rather than widening a reviewed batch.
-        headers = list(map(Path, state['headers'])) if state['stage'] == 'review' else self.headers(state['images'])
+        if state['stage'] == 'review':
+            headers = list(map(Path, state['headers']))
+        else:
+            state['issues'] = []
+            headers = self.headers(state['images'])
         for header in headers:
             check()
             try:
                 record = self.registry.import_path(str(header)).datasets[0]
             except (DataError, OSError, ValueError) as error:
                 detail = error.payload.detail if isinstance(error, DataError) else str(error)
+                if isinstance(error, DataError) and error.code == 'IMPORT_BATCH_INVALID':
+                    # Each registry call above imports exactly one header.
+                    items = error.payload.context.get('items')
+                    if items:
+                        detail = items[0]['detail']
+                detail = ABSOLUTE_FRAGMENT.sub('本地文件', detail).rstrip('。 \t\r\n')
                 state['issues'].append(f'{header.name}：登记失败，{detail}')
                 continue
             cube = str(record.id)
@@ -276,7 +288,14 @@ class DatasetIntake:
             persist()
             records.append(record)
         if not records:
-            raise DataError('DATASET_IMPORT_FAILED', '没有成功登记的原图，请查看异常并调整原图位置')
+            issues = state['issues']
+            detail = '没有成功登记的原图'
+            if issues:
+                detail += f'。首条异常：{issues[0]}'
+                if len(issues) > 1:
+                    detail += f'（共 {len(issues)} 条异常）'
+                detail += '。可点击“查看接入异常”核对明细'
+            raise DataError('DATASET_IMPORT_FAILED', detail)
         return records
 
     def remember(self, machine, records, round_id):
@@ -351,7 +370,7 @@ class DatasetIntake:
                                 **({'data_intake': self.card(state)} if state and card else {}))
         try:
             check()
-            if action in {'统一训练', '配置预处理与训练', '进入预处理'}:
+            if action in TRAIN_ACTIONS:
                 if (expected_id or command) and (not state or (expected_id or command[2]) != state['id']):
                     yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)
                     return
@@ -624,17 +643,20 @@ class DatasetIntake:
                 yield finish(f"原图 {len(state['headers'])} 个，成功配对 {len(state['pairs'])} 个，未配对 {len(state['unused'])} 个，异常 {len(state['issues'])} 条。请核对类别与异常后接入标注。")
         except (DataError, OSError, ValueError, KeyError, TypeError) as error:
             detail = error.payload.detail if isinstance(error, DataError) else str(error)
-            if isinstance(error, DataError) and error.code == 'INSUFFICIENT_CLASSES':
-                yield finish(detail+' 请在画布补标不同的前景类并保存，再点击“配置预处理与训练”。')
+            if isinstance(error, DataError) and action in TRAIN_ACTIONS:
+                detail = detail.rstrip('。 \t\r\n')
+                if error.code == 'INSUFFICIENT_CLASSES':
+                    detail += '。请在画布补标不同的前景类并保存，再点击“配置预处理与训练”'
+                yield finish('暂无法建立训练方案：'+detail+'。', card=bool(state and state['imported_ids']))
                 return
             if action == 'create_labels':
                 if isinstance(error, DataError) and error.code == 'INVALID_LABEL':
                     detail = '；'.join(field['message'] for field in error.payload.context.get('fields', [])) or detail
-                yield finish('标签创建未完成：'+detail+'。请调整名称后再提交。')
+                yield finish('标签创建未完成：'+detail.rstrip('。 \t\r\n')+'。请调整名称后再提交。')
                 return
             # This local reply is rendered directly; never included in a model
             # prompt. Redact paths nevertheless to keep history summaries safe.
-            detail = PATHS.sub('本地文件', detail)
+            detail = PATHS.sub('本地文件', detail).rstrip('。 \t\r\n')
             if state and state['imported_ids']:
                 yield step('datasets.import', {'status': 'imported', 'dataset_count': len(state['imported_ids'])})
             yield finish('数据接入未完成：'+detail+'。请调整路径或重新检查；已完成的样品保留。')

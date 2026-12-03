@@ -113,8 +113,9 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const card = { id, stage: 'choose_mode', mode: null, image_names: ['plastic'], annotation_names: [], classes: [],
         image_count: 11, paired_count: 9, missing_count: 2, issue_count: 1, imported_count: 11, ready_count: 9,
         pairs: [{ image_name: 'sample.hdr', annotation_name: 'sample.json', region_count: 3, labels: ['pe'] }] };
-      const render = (stage, active = true, imported_count = card.imported_count) => renderToStaticMarkup(createElement(DataIntakeCard, {
-        card: { ...card, stage, imported_count }, active, enabled: true, send() {}, edit() {},
+      const render = (stage, active = true, imported_count = card.imported_count, issue_count = card.issue_count) =>
+        renderToStaticMarkup(createElement(DataIntakeCard, {
+          card: { ...card, stage, imported_count, issue_count }, active, enabled: true, send() {}, edit() {},
       }));
       const choose = render('choose_mode');
       assert.match(choose, /尚未标注/); assert.match(choose, /已有标注/);
@@ -137,8 +138,13 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(labelForm, /<textarea/);
       assert.match(labelForm, /创建并保存标签/);
       assert.doesNotMatch(labelForm, /进入人工标注/);
+      for (const stage of ['choose_mode', 'need_images', 'need_annotations']) {
+        assert.match(render(stage, true, 0, 1), /<button>查看接入异常<\/button>/);
+        assert.match(render(stage, false, 0, 1), /<button disabled="">查看接入异常<\/button>/);
+        assert.doesNotMatch(render(stage, true, 0, 0), /查看接入异常/);
+      }
       const history = render('choose_mode', false);
-      assert.equal((history.match(/<button disabled=""/g) ?? []).length, 3);
+      assert.equal((history.match(/<button disabled=""/g) ?? []).length, 4);
       assert.match(history, /历史导入记录/);
     });
     await t.test('labels and saved regions are distinct and successful creation recommends annotation', () => {
