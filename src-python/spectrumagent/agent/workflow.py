@@ -12,6 +12,7 @@ from .llm import _json, validate_tool_response
 from .open_access import OPEN_ACCESS
 from .execution import RequestCancelled, numerical_confirmation
 from .tools import ENABLE_KIT
+from . import single_loop as unified
 
 
 READ_TOOLS = {"datasets.list", "datasets.resolve", "datasets.describe", "annotations.context",
@@ -24,6 +25,7 @@ READ_TOOLS.add('preprocess.draft_get')
 READ_TOOLS.update({'preprocess.runs','preprocess.operators','modeling.targets','ui.show'})
 READ_TOOLS.add('modeling.classification_result')
 READ_TOOLS.update({'modeling.regression_plan_get', ENABLE_KIT})
+READ_TOOLS.update(unified.READS)
 RECOVERABLE = {"DRAFT_REVISION_CONFLICT", "SUPERPIXELS_REQUIRED", "LABEL_NOT_FOUND", "LABEL_REMOVED", "GESTURE_NOT_FOUND",
                "GESTURE_EXPIRED", "GESTURE_NOT_CURRENT", "CANDIDATE_STALE", "SEGMENTATION_STALE", "CANDIDATE_NOT_FOUND", "ANNOTATION_VERSION_REQUIRED"}
 
@@ -77,7 +79,7 @@ def _workspace(state):
     return result
 
 
-def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=None):
+def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=None, single_loop=False):
     from spectrumagent.experiments.pairing import CAPABILITY
     result = [{"role": "system", "content": version["system_prompt"]},
               {"role": "system", "content": _json({"task_state": {
@@ -103,7 +105,10 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
                    '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。'})
     result.append({'role': 'system', 'content':
         '工具默认只加载核心套件，按当前任务展开其他套件。若所需工具未展开，调用 tools.enable_kit 并继续：'
-        'annotation 标注、preprocess_recipe 高级配方、regression 回归建模、admin 系统设置。'})
+        'annotation 标注、preprocess_recipe 高级配方、regression 回归建模、admin 系统设置。'
+        + (' experiment 分类训练、划分、Study、实物评价与归档解释；inference 分类模型推理。'
+           ' 可在同轮展开后继续。模型只更新方案和生成预览，不代替用户确认训练、寻优或推理。'
+           ' 本地输入先用对应套件绑定为 S 或 I 引用，随后再检查或保存。' if single_loop else '')})
     if state.get('preprocess_selection'):
         result.append({'role':'system','content':_json({'confirmed_preprocess_inputs':state['preprocess_selection']['inputs'],
             'policy':'本轮用户明确选择已展示方案后，服务端绑定的完整版本范围。执行须显式传入这些引用，不换为最新，不添加成员。'})})
@@ -160,10 +165,10 @@ def tool_kit(name):
     return None  # experiments.* have their own flows.
 
 
-def request_tools(tools, content, state=None, *, enabled_kits=(), active_regression=False):
+def request_tools(tools, content, state=None, *, enabled_kits=(), active_regression=False, single_loop=False):
     """Select the per-call subset of the already scope-filtered live catalogue."""
     state, content = state or {}, content or ''
-    matching = {kit for kit, pattern in KIT_KEYWORDS.items() if pattern.search(content)}
+    matching = set() if single_loop else {kit for kit, pattern in KIT_KEYWORDS.items() if pattern.search(content)}
     active = {'core', *enabled_kits, *matching}
     if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref')) or state.get('stage') == 'annotation':
         active.add('annotation')
@@ -175,13 +180,17 @@ def request_tools(tools, content, state=None, *, enabled_kits=(), active_regress
     # Recipe composition has no annotation/data dependency. Explicitly enabled
     # kits remain available even when the existing recipe-only subset applies.
     recipe_only = (
-        not (matching - {'preprocess_recipe'})
+        not single_loop
+        and not (matching - {'preprocess_recipe'})
         and (re.search(r'配方|算子|SNV|SG|平滑|导数', content, re.I) or state.get('recipe_editing'))
         and not re.search(r'预处理|执行|运行|标注|查询数据|查看数据|分割|训练|建模|回归|测量|连续量|含量|展示|结果|对比|比较|导出|(?:使用|采用|用)(?:默认|上述|这个|该)(?:配方|方案)', content)
     )
     result = []
     for tool in tools:
         name = tool['function']['name']
+        if single_loop and any(kit in active and name in names for kit, names in unified.KITS.items()):
+            result.append(tool)
+            continue
         kit = tool_kit(name)
         if kit not in active:
             continue
@@ -221,6 +230,24 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     canvas_workspace = None
     state, last_status, last_batch_status = {}, None, None
     mapping = ""
+    model_note = ''
+    control = getattr(machine, 'control', None)
+    check_request = control.check if control else None
+
+    def single_receipt(receipt):
+        tool, summary, answer, clarify = receipt
+        if tool:
+            if summary.pop('foreground_probe', False):
+                yield machine._step_event(store.add_step(row, 'experiments.foreground_probe', {}, 'ok', {'foreground_probe': True}, 0))
+            yield machine._step_event(store.add_step(row, tool, {}, 'ok', summary, 0))
+        answer = single.redact(answer)
+        store.save_answer(row['id'], answer)
+        store.round_status(row['id'], 'done')
+        count = sum(len(store.steps(session_id, batch['id'])) for batch in store.turn_rounds(session_id, turn_id))
+        yield ('clarify' if clarify else 'done'), {
+            'question' if clarify else 'content': answer, 'step_count': count,
+            'task_result': 'needs_input' if clarify else 'succeeded',
+        }
 
     def parameter_reply(error):
         # End this request immediately. A later user correction is a new request;
@@ -285,7 +312,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # what the model may actually call. Prompt and examples still come from the skill.
         tools = machine.tools.snapshot()
         available_names = {tool['function']['name'] for tool in tools}
-        enabled_kits = set()
+        single = unified.SingleLoop(machine, tools) if unified.enabled() and getattr(machine.tools, 'experiment_dialogue', None) else None
+        enabled_kits = set(single.kits) if single else set()
         active_regression = getattr(machine.tools, 'has_active_regression_plan', lambda: False)()
         state = memory.upgrade_context(store.context(session_id))
         if hasattr(machine.tools, 'hydrate'):
@@ -324,7 +352,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             kind, item, _ = memory.resolve_reference(state, content, last_tool, recent_round_ids=recent_ids)
             state = memory.remember_user(state, content, workspace, last_tool, recent_round_ids=recent_ids)
             pending = state.get("pending_clarify")
-            if pending and pending["reason"] == "stale" and not pending["asked"]:
+            local_reference = not single or memory.reference_only(content)
+            if local_reference and pending and pending["reason"] == "stale" and not pending["asked"]:
                 read_tool = {"dataset": "datasets.list", "recipe": "preprocess.recipes",
                              "candidate": "annotations.context", "region": "annotations.context"}.get(pending["kind"])
                 arguments = {} if pending["kind"] in {"dataset", "recipe"} else {"cube_id": state.get("selected_cube_id")}
@@ -354,7 +383,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     state = memory.remember_user(state, content, workspace, last_tool, recent_round_ids=recent_ids)
                     mapping = memory.reference_mapping(kind, item, refreshed=True) if item else "已刷新列表。"
                     pending = state.get("pending_clarify")
-            if pending:
+            if local_reference and pending:
                 if pending["asked"]:
                     state.pop("pending_clarify", None)
                     yield from reference_answer("仍未确定，保持当前选择")
@@ -370,7 +399,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if memory.reference_only(content):
                     yield from reference_answer(mapping)
                     return
-            reference = memory.user_reference(content, state, last_tool) if kind == "dataset" else None
+            reference = memory.user_reference(content, state, last_tool) if kind == "dataset" and (not single or item) else None
             selected = state.get("selected_cube_id")
             if reference or selected:
                 # Validate and hydrate a local UI reference; never trust a path
@@ -470,7 +499,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if error:
                     raise error
-        if not active_regression and content:
+        if not single and not active_regression and content:
             from .router import regression_inference
             # The router recognizes project-owned model IDs and recent regression
             # results even when the user does not say “回归”.
@@ -484,12 +513,24 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 machine.state = State.PARSE if row is None else State.INTERPRET
                 if getattr(machine, 'control', None) is not None:
                     yield 'progress', {'phase': 'model'}
+                if single:
+                    single.bind(content, enabled_kits)
+                    if single.restart_pending:
+                        if row is None:
+                            row = store.new_round(session_id, content, [], 'running')
+                            turn_id = row['turn_id']
+                        yield from single_receipt(single.receipt('experiments.inference_update', {}, turn_id, '', check_request))
+                        return
                 offered_tools = request_tools(tools, content, state, enabled_kits=enabled_kits,
-                                              active_regression=active_regression)
+                                              active_regression=active_regression, single_loop=bool(single))
                 offered_names = {tool['function']['name'] for tool in offered_tools}
-                reply = machine._chat(_messages(machine, version, state, content, turn_id,
-                                                reasoning_by_round=reasoning_by_round), offered_tools)
+                messages = _messages(machine, version, state, content, turn_id,
+                                     reasoning_by_round=reasoning_by_round, single_loop=bool(single))
+                if single:
+                    messages = single.messages(messages, content, enabled_kits)
+                reply = machine._chat(messages, offered_tools)
                 validate_tool_response(reply)
+                model_note = (reply.content or '').strip()
                 if not reply.tool_calls:
                     if row is None:
                         creation_attempted = True
@@ -497,7 +538,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         turn_id = row["turn_id"]
                     else:
                         store.round_status(row["id"], "done")
-                    answer = _readable(reply.content or "", state)
+                    answer = _readable(single.redact(reply.content or "") if single else reply.content or "", state)
                     if mapping:
                         answer = mapping + "\n" + answer
                     store.save_answer(row["id"], answer)
@@ -519,6 +560,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 step_count = sum(len(store.steps(session_id, batch["id"])) for batch in batches)
                 if len(batches) >= MAX_WORKFLOW_BATCHES or step_count >= MAX_WORKFLOW_STEPS:
                     raise DataError("AGENT_BUDGET_EXCEEDED", "本次任务达到连续执行上限，已保留进度，请检查执行记录后继续")
+                if single:
+                    names = [call.name for call in reply.tool_calls]
+                    if unified.WRITES.intersection(names) and (names[-1] not in unified.WRITES
+                            or any(name not in READ_TOOLS for name in names[:-1])):
+                        raise DataError('EXPERIMENT_TOOL_PROTOCOL', '请先查询输入，最后只调用一个方案写入工具。')
                 calls, rejected = [], []
                 for index, call in enumerate(reply.tool_calls):
                     started = perf_counter_ns()
@@ -528,12 +574,20 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         if call.name not in offered_names:
                             machine.tools.resolve(call.name)  # work scope still rejects forged global/unknown calls
                             kit = tool_kit(call.name)
+                            if single and not kit:
+                                kit = next((key for key, names in unified.KITS.items() if call.name in names), None)
                             if call.name in available_names and kit and kit != 'core':
                                 raise DataError("TOOL_KIT_NOT_ENABLED",
                                                 f"请先调用 tools.enable_kit，kit={kit}，再在后续调用使用该工具")
                             raise DataError("TOOL_NOT_FOUND", "工具未在当前会话中提供")
                         arguments = machine.tools.validate(call.name, call.arguments_json).model_dump(
-                            mode="json", exclude_unset=call.name == 'modeling.regression_plan_update')
+                            mode="json", exclude_unset=call.name == 'modeling.regression_plan_update'
+                            or bool(single and call.name.startswith('experiments.')))
+                        if single and call.name == ENABLE_KIT and arguments['kit'] in unified.KITS:
+                            if not unified.KITS[arguments['kit']].intersection(available_names):
+                                raise DataError('SESSION_SCOPE_MISMATCH', '当前工作会话不提供该套件，请进入全局会话。')
+                        if single and call.name.startswith('experiments.'):
+                            single.validate_arguments(call.name, arguments, content)
                         arguments = memory.resolve_arguments(state, call.name, arguments)
                         calls.append({"id": call.id, "name": call.name, "arguments": arguments})
                     except DataError as error:
@@ -565,10 +619,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         summary['detail'] = error.payload.detail
                     yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
                 invalid = next((error for _, _, error, _ in rejected if error.code in PARAMETER_ERRORS), None)
+                if single and rejected and unified.WRITES.intersection(names):
+                    invalid = invalid or next((error for _, _, error, _ in rejected
+                                              if error.code == 'INFERENCE_DRAFT_READ_ONLY'), None)
+                    invalid = invalid or DataError('EXPERIMENT_TOOL_PROTOCOL', '方案未修改，请先完成工具启用和输入核对。')
                 if invalid is not None:
                     if needs_plan:
                         store.claim_plan(row['id'])
-                    yield from parameter_reply(invalid)
+                    if single and invalid.code == 'INFERENCE_DRAFT_READ_ONLY':
+                        yield from single_receipt(single.receipt('experiments.inference_update', {}, turn_id, '', check_request))
+                    else:
+                        yield from parameter_reply(invalid)
                     return
                 if needs_plan:
                     machine.state = State.PLAN_CHECK
@@ -681,6 +742,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     state.pop("save_requested", None)
                 store.save_context(session_id, state)
                 yield machine._step_event(step)
+                if single and call['name'].startswith('experiments.'):
+                    if error and error.code == 'STUDY_PREPARE_INVALID':
+                        if (single.confirmation and single.confirmation[0] == 'study'
+                                and single.dialogue.confirmation(session_id) == single.confirmation):
+                            yield machine._step_event(store.add_step(row, 'experiments.study_preview_retained', {}, 'ok',
+                                {'retained_study_preview_id': single.confirmation[2]}, 0))
+                        yield from single_receipt((None, {}, error.payload.detail, True))
+                        return
+                    if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, model_note, check_request)):
+                        yield from single_receipt(receipt)
+                        return
                 stalled=draft_parameter_stall(machine,turn_id,step,result) if not error else None
                 if stalled:
                     store.save_answer(row['id'],stalled)

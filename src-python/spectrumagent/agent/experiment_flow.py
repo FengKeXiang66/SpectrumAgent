@@ -74,6 +74,16 @@ def result_answer(result):
     return '\n'.join(lines)
 
 
+def comparison_answer(summary):
+    lines = ['历史实验指标对比（直接读取归档）：']
+    for prefix in ('first', 'second'):
+        lines.append(summary[prefix] + f"：训练准确率 {summary[prefix+'_train_accuracy']:.2%}，测试准确率 {summary[prefix+'_test_accuracy']:.2%}，测试宏平均F1 {summary[prefix+'_test_macro_f1']:.6f}；"
+                     + summary[prefix+'_test_evaluation_unit'] + '，' + summary[prefix+'_test_purpose'])
+    lines.append('输入与评价口径一致。' if summary['comparable'] else '输入或评价口径不同，仅并列展示，不能据此直接判断优劣。')
+    lines.append(summary['note'])
+    return '\n'.join(lines)
+
+
 def explain_result(dialogue, session, content, *, experiment_id=None):
     focus = dialogue.focus(session)
     if experiment_id:
@@ -126,6 +136,20 @@ def explain_result(dialogue, session, content, *, experiment_id=None):
     lines.append('这些计数定位了混淆类别。确认原因还需查看相关样本、标注与采集条件。')
     return '\n'.join(lines)
 
+
+
+def validate_preprocessing_edit(dialogue, session, safe_content, calls):
+    explicit_replacement = re.search(
+        r'预处理[^，,。；;\n]{0,24}(?:只做|仅做|仅保留|只保留|仅用|只用|替换为|清空)'
+        r'|(?:清空|删除全部|移除全部)[^，,。；;\n]{0,8}预处理', safe_content)
+    explicit_combination = bool(re.search(r'(?:整套|全部|整个|完整).{0,10}预处理|预处理.{0,10}(?:整套|全部|完整)',safe_content)
+                                or len(re.findall(r'(?ai:\b(?:sg\d*|savgol|l2|snv|pca|center|standard_scale|msc|absorbance|continuum|band_select|vip|spa)\b)|中心化|标准化|吸光度|连续统|基线校正|波段选择|特征波段',safe_content)) >= 2
+                                and re.search(r'组合|依次|然后|先.{1,120}再|再(?:做|接|用)|并(?:做|用|加)|后接|加上|\+|＋|→',safe_content))
+    record = dialogue._read(session) or {}
+    if (PARAMETER_EDIT.search(safe_content) and not (explicit_replacement or explicit_combination)
+            and (record.get('document') or {}).get('preprocessing')
+            and any(call['name'] == 'experiments.draft_update' and 'preprocessing' in call['arguments'] for call in calls)):
+        raise DataError('TOOL_ARGS_INVALID', '局部预处理修改请使用 preprocessing_edit，保留其他步骤。')
 
 def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False, retrain=False, explain_with_edit=False,
              confirmation=None, missing_confirmation=False, pairing_intake_action=None, paired_training=None, wavelength_action=False,
@@ -592,16 +616,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 calls = [{'id': call.id, 'name': call.name,
                           'arguments': machine.tools.validate(call.name, call.arguments_json).model_dump(mode='json', exclude_unset=True)}
                          for call in reply.tool_calls]
-                explicit_replacement = re.search(
-                    r'预处理[^，,。；;\n]{0,24}(?:只做|仅做|仅保留|只保留|仅用|只用|替换为|清空)'
-                    r'|(?:清空|删除全部|移除全部)[^，,。；;\n]{0,8}预处理', safe_content)
-                explicit_combination = bool(re.search(r'(?:整套|全部|整个|完整).{0,10}预处理|预处理.{0,10}(?:整套|全部|完整)',safe_content)
-                                            or len(re.findall(r'(?ai:\b(?:sg\d*|savgol|l2|snv|pca|center|standard_scale|msc|absorbance|continuum|band_select|vip|spa)\b)|中心化|标准化|吸光度|连续统|基线校正|波段选择|特征波段',safe_content)) >= 2
-                                            and re.search(r'组合|依次|然后|先.{1,120}再|再(?:做|接|用)|并(?:做|用|加)|后接|加上|\+|＋|→',safe_content))
-                if (PARAMETER_EDIT.search(safe_content) and not (explicit_replacement or explicit_combination)
-                        and dialogue._read(session)['document'].get('preprocessing')
-                        and any(call['name'] == 'experiments.draft_update' and 'preprocessing' in call['arguments'] for call in calls)):
-                    raise DataError('TOOL_ARGS_INVALID', '局部预处理修改请使用 preprocessing_edit，保留其他步骤。')
+                validate_preprocessing_edit(dialogue, session, safe_content, calls)
             except DataError as error:
                 if error.code != 'TOOL_ARGS_INVALID':
                     raise
@@ -632,13 +647,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 return
             if names[-1] == 'experiments.history_compare':
                 summary = event[1]['result_summary']
-                lines = ['历史实验指标对比（直接读取归档）：']
-                for prefix in ('first', 'second'):
-                    lines.append(summary[prefix] + f"：训练准确率 {summary[prefix+'_train_accuracy']:.2%}，测试准确率 {summary[prefix+'_test_accuracy']:.2%}，测试宏平均F1 {summary[prefix+'_test_macro_f1']:.6f}；"
-                                 + summary[prefix+'_test_evaluation_unit'] + '，' + summary[prefix+'_test_purpose'])
-                lines.append('输入与评价口径一致。' if summary['comparable'] else '输入或评价口径不同，仅并列展示，不能据此直接判断优劣。')
-                lines.append(summary['note'])
-                yield from finish('\n'.join(lines), outcome='succeeded')
+                yield from finish(comparison_answer(summary), outcome='succeeded')
                 return
             if names[-1] == 'experiments.study_prepare':
                 summary = event[1]['result_summary']

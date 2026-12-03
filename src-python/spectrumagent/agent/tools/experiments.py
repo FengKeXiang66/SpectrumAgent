@@ -207,7 +207,7 @@ def study_prepare(dialogue, args):
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
 
 
-def register_experiments(registry, dialogue):
+def register_experiments(registry, dialogue, *, single_loop=False):
     registry.experiment_dialogue = dialogue
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
@@ -222,9 +222,16 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.history_compare', CompareExperiments,
                       '并列核对两个成功实验的指标和输入、划分、评价单位一致性；口径不同不可直接判断优劣，不自动选参',
                       lambda args: dialogue.compare(args.first_id, args.second_id))
+    def get_draft(_):
+        owner = owner_session.get()
+        if single_loop:
+            from ..single_loop import draft_metadata
+            return draft_metadata(dialogue, owner)
+        return dialogue.view(owner)
+
     registry.register('experiments.draft_get', NoArguments,
                       '读取本会话的训练测试实验草稿、修订号、方案与待补字段',
-                      lambda args: dialogue.view(owner_session.get()))
+                      get_draft)
     registry.register('experiments.workspace_split', WorkspaceSplit,
                       '按当前工作台草稿的图片清单编号设置完整测试集，其余图片留作训练。只改划分，不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))

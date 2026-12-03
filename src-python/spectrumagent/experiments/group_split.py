@@ -269,13 +269,14 @@ def adjust(state, text):
         raise ValueError('可调整测试比例、随机种子、按实物或批次分组，或指定测试组。')
 
 
-def answer(dialogue, session, content, paths, *, action=None, split_id=None):
+def answer(dialogue, session, content, paths, *, action=None, split_id=None, source_fields=None, preferences=None):
     text = content.strip(' 。！!')
     with connect_database(dialogue.database) as db:
         record = db.execute('SELECT document FROM experiment_group_split WHERE session_id=?',(session,)).fetchone()
     old = record[0] if record else None
     try:
-        return respond(dialogue, session, text, paths, old, action=action, split_id=split_id)
+        return respond(dialogue, session, text, paths, old, action=action, split_id=split_id,
+                       source_fields=source_fields, preferences=preferences)
     except (ValueError, OSError) as error:
         if not action and old and text not in (CONFIRM,'查看划分方案') and not PAGE.fullmatch(text):
             state = json.loads(old)
@@ -395,9 +396,10 @@ def baseline_draft(dialogue, session, location, paths, *, expected_saved_id=None
     return draft
 
 
-def respond(dialogue, session, text, paths, old, *, action=None, split_id=None):
+def respond(dialogue, session, text, paths, old, *, action=None, split_id=None, source_fields=None, preferences=None):
     state = json.loads(old) if old else None
-    fields = inputs(text, paths) if not action and paths.search(text) and not HOLD.search(text) else {}
+    fields = (source_fields or {}) if source_fields is not None else (
+        inputs(text, paths) if not action and paths.search(text) and not HOLD.search(text) else {})
     if fields and ('原图' in fields or '标注' in fields):
         saved_id = (state or {}).get('saved_id') or ((state or {}).get('id') if (state or {}).get('saved') else None)
         state = dict(fields=fields, mode='sample', individual=False, ratio=20.,seed=42,hold=[],saved_id=saved_id)
@@ -463,7 +465,16 @@ def respond(dialogue, session, text, paths, old, *, action=None, split_id=None):
         state['rows'],state['unused'],state['excluded'] = scan(state['fields'],state.get('custom_exclusions'))
     elif text.startswith(('提供分组表','划分预览')):
         raise ValueError(HELP)
-    adjust(state,paths.sub(' ',text) if fields else text)
+    if preferences is None:
+        adjust(state,paths.sub(' ',text) if fields else text)
+    else:
+        if preferences.get('mode', state['mode']) != state['mode']:
+            state['hold'] = []
+        state.update(preferences)
+        if state['individual']:
+            known = [r['sample_id'] for r in state['rows'] if r['sample_id']]
+            if len(set(known)) != len(known):
+                raise ValueError('已有相同实物编号关联多幅图，不能声明每图独立。请提供完整分组表。')
     plan,reason = propose(state)
     if state.get('saved'):
         state['saved_id'] = state['id']

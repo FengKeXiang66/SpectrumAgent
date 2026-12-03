@@ -45,6 +45,12 @@ POLICIES = {
     'preprocess.draft_get':'public','preprocess.draft_update':'public','preprocess.draft_save':'public',
     'preprocess.recipe_delete':'public','preprocess.recipe_restore':'public',
 }
+
+SINGLE_LOOP_POLICIES = {
+    'experiments.explain_result': 'global', 'experiments.pairing_preview': 'global',
+    'experiments.paired_training_prepare': 'global', 'experiments.group_split_preview': 'global',
+}
+
 POLICIES.update({
     'experiments.sample_evaluation_get':'global', 'experiments.sample_evaluation_update':'global',
     'modeling.regression_plan_get':'global', 'modeling.regression_plan_update':'global',
@@ -311,7 +317,7 @@ class ScopedToolRegistry:
             expected.get(item.get('cube_id')) == item for item in actual)
 
     def allowed(self, name):
-        return not self.work or name in POLICIES and POLICIES[name] != 'global'
+        return not self.work or POLICIES.get(name, SINGLE_LOOP_POLICIES.get(name, 'global')) != 'global'
 
     def resolve(self, name):
         if not self.allowed(name):

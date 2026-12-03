@@ -33,7 +33,7 @@ reset=true重置输入和任务记录，未指定新model_id时保留已选模�
 """
 
 
-def generate(machine, content, *, confirmation=None, ui_action=None):
+def generate(machine, content, *, confirmation=None, ui_action=None, single_loop=False):
     from .state import State
     dialogue = machine.tools.experiment_dialogue.inference
     store, owner, row = machine.store, machine.session_id, None
@@ -149,12 +149,15 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
         if new := NEW.fullmatch(content.strip()):
             try:
                 content = dialogue.restart(owner, int(new[1]) if new[1] else None, new[2])
+                if single_loop and content:
+                    dialogue.capture(owner, content)
             except DataError as error:
                 yield from finish(error.payload.detail, True)
                 return
             prior_document = {}
-            if content is None:
-                yield from present()
+            if single_loop or content is None:
+                note = '请核对暂存的输入并补齐缺失参数。\n' if single_loop and content else ''
+                yield from present(note)
                 return
         draft = dialogue.read(owner)
         if draft and (draft['run_id'] or not draft['active']):

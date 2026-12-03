@@ -104,7 +104,7 @@ def classify(machine, dialogue, content, workspace, sample_form=None):
         return None
 
 
-def direct(machine, dialogue, content):
+def direct(machine, dialogue, content, *, single_loop=False):
     text = content.strip()
     bare = text.strip(' 。！!')
     owner = machine.session_id
@@ -125,7 +125,7 @@ def direct(machine, dialogue, content):
             return experiment(machine,content,study=True)
         return experiment(machine,content,confirmation=target,missing_confirmation=target is None)
     if infer_confirmation or infer.QUERY.fullmatch(text) or infer.CANCEL.fullmatch(text) or infer.NEW.fullmatch(text) or infer.probe_requested(text):
-        return inference(machine,content)
+        return inference(machine, content, single_loop=single_loop) if single_loop else inference(machine, content)
     if train_confirmation or CANCEL.fullmatch(text):
         return experiment(machine,content)
     if pairing.PAGE.fullmatch(text) or pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY:

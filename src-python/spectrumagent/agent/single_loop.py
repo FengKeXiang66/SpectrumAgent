@@ -1,0 +1,304 @@
+"""Experiment and inference tools for the opt-in workflow loop."""
+import json
+import os
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import Field, FiniteFloat
+
+from spectrumagent.data import DataError
+from spectrumagent.experiments.conversation import PATHS, describe
+from .llm import ABSOLUTE_FRAGMENT, _json
+from .tool_context import owner_session
+from .tools import NoArguments, ToolInput
+
+EXPERIMENT_READS = frozenset({
+    'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list',
+    'experiments.history_select', 'experiments.history_compare', 'experiments.sample_evaluation_get',
+    'experiments.explain_result',
+})
+EXPERIMENT_WRITES = frozenset({
+    'experiments.draft_update', 'experiments.workspace_split', 'experiments.study_prepare',
+    'experiments.sample_evaluation_update', 'experiments.pairing_preview',
+    'experiments.paired_training_prepare', 'experiments.group_split_preview',
+})
+INFERENCE_TOOLS = frozenset({
+    'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update',
+    'experiments.history_list',
+})
+WRITES = EXPERIMENT_WRITES | {'experiments.inference_update'}
+READS = EXPERIMENT_READS | (INFERENCE_TOOLS - WRITES)
+KITS = {'experiment': EXPERIMENT_READS | EXPERIMENT_WRITES, 'inference': INFERENCE_TOOLS}
+
+
+def enabled():
+    return os.environ.get('SPECTRUMAGENT_SINGLE_LOOP') == '1'
+
+
+SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
+Sources = Annotated[list[SourceRef], Field(min_length=1)]
+ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
+
+
+class PairingPreview(ToolInput):
+    train_images: Sources
+    train_annotations: Sources
+    test_images: Sources
+    test_annotations: Sources
+    manifest: SourceRef | None = None
+
+
+class GroupSplitPreview(ToolInput):
+    images: Sources | None = None
+    annotations: Sources | None = None
+    groups: SourceRef | None = None
+    exclusions: SourceRef | None = None
+    group_by: Literal['sample', 'batch'] | None = None
+    one_image_one_sample: bool | None = None
+    test_percent: Annotated[FiniteFloat, Field(gt=0, lt=100)] | None = None
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1)] | None = None
+
+
+class ExplainResult(ToolInput):
+    experiment_id: ExperimentId | None = None
+    topic: Literal['result', 'coefficients'] = 'result'
+
+
+def draft_metadata(dialogue, owner):
+    draft = dialogue._read(owner) or {}
+    return {'revision': draft.get('revision', 0), 'run_status': draft.get('run_status', 'idle'),
+            'plan': describe(draft.get('document') or {})}
+
+
+def register_tools(registry, dialogue):
+    from spectrumagent.experiments import group_split, pairing
+    from .experiment_flow import explain_result
+
+    def sources(owner, specified):
+        record = dialogue._read(owner)
+        if not record and specified:
+            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供本机输入源')
+        try:
+            return {key: [dialogue._source(record, ref) for ref in refs] for key, refs in specified.items() if refs}
+        except ValueError:
+            raise DataError('EXPERIMENT_SOURCE_INVALID', '输入源不可读，请核对本轮引用') from None
+
+    def pair(args):
+        owner = owner_session.get()
+        fields = sources(owner, {'训练原图': args.train_images, '训练标注': args.train_annotations,
+                                 '测试原图': args.test_images, '测试标注': args.test_annotations,
+                                 '清单': [args.manifest] if args.manifest else []})
+        answer = dialogue.pairing_answer(owner, '', fields=fields)
+        if not answer.startswith('ENVI 原图与标注配对预览'):
+            return {'answer': dialogue.redact(owner, answer), 'paired_training_available': False}
+        return {'answer': dialogue.redact(owner, answer), 'pairing_preview_id': dialogue.pairing_preview_id(owner),
+                'paired_training_available': pairing.TRAIN_COMMAND in answer,
+                **({'center_action': 'verify_centers'} if '可发送“核验中心取谱”' in answer else {})}
+
+    def paired_training(_):
+        dialogue.prepare_paired_baseline(owner_session.get())
+        return {'status': 'draft'}
+
+    def split(args):
+        owner = owner_session.get()
+        fields = sources(owner, {'原图': args.images, '标注': args.annotations,
+                                 '分组表': [args.groups] if args.groups else [],
+                                 '排除规则': [args.exclusions] if args.exclusions else []})
+        preferences = {target: value for target, value in (
+            ('mode', args.group_by), ('individual', args.one_image_one_sample),
+            ('ratio', args.test_percent), ('seed', args.seed)) if value is not None}
+        try:
+            answer, status = group_split.answer(dialogue, owner, '', PATHS,
+                                               source_fields={k: list(map(str, v)) for k, v in fields.items()},
+                                               preferences=preferences)
+        except (ValueError, OSError) as error:
+            return {'answer': dialogue.redact(owner, str(error)), 'split_ready': False}
+        return {'answer': dialogue.redact(owner, answer), 'split_ready': status == 'ready',
+                'split_id': group_split.current_split_id(dialogue, owner)}
+
+    def explain(args):
+        owner = owner_session.get()
+        if args.topic == 'coefficients':
+            focus = dialogue.focus(owner)
+            result = (dialogue.service.get(args.experiment_id) if args.experiment_id else
+                      dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment' else dialogue.result(owner))
+            importance = (result or {}).get('wavelength_importance')
+            if importance and importance['method'] == 'plsda_vip':
+                return {'answer': '该 PLS-DA 归档保存了各类别回归系数和 VIP。系数描述预处理后波段对该类别响应的贡献方向，VIP 汇总波段的重要性。请在实验结果卡查看波长重要性图。',
+                        'archived_experiment_id': result['experiment_id'], 'status': 'succeeded'}
+            return {'answer': '请先选择有 PLS-DA 波长重要性结果的已完成实验。'}
+        return {'answer': explain_result(dialogue, owner, '', experiment_id=args.experiment_id)}
+
+    registry.register('experiments.pairing_preview', PairingPreview,
+                      '预览用户给定的训练和测试 ENVI / ROI 配对。只接收当前 S 引用，不启动计算。', pair)
+    registry.register('experiments.paired_training_prepare', NoArguments,
+                      '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
+    registry.register('experiments.group_split_preview', GroupSplitPreview,
+                      '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
+    registry.register('experiments.explain_result', ExplainResult,
+                      '读取当前项目的归档结果事实，解释混淆、推理分布或 PLS-DA 回归系数。', explain)
+
+
+class SingleLoop:
+    def __init__(self, machine, tools):
+        from .sample_evaluation import recent_form
+
+        self.machine = machine
+        self.dialogue = machine.tools.experiment_dialogue
+        self.inference = self.dialogue.inference
+        self.owner = machine.session_id
+        self.form = recent_form(machine.store, self.owner)
+        self.study = self.dialogue.study.draft_summary(self.owner)
+        self.names = {tool['function']['name'] for tool in tools}
+        self.kits = set()
+        draft = self.dialogue._read(self.owner)
+        infer = self.inference.read(self.owner)
+        if 'experiments.draft_get' in self.names and ((draft and draft['active']) or self.study or self.form):
+            self.kits.add('experiment')
+        if 'experiments.inference_get' in self.names and infer and infer['active'] and not infer['run_id']:
+            self.kits.add('inference')
+        self.captured = set()
+        self.restart_pending = False
+        self.previous_inference = (infer or {}).get('document', {})
+        self.confirmation = self.dialogue.confirmation(self.owner)
+        self.sources = {}
+
+    def bind(self, raw, kits):
+        paths = bool(PATHS.search(raw))
+        if 'experiment' in kits and 'experiments.draft_update' in self.names and 'experiment' not in self.captured:
+            if paths or not self.dialogue._read(self.owner):
+                self.dialogue.capture(self.owner, raw, pairing=True)
+            self.captured.add('experiment')
+        if 'inference' in kits and 'experiments.inference_update' in self.names and 'inference' not in self.captured:
+            infer = self.inference.read(self.owner)
+            if infer and (infer['run_id'] or not infer['active']):
+                if paths:
+                    self.inference.request_restart(self.owner, raw)
+                    self.restart_pending = True
+            elif paths or not infer:
+                self.inference.capture(self.owner, raw)
+            self.captured.add('inference')
+        self.refresh_sources()
+
+    def refresh_sources(self):
+        self.sources = {kit: record['sources'] for kit, record in (
+            ('experiment', self.dialogue._read(self.owner)), ('inference', self.inference.read(self.owner))
+        ) if record}
+
+    def system(self, kits):
+        from .experiment_flow import EXPERIMENT_PROMPT
+        from .inference_flow import PROMPT as INFERENCE_PROMPT
+
+        prompts = []
+        if 'experiment' in kits and 'experiments.draft_get' in self.names:
+            draft = self.dialogue._read(self.owner) or {}
+            view = draft_metadata(self.dialogue, self.owner)
+            if selection := self.dialogue.workspace_selection(self.owner) if draft else None:
+                view['workspace_selection'] = selection
+            context = {'experiment_draft': view, 'input_sources': self.dialogue.source_summary(self.owner) if draft else {}}
+            if self.study:
+                context['study_draft'] = self.study
+            if self.form:
+                context['sample_evaluation_form'] = self.form
+            prompts.extend([EXPERIMENT_PROMPT, _json(context)])
+        if 'inference' in kits and 'experiments.inference_get' in self.names:
+            sources = (self.inference.read(self.owner) or {}).get('sources', {})
+            context = {'inference_draft': self.inference.view(self.owner),
+                       'input_sources': {ref: '目录' if Path(path).is_dir() else Path(path).suffix for ref, path in sources.items()}}
+            prompts.extend([INFERENCE_PROMPT, _json(context)])
+        return [{'role': 'system', 'content': prompt} for prompt in prompts]
+
+    def redact(self, value):
+        # Replace complete captured paths before masking any other path, including
+        # UNC paths and paths in older tool receipts.
+        if '/' not in value and '\\' not in value:
+            return value
+        for paths in self.sources.values():
+            for ref, path in sorted(paths.items(), key=lambda item: -len(item[1])):
+                value = value.replace(json.dumps(path, ensure_ascii=False)[1:-1], ref).replace(path, ref)
+        return ABSOLUTE_FRAGMENT.sub('本地输入源', value)
+
+    def messages(self, messages, raw, kits):
+        refs = {}
+        for kit, sources in self.sources.items():
+            if kit in kits:
+                for ref, path in sources.items():
+                    refs.setdefault(path, []).append(ref)
+        safe = PATHS.sub(lambda match: '、'.join(refs.get(match['quoted'] or match['bare'], ['本地输入源'])), raw)
+        # _messages appends this turn's tool exchanges after the current user message.
+        user = max(i for i, message in enumerate(messages) if message['role'] == 'user')
+        messages[user] = {'role': 'user', 'content': self.redact(safe)}
+        return [self._scrub_message(message) for message in self.system(kits) + messages]
+
+    def validate_arguments(self, name, arguments, raw):
+        packed = _json(arguments)
+        if self._scrub_json(packed) != packed:
+            raise DataError('TOOL_ARGS_INVALID', '工具参数只接受本机引用，请使用本轮已绑定的 S 或 I 编号。')
+        if name == 'experiments.inference_update':
+            from spectrumagent.experiments.inference_dialogue import READ_ONLY
+            draft = self.inference.read(self.owner)
+            if draft and (draft['run_id'] or not draft['active']):
+                raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
+        if name == 'experiments.draft_update':
+            from .experiment_flow import validate_preprocessing_edit
+            validate_preprocessing_edit(self.dialogue, self.owner, self.redact(raw), [
+                {'name': name, 'arguments': arguments}])
+
+    def _scrub_message(self, message):
+        clean = dict(message)
+        for key in ('content', 'reasoning_content'):
+            value = clean.get(key)
+            if isinstance(value, str):
+                clean[key] = self._scrub_json(value)
+        if 'tool_calls' in clean:
+            clean['tool_calls'] = [{**call, 'function': {**call['function'],
+                'arguments': self._scrub_json(call['function']['arguments'])}} for call in clean['tool_calls']]
+        return clean
+
+    def _scrub_json(self, text):
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return self.redact(text)
+
+        def visit(value):
+            if isinstance(value, dict):
+                return {self.redact(k): visit(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [visit(v) for v in value]
+            return self.redact(value) if isinstance(value, str) else value
+        return _json(visit(value))
+
+    def receipt(self, name, summary, turn, note, check):
+        """Publish the existing desktop cards after a local tool completes."""
+        from .experiment_flow import result_answer
+
+        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare'}:
+            view = self.dialogue.presented(self.owner, turn, check=check)
+            card = self.dialogue.draft_presentation(self.owner, view, check)
+            notes = '\n\n'.join(filter(None, [summary.get('unapplied_notes'), note]))
+            if notes:
+                card['draft_notes'] = self.redact(notes)
+            return 'experiments.draft_presentation', card, view['plan'] + '\n\n' + view['question'], True
+        if name == 'experiments.study_prepare':
+            return 'experiments.study_preview', {k: v for k, v in summary.items() if k != 'study_reply'}, summary['study_reply'], True
+        if name == 'experiments.inference_update':
+            view = self.inference.presented(self.owner, turn, check=check, previous_document=self.previous_inference)
+            card = {'inference_card_json': _json(view['presentation'])}
+            if view.get('probe'):
+                card['foreground_probe'] = True
+            return 'experiments.inference_presentation', card, view['plan'] + '\n\n' + view['question'], True
+        if name in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
+            return None, {}, '实物评价已在结果卡中打开，请核对实物定义及评价结果。', False
+        if name == 'experiments.history_select':
+            result = self.dialogue.result(self.owner)
+            return None, {}, result_answer(result), result['status'] != 'succeeded'
+        if name == 'experiments.history_compare':
+            from .experiment_flow import comparison_answer
+            return None, {}, comparison_answer(summary), False
+        if name == 'experiments.group_split_preview':
+            card = {k: v for k, v in summary.items() if k != 'answer'}
+            return 'experiments.group_split', card, '数据划分 · ' + summary['answer'], True
+        if name in {'experiments.explain_result', 'experiments.pairing_preview'}:
+            return None, {}, summary['answer'], name == 'experiments.pairing_preview'
+        return None
