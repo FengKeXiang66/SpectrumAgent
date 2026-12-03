@@ -93,12 +93,12 @@ export default function S01({ session }: { session: AssistantSession }) {
         <div className="work-panel">
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
           onInfer={modelId=>session.setContent('使用模型 '+modelId+' 进行推理，数据目录为')}
-          onCommand={text=>{if(!state.busy)return session.request({content:text},{preserveComposer:text.startsWith('提交实物评价定义 ')});}}
+          onAction={session.sendAction}
           onInferenceView={(result,fileIndex)=>openViewer({kind:'inference',result,fileIndex})}/>
           :<p role="status">{session.loading?'正在打开历史实验…':'会话尚未就绪。'}</p>)}
         {tab==='viewer'&&<WorkViewer key={sessionId} target={viewer?.owner===sessionId?viewer?.target??null:null}
           sessionId={sessionId} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
-          send={text=>{if(!state.busy&&!state.pending)void session.request({content:text});}}/>}
+          send={session.sendAction}/>}
         {tab==='context'&&<>
       <SessionScope session={session} compact />
       <p className="assistant-context" aria-label="当前对话对象">{workspace.cube_id

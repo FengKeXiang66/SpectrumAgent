@@ -74,10 +74,11 @@ def result_answer(result):
     return '\n'.join(lines)
 
 
-def explain_result(dialogue, session, content):
+def explain_result(dialogue, session, content, *, experiment_id=None):
     focus = dialogue.focus(session)
-    identifier = re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b',content)
-    if identifier:
+    if experiment_id:
+        focus = ('experiment', experiment_id, None)
+    elif identifier := re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b',content):
         focus = ('experiment', identifier[0], None)
     if not focus:
         draft = dialogue.inference.read(session)
@@ -110,7 +111,7 @@ def explain_result(dialogue, session, content):
     unit = {'center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])
     lines = [f"已归档测试结果 {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"]
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
-    requested = [i for i,label in enumerate(labels) if re.search(
+    requested = [] if experiment_id else [i for i,label in enumerate(labels) if re.search(
         (r'(?<![A-Za-z0-9])' + re.escape(names[label]) + r'(?![A-Za-z0-9])')
         if names[label].isascii() else re.escape(names[label]), content, re.I)]
     for index in requested or range(len(labels)):
@@ -128,12 +129,28 @@ def explain_result(dialogue, session, content):
 
 def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False, retrain=False, explain_with_edit=False,
              confirmation=None, missing_confirmation=False, pairing_intake_action=None, paired_training=None, wavelength_action=False,
-             sample_form=None, study_tool=False):
+             sample_form=None, study_tool=False, ui_action=None):
     from .state import State
     dialogue, store, session = machine.tools.experiment_dialogue, machine.store, machine.session_id
     row = None
     facts = ''
     prior_study_confirmation = None
+    kind = ui_action['kind'] if ui_action else None
+    if kind == 'wavelength_adopt':
+        wavelength_action = True
+    elif kind == 'pairing_action':
+        if ui_action['action'] == 'train':
+            paired_training = 'load'
+        else:
+            pairing_intake_action = {'approve': 'accept', 'edit': 'edit'}[ui_action['action']]
+    elif kind and kind.startswith('study_'):
+        study = True
+    elif kind == 'experiment_explain':
+        explain = True
+    elif kind == 'split_action':
+        group_split = True
+    elif kind == 'center_action':
+        pairing = True
     control = getattr(machine, 'control', None)
     check = control.check if control else None
 
@@ -182,6 +199,28 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         result = dialogue.result(session)
         yield from finish(result_answer(result), outcome='succeeded' if result['status'] == 'succeeded' else 'needs_input')
 
+    def confirm_training():
+        yield 'progress', {'phase': 'tool', 'tool': 'experiments.run'}
+        if getattr(machine, 'control', None) is not None:
+            machine.control.begin('tool')
+        started = perf_counter_ns()
+        try:
+            if kind == 'experiment_confirm':
+                result = dialogue.tasks.submit_action(session, row['turn_id'], revision=ui_action.get('revision'),
+                                                      review_token=ui_action.get('review_token'))
+            else:
+                result = dialogue.tasks.submit(session, content, row['turn_id'], confirmation=confirmation)
+        except Exception as error:
+            summary = {'error': error.code if isinstance(error, DataError) else 'EXPERIMENT_FAILED'}
+            step = store.add_step(row, 'experiments.run', {}, 'error', summary, (perf_counter_ns() - started) // 1_000_000)
+            yield machine._step_event(step)
+            raise
+        summary = {'experiment_task_id': result['task_id'], 'status': result['status']}
+        # Controller execution is audited without inventing a native model call ID.
+        step = store.add_step(row, 'experiments.run', {}, 'ok', summary, (perf_counter_ns() - started) // 1_000_000)
+        yield machine._step_event(step)
+        yield from finish('实验任务已受理，请查看下方任务卡的真实阶段、耗时和结果。停止当前对话不会取消后台实验。', outcome='working')
+
     def history_choices():
         page = dialogue.service.archive.list(limit=20)
         if not page['items']:
@@ -194,10 +233,16 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
     try:
         from spectrumagent.experiments.pairing import TRAIN_COMMAND
         from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP, AUTO_STUDY
+        if kind == 'experiment_confirm':
+            row = store.new_round(session, content, [], 'running')
+            yield from confirm_training()
+            return
         if wavelength_action:
             row = store.new_round(session, content, [], 'running')
             try:
-                if match := ADOPT_GRID.fullmatch(content.strip()):
+                if kind == 'wavelength_adopt':
+                    dialogue.apply_wavelength(session, ui_action['revision'], check=check)
+                elif match := ADOPT_GRID.fullmatch(content.strip()):
                     dialogue.apply_wavelength(session, int(match[1]) if match[1] else None)
                 elif match := CROP.fullmatch(content.strip()):
                     updated = dialogue.apply_wavelength(session, bounds=tuple(map(float, match.groups())), check=check)
@@ -210,12 +255,15 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         if paired_training:
             row = store.new_round(session,content,[],'running')
             if paired_training == 'offer':
-                step = store.add_step(row,'experiments.pairing_review',{},'ok',{'paired_training_available':True},0)
+                step = store.add_step(row, 'experiments.pairing_review', {}, 'ok',
+                                      {'paired_training_available': True, 'pairing_preview_id': dialogue.pairing_preview_id(session)}, 0)
                 yield machine._step_event(step)
                 yield from finish(f'可以沿用本次配对的训练和测试来源。请发送“{TRAIN_COMMAND}”或点击下方按钮建立草稿，再设置波长、模型或寻优。',clarify=True)
                 return
             try:
                 yield 'progress', {'phase':'tool','tool':'experiments.paired_training'}
+                if ui_action and ui_action.get('preview_id') and dialogue.pairing_preview_id(session) != ui_action['preview_id']:
+                    raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
                 dialogue.prepare_paired_baseline(session, check)
                 yield from present()
             except (OSError, ValueError, KeyError, TypeError, DataError) as error:
@@ -225,7 +273,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         if pairing_intake_action:
             from spectrumagent.experiments.pairing_intake import respond
             row = store.new_round(session, content, [], 'running')
-            answer, ready = respond(dialogue,store,session,content,pairing_intake_action)
+            answer, ready = respond(dialogue,store,session,content,pairing_intake_action,from_card=bool(ui_action))
             scanned = answer.startswith('ENVI 原图与标注配对预览')
             if ready or scanned:
                 operation = 'pairing_preview' if scanned else 'pairing_review'
@@ -245,16 +293,24 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             text = content.strip()
             manager = dialogue.study
             try:
-                adoption = ADOPT.fullmatch(text)
-                if adoption or QUERY.fullmatch(text) or text.strip('。！! ') == '取消寻优':
-                    latest = manager.latest(session)
-                    identifier = (adoption[3] if adoption else None) or (latest or {}).get('study_id')
+                adoption = ADOPT.fullmatch(text) if not ui_action else None
+                if kind == 'study_adopt' or adoption or not ui_action and (QUERY.fullmatch(text) or text.strip('。！! ') == '取消寻优'):
+                    if kind == 'study_adopt':
+                        identifier = ui_action['study_id']
+                    else:
+                        latest = manager.latest(session)
+                        identifier = (adoption[3] if adoption else None) or (latest or {}).get('study_id')
                     if not identifier:
                         yield from finish('当前会话尚无寻优任务。',clarify=True)
                         return
-                    if adoption:
+                    if kind == 'study_adopt' or adoption:
                         result = manager.result(session,identifier)
-                        choice = int(adoption[2]) if adoption[2] else result['best' if adoption[1]=='最高分方案' else 'recommended']
+                        if kind == 'study_adopt':
+                            choice = ui_action.get('candidate_id')
+                            if choice is None:
+                                choice = result['best']
+                        else:
+                            choice = int(adoption[2]) if adoption[2] else result['best' if adoption[1]=='最高分方案' else 'recommended']
                         manager.adopt(session,identifier,choice)
                         facts = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。'
                         if result.get('sampling'):
@@ -269,20 +325,40 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                         yield from finish('已请求取消寻优。',outcome='working')
                         return
                     state = manager.status(session,identifier)
-                elif STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text):
+                elif kind == 'study_confirm':
+                    state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'])
+                elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
                     state = manager.submit(session,row['turn_id'],text)
                 else:
-                    if PATHS.search(text):
-                        yield from finish('请先用训练数据路径配置训练草稿，再对该草稿发起寻优。',clarify=True)
-                        return
-                    if shortcut := AUTO_STUDY.fullmatch(text):
-                        record = dialogue._read(session)
-                        if not record or record['revision'] != int(shortcut[1]) or record['run_status'] != 'idle':
-                            yield from finish('草稿已更新，请查看当前实验方案再发起寻优。', clarify=True)
-                            return
-                        text = f'寻优，折数 {shortcut[2]}'
                     prior_study_confirmation = dialogue.confirmation(session)
-                    reply, card = manager.prepare(session,row['turn_id'],text,structured=True)
+                    if ui_action:
+                        if kind == 'study_auto_start':
+                            record = dialogue._read(session)
+                            if not record or record['revision'] != ui_action['revision'] or record['run_status'] != 'idle':
+                                yield from study_clarification('草稿已更新，请查看当前实验方案再发起寻优。')
+                                return
+                            spec = {'folds': ui_action['folds']}
+                        elif kind == 'study_from_archive':
+                            spec = {'archive_id': ui_action['experiment_id']}
+                        else:
+                            current = manager.draft_summary(session)
+                            if ui_action.get('study_preview_id') and (not current or current['study_preview_id'] != ui_action['study_preview_id']):
+                                yield from study_clarification('寻优方案已更新，请使用最新卡片。')
+                                return
+                            spec = {'edit': True, 'evaluation_target': ui_action['evaluation_target']}
+                        reply, card = manager.prepare_structured(session, row['turn_id'], spec, structured=True)
+                    else:
+                        if PATHS.search(text):
+                            yield from finish('请先用训练数据路径配置训练草稿，再对该草稿发起寻优。',clarify=True)
+                            return
+                        if shortcut := AUTO_STUDY.fullmatch(text):
+                            record = dialogue._read(session)
+                            if not record or record['revision'] != int(shortcut[1]) or record['run_status'] != 'idle':
+                                yield from finish('草稿已更新，请查看当前实验方案再发起寻优。', clarify=True)
+                                return
+                            reply, card = manager.prepare_structured(session, row['turn_id'], {'folds': int(shortcut[2])}, structured=True)
+                        else:
+                            reply, card = manager.prepare(session,row['turn_id'],text,structured=True)
                     step = store.add_step(row,'experiments.study_preview',{},'ok',card,0)
                     yield machine._step_event(step)
                     yield from finish(reply,clarify=True)
@@ -307,30 +383,32 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             if missing_confirmation:
                 yield from finish('当前没有有效的待确认方案。请重新展示要执行的训练或推理方案。', clarify=True)
             else:
-                yield from finish(explain_result(dialogue, session, content), outcome='succeeded')
+                yield from finish(explain_result(dialogue, session, content, experiment_id=ui_action['experiment_id'] if ui_action else None), outcome='succeeded')
             return
         if group_split:
-            from spectrumagent.experiments.group_split import BASELINE, answer
+            from spectrumagent.experiments.group_split import BASELINE, answer, current_split_id
             row = store.new_round(session, content, [], 'running')
             yield 'progress', {'phase': 'tool', 'tool': 'experiments.group_split'}
             start_split = perf_counter_ns()
-            baseline = BASELINE.fullmatch(content.strip(' 。！!'))
+            baseline = BASELINE.fullmatch(content.strip(' 。！!')) if not ui_action else None
             try:
-                if baseline:
-                    dialogue.prepare_split_baseline(session, baseline[1])
+                if baseline or ui_action and ui_action['action'] == 'baseline':
+                    dialogue.prepare_split_baseline(session, baseline[1] if baseline else None,
+                                                    saved_id=ui_action.get('split_id') if ui_action else None)
                     view = dialogue.presented(session, row['turn_id'], check=check)
                     step = store.add_step(row, 'experiments.group_split', {}, 'ok',
-                                          {'split_baseline_ready':view['can_run']}, (perf_counter_ns()-start_split)//1_000_000)
+                                          {'split_baseline_ready':view['can_run'], 'draft_revision':view['revision']}, (perf_counter_ns()-start_split)//1_000_000)
                     yield machine._step_event(step)
                     yield from draft_reply(view, '当前基线训练方案：\n')
                     return
-                reply, status = answer(dialogue,session,content,PATHS)
+                reply, status = answer(dialogue,session,content,PATHS, action=ui_action['action'] if ui_action else None,
+                                       split_id=ui_action.get('split_id') if ui_action else None)
             except (ValueError,OSError,KeyError,TypeError,DataError) as error:
                 reply = error.payload.detail if isinstance(error,DataError) else str(error)
                 yield from finish('数据划分 · '+reply, clarify=True)
                 return
             if status in {'ready', 'saved'}:
-                step = store.add_step(row,'experiments.group_split',{},'ok',{'split_' + status:True},
+                step = store.add_step(row,'experiments.group_split',{},'ok',{'split_' + status:True, 'split_id':current_split_id(dialogue, session)},
                                       (perf_counter_ns()-start_split)//1_000_000)
                 yield machine._step_event(step)
             yield from finish('数据划分 · '+reply, clarify=status == 'needs_input',
@@ -339,14 +417,17 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         if pairing:
             from spectrumagent.experiments.pairing import PREPARE_REPLAY, REPLAY
             row = store.new_round(session, content, [], 'running')
-            if content.strip(' 。！!') == PREPARE_REPLAY:
+            if ui_action and ui_action.get('preview_id') and dialogue.pairing_preview_id(session) != ui_action['preview_id']:
+                raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
+            if (ui_action and ui_action['action'] == 'train') or (not ui_action and content.strip(' 。！!') == PREPARE_REPLAY):
                 dialogue.prepare_replay(session)
                 yield from present()
                 return
-            operation = 'center_replay' if REPLAY.match(content) else 'pairing_preview'
+            operation = 'center_replay' if ui_action or REPLAY.match(content) else 'pairing_preview'
             yield 'progress', {'phase': 'tool', 'tool': 'experiments.' + operation}
             started = perf_counter_ns()
-            answer = dialogue.pairing_answer(session, content, check or (lambda: None))
+            answer = dialogue.pairing_answer(session, content, check or (lambda: None),
+                                             verify_centers=bool(ui_action), preview_id=ui_action.get('preview_id') if ui_action else None)
             action = None
             if answer.startswith('ENVI 原图与标注配对预览') and '可发送“核验中心取谱”' in answer:
                 action = 'verify_centers'
@@ -355,7 +436,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             scanned = answer.startswith('ENVI 原图与标注配对预览')
             if scanned or action or TRAIN_COMMAND in answer:
                 summary = {'paired_training_available':TRAIN_COMMAND in answer}
-                if scanned:
+                if scanned or action:
                     summary['pairing_preview_id'] = dialogue.pairing_preview_id(session)
                 if action:
                     summary['center_action'] = action
@@ -411,22 +492,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             yield from finish('已退出本次实验对话，草稿保留；可说“继续数值实验”恢复。', outcome='cancelled')
             return
         if CONFIRM.fullmatch(content.strip()):
-            yield 'progress', {'phase': 'tool', 'tool': 'experiments.run'}
-            if getattr(machine, 'control', None) is not None:
-                machine.control.begin('tool')
-            started = perf_counter_ns()
-            try:
-                result = dialogue.tasks.submit(session, content, row['turn_id'], confirmation=confirmation)
-            except Exception as error:
-                summary = {'error': error.code if isinstance(error, DataError) else 'EXPERIMENT_FAILED'}
-                step = store.add_step(row, 'experiments.run', {}, 'error', summary, (perf_counter_ns() - started) // 1_000_000)
-                yield machine._step_event(step)
-                raise
-            summary = {'experiment_task_id': result['task_id'], 'status': result['status']}
-            # Controller execution is audited without inventing a native model call ID.
-            step = store.add_step(row, 'experiments.run', {}, 'ok', summary, (perf_counter_ns() - started) // 1_000_000)
-            yield machine._step_event(step)
-            yield from finish('实验任务已受理，请查看下方任务卡的真实阶段、耗时和结果。停止当前对话不会取消后台实验。', outcome='working')
+            yield from confirm_training()
             return
         if re.fullmatch(r'(?:请)?(?:查看|查询|打开|展示)?(?:本次|当前)?(?:实验|训练测试)(?:结果|报告)[。！!\s]*', content.strip()):
             task_id = dialogue.tasks.active(session)

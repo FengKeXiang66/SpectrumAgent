@@ -1,3 +1,4 @@
+import type { InlineAdjustment, SendAction } from './ui-actions';
 import { useState, type FormEvent } from 'react';
 
 const quality = [
@@ -26,7 +27,7 @@ function Field({field,disabled,required}:{field:NumberField;disabled?:boolean;re
 }
 
 export default function InferenceAdjustmentForm({revision,canAct,send,onCancel}:{
-  revision:number;canAct:boolean;send:(text:string)=>void;onCancel:()=>void;
+  revision:number;canAct:boolean;send:SendAction;onCancel:()=>void;
 }) {
   const [saturationMode,setSaturationMode]=useState('keep');
   const [foregroundMode,setForegroundMode]=useState('keep');
@@ -39,10 +40,10 @@ export default function InferenceAdjustmentForm({revision,canAct,send,onCancel}:
     const read = (name:string) => String(data.get(name)??'').trim();
     const collect = (fields:NumberField[])=>Object.fromEntries(fields.flatMap(({key})=>
       read(key) ? [[key,Number(read(key))]] : [])) as Record<string,number>;
-    const q:Record<string,number|null> = collect(quality);
+    const q:NonNullable<InlineAdjustment['quality']> = collect(quality);
     if(saturationMode==='off') q.saturation=null;
     else if(read('saturation')) q.saturation=Number(read('saturation'));
-    let fg:{mode:'none'|'brightness_edges';[key:string]:unknown}|undefined;
+    let fg:InlineAdjustment['foreground'];
     if(foregroundMode==='off') fg={mode:'none'};
     else {
       const values = collect(foreground);
@@ -59,8 +60,8 @@ export default function InferenceAdjustmentForm({revision,canAct,send,onCancel}:
       }
     }
     if(!Object.keys(q).length&&!fg){setError('请填写至少一个要修改的参数，或选择开关。');return;}
-    send('应用推理参数 '+JSON.stringify({expected_revision:revision,
-      ...(Object.keys(q).length?{quality:q}:{}), ...(fg?{foreground:fg}:{})}));
+    void send({kind:'inference_adjust',expected_revision:revision,
+      ...(Object.keys(q).length?{quality:q}:{}), ...(fg?{foreground:fg}:{})});
   };
   return <form className="inference-adjustment" aria-label="微调推理参数" onSubmit={submit}>
     <p>只填要改的项，留空保留当前值。填写前景项会启用筛选。待选择前景时，未填写的前景项沿用本次探查结果。</p>

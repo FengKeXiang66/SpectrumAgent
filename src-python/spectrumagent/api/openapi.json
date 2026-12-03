@@ -6064,6 +6064,9 @@
                         "rollback": "#/components/schemas/PlanChange"
                       }
                     }
+                  },
+                  {
+                    "$ref": "#/components/schemas/ActionMessage"
                   }
                 ],
                 "title": "Body"
@@ -14049,6 +14052,957 @@
           "C"
         ],
         "title": "SVMConfig"
+      },
+      "ActionBrightness": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "brightness_edges",
+            "title": "Mode"
+          },
+          "wavelengths_nm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number",
+                  "exclusiveMinimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 10000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelengths Nm"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "left_min": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left Min"
+          },
+          "right_min": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Right Min"
+          },
+          "edge_search_columns": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge Search Columns"
+          },
+          "edge_bad_fraction": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge Bad Fraction"
+          },
+          "edge_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge Low"
+          },
+          "edge_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge High"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "ActionBrightness"
+      },
+      "ActionMappingRow": {
+        "properties": {
+          "source_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Source Ref"
+          },
+          "sample_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sample Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_ref",
+          "sample_id"
+        ],
+        "title": "ActionMappingRow"
+      },
+      "ActionMessage": {
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "ui_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntakeAction"
+              },
+              {
+                "$ref": "#/components/schemas/IntakeSelect"
+              },
+              {
+                "$ref": "#/components/schemas/IntakeLabels"
+              },
+              {
+                "$ref": "#/components/schemas/ConfirmAction"
+              },
+              {
+                "$ref": "#/components/schemas/WavelengthAdopt"
+              },
+              {
+                "$ref": "#/components/schemas/PairingAction"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveAction"
+              },
+              {
+                "$ref": "#/components/schemas/StudyAutoStart"
+              },
+              {
+                "$ref": "#/components/schemas/StudySwitchTarget"
+              },
+              {
+                "$ref": "#/components/schemas/StudyConfirm"
+              },
+              {
+                "$ref": "#/components/schemas/StudyAdopt"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceProbe"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceView"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceRestart"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceAdjustment"
+              },
+              {
+                "$ref": "#/components/schemas/SampleEvaluationSubmit"
+              },
+              {
+                "$ref": "#/components/schemas/SplitAction"
+              },
+              {
+                "$ref": "#/components/schemas/CenterAction"
+              }
+            ],
+            "title": "Ui Action",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "center_action": "#/components/schemas/CenterAction",
+                "experiment_confirm": "#/components/schemas/ConfirmAction",
+                "experiment_explain": "#/components/schemas/ArchiveAction",
+                "inference_adjust": "#/components/schemas/InferenceAdjustment",
+                "inference_confirm": "#/components/schemas/ConfirmAction",
+                "inference_probe": "#/components/schemas/InferenceProbe",
+                "inference_restart": "#/components/schemas/InferenceRestart",
+                "inference_view_latest": "#/components/schemas/InferenceView",
+                "intake_adjust_annotations": "#/components/schemas/IntakeAction",
+                "intake_cancel": "#/components/schemas/IntakeAction",
+                "intake_check_same_dir": "#/components/schemas/IntakeAction",
+                "intake_create_labels": "#/components/schemas/IntakeLabels",
+                "intake_enter_annotation": "#/components/schemas/IntakeAction",
+                "intake_select_mode": "#/components/schemas/IntakeSelect",
+                "intake_start_training": "#/components/schemas/IntakeAction",
+                "intake_use_paired": "#/components/schemas/IntakeAction",
+                "intake_view_issues": "#/components/schemas/IntakeAction",
+                "pairing_action": "#/components/schemas/PairingAction",
+                "sample_evaluation_submit": "#/components/schemas/SampleEvaluationSubmit",
+                "split_action": "#/components/schemas/SplitAction",
+                "study_adopt": "#/components/schemas/StudyAdopt",
+                "study_auto_start": "#/components/schemas/StudyAutoStart",
+                "study_confirm": "#/components/schemas/StudyConfirm",
+                "study_from_archive": "#/components/schemas/ArchiveAction",
+                "study_switch_target": "#/components/schemas/StudySwitchTarget",
+                "wavelength_adopt": "#/components/schemas/WavelengthAdopt"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ui_action"
+        ],
+        "title": "ActionMessage"
+      },
+      "ActionQuality": {
+        "properties": {
+          "min_mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Mean"
+          },
+          "min_std": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Std"
+          },
+          "max_zero_fraction": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Zero Fraction"
+          },
+          "saturation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saturation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ActionQuality"
+      },
+      "ArchiveAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "experiment_explain",
+              "study_from_archive"
+            ],
+            "title": "Kind"
+          },
+          "experiment_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Experiment Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "experiment_id"
+        ],
+        "title": "ArchiveAction"
+      },
+      "CenterAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "center_action",
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "verify",
+              "train"
+            ],
+            "title": "Action"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "action"
+        ],
+        "title": "CenterAction"
+      },
+      "ConfirmAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "experiment_confirm",
+              "inference_confirm"
+            ],
+            "title": "Kind"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "review_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ConfirmAction"
+      },
+      "InferenceAdjustment": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionQuality"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "foreground": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NoForeground"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ActionBrightness"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "mode",
+                  "mapping": {
+                    "brightness_edges": "#/components/schemas/ActionBrightness",
+                    "none": "#/components/schemas/NoForeground"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Foreground"
+          },
+          "kind": {
+            "type": "string",
+            "const": "inference_adjust",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "kind"
+        ],
+        "title": "InferenceAdjustment"
+      },
+      "InferenceProbe": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_probe",
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "probe",
+              "adopt",
+              "disable"
+            ],
+            "title": "Action"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "action"
+        ],
+        "title": "InferenceProbe"
+      },
+      "InferenceRestart": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_restart",
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "revision"
+        ],
+        "title": "InferenceRestart"
+      },
+      "InferenceView": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_view_latest",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "InferenceView"
+      },
+      "IntakeAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "intake_check_same_dir",
+              "intake_use_paired",
+              "intake_adjust_annotations",
+              "intake_view_issues",
+              "intake_enter_annotation",
+              "intake_start_training",
+              "intake_cancel"
+            ],
+            "title": "Kind"
+          },
+          "intake_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Intake Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "intake_id"
+        ],
+        "title": "IntakeAction"
+      },
+      "IntakeLabels": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "intake_create_labels",
+            "title": "Kind"
+          },
+          "intake_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Intake Id"
+          },
+          "names": {
+            "items": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Names"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "intake_id",
+          "names"
+        ],
+        "title": "IntakeLabels"
+      },
+      "IntakeSelect": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "intake_select_mode",
+            "title": "Kind"
+          },
+          "intake_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Intake Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "unlabeled",
+              "labeled"
+            ],
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "intake_id",
+          "mode"
+        ],
+        "title": "IntakeSelect"
+      },
+      "NoForeground": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "none",
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "NoForeground"
+      },
+      "PairingAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "pairing_action",
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "edit",
+              "train"
+            ],
+            "title": "Action"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "action"
+        ],
+        "title": "PairingAction"
+      },
+      "SampleEvaluationSubmit": {
+        "properties": {
+          "experiment_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Experiment Id"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "IMAGE",
+              "MAPPED",
+              "MIXED"
+            ],
+            "title": "Mode"
+          },
+          "minimum_valid": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 1.0,
+            "title": "Minimum Valid",
+            "default": 100
+          },
+          "mapping": {
+            "items": {
+              "$ref": "#/components/schemas/ActionMappingRow"
+            },
+            "type": "array",
+            "maxItems": 4096,
+            "title": "Mapping",
+            "default": []
+          },
+          "form_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Form Id"
+          },
+          "mapping_csv": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32768,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping Csv"
+          },
+          "kind": {
+            "type": "string",
+            "const": "sample_evaluation_submit",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "experiment_id",
+          "expected_revision",
+          "mode",
+          "form_id",
+          "kind"
+        ],
+        "title": "SampleEvaluationSubmit"
+      },
+      "SplitAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "split_action",
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "view",
+              "confirm",
+              "baseline"
+            ],
+            "title": "Action"
+          },
+          "split_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "action"
+        ],
+        "title": "SplitAction"
+      },
+      "StudyAdopt": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "study_adopt",
+            "title": "Kind"
+          },
+          "study_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Study Id"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "study_id"
+        ],
+        "title": "StudyAdopt"
+      },
+      "StudyAutoStart": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "study_auto_start",
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "folds": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 2.0,
+            "title": "Folds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "revision",
+          "folds"
+        ],
+        "title": "StudyAutoStart"
+      },
+      "StudyConfirm": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "study_confirm",
+            "title": "Kind"
+          },
+          "study_preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Study Preview Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "study_preview_id"
+        ],
+        "title": "StudyConfirm"
+      },
+      "StudySwitchTarget": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "study_switch_target",
+            "title": "Kind"
+          },
+          "evaluation_target": {
+            "type": "string",
+            "enum": [
+              "sample",
+              "pixel"
+            ],
+            "title": "Evaluation Target"
+          },
+          "study_preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Study Preview Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "evaluation_target"
+        ],
+        "title": "StudySwitchTarget"
+      },
+      "WavelengthAdopt": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "wavelength_adopt",
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "revision"
+        ],
+        "title": "WavelengthAdopt"
       }
     }
   }

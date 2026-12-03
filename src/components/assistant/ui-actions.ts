@@ -1,0 +1,56 @@
+/** Desktop card actions have a separate wire format. */
+export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | 'intake_adjust_annotations'
+  | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel';
+
+export type InlineAdjustment = {
+  expected_revision: number;
+  quality?: { min_mean?: number; min_std?: number; max_zero_fraction?: number; saturation?: number | null };
+  foreground?: { mode: 'none' } | { mode: 'brightness_edges'; wavelengths_nm?: number[]; threshold?: number;
+    left_min?: number; right_min?: number; edge_search_columns?: number; edge_bad_fraction?: number;
+    edge_low?: number; edge_high?: number };
+};
+
+export type UiAction =
+  | { kind: IntakeCardAction; intake_id: string }
+  | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
+  | { kind: 'intake_create_labels'; intake_id: string; names: string[] }
+  | { kind: 'experiment_confirm' | 'inference_confirm'; revision?: number; review_token?: string }
+  | { kind: 'wavelength_adopt'; revision: number }
+  | { kind: 'pairing_action'; action: 'approve' | 'edit' | 'train'; preview_id?: string }
+  | { kind: 'experiment_explain' | 'study_from_archive'; experiment_id: string }
+  | { kind: 'study_auto_start'; revision: number; folds: number }
+  | { kind: 'study_switch_target'; evaluation_target: 'sample' | 'pixel'; study_preview_id?: string }
+  | { kind: 'study_confirm'; study_preview_id: string }
+  | { kind: 'study_adopt'; study_id: string; candidate_id?: number | null }
+  | { kind: 'inference_probe'; action: 'probe' | 'adopt' | 'disable'; revision?: number }
+  | { kind: 'inference_view_latest' }
+  | { kind: 'inference_restart'; revision: number; token?: string | null }
+  | ({ kind: 'inference_adjust' } & InlineAdjustment)
+  | { kind: 'sample_evaluation_submit'; experiment_id: string; expected_revision: number; form_id: string;
+      mode: 'IMAGE' | 'MAPPED' | 'MIXED'; minimum_valid: number;
+      mapping: { source_ref: string; sample_id: string }[]; mapping_csv?: string | null }
+  | { kind: 'split_action'; action: 'view' | 'confirm' | 'baseline'; split_id?: string }
+  | { kind: 'center_action'; action: 'verify' | 'train'; preview_id?: string };
+
+export type SendAction = (action: UiAction) => void | Promise<void>;
+
+// Optimistic bubble only. The persisted history is labeled by the server.
+export function actionLabel(action: UiAction): string {
+  switch (action.kind) {
+    case 'intake_select_mode': return action.mode === 'unlabeled' ? '按未标注直接导入' : '按已有标注导入';
+    case 'study_adopt': return action.candidate_id == null ? '采用最高分方案新建正式训练' : '采用候选 ' + action.candidate_id;
+    case 'study_switch_target': return action.evaluation_target === 'sample' ? '改为实物评分' : '改为观测评分';
+    case 'pairing_action': return {approve:'检查配对关系',edit:'调整目录用途',train:'用配对结果新建训练方案'}[action.action];
+    case 'inference_probe': return {probe:'探查前景',adopt:'采用前景建议',disable:'关闭前景筛选'}[action.action];
+    case 'split_action': return {view:'查看逐图明细',confirm:'确认保存划分',baseline:'用已保存划分新建基线训练方案'}[action.action];
+    case 'center_action': return {verify:'核验中心取谱',train:'用本次取谱结果新建训练方案'}[action.action];
+    default: return {
+      intake_check_same_dir:'检查同目录标注',intake_use_paired:'使用已配对标注',intake_adjust_annotations:'调整标注路径',
+      intake_view_issues:'查看导入异常',intake_enter_annotation:'进入人工标注',intake_start_training:'配置预处理与训练',
+      intake_cancel:'取消数据导入',intake_create_labels:'创建标签',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
+      experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
+      study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
+      inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',
+    }[action.kind];
+  }
+}

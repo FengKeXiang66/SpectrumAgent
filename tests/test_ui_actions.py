@@ -1,0 +1,219 @@
+"""Desktop actions share the journal and execution guards with text messages."""
+import json
+from uuid import uuid4
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from test_data_intake import source
+from test_experiment_conversation import application, wait_task, workspace
+from test_experiment_inference import input_file, train, wait
+from test_experiment_study import envi_scene, grouped_draft, until
+from test_group_split import demo_data
+from test_sample_evaluation import roi_config
+from spectrumagent import projects
+from spectrumagent.agent.tools.inference import InferenceUpdate
+from spectrumagent.experiments.conversation import CONFIRM as TRAIN_CONFIRM, PATHS
+from spectrumagent.experiments.group_split import answer as split_answer, current_split_id
+from spectrumagent.experiments.inference_dialogue import CONFIRM as INFERENCE_CONFIRM
+from spectrumagent.experiments.study import CONFIRM as STUDY_CONFIRM
+
+
+@pytest.fixture
+def client(application):
+    return TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
+
+
+def session(client):
+    return client.post('/api/v1/agent/sessions', json={'scope': {'kind': 'global'}}).json()['id']
+
+
+def send(client, sid, *, request_id=None, **body):
+    response = client.post(f'/api/v1/agent/sessions/{sid}/messages',
+                           json={**body, 'request_id': request_id or str(uuid4())})
+    assert response.status_code == 200, response.text
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+
+
+def action(client, sid, kind, request_id=None, **fields):
+    return send(client, sid, request_id=request_id, ui_action={'kind': kind, **fields})
+
+
+def step(events, name):
+    return next(event['result_summary'] for event in events if event.get('tool') == name and event['status'] == 'ok')
+
+
+def no_llm(monkeypatch):
+    from spectrumagent.agent.llm import OpenAICompatibleClient
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('structured desktop actions must never reach an LLM')
+
+    monkeypatch.setattr(OpenAICompatibleClient, 'chat', unexpected)
+    monkeypatch.setattr(OpenAICompatibleClient, 'route_chat', unexpected)
+
+
+def test_intake_action_replay_uses_server_label_and_does_not_duplicate_import(client, tmp_path, monkeypatch):
+    no_llm(monkeypatch)
+    images, _ = source(tmp_path)
+    sid = session(client)
+    intake = send(client, sid, content=f'导入 "{images}"')[-1]['data_intake']['id']
+    assert '失效' in action(client, sid, 'intake_select_mode', intake_id=str(uuid4()), mode='unlabeled')[-1]['content']
+    action(client, sid, 'intake_select_mode', intake_id=intake, mode='labeled')
+    reviewed = action(client, sid, 'intake_check_same_dir', intake_id=intake)[-1]['data_intake']
+    assert reviewed['paired_count'] == 0
+    rid = str(uuid4())
+    first = action(client, sid, 'intake_select_mode', rid, intake_id=intake, mode='unlabeled')
+    assert first[-1]['data_intake']['stage'] == 'imported'
+    assert action(client, sid, 'intake_select_mode', rid, intake_id=intake, mode='unlabeled')[-1] == first[-1]
+    conflict = client.post(f'/api/v1/agent/sessions/{sid}/messages', json={
+        'ui_action': {'kind': 'intake_cancel', 'intake_id': intake}, 'request_id': rid})
+    assert conflict.status_code == 409
+    history = client.get(f'/api/v1/agent/sessions/{sid}/history').json()['events']
+    assert [entry['payload'] for entry in history if entry['kind'] == 'user' and entry['request_id'] == rid] == [
+        {'content': '按未标注直接导入'}]
+
+
+def test_study_adopt_and_train_infer_actions_share_confirmation_guards(application, client, tmp_path, monkeypatch):
+    no_llm(monkeypatch)
+    base, sid, training, _ = grouped_draft(application, tmp_path)
+    revision = base._read(sid)['revision']
+    rejected = action(client, sid, 'study_auto_start', revision=revision+1, folds=2)
+    assert '草稿已更新' in rejected[-1]['question']
+    preview = step(action(client, sid, 'study_auto_start', revision=revision, folds=2), 'experiments.study_preview')
+    assert not base.study.has_active(sid)
+    action(client, sid, 'study_confirm', study_preview_id=str(uuid4()))
+    assert not base.study.has_active(sid)
+    study = step(action(client, sid, 'study_confirm', study_preview_id=preview['study_preview_id']), 'experiments.study')
+    study_id = study['study_id']
+    assert until(base.study, sid, study_id)['status'] == 'succeeded'
+    result = base.study.result(sid, study_id)
+    draft = step(action(client, sid, 'study_adopt', study_id=study_id, candidate_id=result['best']),
+                 'experiments.draft_presentation')
+    assert draft['draft_ready'] and draft['draft_review_token']
+    action(client, sid, 'experiment_confirm', revision=draft['draft_revision'], review_token=str(uuid4()))
+    assert not base.tasks.active(sid)
+    request = str(uuid4())
+    fields = dict(revision=draft['draft_revision'], review_token=draft['draft_review_token'])
+    started = step(action(client, sid, 'experiment_confirm', request, **fields), 'experiments.run')
+    task = wait_task(base.tasks, sid, started['experiment_task_id'])
+    assert task['status'] == 'succeeded', task
+    assert step(action(client, sid, 'experiment_confirm', request, **fields), 'experiments.run') == started
+    assert len(base.tasks.rows) == 1
+
+    inference = base.inference
+    inference.capture(sid, f'使用模型 {task["experiment_id"]} 推理 "{training}"')
+    inference.update(sid, InferenceUpdate(expected_revision=inference.read(sid)['revision'], input={
+        'kind': 'npz', 'source_refs': ['I1'], 'spectra_key': 'X', 'wavelengths_key': 'wavelengths_nm',
+        'input_stage': 'spectra', 'evaluation_unit': 'spectrum'}))
+    infer = inference.presented(sid, str(uuid4()))
+    assert infer['can_run'], infer
+    fields = {name: infer['presentation'][name] for name in ('revision', 'review_token')}
+    action(client, sid, 'inference_confirm', revision=fields['revision']-1, review_token=fields['review_token'])
+    assert inference.read(sid)['run_id'] is None
+    action(client, sid, 'inference_confirm', **fields)
+    run = inference.read(sid)['run_id']
+    assert run and wait(inference.service, task['experiment_id'], run)['status'] == 'succeeded'
+    assert action(client, sid, 'inference_view_latest')[-1]['reply_status'] == 'replied'
+    new_input, _, _ = input_file(tmp_path)
+    text = f'使用模型 {task["experiment_id"]} 推理 "{new_input}"'
+    inference.request_restart(sid, text)
+    old_card = inference.view(sid, structured=True)['presentation']
+    inference.request_restart(sid, text)
+    newest = inference.view(sid, structured=True)['presentation']
+    assert newest['restart_token'] and newest['restart_token'] != old_card['restart_token']
+    assert action(client, sid, 'inference_restart', revision=newest['revision'], token=old_card['restart_token'])[-1]['reply_status'] == 'needs_input'
+    assert inference.read(sid)['run_id'] == run
+    action(client, sid, 'inference_restart', revision=newest['revision'], token=newest['restart_token'])
+    assert inference.read(sid)['run_id'] is None
+    assert inference.read(sid)['sources'] == {'I1': str(new_input)}
+    assert inference.service.status(task['experiment_id'], run)['status'] == 'succeeded'
+
+
+def test_sample_form_action_obeys_archived_project_and_revision(application, client, tmp_path, monkeypatch):
+    no_llm(monkeypatch)
+    service = application.state.agent_tools.experiment_dialogue.service
+    identifier = service.run(roi_config(tmp_path))['experiment_id']
+    sid = session(client)
+    body = dict(experiment_id=identifier, expected_revision=0, form_id=str(uuid4()),
+                mode='IMAGE', minimum_valid=100, mapping=[])
+    assert action(client, sid, 'sample_evaluation_submit', **body)[-1]['reply_status'] == 'replied'
+    assert action(client, sid, 'sample_evaluation_submit', **{**body, 'form_id': str(uuid4())})[-1]['reply_status'] == 'needs_input'
+    assert service.sample_evaluations.view(identifier)['revision'] == 1
+    other = projects.Projects(service.paths.database).create('隔离项目')['id']
+    other_session = client.post('/api/v1/agent/sessions', json={'project_id': other}).json()['id']
+    crossed = client.post(f'/api/v1/agent/sessions/{other_session}/messages', json={'ui_action': {
+        **body, 'kind': 'sample_evaluation_submit', 'expected_revision': 1, 'form_id': str(uuid4())}})
+    assert crossed.status_code == 404
+    assert crossed.json()['error'] == 'RESOURCE_NOT_FOUND'
+    assert service.sample_evaluations.view(identifier)['revision'] == 1
+
+
+def test_split_buttons_use_the_reviewed_manifest(application, client, tmp_path, monkeypatch):
+    no_llm(monkeypatch)
+    sid = session(client)
+    message, mapping = demo_data(tmp_path)
+    base = application.state.agent_tools.experiment_dialogue
+    assert split_answer(base, sid, message, PATHS)[1] == 'needs_input'
+    assert split_answer(base, sid, f'提供分组表 "{mapping}"', PATHS)[1] == 'ready'
+    split_id = current_split_id(base, sid)
+    assert '第 1/2 页' in action(client, sid, 'split_action', action='view', split_id=split_id)[-1]['content']
+    assert '更新' in action(client, sid, 'split_action', action='confirm', split_id=str(uuid4()))[-1]['question']
+    saved = step(action(client, sid, 'split_action', action='confirm', split_id=split_id), 'experiments.group_split')
+    assert saved['split_saved'] and saved['split_id'] == split_id
+    events = action(client, sid, 'split_action', action='baseline', split_id=split_id)
+    assert step(events, 'experiments.draft_presentation')['draft_revision'] >= 1
+    assert application.state.agent_tools.experiment_dialogue._read(sid)['document']['split_id'] == split_id
+
+
+def test_foreground_and_inline_actions_use_current_revision(application, client, tmp_path, monkeypatch):
+    no_llm(monkeypatch)
+    model, inference = train(application, tmp_path, image=True)
+    sid = session(client)
+    path = tmp_path / 'raw.hdr'
+    envi_scene(path, np.arange(1100, 1145, 5))
+    inference.capture(sid, f'使用模型 {model} 推理 "{path}"')
+    inference.update(sid, InferenceUpdate(expected_revision=1, input={
+        'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm', 'mapping_window_nm': 5.,
+        'nearest_tolerance_nm': 2., 'quality': {'min_mean': 0., 'min_std': 0., 'max_zero_fraction': 1., 'saturation': 1.}}))
+    revision = inference.read(sid)['revision']
+    step(action(client, sid, 'inference_probe', action='probe', revision=revision), 'experiments.foreground_probe')
+    events = action(client, sid, 'inference_probe', action='adopt', revision=revision)
+    card = json.loads(step(events, 'experiments.inference_presentation')['inference_card_json'])
+    assert card['ready'] and card['revision'] > revision
+    bad = action(client, sid, 'inference_probe', action='disable', revision=revision)
+    assert bad[-1]['code'] == 'INFERENCE_DRAFT_CONFLICT'
+    edited = action(client, sid, 'inference_adjust', expected_revision=card['revision'],
+                    quality={'saturation': None}, foreground={'mode':'none'})
+    updated = json.loads(step(edited, 'experiments.inference_presentation')['inference_card_json'])
+    assert updated['ready'] and updated['revision'] > card['revision']
+    assert inference.config(sid).input.quality.saturation is None
+    assert inference.config(sid).input.foreground.mode == 'none'
+
+
+@pytest.mark.parametrize('body', [
+    {'ui_action': {'kind': 'unknown'}},
+    {'ui_action': {'kind': 'study_auto_start', 'revision': '1', 'folds': 2}},
+    {'ui_action': {'kind': 'study_auto_start', 'revision': 1, 'folds': 11}},
+    {'ui_action': {'kind': 'study_confirm', 'study_preview_id': '123'}},
+    {'ui_action': {'kind': 'inference_probe', 'action': 'invalid'}},
+    {'ui_action': {'kind': 'experiment_confirm', 'unexpected': True}},
+    {'ui_action': {'kind': 'experiment_confirm'}, 'content': '确认执行'},
+    {'ui_action': {'kind': 'inference_adjust', 'expected_revision': 2, 'quality': {'max_zero_fraction': 1.1}}},
+])
+def test_action_message_rejects_unknown_mixed_or_out_of_range_input(client, body):
+    response = client.post(f'/api/v1/agent/sessions/{session(client)}/messages', json=body)
+    assert response.status_code == 400
+    assert response.json()['error'] == 'INVALID_REQUEST'
+
+
+@pytest.mark.parametrize(('pattern', 'text'), [
+    (TRAIN_CONFIRM, '好的，确认训练吧'),
+    (STUDY_CONFIRM, '嗯，确认寻优'),
+    (INFERENCE_CONFIRM, '没问题，确认推理'),
+])
+def test_polite_confirmation_still_requires_complete_explicit_command(pattern, text):
+    assert pattern.fullmatch(text)
+    assert not pattern.fullmatch('还没准备好，' + text)
+    assert not pattern.fullmatch(text + '，先不要执行')

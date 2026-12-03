@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io::{BufRead, BufReader, Read}, time::Duration};
 
+#[path = "agent_ui_action.rs"]
+mod ui_actions;
+pub use ui_actions::UiAction;
+
 pub const MAX_RESPONSE_BYTES: u64 = crate::annotation::MAX_RESPONSE_BYTES;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -145,6 +149,11 @@ impl WorkspaceContext {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum MessageBody {
+    UiAction {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        ui_action: UiAction,
+    },
     Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
@@ -521,7 +530,8 @@ impl AgentRequest {
                 let request_id = match body {
                     MessageBody::Content { request_id, .. }
                     | MessageBody::Answer { request_id, .. }
-                    | MessageBody::Plan { request_id, .. } => request_id,
+                    | MessageBody::Plan { request_id, .. }
+                    | MessageBody::UiAction { request_id, .. } => request_id,
                 };
                 if let Some(id) = request_id {
                     uuid(id)?;
@@ -535,6 +545,7 @@ impl AgentRequest {
                         ..
                     } => workspace.validate(),
                     MessageBody::Answer { check_id, .. } => uuid(check_id),
+                    MessageBody::UiAction { ui_action, .. } => ui_action.validate(),
                     MessageBody::Plan {
                         plan_id,
                         action,
@@ -1216,6 +1227,45 @@ fn stream_frames(
 
 #[cfg(test)]
 mod streaming_tests {
+    #[test]
+    fn ui_action_forwards_fixed_message_route_without_losing_null_saturation() -> Result<(), super::ForwardError> {
+        use super::{parse_request, Method};
+        use serde_json::json;
+        let id = "12345678-0000-4000-8000-123456789abc";
+        let body = json!({"request_id": id, "ui_action": {
+            "kind": "inference_adjust", "expected_revision": 2,
+            "quality": {"saturation": null}, "foreground": {"mode": "none"}
+        }});
+        let (url, method, forwarded) = parse_request(json!({"op":"send_message", "id":id, "body":body}))?.destination(12345)?;
+        assert_eq!(url.path(), format!("/api/v1/agent/sessions/{id}/messages"));
+        assert_eq!(method, Method::POST);
+        assert_eq!(forwarded, Some(body));
+        Ok(())
+    }
+
+    #[test]
+    fn ui_action_rejects_invalid_union_and_action_boundaries() {
+        use super::parse_request;
+        use serde_json::json;
+        let id = "12345678-0000-4000-8000-123456789abc";
+        for invalid in [
+            json!({"ui_action":{"kind":"unknown"}}),
+            json!({"ui_action":{"kind":"inference_confirm","extra":true}}),
+            json!({"content":"确认执行","ui_action":{"kind":"experiment_confirm"}}),
+            json!({"ui_action":{"kind":"study_confirm","study_preview_id":"not-a-uuid"}}),
+            json!({"ui_action":{"kind":"study_auto_start","revision":1,"folds":11}}),
+            json!({"ui_action":{"kind":"study_auto_start","revision":9007199254740992u64,"folds":2}}),
+            json!({"ui_action":{"kind":"study_adopt","study_id":id,"candidate_id":0}}),
+            json!({"ui_action":{"kind":"intake_select_mode","intake_id":id,"mode":"invalid"}}),
+            json!({"ui_action":{"kind":"intake_create_labels","intake_id":id,"names":[]}}),
+            json!({"ui_action":{"kind":"inference_adjust","expected_revision":2,"quality":{"max_zero_fraction":1.1}}}),
+            json!({"ui_action":{"kind":"sample_evaluation_submit","experiment_id":id,"form_id":id,
+                "expected_revision":0,"mode":"IMAGE","minimum_valid":100,"mapping_csv":"table.csv"}}),
+        ] {
+            assert!(parse_request(json!({"op":"send_message","id":id,"body":invalid})).is_err(), "{invalid}");
+        }
+    }
+
     #[test]
     fn project_operations_have_fixed_routes_and_session_identity() -> Result<(), super::ForwardError> {
         use super::{parse_request, Method};

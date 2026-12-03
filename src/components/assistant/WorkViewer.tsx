@@ -1,3 +1,4 @@
+import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent, type PairingPage, type PairingRole, type PairingSection, type StudyResult, type InferenceResult } from './api';
 import StudyLeaderboard from './StudyLeaderboard';
@@ -141,7 +142,7 @@ function PairingView({sessionId,target,onLatest}:{sessionId:string;target:Extrac
 }
 
 export default function WorkViewer({target,sessionId,onOpen,enabled,send}:{target:ViewerTarget|null;sessionId?:string;
-  onOpen:(target:ViewerTarget)=>void;enabled:boolean;send:(text:string)=>void}) {
+  onOpen:(target:ViewerTarget)=>void;enabled:boolean;send:SendAction}) {
   if(target?.kind==='study')return <StudyLeaderboard key={target.result.study_id} result={target.result} enabled={enabled} send={send}/>;
   if(target?.kind==='wavelength')return <WavelengthView data={target.details}/>;
   if(!sessionId)return <p>打开会话后可查看其中的结果。</p>;

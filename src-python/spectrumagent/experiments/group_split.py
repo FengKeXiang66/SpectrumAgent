@@ -269,15 +269,15 @@ def adjust(state, text):
         raise ValueError('可调整测试比例、随机种子、按实物或批次分组，或指定测试组。')
 
 
-def answer(dialogue, session, content, paths):
+def answer(dialogue, session, content, paths, *, action=None, split_id=None):
     text = content.strip(' 。！!')
     with connect_database(dialogue.database) as db:
         record = db.execute('SELECT document FROM experiment_group_split WHERE session_id=?',(session,)).fetchone()
     old = record[0] if record else None
     try:
-        return respond(dialogue, session, text, paths, old)
+        return respond(dialogue, session, text, paths, old, action=action, split_id=split_id)
     except (ValueError, OSError) as error:
-        if old and text not in (CONFIRM,'查看划分方案') and not PAGE.fullmatch(text):
+        if not action and old and text not in (CONFIRM,'查看划分方案') and not PAGE.fullmatch(text):
             state = json.loads(old)
             state['review_again'] = True
             with connect_database(dialogue.database) as db:
@@ -332,7 +332,13 @@ def manifest_path(exports, identifier):
     return path
 
 
-def baseline_draft(dialogue, session, location, paths):
+def current_split_id(dialogue, session):
+    with connect_database(dialogue.database) as db:
+        row = db.execute('SELECT document FROM experiment_group_split WHERE session_id=?', (session,)).fetchone()
+    return json.loads(row[0]).get('id') if row else None
+
+
+def baseline_draft(dialogue, session, location, paths, *, expected_saved_id=None):
     root = (dialogue.service.paths.exports / 'split-plans').resolve()
     if location:
         match = paths.fullmatch(location)
@@ -344,6 +350,8 @@ def baseline_draft(dialogue, session, location, paths):
             row = db.execute('SELECT document FROM experiment_group_split WHERE session_id=?', (session,)).fetchone()
         state = json.loads(row[0]) if row else {}
         identifier = state.get('saved_id') or (state.get('id') if state.get('saved') else None)
+        if expected_saved_id and identifier != expected_saved_id:
+            raise ValueError('已保存划分已更新，请使用最新方案卡。')
         if not identifier:
             raise ValueError('请先确认保存划分，或在此命令后附上已保存的划分清单路径')
         path = manifest_path(dialogue.service.paths.exports, identifier)
@@ -387,18 +395,20 @@ def baseline_draft(dialogue, session, location, paths):
     return draft
 
 
-def respond(dialogue, session, text, paths, old):
+def respond(dialogue, session, text, paths, old, *, action=None, split_id=None):
     state = json.loads(old) if old else None
-    fields = inputs(text, paths) if paths.search(text) and not HOLD.search(text) else {}
+    fields = inputs(text, paths) if not action and paths.search(text) and not HOLD.search(text) else {}
     if fields and ('原图' in fields or '标注' in fields):
         saved_id = (state or {}).get('saved_id') or ((state or {}).get('id') if (state or {}).get('saved') else None)
         state = dict(fields=fields, mode='sample', individual=False, ratio=20.,seed=42,hold=[],saved_id=saved_id)
     elif not state:
         raise ValueError(HELP)
-    page = PAGE.fullmatch(text)
-    if page:
+    if split_id and state['id'] != split_id:
+        raise ValueError('划分预览已更新，请使用最新方案卡。')
+    page = PAGE.fullmatch(text) if not action else None
+    if page or action == 'view':
         rows = state.get('plan') or state['rows']
-        number = int(page[1] or 1)
+        number = int(page[1] or 1) if page else 1
         pages = max(1,(len(rows)+9)//10)
         if not 1 <= number <= pages:
             raise ValueError(f'有效页码为 1 至 {pages}')
@@ -407,14 +417,14 @@ def respond(dialogue, session, text, paths, old):
             lines.append(f"{r.get('split','待划分')} · {r.get('group') or r.get('sample_id') or '实物未知'} · "
                          f"{'、'.join(r['labels'])}\n{r['hdr']}\n↳ {r['annotation']}")
         return '\n'.join(lines), 'done'
-    if text == '查看划分方案':
+    if not action and text == '查看划分方案':
         if state.pop('review_again',False):
             with connect_database(dialogue.database) as db:
                 if not db.execute('UPDATE experiment_group_split SET document=? WHERE session_id=? AND document=?',
                                   (json.dumps(state,ensure_ascii=False),session,old)).rowcount:
                     raise ValueError('划分方案已更新，请重新查看')
         return summary(state,state['plan'],state['reason'])
-    if text == CONFIRM:
+    if action == 'confirm' or not action and text == CONFIRM:
         if state.get('review_again'):
             raise ValueError('上次修改未应用，请回复“查看划分方案”后再确认')
         if not state.get('plan'):

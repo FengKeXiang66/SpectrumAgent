@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
+import { actionLabel, type UiAction } from './ui-actions';
 import { agent, type BatchCard, type BatchScope, type BatchResult, type TaskCard, type MessageBody, type RuntimeInfo, type WorkspaceContext, type SessionDetail, type SessionSummary, type HistoryEvent, type CreateSessionInput, type Project } from './api.ts';
 import { initialChat, reduceChat, requestError, validateWorkspaceEvent, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
 import { catalogChanged, changedCubes, datasetChoices, proposedCandidates, parseBatchSummary } from './presentation.ts';
@@ -536,6 +537,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const request = async (body: MessageBody, options: { preserveComposer?: boolean } = {}) => {
     if (!enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
+    if ('ui_action' in body && state.pending) return;
     if ('check_id' in body && (!state.pending || !('check_id' in state.pending) || state.pending.check_id !== body.check_id)) return;
     if ('plan_id' in body && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== body.plan_id)) return;
     const requestWorkspace = 'content' in body ? body.workspace ?? workspace : workspace;
@@ -547,7 +549,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     stopRequested.current=false;setStopping(false);setStopError(null);
     const displayedInput='content' in body&&/^设置API\s*KEY为/i.test(body.content.trim())?'设置 API KEY（内容已隐藏）':'content' in body?body.content:'';
     if('content' in body){lastUserMessage.current=displayedInput;if (!options.preserveComposer) setContent('');}
-    if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
+    if ('ui_action' in body) dispatch({ type: 'send', content: actionLabel(body.ui_action), requestId });
+    else if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
     else if ('check_id' in body) dispatch({ type: 'decision', decision: body.decision });
     else dispatch({ type: 'plan', ...body });
     try {
@@ -744,7 +747,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
     }
   };
-  return { projects, deletedProjects, projectId, changeProject, createProject, deleteProject, restoreProject, refreshProjects, state, dispatch, content, setContent, runtime, request, choices, selected, selectedChoice, startNew,
+  return { projects, deletedProjects, projectId, changeProject, createProject, deleteProject, restoreProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
     enabled: enabled && !loading, canSend:enabled&&!loading&&!archivingSessionId&&!recoveryFailed&&!state.busy&&active?.request?.status!=='running',
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,

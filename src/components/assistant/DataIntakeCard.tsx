@@ -1,6 +1,7 @@
+import type { IntakeCardAction, SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
-import { createLabelsCommand } from './label-names.ts';
+import { parseLabelNames } from './label-names.ts';
 
 export type DataIntake = {
   id: string; stage: 'choose_mode' | 'need_images' | 'need_annotations' | 'review' | 'imported' | 'cancelled' | 'labels';
@@ -18,7 +19,7 @@ export type DataIntake = {
 export default function DataIntakeCard({ card, active, enabled, send, edit, projectName }: {
   card: DataIntake; active: boolean; enabled: boolean;
   projectName?: string;
-  send(text: string): void; edit(text: string): void;
+  send: SendAction; edit(text: string): void;
 }) {
   const [error, setError] = useState('');
   const [picking, setPicking] = useState(false);
@@ -30,7 +31,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const canAct = active && enabled && !picking;
   const remaining = Math.max(0, card.imported_count - card.ready_count);
-  const command = (action: string) => `${action} ${card.id}`;
+  const act = (kind: IntakeCardAction) => send({kind, intake_id: card.id});
   const choose = async (directory: boolean) => {
     setError(''); setPicking(true);
     try {
@@ -45,7 +46,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     finally { setPicking(false); }
   };
   const importUnlabeled = card.imported_count === 0 &&
-    <button disabled={!canAct} onClick={() => send(command('选择导入方式') + ' 未标注')}>按未标注直接导入</button>;
+    <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>按未标注直接导入</button>;
   return <section className="draft-review" aria-label="数据接入">
     <strong>数据接入</strong>
     {projectName && <p className="intake-project">所属项目：<strong>{projectName}</strong> · 数据可在本项目的其他对话中继续使用</p>}
@@ -59,9 +60,9 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     {card.stage === 'choose_mode' && <>
       <p>请选择这批数据的标注情况。</p>
       <div className="work-actions">
-        <button disabled={!canAct} onClick={() => send(command('选择导入方式') + ' 未标注')}>尚未标注</button>
-        <button disabled={!canAct} onClick={() => send(command('选择导入方式') + ' 已有标注')}>已有标注</button>
-        <button disabled={!canAct} onClick={() => send(command('检查同目录标注'))}>检查目录中的标注文件</button>
+        <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>尚未标注</button>
+        <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'labeled'})}>已有标注</button>
+        <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>检查目录中的标注文件</button>
       </div>
     </>}
     {(card.stage === 'need_images' || card.stage === 'need_annotations') && <>
@@ -69,10 +70,10 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       <div className="work-actions">
         <button disabled={!canAct} onClick={() => void choose(true)}>选择目录</button>
         <button disabled={!canAct} onClick={() => void choose(false)}>选择文件</button>
-        {card.stage === 'need_annotations' && <button disabled={!canAct} onClick={() => send(command('检查同目录标注'))}>与原图同目录</button>}
+        {card.stage === 'need_annotations' && <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>与原图同目录</button>}
         {card.stage === 'need_annotations' && importUnlabeled}
         {card.stage === 'need_annotations' && card.imported_count > 0 &&
-          <button disabled={!canAct} onClick={() => send(command('进入人工标注'))}>返回人工标注</button>}
+          <button disabled={!canAct} onClick={() => act('intake_enter_annotation')}>返回人工标注</button>}
       </div>
     </>}
     {card.stage === 'review' && <>
@@ -83,10 +84,10 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       </details>}
       <p>接入只匹配已有标签，不自动创建类别；缺少的标签请在 AI 对话中创建。未配对样品保留为待标注。</p>
       <div className="work-actions">
-        <button disabled={!canAct || !card.paired_count} onClick={() => send(command('使用已配对标注'))}>使用成功配对的 {card.paired_count} 个标注</button>
-        <button disabled={!canAct} onClick={() => send(command('调整标注路径'))}>调整标注路径</button>
+        <button disabled={!canAct || !card.paired_count} onClick={() => act('intake_use_paired')}>使用成功配对的 {card.paired_count} 个标注</button>
+        <button disabled={!canAct} onClick={() => act('intake_adjust_annotations')}>调整标注路径</button>
         {importUnlabeled}
-        <button disabled={!canAct} onClick={() => send(command('查看导入异常'))}>查看异常与未配对原图</button>
+        <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看异常与未配对原图</button>
       </div>
     </>}
     {card.stage === 'imported' && <>
@@ -97,23 +98,23 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         : '下一步：先创建标签类别，再选择 SAM 智能选物或超像素标注。'}</p>}
       {remaining > 0 && <p>创建标签只准备类别名称；点选区域并保存后，才计入已保存区域标注。</p>}
       <div className="work-actions">
-        {card.ready_count > 0 && <button className="draft-primary" disabled={!canAct} onClick={() => send(command('配置预处理与训练'))}>配置预处理与训练</button>}
-        {card.annotation_retry && <button disabled={!canAct} onClick={() => send(command('使用已配对标注'))}>重新接入标注</button>}
+        {card.ready_count > 0 && <button className="draft-primary" disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}
+        {card.annotation_retry && <button disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
         <button type="button" className={card.labels?.length ? undefined : 'draft-primary'} disabled={!canAct} aria-expanded={labelForm}
           onClick={() => { setError(''); setLabelForm(value => !value); }}>{card.labels?.length ? '添加标签' : '创建标签'}</button>
         <button className={remaining > 0 && card.labels?.length ? 'draft-primary' : undefined} disabled={!canAct}
-          onClick={() => send(command('进入人工标注'))}>{remaining > 0 ? '下一步：选择标注方式' : '调整人工标注'}</button>
-        {card.issue_count > 0 && <button disabled={!canAct} onClick={() => send(command('查看导入异常'))}>查看接入异常</button>}
+          onClick={() => act('intake_enter_annotation')}>{remaining > 0 ? '下一步：选择标注方式' : '调整人工标注'}</button>
+        {card.issue_count > 0 && <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看接入异常</button>}
       </div>
       <details><summary>已有区域标注文件？</summary>
         <p>如果已有 ROI JSON，可提供路径直接接入；在画布中人工标注无需填写标注路径。</p>
-        <button disabled={!canAct} onClick={() => send(command('调整标注路径'))}>补充标注路径</button>
+        <button disabled={!canAct} onClick={() => act('intake_adjust_annotations')}>补充标注路径</button>
       </details>
     </>}
       {active && labelForm && ['imported', 'labels', 'review', 'need_annotations', 'need_images', 'choose_mode'].includes(card.stage) && <form className="intake-label-form" aria-label="批量创建标签" onSubmit={event => {
         event.preventDefault();
         if (!canAct) return;
-        try { const text = createLabelsCommand(card.id, labelNames); setError(''); send(text); }
+        try { const names = parseLabelNames(labelNames); setError(''); void send({kind:'intake_create_labels', intake_id:card.id, names}); }
         catch (failure) { setError(failure instanceof Error ? failure.message : '标签名称不合法。'); }
       }}>
         <label htmlFor={`intake-labels-${card.id}`}>标签名称</label>
@@ -124,7 +125,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         <button type="submit" disabled={!canAct || !labelNames.trim()}>创建并保存标签</button>
       </form>}
     {active && !['imported', 'cancelled'].includes(card.stage) && <div className="work-actions">
-      <button disabled={!canAct} onClick={() => send(command('取消数据导入'))}>取消本次导入</button>
+      <button disabled={!canAct} onClick={() => act('intake_cancel')}>取消本次导入</button>
     </div>}
     {!active && <small>历史导入记录，操作已停用。</small>}
     {error && <p role="alert">{error}</p>}

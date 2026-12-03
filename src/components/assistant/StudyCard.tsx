@@ -1,6 +1,7 @@
+import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from './api';
-import { CandidateSort, CandidateTable, candidateCommand, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
+import { CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
 import { compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
 
 const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
@@ -49,7 +50,7 @@ function Curve({rows}:{rows:PlsCandidate[]}) {
   </figure>;
 }
 
-export function StudyHighlights({result,enabled,send}:{result:StudyResult;enabled:boolean;send:(text:string)=>void}) {
+export function StudyHighlights({result,enabled,send}:{result:StudyResult;enabled:boolean;send:SendAction}) {
   const candidates=compatibleCandidates(result);
   const best = candidates.find(row=>row.id===result.best);
   const sample=result.evaluation_target==='sample';
@@ -58,12 +59,12 @@ export function StudyHighlights({result,enabled,send}:{result:StudyResult;enable
     <p>{best.name} · {modelLabel(best)}</p>
     <p>{sample?'实物 OOF':'CV'} Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
     {sample&&<p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>}
-    <button disabled={!enabled} onClick={()=>send('采用最高分方案新建正式训练 '+result.study_id)}>采用最高分方案新建正式训练</button>
+    <button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:null})}>采用最高分方案新建正式训练</button>
   </section>;
 }
 
 export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:string;id:string;enabled:boolean;
-  send:(text:string)=>void;onView:(result:StudyResult)=>void}) {
+  send:SendAction;onView:(result:StudyResult)=>void}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
   const [state,setState]=useState<StudyStatus|null>(null),[result,setResult]=useState<StudyResult|null>(null);
   const [choice,setChoice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
@@ -115,7 +116,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:
       {curve.length>0&&<Curve rows={curve}/>}</>}
       <CandidateSort value={sortKey} rows={candidates} onChange={setSort}/>
       <CandidateTable sortKey={sortKey} result={result} rows={topCandidates(sortCandidates(candidates,sortKey))} title="候选前十"
-        enabled={enabled} adopt={row=>send(candidateCommand(result.study_id,row.id))}/>
+        enabled={enabled} adopt={row=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:row.id})}/>
       <button onClick={()=>onView(result)}>查看全部候选（共 {candidates.length} 条）</button>
     </>}
   </section>;

@@ -9,6 +9,7 @@ from starlette.responses import Response
 
 from spectrumagent.agent.llm import OpenAICompatibleClient, _json
 from spectrumagent.agent.state import AgentStore, StateMachine
+from spectrumagent.agent.ui_actions import UiAction
 from spectrumagent.agent.tools.experiments import WorkspaceSplit
 from spectrumagent.experiments.schema import StudySpec
 from spectrumagent.agent.skill import active_skill, ensure_workflow_skill, _write
@@ -125,6 +126,10 @@ class Workspace(AgentInput):
 class ContentMessage(RequestMessage):
     content: Annotated[str, Field(min_length=1)]
     workspace: Workspace | None = None
+
+
+class ActionMessage(RequestMessage):
+    ui_action: UiAction
 
 
 class CheckMessage(RequestMessage):
@@ -607,13 +612,14 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
                  openapi_extra={"x-agent-tools": {"experiments.workspace_split": WorkspaceSplit.model_json_schema(),
                                                    "experiments.study_prepare": StudySpec.model_json_schema()}},
                  responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}})
-    def message(session_id: str, body: ContentMessage | CheckMessage | PlanMessage, request: Request, progress: bool = False):
+    def message(session_id: str, body: ContentMessage | CheckMessage | PlanMessage | ActionMessage, request: Request, progress: bool = False):
         queries(request,{'progress'})
         identifier(session_id)
-        payload=body.model_dump(exclude_none=True)
-        request_id=payload.pop('request_id',None)
-        events = history.execute(session_id,payload,
-            lambda rid: StateMachine(store, session_id, factory(session_id), scoped(session_id,rid)),request_id)
+        desktop_action = isinstance(body, ActionMessage)
+        payload = body.model_dump(exclude_unset=True) if desktop_action else body.model_dump(exclude_none=True)
+        request_id = payload.pop('request_id', None)
+        events = history.execute(session_id, payload, lambda rid: StateMachine(
+            store, session_id, None if desktop_action else factory(session_id), scoped(session_id, rid)), request_id)
         async def encode():
             import anyio
             def pull():

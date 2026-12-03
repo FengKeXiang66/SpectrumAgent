@@ -3,6 +3,7 @@ import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './Infer
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
 import { readableText, parseBatchSummary, entryBusiness, batchExplanation, preprocessingBusiness } from './presentation.ts';
+import type { SendAction } from './ui-actions';
 import type { AssistantSession } from './useSession';
 import './assistant.css';
 import PlanCard from './PlanCard.ts';
@@ -54,7 +55,7 @@ function agentName(event: ChatEntry['event'], business = '已回复'): string {
 }
 
 function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess}:{
-  card:Scalars;details:string;active:boolean;canAct:boolean;send:(text:string)=>void;
+  card:Scalars;details:string;active:boolean;canAct:boolean;send:SendAction;
   onViewer:(target:ViewerTarget)=>void;onEdit:()=>void;onPreprocess:()=>void;
 }) {
   let spectrum:WavelengthDetails|null = null;
@@ -62,6 +63,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
     try {spectrum=JSON.parse(card.wavelength_details) as WavelengthDetails;} catch { /* Older cards still show full configuration. */ }
   }
   const revision = card.draft_revision;
+  const folds = card.study_folds;
   const changes = typeof card.draft_changes==='string' ? card.draft_changes.split('\n').filter(Boolean) : [];
   return <section className="draft-review" aria-label="当前实验方案">
     {typeof card.draft_todo==='string'&&<p className="draft-todo">{card.draft_todo}</p>}
@@ -71,18 +73,18 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
     {card.draft_summary&&<p className="draft-summary">{String(card.draft_summary)}</p>}
     {typeof card.draft_notes==='string'&&<p className="draft-notes">{card.draft_notes}</p>}
     <div className="work-actions">
-      {active&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!canAct}
-        onClick={()=>send('采用波长建议 '+revision)}>
+      {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!canAct}
+        onClick={()=>send({kind:'wavelength_adopt',revision})}>
         <strong>采用建议并更新方案</strong><small>{card.wavelength_label}</small></button>}
       {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
-      {active&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!canAct}
-        onClick={()=>send('训练集内自动寻优 '+revision+' 折数 '+card.study_folds)}>
+      {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!canAct}
+        onClick={()=>send({kind:'study_auto_start',revision,folds})}>
         <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}
     </div>
     {active&&<div className="work-actions">
       <button disabled={!canAct} onClick={onPreprocess}>编辑预处理参数</button>
       <button disabled={!canAct} onClick={onEdit}>手动改参</button>
-      {card.draft_ready===true&&<button disabled={!canAct} onClick={()=>send('确认执行')}>
+      {card.draft_ready===true&&typeof revision==='number'&&<button disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:typeof card.draft_review_token==='string'?card.draft_review_token:undefined})}>
         {card.study_folds?'直接运行当前方案':'确认执行'}</button>}
     </div>}
     <details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
@@ -113,7 +115,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
   const input = useRef<HTMLTextAreaElement>(null);
   const editDraft=(prompt:string)=>{setContent(prompt);input.current?.focus();};
   const prepareInference=(modelId:string)=>setContent('使用模型 '+modelId+' 进行推理，数据目录为');
-  const sendCommand=(text:string)=>{if(!state.busy)return request({content:text},{preserveComposer:text.startsWith('提交实物评价定义 ')});};
+  const sendAction=session.sendAction;
   async function pickPath(directory:boolean, importing = false){
     setPickerError('');
     const ticket = session.currentEpoch();
@@ -154,14 +156,22 @@ export default function AssistantBar({session,onHistory,onViewer}:{
       const requestStart=state.entries.reduce((last,entry,index)=>entry.event==='user'?index:last,0);
       const logs = state.entries.slice(Math.max(0,requestStart)).filter(entry => entry.event === 'step');
       const centerStep = logs.find(entry => entry.event === 'step' && entry.data.status === 'ok' && entry.data.result_summary.center_action);
-      const splitReady = logs.some(entry => entry.event === 'step' && entry.data.tool === 'experiments.group_split'
+      const splitReady = logs.find(entry => entry.event === 'step' && entry.data.tool === 'experiments.group_split'
         && entry.data.status === 'ok' && entry.data.result_summary.split_ready === true);
       const splitAction = logs.find(entry => entry.event === 'step' && entry.data.tool === 'experiments.group_split'
         && entry.data.status === 'ok' && (entry.data.result_summary.split_saved || entry.data.result_summary.split_baseline_ready));
       const splitCommand = splitAction?.event === 'step' && (splitAction.data.result_summary.split_saved
         ? '用已保存划分新建基线训练方案' : '确认执行');
       const centerAction = centerStep?.event === 'step' ? centerStep.data.result_summary.center_action : null;
-      const pairedTraining = logs.some(entry => entry.event === 'step' && entry.data.result_summary.paired_training_available === true);
+      const pairedTraining = logs.find(entry => entry.event === 'step' && entry.data.result_summary.paired_training_available === true);
+      const savedSplit = splitAction?.data.result_summary.split_id;
+      const pendingSplit = splitReady?.data.result_summary.split_id;
+      const splitId = typeof savedSplit==='string' ? savedSplit : typeof pendingSplit==='string' ? pendingSplit : undefined;
+      const baselineRevision = splitAction?.data.result_summary.draft_revision;
+      const pairedId = pairedTraining?.data.result_summary.pairing_preview_id;
+      const pairedPreviewId = typeof pairedId==='string' ? pairedId : undefined;
+      const centerId = centerStep?.data.result_summary.pairing_preview_id;
+      const centerPreviewId = typeof centerId==='string' ? centerId : undefined;
       const pairingReady = logs.some(entry => entry.event === 'step' && entry.data.result_summary.pairing_ready === true);
       const centerCommand = centerAction === 'verify_centers' ? '核验中心取谱'
         : centerAction === 'prepare_training' ? '用本次取谱结果新建训练方案' : null;
@@ -225,9 +235,9 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             const actualText = entry.event==='done'&&outcome.hasTask?'超像素任务已受理，请查看任务卡片中的实时状态。':entry.event === 'done' && outcome.hasBatch
               ? outcome.batch ? batchExplanation(outcome.batch) : '本轮批量结果无法核验，未开启批量操作。' : entryText(entry);
             const draftContent = inference
-              ? <InferenceDraftCard card={inference} active={currentDraft} canAct={canAct} send={sendCommand}/>
+              ? <InferenceDraftCard card={inference} active={currentDraft} canAct={canAct} send={sendAction}/>
               : card ? <DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
-                    canAct={canAct} send={sendCommand} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
+                    canAct={canAct} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
                     onPreprocess={() => setEditorKind('classification')}/> : null;
             return [visible&&<li key={`message:${index}`} data-event={entry.event}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
@@ -246,10 +256,10 @@ export default function AssistantBar({session,onHistory,onViewer}:{
                       {study.study_sampling&&<p>{String(study.study_sampling)}</p>}
                       <details className="draft-details"><summary>查看寻优配置与评价口径</summary>
                         <p>{readableText(actualText,choices,records)}</p></details>
-                      {(current||retained)&&<div className="work-actions"><button className="draft-primary" disabled={!actionsEnabled}
-                        onClick={()=>sendCommand(String(study.study_confirm))}>{String(study.study_confirm)}</button>
-                        <button disabled={!actionsEnabled} onClick={()=>sendCommand('调整寻优，按实物评分')}>改为实物评分（需已声明定义）</button>
-                        <button disabled={!actionsEnabled} onClick={()=>sendCommand('调整寻优，按观测评分')}>改为观测评分</button></div>}
+                      {(current||retained)&&<div className="work-actions"><button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
+                        onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
+                        <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
+                        <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button></div>}
                     </section>
                     : draftContent ? currentDraft ? draftContent : <details className="draft-history">
                       <summary>{draftTitle} · 修订 {String(revision)}</summary>{draftContent}</details>
@@ -261,7 +271,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
               {entry.event === 'done' && entry.data.data_intake && <DataIntakeCard card={entry.data.data_intake}
                 projectName={session.active?.project_id === session.projectId ? currentProjectName(session) : undefined}
                 active={index === latestIntake} enabled={enabled && !state.busy && !session.loading}
-                send={sendCommand} edit={editDraft} />}
+                send={sendAction} edit={editDraft} />}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
             </div>
@@ -273,22 +283,22 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
               <li key={`experiment:${entry.data.result_summary.experiment_task_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} onCommand={sendCommand} onHistory={onHistory} onInferenceView={showInference}/>
+                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.result_summary.status==='succeeded'&&
               typeof entry.data.result_summary.archived_experiment_id==='string'&&session.active&&
               <li key={`archived-experiment:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} enabled={enabled} onInfer={prepareInference} onCommand={sendCommand} onInferenceView={showInference}/>
+                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onInferenceView={showInference}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.study_id===entry.data.result_summary.study_id)&&
               <li key={`study:${entry.data.result_summary.study_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} enabled={enabled&&!state.busy&&!state.pending} send={sendCommand} onView={result=>onViewer({kind:'study',result})}/>
+                <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} enabled={enabled&&!state.busy&&!state.pending} send={sendAction} onView={result=>onViewer({kind:'study',result})}/>
               </div></li>,
             entry.event==='step'&&entry.data.result_summary.foreground_probe===true&&session.active&&
               !state.entries.slice(index+1).some(next=>next.event==='step'&&next.data.result_summary.foreground_probe===true)&&
               <li key={`probe:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ForegroundProbeCard key={`${index}:${requestStart}`} sessionId={session.active.id} enabled={enabled} canAct={canAct} send={sendCommand}/>
+                <ForegroundProbeCard key={`${index}:${requestStart}`} sessionId={session.active.id} enabled={enabled} canAct={canAct} send={sendAction}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.inference_run_id==='string'&&
               typeof entry.data.result_summary.model_id==='string'&&session.active&&
@@ -346,19 +356,21 @@ export default function AssistantBar({session,onHistory,onViewer}:{
           </li>)];})}
         </ol>
         {splitReady && !state.busy && !state.pending && <div>
-          <button type="button" disabled={!enabled || session.loading} onClick={() => void request({ content:'划分明细 第1页' })}>查看逐图明细</button>
-          <button type="button" disabled={!enabled || session.loading} onClick={() => void request({ content:'确认保存划分' })}>确认保存划分</button>
+          <button type="button" disabled={!enabled || session.loading} onClick={() => sendAction({kind:'split_action',action:'view',split_id:splitId})}>查看逐图明细</button>
+          <button type="button" disabled={!enabled || session.loading} onClick={() => sendAction({kind:'split_action',action:'confirm',split_id:splitId})}>确认保存划分</button>
         </div>}
         {splitCommand && !state.busy && !state.pending && <button type="button" disabled={!enabled || session.loading}
-          onClick={() => void request({ content: splitCommand })}>{splitCommand}</button>}
+          onClick={() => splitCommand==='确认执行'
+            ? typeof baselineRevision==='number' && sendAction({kind:'experiment_confirm',revision:baselineRevision})
+            : sendAction({kind:'split_action',action:'baseline',split_id:splitId})}>{splitCommand}</button>}
         {pairingReady && !state.busy && !state.pending && <div className="assistant-input-paths">
-          {['按这个关系检查','调整目录用途'].map(command => <button type="button" key={command}
-            disabled={!enabled || session.loading} onClick={() => sendCommand(command)}>{command}</button>)}
+          <button type="button" disabled={!enabled || session.loading} onClick={() => sendAction({kind:'pairing_action',action:'approve'})}>按这个关系检查</button>
+          <button type="button" disabled={!enabled || session.loading} onClick={() => sendAction({kind:'pairing_action',action:'edit'})}>调整目录用途</button>
         </div>}
         {pairedTraining && !state.busy && !state.pending && <button type="button" disabled={!enabled || session.loading}
-          onClick={() => sendCommand('用本次配对结果新建训练方案')}>用本次配对结果新建训练方案</button>}
+          onClick={() => sendAction({kind:'pairing_action',action:'train',preview_id:pairedPreviewId})}>用本次配对结果新建训练方案</button>}
         {centerCommand && !state.busy && !state.pending && <button type="button" disabled={!enabled || session.loading}
-          onClick={() => void request({ content: centerCommand })}>{centerCommand}</button>}
+          onClick={() => sendAction({kind:'center_action',action:centerCommand.startsWith('核验')?'verify':'train',preview_id:centerPreviewId})}>{centerCommand}</button>}
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
           <summary>执行日志（{logs.length}）</summary>
           <ol>{logs.map((entry, index) => {

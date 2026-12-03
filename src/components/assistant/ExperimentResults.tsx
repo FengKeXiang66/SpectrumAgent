@@ -1,3 +1,4 @@
+import type { SendAction } from './ui-actions';
 import { useEffect, useState } from 'react';
 import { agent, type ExperimentResult } from './api';
 import { InferenceHistory } from './InferenceTaskCard';
@@ -12,7 +13,7 @@ const scoreNotes:Record<string,string>={
 };
 const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
-type ResultProps = Reference & {sessionId:string;enabled:boolean;onInfer?:(modelId:string)=>void;onCommand?:(content:string)=>void|Promise<void>;onInferenceView?:OpenInferenceView};
+type ResultProps = Reference & {sessionId:string;enabled:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
 function Plot({sessionId,taskId,experimentId,name,enabled}:ResultProps & {name:string}) {
   const [image,setImage]=useState(''),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
@@ -56,7 +57,7 @@ function WavelengthImportance({result,...reference}:ResultProps & {result:Experi
   </section>;
 }
 
-export default function ExperimentResults({sessionId,taskId,experimentId,enabled,onInfer,onCommand,onInferenceView}:ResultProps) {
+export default function ExperimentResults({sessionId,taskId,experimentId,enabled,onInfer,onAction,onInferenceView}:ResultProps) {
   const [result,setResult]=useState<ExperimentResult|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [role,setRole]=useState<'train'|'test'>('test'),[stage,setStage]=useState<'input'|'processed'>('input');
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
@@ -118,7 +119,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     </tbody></table></div>
     <p>颜色按全矩阵最大计数缩放。</p>
     {result.sample_evaluation&&<SampleEvaluationCard key={`${sessionId}:${result.experiment_id}`} initial={result.sample_evaluation}
-      experimentId={result.experiment_id} sessionId={sessionId} classes={result.classes} enabled={enabled} onCommand={onCommand}/>}
+      experimentId={result.experiment_id} sessionId={sessionId} classes={result.classes} enabled={enabled} onAction={onAction}/>}
     <h4>各类别代表性曲线</h4>
     <div role="group" aria-label="光谱处理阶段"><button aria-pressed={stage==='input'} onClick={()=>setStage('input')}>输入光谱</button><button aria-pressed={stage==='processed'} onClick={()=>setStage('processed')}>处理后曲线</button></div>
     <p>横轴：{stage==='processed'&&result.processed_axis==='component'?'PCA主成分序号':'波长（nm）'}。按每个观测等权求均值，阴影为总体标准差（ddof=0）。</p>
@@ -131,8 +132,8 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
     <p>导出包包含报告、指标、混淆矩阵、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p>
     <div role="group" aria-label="后续操作">
-      {onCommand&&<><button disabled={!enabled} onClick={()=>onCommand(`解释实验 ${result.experiment_id} 的测试混淆情况`)}>解释测试混淆情况</button>
-        <button disabled={!enabled} onClick={()=>onCommand(`基于此数据寻优 ${result.experiment_id}`)}>基于此数据寻优</button></>}
+      {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>解释测试混淆情况</button>
+        <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button></>}
       {onInfer&&<button disabled={!enabled} onClick={()=>onInfer(result.model.model_id)}>使用此模型推理</button>}
     </div>
     {message&&<p role="status">{message}</p>}

@@ -60,11 +60,13 @@ def route(dialogue, owner, content):
     return None
 
 
-def respond(dialogue, store, owner, content, action):
+def respond(dialogue, store, owner, content, action, *, from_card=False):
     state = draft(dialogue.database, owner)
     if action == 'cancel':
         save(dialogue.database, owner, {})
         return '已取消本次目录配对。', False
+    if from_card and not (state.get('listening') and state.get('ready')):
+        return '当前没有待检查的配对关系，请重新核对目录用途。', False
     if action == 'edit':
         state['ready'] = False
         save(dialogue.database, owner, state)

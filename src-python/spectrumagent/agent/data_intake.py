@@ -330,7 +330,7 @@ class DatasetIntake:
                        'source_path=excluded.source_path,source_sha256=excluded.source_sha256,header_sha256=excluded.header_sha256',
                        (cube, pair['annotation'], pair['annotation_sha256'], pair['header_sha256']))
 
-    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, label_payload=None, expected_id=None):
+    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, label_payload=None, expected_id=None, label_names=None):
         sid, store = machine.session_id, machine.store
         row = store.new_round(sid, PATHS.sub('本地输入源', content), [], 'running')
         control = getattr(machine, 'control', None)
@@ -352,7 +352,7 @@ class DatasetIntake:
         try:
             check()
             if action in {'统一训练', '配置预处理与训练', '进入预处理'}:
-                if command and (not state or command[2] != state['id']):
+                if (expected_id or command) and (not state or (expected_id or command[2]) != state['id']):
                     yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)
                     return
                 if state and state['stage'] == 'cancelled':
@@ -477,7 +477,7 @@ class DatasetIntake:
                 if len(projects) != 1:
                     yield finish('无法确定标签所属的单一项目，请先在标注界面选择项目后创建标签。')
                     return
-                names = json.loads(label_payload)
+                names = label_names if label_names is not None else json.loads(label_payload)
                 if isinstance(names, list) and len(names) <= 100 and all(isinstance(name, str) and len(name) <= 100 for name in names):
                     state['label_draft'] = names
                 labels = LabelStore(self.database).ensure_names(projects.pop(), names)
@@ -572,16 +572,17 @@ class DatasetIntake:
                        '可在对话中配置预处理与训练。其余样品可补充标注。'))
                 return
             if action == '选择导入方式':
-                switch_to_unlabeled = (command[3] == '未标注' and state['stage'] in {'review', 'need_annotations'}
+                mode = choice if command is None else {'未标注': 'unlabeled', '已有标注': 'labeled'}.get(command[3])
+                switch_to_unlabeled = (mode == 'unlabeled' and state['stage'] in {'review', 'need_annotations'}
                                        and not state['imported_ids'])
-                if command[3] is None or (not switch_to_unlabeled and state['stage'] not in {'choose_mode', 'need_images'}):
+                if mode is None or (not switch_to_unlabeled and state['stage'] not in {'choose_mode', 'need_images'}):
                     yield finish('导入方式已经确定，请使用当前步骤的操作。')
                     return
                 if switch_to_unlabeled:
                     state.update(stage='need_images', annotations=[], pairs=[], issues=[], unused=[])
                     for key in ('headers', 'annotation_retry', 'annotation_label_issues'):
                         state.pop(key, None)
-                choice = 'unlabeled' if command[3] == '未标注' else 'labeled'
+                choice = mode
             if choice:
                 state['mode'] = choice
             if paths:

@@ -83,11 +83,20 @@ class ExperimentTasks:
         return self.view(owner, task_id)
 
     def submit(self, owner, content, turn, *, confirmation=None):
+        if not CONFIRM.fullmatch(content.strip()):
+            raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
+        return self._submit(owner, content, turn, confirmation=confirmation)
+
+    def submit_action(self, owner, turn, *, revision=None, review_token=None):
+        return self._submit(owner, None, turn, revision=revision, review_token=review_token)
+
+    def _submit(self, owner, content, turn, *, confirmation=None, revision=None, review_token=None):
         from spectrumagent.agent.step_plan import validate_operation
         validate_operation(self.dialogue.database, owner, 'experiment')
         with self.lock:
             record = self.dialogue._read(owner)
-            if (not record or not CONFIRM.fullmatch(content.strip())
+            if (not record or revision is not None and revision != record['revision']
+                    or review_token is not None and review_token != record['review_turn']
                     or record['reviewed_revision'] != record['revision'] or record['review_turn'] == turn
                     or not record['review_sources_json']):
                 raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
@@ -101,7 +110,7 @@ class ExperimentTasks:
                 db.execute('BEGIN IMMEDIATE')
                 existing = db.execute('SELECT task_id FROM experiment_task WHERE session_id=? AND revision=?',
                                       (owner, record['revision'])).fetchone()
-                if existing and confirmation is None:
+                if existing and confirmation is None and content is not None:
                     return self.view(owner, existing[0])
                 if db.execute("SELECT 1 FROM experiment_task WHERE status IN ('queued','running')").fetchone():
                     raise DataError('EXPERIMENT_BUSY', '已有数值实验正在运行，请先完成或取消该任务')

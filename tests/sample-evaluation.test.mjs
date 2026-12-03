@@ -3,16 +3,15 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { sampleCommand } from '../src/components/assistant/sample-evaluation-form.ts';
+import { sampleEvaluationAction } from '../src/components/assistant/sample-evaluation-form.ts';
 
 test('sample declaration is explicit and threshold and complete grouping are validated',()=>{
   const form={experiment_id:'experiment',expected_revision:2,form_id:'form',mode:'IMAGE',minimum_valid:100,mapping:[]};
-  const command=sampleCommand(form);
-  assert.equal(JSON.parse(command.slice('提交实物评价定义 '.length)).minimum_valid,100);
+  assert.deepEqual(sampleEvaluationAction(form), {kind:'sample_evaluation_submit', ...form});
   for(const patch of [{mode:''},{mode:'BATCH'},{minimum_valid:NaN},{minimum_valid:0},{minimum_valid:1.2},
     {mode:'MAPPED'},{mode:'MAPPED',mapping:[{source_ref:'source',sample_id:' '}]}])
-    assert.throws(()=>sampleCommand({...form,...patch}));
-  assert.doesNotThrow(()=>sampleCommand({...form,mode:'MAPPED',mapping_csv:'E:\\group.csv'}));
+    assert.throws(()=>sampleEvaluationAction({...form,...patch}));
+  assert.doesNotThrow(()=>sampleEvaluationAction({...form,mode:'MAPPED',mapping_csv:'E:\\group.csv'}));
 });
 
 test('report shows independent object counts, exclusions and pixel comparison; mixed has no object scores',async()=>{

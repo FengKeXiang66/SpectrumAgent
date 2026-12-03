@@ -1,3 +1,4 @@
+import type { SendAction } from './ui-actions';
 import { useEffect, useState } from 'react';
 import { agent, type ExperimentTask } from './api';
 import ExperimentResults from './ExperimentResults';
@@ -7,8 +8,8 @@ const phases = [['checking','检查输入'],['preparing','准备数据'],['train
 const labels = {queued:'等待执行',running:'正在执行',succeeded:'已完成',failed:'执行失败',cancelled:'已取消',interrupted:'已中断'};
 const terminal = new Set(['succeeded','failed','cancelled','interrupted']);
 
-export default function ExperimentTaskCard({taskId,sessionId,enabled,onInfer,onHistory,onCommand,onInferenceView}: {
-  taskId:string;sessionId:string;enabled:boolean;onInfer?:(id:string)=>void;onHistory:()=>void;onCommand?:(content:string)=>void|Promise<void>;onInferenceView?:OpenInferenceView;
+export default function ExperimentTaskCard({taskId,sessionId,enabled,onInfer,onHistory,onAction,onInferenceView}: {
+  taskId:string;sessionId:string;enabled:boolean;onInfer?:(id:string)=>void;onHistory:()=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView;
 }) {
   const [task,setTask] = useState<ExperimentTask|null>(null);
   const [error,setError] = useState('');
@@ -43,7 +44,7 @@ export default function ExperimentTaskCard({taskId,sessionId,enabled,onInfer,onH
       {task.subprogress.rows_total!=null&&` · 已处理 ${task.subprogress.rows_done}／${task.subprogress.rows_total} 行`}
     </p> : <p>当前阶段正在处理，请稍候。</p>)}
     {task?.cancel_requested&&!terminal.has(task.status)&&<p role="status">已请求取消，等待当前处理块或阶段到达检查点。</p>}
-    {task?.status==='succeeded'&&<ExperimentResults sessionId={sessionId} taskId={taskId} enabled={enabled} onInfer={onInfer} onCommand={onCommand} onInferenceView={onInferenceView}/>}
+    {task?.status==='succeeded'&&<ExperimentResults sessionId={sessionId} taskId={taskId} enabled={enabled} onInfer={onInfer} onAction={onAction} onInferenceView={onInferenceView}/>}
     {task?.status==='failed'&&<p role="alert">失败阶段：{phases.find(([id])=>id===task.failed_phase)?.[1]??'提交检查'}；{task.error}。已完成产物保留。</p>}
     {task?.status==='cancelled'&&<p>实验已取消，已完成产物保留；未宣称完成后续阶段。</p>}
     {task?.status==='interrupted'&&<p>引擎退出时实验已中断。</p>}

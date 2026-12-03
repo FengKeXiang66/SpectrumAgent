@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { actionLabel } from '../src/components/assistant/ui-actions.ts';
+import { requests } from '../src/components/assistant/api.ts';
+
+test('assistant transport forwards typed actions without turning them into text', () => {
+  const ui_action = {kind:'inference_adjust',expected_revision:2,quality:{saturation:null}};
+  assert.deepEqual(requests.sendMessage('session', {request_id:'request',ui_action}), {
+    op:'send_message',id:'session',body:{request_id:'request',ui_action},
+  });
+  assert.equal(actionLabel({kind:'intake_select_mode', intake_id:'internal-id', mode:'unlabeled'}), '按未标注直接导入');
+  assert.equal(actionLabel({kind:'study_adopt',study_id:'internal-id',candidate_id:42}), '采用候选 42');
+  assert.deepEqual(requests.sendMessage('session',{content:'好的，确认训练吧'}).body,{content:'好的，确认训练吧'});
+});
+
+test('card handlers issue actions and keep separate draft composer affordances', async () => {
+  const contracts = {
+    DataIntakeCard: ['intake_select_mode','intake_create_labels'],
+    AssistantBar: ['wavelength_adopt','study_auto_start','experiment_confirm','study_confirm','pairing_action','split_action','center_action'],
+    ExperimentResults: ['experiment_explain','study_from_archive'],
+    StudyCard: ['study_adopt'],
+    StudyLeaderboard: ['study_adopt'],
+    InferenceDraftCard: ['inference_confirm','inference_probe','inference_restart','inference_view_latest'],
+    ForegroundProbeCard: ['inference_probe'],
+    InferenceAdjustmentForm: ['inference_adjust'],
+    SampleEvaluationCard: ['sampleEvaluationAction'],
+  };
+  for (const [component, actions] of Object.entries(contracts)) {
+    const code = await readFile(new URL('../src/components/assistant/' + component + '.tsx', import.meta.url),'utf8');
+    for (const action of actions) assert.ok(code.includes(action), component + ' must send ' + action);
+    assert.doesNotMatch(code, /(?:send|onAction)\s*\(\s*['"\`]/);
+  }
+  const assistant = await readFile(new URL('../src/components/assistant/AssistantBar.tsx', import.meta.url),'utf8');
+  assert.match(assistant,/setContent\('使用模型 '/);
+});

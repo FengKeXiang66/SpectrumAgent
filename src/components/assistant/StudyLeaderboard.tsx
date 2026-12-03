@@ -1,6 +1,7 @@
+import type { SendAction } from './ui-actions';
 import { useState } from 'react';
 import type { StudyCandidate, StudyResult } from './api';
-import { candidateCommand, candidatePage, candidatePageSize, compatibleCandidates, filterCandidates, modelLabel, hasPrecisionRecall, sortCandidates, type CandidateSortKey } from './study-ranking';
+import { candidatePage, candidatePageSize, compatibleCandidates, filterCandidates, modelLabel, hasPrecisionRecall, sortCandidates, type CandidateSortKey } from './study-ranking';
 import { sampleReasons } from './sample-evaluation-form';
 export { candidateCommand, topCandidates } from './study-ranking';
 export const pct = (value?:number|null) => value==null?'—':(value*100).toFixed(2)+'%';
@@ -70,7 +71,7 @@ export function CandidateTable({rows,result,title,enabled,adopt,sortKey}:{sortKe
   </table></div>;
 }
 
-export default function StudyLeaderboard({result,enabled,send}:{result:StudyResult;enabled:boolean;send:(text:string)=>void}) {
+export default function StudyLeaderboard({result,enabled,send}:{result:StudyResult;enabled:boolean;send:SendAction}) {
   const [name,setName] = useState('');
   const [search,setSearch] = useState('');
   const [sort,setSort] = useState<CandidateSortKey>('balanced');
@@ -91,7 +92,7 @@ export default function StudyLeaderboard({result,enabled,send}:{result:StudyResu
       <CandidateSort value={sortKey} rows={candidates} onChange={key=>{setSort(key);setPage(0);}}/>
     </div>
     {rows.length?<CandidateTable sortKey={sortKey} rows={candidatePage(rows,page)} result={result} title="完整候选"
-      enabled={enabled} adopt={row=>send(candidateCommand(result.study_id,row.id))}/>:<p>没有符合条件的候选。</p>}
+      enabled={enabled} adopt={row=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:row.id})}/>:<p>没有符合条件的候选。</p>}
     <div className="work-actions"><button disabled={!page} onClick={()=>setPage(page-1)}>上一页</button>
       <span>{rows.length?'第 '+(page+1)+' / '+Math.ceil(rows.length/candidatePageSize)+' 页 · '+rows.length+' 条':'0 条'}</span>
       <button disabled={(page+1)*candidatePageSize>=rows.length} onClick={()=>setPage(page+1)}>下一页</button></div>

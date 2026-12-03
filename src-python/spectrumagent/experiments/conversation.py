@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
+from .confirmation import command as confirmation_command
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import grid_hint, ExperimentConfig
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
@@ -17,7 +18,7 @@ from .inputs import archive_files, enforce_split, sha256, split_check_text, spli
 
 # Quote paths containing spaces. Bare paths terminate at Chinese punctuation.
 PATHS = re.compile(r'''["“‘'](?P<quoted>(?:[A-Za-z]:[\\/]|/)[^"”’'\r\n]+)["”’']|(?P<bare>[A-Za-z]:[\\/][^\s,，。；;、"“”‘’'<>]+|(?<![\w:/])/(?:[^\s,，。；;、"“”‘’'<>]+))''')
-CONFIRM = re.compile(r'(?:请)?(?:确认(?:方案)?(?:并)?(?:开始)?(?:执行|训练|运行)|按(?:此|这个|上述)方案(?:执行|训练)|开始训练)[。！!\s]*')
+CONFIRM = confirmation_command(r'(?:确认(?:方案)?(?:并)?(?:开始)?(?:执行|训练|运行)|按(?:此|这个|上述)方案(?:执行|训练)|开始训练)')
 START = re.compile(r'PLS[-_ ]?DA|训练.*测试|train.*test|训练(?:数据|集)|测试(?:数据|集)|独立测试|数值实验', re.I)
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?(?:数值)?实验[。！!\s]*')
 HISTORY = re.compile(r'(?:历史|上次|最近|归档).{0,8}实验|(?:实验|训练测试)(?:结果|报告)|(?:比较|对比).{0,20}实验|实验.{0,8}(?:历史|归档)')
@@ -367,10 +368,10 @@ class ExperimentDialogue:
                          'previous_document_json', 'base_experiment_id'),
                         (row[0], json.loads(row[1]), json.loads(row[2]), *row[3:])))
 
-    def pairing_answer(self, session_id, content, check=lambda: None, *, fields=None):
+    def pairing_answer(self, session_id, content, check=lambda: None, *, fields=None, verify_centers=False, preview_id=None):
         from .pairing import PAGE, PREPARE_REPLAY, REPLAY, details, directories, inventory, overview
-        page = PAGE.fullmatch(content.strip())
-        if page or REPLAY.match(content):
+        page = PAGE.fullmatch(content.strip()) if not verify_centers and fields is None else None
+        if page or verify_centers or fields is None and REPLAY.match(content):
             with connect_database(self.database) as db:
                 row = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?', (session_id,)).fetchone()
             if row is None:
@@ -378,9 +379,11 @@ class ExperimentDialogue:
             report = json.loads(row[0])
             if page:
                 return details(report, page[1], int(page[2] or 1))
+            if preview_id and self._pairing_id(report) != preview_id:
+                raise DataError('PAIRING_PREVIEW_STALE', '配对预览已更新，请使用最新卡片。')
             from .center_replay import replay
-            tail = content[REPLAY.match(content).end():].strip(' ，,：:；;。！!\n\t')
-            location = PATHS.fullmatch(tail)
+            tail = '' if verify_centers else content[REPLAY.match(content).end():].strip(' ，,：:；;。！!\n\t')
+            location = PATHS.fullmatch(tail) if tail else None
             if tail and not location:
                 return '请发送“核验中心取谱”，或在其后加一个用双引号括起的发布目录。'
             if not location and not report.get('manifest_path'):
@@ -416,17 +419,22 @@ class ExperimentDialogue:
                        'SET report_json=excluded.report_json,replay_id=NULL', (session_id, json.dumps(report, ensure_ascii=False)))
         return overview(report)
 
-    def pairing_report(self, session_id):
+    @staticmethod
+    def _pairing_id(report):
+        if 'preview_id' in report:
+            return report['preview_id']
         from uuid import NAMESPACE_OID, uuid5
+        snapshot = {key: report[key] for key in ('roots', 'pairs', 'issues', 'unused') if key in report}
+        return str(uuid5(NAMESPACE_OID, json.dumps(snapshot, sort_keys=True)))
+
+    def pairing_report(self, session_id):
         with connect_database(self.database) as db:
             saved = db.execute('SELECT report_json FROM experiment_pairing WHERE session_id=?',
                                (session_id,)).fetchone()
         if not saved:
             return None
         report = json.loads(saved[0])
-        if 'preview_id' not in report:
-            snapshot = {key:report[key] for key in ('roots','pairs','issues','unused')}
-            report['preview_id'] = str(uuid5(NAMESPACE_OID, json.dumps(snapshot,sort_keys=True)))
+        report['preview_id'] = self._pairing_id(report)
         return report
 
     def pairing_preview_id(self, session_id):
@@ -758,9 +766,9 @@ class ExperimentDialogue:
                     raise DraftIssue('配对预览已更新，请重新查看当前配对。')
         self.prepare_split_baseline(session_id, f'"{path}"', paired=True)
 
-    def prepare_split_baseline(self, session_id, location, *, paired=False):
+    def prepare_split_baseline(self, session_id, location, *, paired=False, saved_id=None):
         from .group_split import baseline_draft
-        document = baseline_draft(self, session_id, location, PATHS)
+        document = baseline_draft(self, session_id, location, PATHS, expected_saved_id=saved_id)
         if paired:
             document['name'] = '显式配对 PLS-DA 基线 ' + document['split_id'][:8]
         if self.tasks.active(session_id):
@@ -984,6 +992,8 @@ class ExperimentDialogue:
         changes = draft_changes(json.loads(previous) if previous else None, document)
         result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
+        if view['can_run'] and record['reviewed_revision'] == record['revision'] == view['revision']:
+            result['draft_review_token'] = record['review_turn']
         if (not counts and not document.get('workspace_selection')) or record['revision'] != view['revision'] or record['run_status'] != 'idle':
             return dict(result, draft_todo=todo)
 
@@ -1265,7 +1275,9 @@ class ExperimentDialogue:
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             record = self._read(session_id, db)
-            if (not record or not CONFIRM.fullmatch(content.strip()) or record['reviewed_revision'] != record['revision']
+            if (not record or (content is None and accepted_plan != ('experiment', record['revision'], record['review_turn']))
+                    or (content is not None and not CONFIRM.fullmatch(content.strip()))
+                    or record['reviewed_revision'] != record['revision']
                     or record['review_turn'] == turn or not record['review_sources_json']
                     or expected_revision is not None and expected_revision != record['revision']):
                 raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')

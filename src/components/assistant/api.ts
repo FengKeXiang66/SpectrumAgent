@@ -21,7 +21,7 @@ export type StudyResult = {study_id:string;best:number|null;recommended?:number|
   classes?:Record<string,string>;
   grouping:string;group_count:number|null;samples:number;evaluation_unit:string;candidates:StudyCandidate[];
   component_upper?:number|null;component_upper_reached?:boolean};
-export type ForegroundProbe = {sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
+export type ForegroundProbe = {revision?:number;sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
   note:string;estimated_left?:number;estimated_right?:number;sample_retained?:number;current:boolean};
 
 export type ExperimentTask = {task_id:string;session_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
@@ -88,7 +88,9 @@ export type AnnotationTask = { task_id: string; task_status: 'queued'|'running'|
 export type TaskCard = {taskId:string;sessionId:string;generation:number;requestId?:string|null;targetCubeIds?:string[];onDemand?:boolean;authorizationId?:string};
 export type TaskAccepted = {status:'accepted';task_id:string;task_status:AnnotationTask['task_status'];member_count:number;flow_id?:string};
 export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch: number; generation: number; key: string; sessionId?: string; requestId?: string };
-export type MessageBody = ({ content: string; workspace?: WorkspaceContext } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
+import type { UiAction } from './ui-actions';
+export type { UiAction } from './ui-actions';
+export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
 export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string} | {op:'select_project';project_id:string}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
   | {op:'restore_project';project_id:string} | {op:'project_migration_preview'} | ({ op: 'create_session' } & CreateSessionInput)
@@ -169,7 +171,7 @@ export const requests = {
     ...(page.limit !== undefined ? {limit: page.limit} : {})}),
   selectCube: (id: string, cube_id: string | null): AgentRequest => ({op: 'select_cube', id, cube_id}),
   sendMessage: (id: string, body: MessageBody): AgentRequest => ({ op: 'send_message', id,
-    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('content' in body ? { content: body.content, ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
+    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('ui_action' in body ? { ui_action: body.ui_action } : 'content' in body ? { content: body.content, ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
       : body.action === 'approve' ? { plan_id: body.plan_id, action: 'approve' }
         : body.action === 'reject' ? { plan_id: body.plan_id, action: 'reject', reason: body.reason }
           : { plan_id: body.plan_id, action: body.action, step_ref: body.step_ref, reason: body.reason }) } }),

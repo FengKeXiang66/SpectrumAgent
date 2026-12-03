@@ -357,13 +357,17 @@ class StateMachine:
                 yield item
         return stream()
 
-    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None):
+    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None):
         service = getattr(self.tools, 'service', None)
         pending = self.store.pending(self.session_id) if service else None
         if pending and service.pending_view(pending).get('blocked') and (decision == 'approve' or plan_id is not None and action != 'reject'):
             raise _failure('PROJECT_RECONFIRM_REQUIRED', '原确认引用已失效，请拒绝旧操作后重新建立并审阅方案', 409)
         if hasattr(self.tools, 'check_workspace'):
             self.tools.check_workspace(workspace)
+        if ui_action is not None:
+            from .ui_actions import dispatch
+            self.store.preflight(self.session_id)
+            return dispatch(self, ui_action)
         if plan_id is not None and content is None and check_id is None and decision is None:
             if action not in {"approve", "reject", "skip", "rollback"}:
                 raise _failure("INVALID_REQUEST", "计划动作不合法")

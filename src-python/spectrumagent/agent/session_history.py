@@ -141,7 +141,7 @@ class SessionHistory:
                 raise _failure('SESSION_BUSY','当前会话仍在执行',409)
             now = _now()
             db.execute('INSERT INTO agent_session_request(session_id,request_id,payload_hash,input_kind,boot_id,status,created_at) VALUES (?,?,?,?,?,?,?)',
-                       (sid,request,hashed,'content' if 'content' in body else 'decision',self.boot_id,'running',now))
+                       (sid,request,hashed,'ui_action' if 'ui_action' in body else 'content' if 'content' in body else 'decision',self.boot_id,'running',now))
             db.execute('UPDATE agent_session SET updated_at=? WHERE id=?', (now,sid))
         return request,None
 
@@ -201,8 +201,14 @@ class SessionHistory:
             control = RequestControl(request)
             self.controls[sid, request] = control
         try:
-            kind='user' if 'content' in body else 'decision'
-            shown={'content':body['content']} if kind=='user' else {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}
+            if 'ui_action' in body:
+                from .ui_actions import label
+                kind, shown = 'user', {'content': label(body['ui_action'])}
+            elif 'content' in body:
+                kind, shown = 'user', {'content': body['content']}
+            else:
+                kind = 'decision'
+                shown = {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}
             # Persist admission before the first generator advance: disconnects
             # during setup must not erase the user's interrupted instruction.
             self.append(sid,kind,shown,request,request+':input')

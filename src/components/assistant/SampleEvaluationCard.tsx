@@ -1,6 +1,7 @@
+import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent } from './api';
-import { sampleCommand, sampleReasons, type SampleMode, type SampleView } from './sample-evaluation-form';
+import { sampleEvaluationAction, sampleReasons, type SampleMode, type SampleView } from './sample-evaluation-form';
 
 const percent=(n:number|undefined)=>n==null?'未定义':`${(100*n).toFixed(2)}%`;
 const label=(classes:Record<string,string>,id:number|null)=>id==null?'无唯一类别':classes[String(id)]??String(id);
@@ -45,9 +46,9 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
   </div>;
 }
 
-export default function SampleEvaluationCard({initial,experimentId,sessionId,classes,enabled,onCommand}:{
+export default function SampleEvaluationCard({initial,experimentId,sessionId,classes,enabled,onAction}:{
   initial:SampleView;experimentId:string;sessionId:string;classes:Record<string,string>;enabled:boolean;
-  onCommand?:(content:string)=>void|Promise<void>;
+  onAction?:SendAction;
 }) {
   const [view,setView]=useState(initial),[mode,setMode]=useState<SampleMode|''>(initial.definition?.mode??'');
   const [minimum,setMinimum]=useState(initial.definition?.minimum_valid??100);
@@ -68,12 +69,12 @@ export default function SampleEvaluationCard({initial,experimentId,sessionId,cla
     try {
       let formId:string|undefined;
       if(submit){
-        if(!onCommand||!mode)throw new Error('请明确选择实物定义。');
+        if(!onAction||!mode)throw new Error('请明确选择实物定义。');
         formId=crypto.randomUUID();
-        const content=sampleCommand({experiment_id:experimentId,expected_revision:view.revision,form_id:formId,mode,minimum_valid:minimum,
+        const action=sampleEvaluationAction({experiment_id:experimentId,expected_revision:view.revision,form_id:formId,mode,minimum_valid:minimum,
           mapping:mode==='MAPPED'&&!csv?view.sources.map(row=>({source_ref:row.source_ref,sample_id:(mapping[row.source_ref]??'').trim()})):[],
           ...(mode==='MAPPED'&&csv?{mapping_csv:csv}:{})});
-        await onCommand(content);
+        await onAction(action);
       }
       const next=await read();if(current!==ticket.current)return;
       if(formId&&next.form_id!==formId)throw new Error('提交未应用，请核对对话结果。输入已保留；可刷新最新定义后重试。');
@@ -111,7 +112,7 @@ export default function SampleEvaluationCard({initial,experimentId,sessionId,cla
           </tbody></table></div>}
         </>}
         <p>同实物所有图的观测合并投票；真值必须唯一；平票排除。阈值针对保存的有效观测，不等于原图全部前景像元。</p>
-        <button disabled={!mode||!onCommand} onClick={()=>void run(true)}>保存定义并生成实物报告</button>
+        <button disabled={!mode||!onAction} onClick={()=>void run(true)}>保存定义并生成实物报告</button>
       </fieldset>
     </details>}
     <button disabled={disabled} onClick={()=>void run(false)}>刷新定义（替换本表单未保存输入）</button>

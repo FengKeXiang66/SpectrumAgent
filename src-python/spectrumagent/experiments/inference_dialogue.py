@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
+from .confirmation import command as confirmation_command
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .conversation import PATHS, merge
 from .inference import InferenceConfig, InferenceService
@@ -21,7 +22,7 @@ from .service import read_json
 
 INTENT = re.compile(r'推理|\binfer(?:ence)?\b|(?:用|使用|拿).{0,60}(?:模型|归档).{0,60}预测|(?:预测|判别)(?:这些|这批|下列|该目录)', re.I)
 QUERY = re.compile(r'(?:请)?(?:查询|查看|打开|展示)?(?:本次|上次|最近)?推理(?:结果|进度)[。！!\s]*')
-CONFIRM = re.compile(r'(?:请)?(?:确认(?:并)?(?:执行)?推理|开始推理|确认执行)[。！!\s]*')
+CONFIRM = confirmation_command(r'(?:确认(?:并)?(?:执行)?推理|开始推理|确认执行)')
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?推理[。！!\s]*')
 UUID = re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b')
 PROBE = re.compile(r'(?:探查前景|前景探查)(?:[：:\s]+(.+))?[。！!\s]*')
@@ -85,17 +86,10 @@ class InferenceDialogue:
         row = self.read(owner)
         if row['run_id'] or not row['active']:
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
-        for match in PATHS.finditer(content):
-            value = match['quoted'] or match['bare']
+        paths, model_id = self._input_references(owner, content)
+        for value in paths:
             if value not in row['sources'].values():
                 row['sources']['I'+str(len(row['sources'])+1)] = value
-        # Explicit model UUIDs are extracted after paths have been removed.
-        ids = UUID.findall(PATHS.sub('输入源', content))
-        model_id = ids[0] if len(set(ids)) == 1 else None
-        if not model_id and re.search(r'上次|刚才|最近|已选|当前模型|这个模型', content):
-            model_id = self.base.selected(owner) if re.search(r'刚才|已选|当前模型|这个模型',content) else None
-            candidates = self.base.service.archive.list(limit=50)['items']
-            model_id = model_id or next((r['model_id'] for r in candidates if r.get('model_id')), None)
         if model_id and model_id != row['document'].get('model_id') and not row['run_id']:
             row['document']['model_id'] = model_id
             row['revision'] += 1
@@ -108,8 +102,21 @@ class InferenceDialogue:
                 self.base.clear_confirmation(db, owner, 'inference')
         return self.redact(owner, content)
 
+    def _input_references(self, owner, content):
+        paths = list(dict.fromkeys(match['quoted'] or match['bare'] for match in PATHS.finditer(content)))
+        # Explicit model UUIDs are extracted after paths have been removed.
+        ids = UUID.findall(PATHS.sub('输入源', content))
+        model_id = ids[0] if len(set(ids)) == 1 else None
+        if not model_id and re.search(r'上次|刚才|最近|已选|当前模型|这个模型', content):
+            model_id = self.base.selected(owner) if re.search(r'刚才|已选|当前模型|这个模型',content) else None
+            candidates = self.base.service.archive.list(limit=50)['items']
+            model_id = model_id or next((r['model_id'] for r in candidates if r.get('model_id')), None)
+        return paths, model_id
+
     def request_restart(self, owner, content):
         """Keep a new request separate from the submitted draft until chosen."""
+        paths, model_id = self._input_references(owner, content)
+        pending = json.dumps({'text': content, 'paths': paths, 'model_id': model_id}, ensure_ascii=False)
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
@@ -117,9 +124,9 @@ class InferenceDialogue:
             if not row or row['active'] and not row['run_id']:
                 raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请重新打开当前方案')
             db.execute('INSERT OR REPLACE INTO inference_restart_request VALUES (?,?,?,?)',
-                       (owner, row['revision'], str(uuid4()), content))
+                       (owner, row['revision'], str(uuid4()), pending))
 
-    def restart(self, owner, revision=None, token=None):
+    def restart(self, owner, revision=None, token=None, *, require_current_token=False):
         """Create a new draft; never edit or remove the previous run's files."""
         with self.lock, connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -129,19 +136,34 @@ class InferenceDialogue:
                     or revision is not None and revision != row['revision']):
                 raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请重新打开当前方案')
             pending = db.execute('SELECT revision,token,content FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()
-            if token and (not pending or pending[:2] != (row['revision'], token)):
+            if ((token or require_current_token and pending and pending[0] == row['revision'])
+                    and (not pending or pending[:2] != (row['revision'], token))):
                 raise DataError('INFERENCE_DRAFT_CONFLICT', '新建请求已更新，请使用最新方案卡')
             content = pending[2] if pending and pending[0] == row['revision'] else None
-            # A new supplied request must not silently reuse the old input.
-            document = {'model_id':row['document'].get('model_id')} if content else deepcopy(row['document'])
-            sources = {} if content else row['sources']
+            # Old persisted requests are plain text. Text confirmations can
+            # still resume them through the existing interpretation loop.
+            was_pending = bool(content)
+            if content:
+                try:
+                    saved = json.loads(content)
+                except ValueError:
+                    saved = None
+                if not isinstance(saved, dict) or set(saved) != {'text', 'paths', 'model_id'}:
+                    saved = {'text': content, 'paths': [], 'model_id': None}
+                content = saved['text']
+                model_id = saved['model_id'] if require_current_token else None
+                document = {'model_id': model_id or row['document'].get('model_id')}
+                sources = {f'I{i}': path for i, path in enumerate(saved['paths'], 1)} if require_current_token else {}
+            else:
+                document = deepcopy(row['document'])
+                sources = row['sources']
             db.execute('UPDATE inference_draft SET document_json=?,sources_json=?,revision=revision+1,active=1,'
                        'run_id=NULL,reviewed_revision=NULL,review_turn=NULL,review_json=NULL,previous_document_json=NULL WHERE session_id=?',
                        (json.dumps(document,ensure_ascii=False),json.dumps(sources,ensure_ascii=False),owner))
             db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))
             db.execute('DELETE FROM inference_foreground_probe WHERE session_id=?', (owner,))
             self.base.clear_confirmation(db, owner, 'inference')
-            return content
+            return was_pending if require_current_token else content
 
     def redact(self, owner, text, *, sources=None):
         if sources is None:
@@ -254,7 +276,9 @@ class InferenceDialogue:
                                 for ref in value.split('、') if ref)
             return self.redact(owner,value,sources=row['sources'])
         return {
-            'revision':row['revision'], 'ready':False, 'envi':shown.get('input',{}).get('kind')=='envi',
+            'revision':row['revision'], 'ready':False,
+            'review_token':row['review_turn'] if row['reviewed_revision'] == row['revision'] else None,
+            'envi':shown.get('input',{}).get('kind')=='envi',
             'editable':bool(row['active'] and not row['run_id']),
             'state':'submitted' if row['run_id'] else 'draft' if row['active'] else 'closed',
             'run_id':row['run_id'],
@@ -355,6 +379,7 @@ class InferenceDialogue:
                     command += ' '+pending[1]
                     summary['presentation']['todo'] += ' 已暂存本次请求；选择新建后会使用本次提供的模型和数据。'
                 summary['presentation']['restart_command'] = command
+                summary['presentation']['restart_token'] = pending[1] if pending and pending[0] == row['revision'] else None
         return summary
 
     def apply_inline(self, owner, payload):
@@ -368,7 +393,8 @@ class InferenceDialogue:
             if not row or row['document'].get('input',{}).get('kind')!='envi':
                 raise DataError('INFERENCE_PROBE_REQUIRED','请打开当前 ENVI 推理方案后再微调')
             try:
-                adjustment = InlineInferenceAdjustment.model_validate_json(payload)
+                adjustment = (InlineInferenceAdjustment.model_validate_json(payload) if isinstance(payload, str)
+                              else InlineInferenceAdjustment.model_validate(payload))
                 patch = provided(adjustment.model_dump(mode='json',exclude_unset=True))
                 revision = patch.pop('expected_revision')
                 if revision!=row['revision']:
@@ -474,6 +500,7 @@ class InferenceDialogue:
                     self.base.set_confirmation(db, owner, 'inference', view['revision'], turn)
             view['can_run'] = bool(updated.rowcount)
             view['presentation'].update(ready=view['can_run'], checked_files=len(reviewed['files']),
+                                        review_token=turn if view['can_run'] else None,
                                         excluded_files=len(excluded),
                                         todo='请核对方案，确认后开始推理。' if view['can_run'] else '草稿已变更，请重新审阅。')
         else:
@@ -481,9 +508,11 @@ class InferenceDialogue:
                 self.base.clear_confirmation(db, owner)
         return view
 
-    def probe(self, owner, sample=None):
+    def probe(self, owner, sample=None, *, revision=None):
         from .foreground_probe import suggest
         row = self.read(owner)
+        if revision is not None and (not row or row['revision'] != revision):
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请使用最新方案卡。')
         if not row or row['run_id']:
             raise DataError('INFERENCE_PROBE_REQUIRED','请先配置本次 ENVI 推理数据与模型')
         config = self.config(owner,for_probe=True)
@@ -504,7 +533,7 @@ class InferenceDialogue:
         if not record:
             raise DataError('INFERENCE_PROBE_REQUIRED','当前会话没有前景探查记录')
         row = self.read(owner)
-        return {**json.loads(record[1]), 'current':record[0] == row['revision'] and not row['run_id']}
+        return {**json.loads(record[1]), 'revision': record[0], 'current':record[0] == row['revision'] and not row['run_id']}
 
     @staticmethod
     def probe_text(probe):
@@ -512,9 +541,11 @@ class InferenceDialogue:
                 f"建议参数 {json.dumps(probe['suggestion'],ensure_ascii=False)}。\n"
                 '可回复“采用前景建议”、说明要微调的参数，或回复“关闭前景筛选”。审阅最终方案后再回复“确认推理”。')
 
-    def apply_probe(self, owner, enabled):
+    def apply_probe(self, owner, enabled, *, revision=None):
         from spectrumagent.agent.tools.inference import InferenceUpdate
         row = self.read(owner)
+        if revision is not None and (not row or row['revision'] != revision):
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已更新，请使用最新方案卡。')
         if not row or row['run_id'] or row['document'].get('input',{}).get('kind')!='envi':
             raise DataError('INFERENCE_PROBE_REQUIRED','请先配置待审阅的 ENVI 推理')
         if enabled:
@@ -528,9 +559,18 @@ class InferenceDialogue:
                                                  input={'kind':'envi','foreground':foreground}))
 
     def confirm(self, owner, content, turn, *, confirmation=None):
+        if not CONFIRM.fullmatch(content.strip()):
+            raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '请先审阅推理方案，再单独回复“确认推理”。')
+        return self._confirm(owner, turn, confirmation=confirmation)
+
+    def confirm_action(self, owner, turn, *, revision=None, review_token=None):
+        return self._confirm(owner, turn, revision=revision, review_token=review_token)
+
+    def _confirm(self, owner, turn, *, confirmation=None, revision=None, review_token=None):
         with self.lock:
             row = self.read(owner)
-            if (not row or row['run_id'] or not CONFIRM.fullmatch(content.strip())
+            if (not row or row['run_id'] or revision is not None and revision != row['revision']
+                    or review_token is not None and review_token != row['review_turn']
                     or row['reviewed_revision']!=row['revision'] or row['review_turn']==turn or not row['review']):
                 raise DataError('INFERENCE_CONFIRMATION_REQUIRED','当前没有待确认推理方案。请先展示并审阅新的推理方案。')
             target = ('inference', row['revision'], row['review_turn'])

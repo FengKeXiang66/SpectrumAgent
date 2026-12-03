@@ -15,13 +15,14 @@ from spectrumagent import projects
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
+from .confirmation import command as confirmation_command
 from .classifiers import MODEL_NAMES, fit_estimator, make_estimator, responses_for
 from .inputs import check_sources, load_input, sha256
 from .pipeline import SpectralPipeline
 from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
 
-CONFIRM = re.compile(r'确认(?:探索性)?(?:运行)?\s*(?:寻优|Study)[。！!\s]*',re.I)
+CONFIRM = confirmation_command(r'确认(?P<exploratory>探索性)?(?:运行)?\s*(?:寻优|Study)')
 ADOPT = re.compile(r'采用(?:(推荐方案|最高分方案)|候选\s*(\d+))\s*新建正式训练(?:\s+([0-9a-f-]{36}))?[。！!\s]*')
 QUERY = re.compile(r'(?:查看|查询)(?:本次|最近)?(?:(?:Study|寻优)(?:结果|进度|推荐)?|推荐)[。！!\s]*', re.I)
 INTENT = re.compile(r'寻优|\bStudy\b|交叉验证|(?:哪种|选|寻找).{0,24}预处理.{0,24}潜变量', re.I)
@@ -743,6 +744,13 @@ class StudyService:
                          'study_sampling':sampling}) if structured else reply
 
     def submit(self, owner, turn, content):
+        match = CONFIRM.fullmatch(content.strip())
+        return self._submit(owner, turn, exploratory=bool(match and match['exploratory']))
+
+    def submit_action(self, owner, turn, preview_id):
+        return self._submit(owner, turn, preview_id=preview_id)
+
+    def _submit(self, owner, turn, *, exploratory=False, preview_id=None):
         from spectrumagent.agent.step_plan import validate_operation
         validate_operation(self.dialogue.database, owner, 'study')
         with self.lock:
@@ -757,10 +765,11 @@ class StudyService:
                     target = self.dialogue.confirmation(owner,db)
                     current = self.dialogue._read(owner, db)
                     if (not draft or not current or target != ('study',draft['revision'],draft['id'])
-                            or draft['revision'] != current['revision'] or draft['turn']==turn):
+                            or draft['revision'] != current['revision'] or draft['turn']==turn
+                            or preview_id is not None and draft['id'] != preview_id):
                         raise DataError('STUDY_CONFIRMATION_REQUIRED','请先审阅当前寻优方案')
                     definition=draft['config'].get('sample_evaluation')
-                    if (draft['grouping']=='exploratory' or draft['grouping']=='image' and (not definition or definition['mode']=='MIXED')) and not content.startswith('确认探索性'):
+                    if (draft['grouping']=='exploratory' or draft['grouping']=='image' and (not definition or definition['mode']=='MIXED')) and not (exploratory or preview_id is not None):
                         raise DataError('STUDY_CONFIRMATION_REQUIRED','此方案使用探索性分组或分层，请单独回复“确认探索性寻优”')
                     identifier = draft['id']
                     # Ownership was committed with the reviewed draft. Do not

@@ -1,0 +1,283 @@
+//! Strict desktop action transport. Authorization remains in the Python service.
+use super::{ForwardError, invalid_request, present_value, uuid};
+use serde::{Deserialize, Serialize};
+
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UiAction {
+    IntakeCheckSameDir { intake_id: String },
+    IntakeUsePaired { intake_id: String },
+    IntakeAdjustAnnotations { intake_id: String },
+    IntakeViewIssues { intake_id: String },
+    IntakeEnterAnnotation { intake_id: String },
+    IntakeStartTraining { intake_id: String },
+    IntakeCancel { intake_id: String },
+    IntakeSelectMode { intake_id: String, mode: IntakeMode },
+    IntakeCreateLabels { intake_id: String, names: Vec<String> },
+    ExperimentConfirm {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review_token: Option<String>,
+    },
+    InferenceConfirm {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review_token: Option<String>,
+    },
+    WavelengthAdopt { revision: u64 },
+    PairingAction {
+        action: PairAction,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview_id: Option<String>,
+    },
+    ExperimentExplain { experiment_id: String },
+    StudyFromArchive { experiment_id: String },
+    StudyAutoStart { revision: u64, folds: u8 },
+    StudySwitchTarget {
+        evaluation_target: EvaluationTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        study_preview_id: Option<String>,
+    },
+    StudyConfirm { study_preview_id: String },
+    StudyAdopt {
+        study_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        candidate_id: Option<u64>,
+    },
+    InferenceProbe {
+        action: ProbeAction,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    InferenceViewLatest {},
+    InferenceRestart {
+        revision: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    InferenceAdjust {
+        expected_revision: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quality: Option<QualityAdjustment>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        foreground: Option<ForegroundAdjustment>,
+    },
+    SampleEvaluationSubmit {
+        experiment_id: String,
+        expected_revision: u64,
+        form_id: String,
+        mode: SampleMode,
+        #[serde(default = "minimum_valid_default")]
+        minimum_valid: u32,
+        #[serde(default)]
+        mapping: Vec<MappingRow>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mapping_csv: Option<String>,
+    },
+    SplitAction {
+        action: SplitOperation,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        split_id: Option<String>,
+    },
+    CenterAction {
+        action: CenterOperation,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview_id: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntakeMode {
+    Unlabeled,
+    Labeled,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairAction {
+    Approve,
+    Edit,
+    Train,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaluationTarget {
+    Sample,
+    Pixel,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeAction {
+    Probe,
+    Adopt,
+    Disable,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SampleMode {
+    Image,
+    Mapped,
+    Mixed,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitOperation {
+    View,
+    Confirm,
+    Baseline,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CenterOperation {
+    Verify,
+    Train,
+}
+
+fn minimum_valid_default() -> u32 {
+    100
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MappingRow {
+    source_ref: String,
+    sample_id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QualityAdjustment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_mean: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_std: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_zero_fraction: Option<f64>,
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+    saturation: Option<Option<f64>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForegroundAdjustment {
+    None {},
+    BrightnessEdges {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wavelengths_nm: Option<Vec<f64>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        threshold: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        left_min: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        right_min: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        edge_search_columns: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        edge_bad_fraction: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        edge_low: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        edge_high: Option<f64>,
+    },
+}
+
+fn canonical_id(value: &str) -> Result<(), ForwardError> {
+    uuid(value)?;
+    boundary(!value.bytes().any(|byte| byte.is_ascii_uppercase()))
+}
+
+fn optional_id(value: Option<&str>) -> Result<(), ForwardError> {
+    value.map_or(Ok(()), canonical_id)
+}
+
+fn boundary(valid: bool) -> Result<(), ForwardError> {
+    if valid { Ok(()) } else { Err(invalid_request()) }
+}
+
+fn safe_text(value: &str, length: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= length && !value.bytes().any(|b| b.is_ascii_control())
+}
+
+impl UiAction {
+    pub(super) fn validate(&self) -> Result<(), ForwardError> {
+        let rev = |n| boundary(n <= MAX_SAFE_INTEGER);
+        match self {
+            Self::IntakeCheckSameDir { intake_id }
+            | Self::IntakeUsePaired { intake_id }
+            | Self::IntakeAdjustAnnotations { intake_id }
+            | Self::IntakeViewIssues { intake_id }
+            | Self::IntakeEnterAnnotation { intake_id }
+            | Self::IntakeStartTraining { intake_id }
+            | Self::IntakeCancel { intake_id }
+            | Self::IntakeSelectMode { intake_id, .. } => canonical_id(intake_id),
+            Self::IntakeCreateLabels { intake_id, names } => {
+                canonical_id(intake_id)?;
+                boundary((1..=100).contains(&names.len()) && names.iter().all(|name| safe_text(name.trim(), 100)))
+            }
+            Self::ExperimentConfirm { revision, review_token } | Self::InferenceConfirm { revision, review_token } => {
+                rev(revision.unwrap_or_default())?;
+                optional_id(review_token.as_deref())
+            }
+            Self::WavelengthAdopt { revision } => rev(*revision),
+            Self::PairingAction { preview_id, .. } | Self::CenterAction { preview_id, .. } => optional_id(preview_id.as_deref()),
+            Self::ExperimentExplain { experiment_id } | Self::StudyFromArchive { experiment_id } => canonical_id(experiment_id),
+            Self::StudyAutoStart { revision, folds } => {
+                rev(*revision)?;
+                boundary((2..=10).contains(folds))
+            }
+            Self::StudySwitchTarget { study_preview_id, .. } => optional_id(study_preview_id.as_deref()),
+            Self::StudyConfirm { study_preview_id } => canonical_id(study_preview_id),
+            Self::StudyAdopt { study_id, candidate_id } => {
+                canonical_id(study_id)?;
+                boundary(candidate_id.is_none_or(|id| (1..=MAX_SAFE_INTEGER).contains(&id)))
+            }
+            Self::InferenceProbe { revision, .. } => rev(revision.unwrap_or_default()),
+            Self::InferenceViewLatest {} => Ok(()),
+            Self::InferenceRestart { revision, token } => {
+                rev(*revision)?;
+                optional_id(token.as_deref())
+            }
+            Self::InferenceAdjust { expected_revision, quality, foreground } => {
+                rev(*expected_revision)?;
+                if let Some(q) = quality {
+                    boundary([q.min_mean, q.min_std, q.max_zero_fraction, q.saturation.flatten()]
+                        .into_iter().flatten().all(f64::is_finite)
+                        && q.min_std.is_none_or(|x| x >= 0.)
+                        && q.max_zero_fraction.is_none_or(|x| (0. ..=1.).contains(&x)))?;
+                }
+                if let Some(ForegroundAdjustment::BrightnessEdges { wavelengths_nm, threshold, left_min,
+                    right_min, edge_search_columns, edge_bad_fraction, edge_low, edge_high }) = foreground {
+                    boundary([*threshold, *edge_bad_fraction, *edge_low, *edge_high].into_iter().flatten().all(f64::is_finite)
+                        && edge_bad_fraction.is_none_or(|x| x > 0. && x <= 1.)
+                        && [*left_min, *right_min, *edge_search_columns].into_iter().flatten().all(|x| x <= MAX_SAFE_INTEGER)
+                        && wavelengths_nm.as_ref().is_none_or(|xs| (1..=10000).contains(&xs.len())
+                            && xs.iter().all(|x| x.is_finite() && *x > 0.)))?;
+                }
+                Ok(())
+            }
+            Self::SampleEvaluationSubmit { experiment_id, expected_revision, form_id, mode, minimum_valid, mapping, mapping_csv } => {
+                canonical_id(experiment_id)?;
+                canonical_id(form_id)?;
+                rev(*expected_revision)?;
+                boundary((1..=1_000_000).contains(minimum_valid) && mapping.len() <= 4096
+                    && mapping.iter().all(|row| {
+                        row.source_ref.len() == 64 && row.source_ref.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                            && safe_text(&row.sample_id, 160)
+                    })
+                    && mapping_csv.as_ref().is_none_or(|path| matches!(mode, SampleMode::Mapped) && mapping.is_empty()
+                        && safe_text(path, 32768)))
+            }
+            Self::SplitAction { split_id, .. } => optional_id(split_id.as_deref()),
+        }
+    }
+}

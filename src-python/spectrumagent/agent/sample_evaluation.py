@@ -86,13 +86,15 @@ def route(machine, content):
     return generate(machine, content[len(PREFIX):])
 
 
-def generate(machine, payload):
+def generate(machine, payload=None, *, command=None):
     store, sid = machine.store, machine.session_id
     row = store.new_round(sid, '在对话中声明实物评价并生成派生报告', [], 'running')
-    command = None
     try:
-        if len(payload.encode()) > 1024*1024: raise ValueError('表单过大')
-        command = Form.model_validate(json.loads(payload))
+        if command is None:
+            if len(payload.encode()) > 1024*1024: raise ValueError('表单过大')
+            command = Form.model_validate(json.loads(payload))
+        elif len(command.model_dump_json().encode()) > 1024*1024:
+            raise ValueError('表单过大')
         machine.tools.resolve('experiments.sample_evaluation_update')
         if getattr(machine, 'control', None): machine.control.begin('tool')
         base = getattr(machine.tools, 'base', machine.tools)
