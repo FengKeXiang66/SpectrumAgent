@@ -18,7 +18,7 @@ from spectrumagent.storage import guard
 from .classifiers import MODEL_NAMES, fit_estimator, make_estimator, responses_for
 from .inputs import check_sources, load_input, sha256
 from .pipeline import SpectralPipeline
-from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, grid_hint
+from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
 
 CONFIRM = re.compile(r'确认(?:探索性)?(?:运行)?\s*(?:寻优|Study)[。！!\s]*',re.I)
@@ -39,6 +39,19 @@ EXTRACTION_OPTIONS = re.compile(r'步长|每类(?:的)?(?:(?:抽样|采样)?上�
                                 r'\b(?:sampling_stride|max_per_class|sampling_seed)\b', re.I)
 
 
+SCORE_SHORTCUT = re.compile(r'调整寻优[，,]\s*按(?:实物|观测)评分[。！!]*')
+
+
+def check_extraction_request(text):
+    for match in EXTRACTION_OPTIONS.finditer(text):
+        if (re.match(r'^\s*[：:=]?\s*(?:(?:(?:保持|维持)\s*)?不变|不改(?:动)?|沿用(?:原值|现有设置)?)', text[match.end():])
+                or re.search(r'(?:保留|沿用|保持|不改(?:动)?|不修改)\s*(?:当前|原有|原先)?\s*$', text[:match.start()])):
+            continue
+        raise ValueError('采样步长、每类上限和抽样种子需要在训练方案中修改，寻优会继承这些设置。'
+                         '如指波长网格步长，也请在训练方案中修改。本轮未应用改动。'
+                         '修改后可发“调整寻优，折数 2”或重新发起寻优。')
+
+
 def sampling_text(spec):
     if spec.kind == 'npz':
         return '采样步长沿用已取谱 NPZ · 每类上限不限（沿用输入）'
@@ -47,46 +60,72 @@ def sampling_text(spec):
     return text + (f' · 抽样种子 {spec.sampling_seed}' if limit is not None else '')
 
 
-def classifier_options(text):
-    def values(field, default):
+MODEL_ALIASES = {'pls-da': 'plsda', 'plsda': 'plsda', 'svm': 'svm', 'rf': 'rf', '随机森林': 'rf'}
+PROFILES = {'raw': '原谱', 'sg1': 'SG1', 'sg2': 'SG2', 'absorbance': '吸光度', 'continuum': '连续统'}
+NORMALIZATIONS = {'none': '无', 'l2': 'L2', 'snv': 'SNV', 'msc': 'MSC'}
+
+
+def classifier_spec(text, inherited_kinds=None):
+    def values(field):
         matches = re.findall(field+r'[^\S\n]*[:：][^\S\n]*([^；;。\n]*)', text, re.I)
         if not matches:
-            return default
+            return None
         items = [item.strip().casefold() for item in re.split(r'[、,，]', matches[-1])]
         if not all(items):
             raise ValueError('请用顿号分隔模型候选参数，用分号分隔不同参数项')
         return list(dict.fromkeys(items))
 
-    def checked(field, defaults, convert, valid, message):
+    spec = {}
+    names = values('模型候选')
+    if names is not None:
+        if any(name not in MODEL_ALIASES for name in names):
+            raise ValueError('模型候选可用 PLS-DA、SVM、RF（随机森林）')
+        spec['model_kinds'] = list(dict.fromkeys(MODEL_ALIASES[name] for name in names))
+    kinds = spec.get('model_kinds', inherited_kinds or ['plsda'])
+
+    def parse(key, field, convert, valid, message):
+        items = values(field)
+        if items is None:
+            return
         try:
-            parsed = list(dict.fromkeys(convert(value) for value in values(field, defaults)))
+            parsed = list(dict.fromkeys(convert(value) for value in items))
         except (TypeError, ValueError, OverflowError):
             raise ValueError(message) from None
         if not all(valid(value) for value in parsed):
             raise ValueError(message)
-        return parsed
+        spec[key] = parsed
 
-    aliases = {'pls-da':'plsda', 'plsda':'plsda', 'svm':'svm', 'rf':'rf', '随机森林':'rf'}
-    names = values('模型候选', ['pls-da'])
-    if any(name not in aliases for name in names):
-        raise ValueError('模型候选可用 PLS-DA、SVM、RF（随机森林）')
-    kinds = list(dict.fromkeys(aliases[name] for name in names))
+    if 'svm' in kinds:
+        parse('svm_kernels', r'SVM\s*核函数', str, lambda value: value in ('linear','rbf'),
+              'SVM 核函数只支持 linear 或 rbf。')
+        parse('svm_c', r'SVM\s*C', float, lambda value: np.isfinite(value) and value > 0,
+              'SVM C 须为大于 0 的有限数。')
+    if 'rf' in kinds:
+        parse('rf_n_estimators', r'RF\s*树数', int, lambda value: 1 <= value <= 1000,
+              '随机森林树数须为 1–1000 的整数。')
+        parse('rf_max_depths', r'RF\s*最大深度', lambda value: None if value == '不限' else int(value),
+              lambda value: value is None or value > 0, '随机森林最大深度须为正整数或“不限”。')
+    return spec
+
+
+def classifier_settings(spec):
+    kinds = list(dict.fromkeys(spec.get('model_kinds', ['plsda'])))
     other_models = []
     if 'svm' in kinds:
-        kernels = checked(r'SVM\s*核函数', ['linear','rbf'], str, lambda value: value in ('linear','rbf'),
-                          'SVM 核函数只支持 linear 或 rbf。')
-        costs = checked(r'SVM\s*C', [1.,10.], float, lambda value: np.isfinite(value) and value > 0,
-                        'SVM C 须为大于 0 的有限数。')
-        other_models.extend(SVMConfig(kind='svm',kernel=kernel,C=cost).model_dump()
+        kernels = dict.fromkeys(spec.get('svm_kernels', ['linear', 'rbf']))
+        costs = dict.fromkeys(spec.get('svm_c', [1., 10.]))
+        other_models.extend(SVMConfig(kind='svm', kernel=kernel, C=cost).model_dump()
                             for kernel in kernels for cost in costs)
     if 'rf' in kinds:
-        trees = checked(r'RF\s*树数', [100,200], int, lambda value: 1 <= value <= 1000,
-                        '随机森林树数须为 1–1000 的整数。')
-        depths = checked(r'RF\s*最大深度', [None], lambda value: None if value in ('不限', None) else int(value),
-                         lambda value: value is None or value > 0, '随机森林最大深度须为正整数或“不限”。')
-        other_models.extend(RandomForestConfig(kind='rf',n_estimators=count,max_depth=depth).model_dump()
+        trees = dict.fromkeys(spec.get('rf_n_estimators', [100, 200]))
+        depths = dict.fromkeys(spec.get('rf_max_depths', [None]))
+        other_models.extend(RandomForestConfig(kind='rf', n_estimators=count, max_depth=depth).model_dump()
                             for count in trees for depth in depths)
     return kinds, other_models
+
+
+def classifier_options(text):
+    return classifier_settings(classifier_spec(text))
 
 
 def model_candidates(config, options):
@@ -114,70 +153,100 @@ def model_description(params):
     return label, [2, count, int(depth is None), depth or 0]
 
 
-def options(text, waves, current, default_target='pixel'):
-    def number(pattern, default):
-        values = re.findall(pattern, text)
-        return int(values[-1]) if values else default
-
+def legacy_spec(text, inherited_kinds=None):
+    """Parse deterministic shortcuts and older offline text into a sparse patch."""
+    spec = classifier_spec(text, inherited_kinds)
     matches = FOLDS.findall(text)
-    folds = int(matches[-1][0] or matches[-1][1]) if matches else 3
+    if matches:
+        spec['folds'] = int(matches[-1][0] or matches[-1][1])
+    for field, pattern in (
+        ('seed', r'(?:随机)?种子\s*[:：为=]?\s*(\d+)'),
+        ('sample_minimum_valid', r'(?:有效观测阈值|最少有效观测)\s*(?:N\s*)?[:：=为]?\s*(\d+)'),
+    ):
+        if values := re.findall(pattern, text, re.I):
+            spec[field] = int(values[-1])
+    if ranges := re.findall(r'潜变量\s*(?:范围)?\s*[:：为=]?\s*(\d+)\s*(?:\.\.|[-–~～到至])\s*(\d+)', text):
+        spec['components_min'], spec['components_max'] = map(int, ranges[-1])
+    if windows := re.findall(r'SG\s*(?:窗口|窗长)\s*[:：为=]?\s*(\d+(?:\s*[、，,]\s*\d+)*)', text, re.I):
+        spec['sg_windows'] = list(map(int, re.findall(r'\d+', windows[-1])))
+
+    for field, pattern, labels in (
+        ('profiles', r'(?:预处理候选|光谱候选)\s*[:：]\s*([^；;。\n]+)', PROFILES),
+        ('normalizations', r'归一化候选\s*[:：]\s*([^；;。\n]+)', NORMALIZATIONS),
+    ):
+        if matches := re.findall(pattern, text, re.I):
+            lookup = {name.casefold(): key for key, name in labels.items()}
+            names = [item.strip().casefold() for item in re.split(r'[、,，/]', matches[-1]) if item.strip()]
+            if not names or any(name not in lookup for name in names):
+                raise ValueError('候选取值可用 '+ '、'.join(labels.values()))
+            spec[field] = [lookup[name] for name in names]
+    if center := re.findall(r'不中心化|(?:启用|使用|加入|做|保留)中心化', text):
+        spec['center'] = center[-1] != '不中心化'
+    if include := re.findall(r'不?加入当前预处理', text):
+        spec['include_current_preprocessing'] = not include[-1].startswith('不')
+    groups = re.findall(r'(按原图|按图像|按图片)|(按批次|分组方式\s*[:：]\s*批次)|(按(?:实物|样品)(?!(?:级)?(?:评分|排序|选优)))', text)
+    if groups:
+        spec['grouping'] = next(key for key, match in zip(('image','batch','sample'), groups[-1]) if match)
+    targets = re.findall(r'(?:评价目标|评分目标)\s*[:：=]\s*(sample|pixel)|按(实物|像元|像素|观测)(?:级)?(?:评分|排序|选优)', text, re.I)
+    if targets:
+        spec['evaluation_target'] = 'sample' if targets[-1][0].lower()=='sample' or targets[-1][1]=='实物' else 'pixel'
+    modes = re.findall(r'(?:实物定义|数据关系|声明|模式)\s*[:：=]?\s*(IMAGE|MAPPED|MIXED)|(?<!多)(一图一物)|多图一物|(一图多物)', text, re.I)
+    if modes:
+        named, image, mixed = modes[-1]
+        spec['sample_mode'] = named.upper() if named else 'IMAGE' if image else 'MIXED' if mixed else 'MAPPED'
+    return spec
+
+
+def options(text, waves, current, default_target='pixel'):
+    return structured_options(legacy_spec(text), waves, current, default_target)
+
+
+def structured_options(spec, waves, current, default_target='pixel'):
+    folds = spec.get('folds', 3)
     if not 2 <= folds <= 10:
         raise ValueError('折数须为 2 至 10')
-    seed = number(r'(?:随机)?种子\s*[:：为=]?\s*(\d+)', 42)
-    model_kinds, other_models = classifier_options(text)
-    matches = re.findall(r'潜变量\s*(?:范围)?\s*[:：为=]?\s*(\d+)\s*(?:\.\.|[-–~～到至])\s*(\d+)',text)
-    low, high = tuple(map(int, matches[-1])) if matches else (2, min(16, len(waves)))
+    seed = spec.get('seed', 42)
+    model_kinds, other_models = classifier_settings(spec)
+    low = spec.get('components_min', 2)
+    high = spec.get('components_max', min(16, len(waves)))
     if ('plsda' in model_kinds and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
         raise ValueError('请指定合法的潜变量范围和 32 位非负随机种子')
     delta = np.diff(waves)
     uniform = np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10)
-    specified = re.findall(r'SG\s*(?:窗口|窗长)\s*[:：为=]?\s*(\d+(?:\s*[、，,]\s*\d+)*)',text,re.I)
-    if specified:
-        windows = list(dict.fromkeys(map(int,re.findall(r'\d+',specified[-1]))))
-        if any(window < 3 or window > len(waves) or window%2==0 for window in windows):
+    if 'sg_windows' in spec:
+        windows = list(dict.fromkeys(spec['sg_windows']))
+        if any(window < 3 or window > len(waves) or window % 2 == 0 for window in windows):
             raise ValueError('SG 窗口必须是 3 至波段数之间的奇数')
     else:
         windows = [9,15] if len(waves)>=15 else [min(9,len(waves) if len(waves)%2 else len(waves)-1)]
-    variants = {'原谱':[]}
+    variants = {'raw': []}
     if len(waves) >= 3 and uniform:
         for derivative in (1,2):
-            variants[f'SG{derivative}'] = [dict(op='savgol',polyorder=2,
-                                               derivative=derivative,delta_nm=float(delta[0]))]
+            variants[f'sg{derivative}'] = [dict(op='savgol', polyorder=2,
+                                               derivative=derivative, delta_nm=float(delta[0]))]
     default_profiles = list(variants)
-    variants.update({'吸光度':[{'op':'absorbance'}], '连续统':[{'op':'continuum'}]})
-    default_norms = ['无', 'L2', 'SNV']
-    norms = {'无':[], 'L2':[{'op':'l2'}], 'SNV':[{'op':'snv'}], 'MSC':[{'op':'msc'}]}
-
-    def choose(pattern, allowed, defaults):
-        matches = re.findall(pattern, text, re.I)
-        if not matches:
-            return defaults
-        names = [value.strip() for value in re.split(r'[、,，/]',matches[-1]) if value.strip()]
-        names = [next((name for name in allowed if name.casefold()==value.casefold()), value) for value in names]
-        if not names or set(names)-allowed.keys():
-            raise ValueError('候选取值可用 '+ '、'.join(allowed))
-        return list(dict.fromkeys(names))
-
-    profiles = choose(r'(?:预处理候选|光谱候选)\s*[:：]\s*([^；;。\n]+)',variants,default_profiles)
-    normalization = choose(r'归一化候选\s*[:：]\s*([^；;。\n]+)',norms,default_norms)
-    center = [] if '不中心化' in text else [{'op':'center'}]
+    variants.update({'absorbance': [{'op':'absorbance'}], 'continuum': [{'op':'continuum'}]})
+    norms = {'none': [], 'l2': [{'op':'l2'}], 'snv': [{'op':'snv'}], 'msc': [{'op':'msc'}]}
+    profiles = dict.fromkeys(spec.get('profiles', default_profiles))
+    if profiles.keys() - variants.keys():
+        raise ValueError('候选取值可用 ' + '、'.join(PROFILES[key] for key in variants))
+    normalization = dict.fromkeys(spec.get('normalizations', ['none', 'l2', 'snv']))
+    center = [{'op':'center'}] if spec.get('center', True) else []
     preparations = []
-    for name in profiles:
-        variant = variants[name]
-        variant_windows = windows if any(step['op']=='savgol' for step in variant) else [None]
+    for key in profiles:
+        name, variant = PROFILES[key], variants[key]
+        variant_windows = windows if key in ('sg1', 'sg2') else [None]
         for window in variant_windows:
-            steps = [dict(step,window=window) if step['op']=='savgol' else step.copy() for step in variant]
+            steps = [dict(step, window=window) if step['op']=='savgol' else step.copy() for step in variant]
             label = f'{name}(W{window})' if window and len(windows)>1 else name
-            preparations.extend({'name':label+' / '+norm, 'steps':steps+norms[norm]+center} for norm in normalization)
-    if '加入当前预处理' in text:
+            preparations.extend({'name':label+' / '+NORMALIZATIONS[norm], 'steps':steps+norms[norm]+center}
+                                for norm in normalization)
+    if spec.get('include_current_preprocessing'):
         preparations.append({'name':'当前预处理', 'steps':current})
-    grouping = 'image' if re.search(r'按原图|按图像|按图片',text) else 'batch' if re.search(r'按批次|分组方式\s*[:：]\s*批次',text) else (
-        'sample' if re.search(r'按(?:实物|样品)(?!(?:级)?(?:评分|排序|选优))',text) else 'auto')
-    targets = re.findall(r'(?:评价目标|评分目标)\s*[:：=]\s*(sample|pixel)|按(实物|像元|像素|观测)(?:级)?(?:评分|排序|选优)',text,re.I)
-    target = ('sample' if (targets[-1][0].lower()=='sample' or targets[-1][1]=='实物') else 'pixel') if targets else default_target
     components = list(range(low,high+1)) if 'plsda' in model_kinds else []
-    return dict(folds=folds,seed=seed,components=components,preparations=preparations,
-                grouping=grouping,evaluation_target=target,model_kinds=model_kinds,other_models=other_models)
+    return dict(folds=folds, seed=seed, components=components, preparations=preparations,
+                grouping=spec.get('grouping', 'auto'), evaluation_target=spec.get('evaluation_target', default_target),
+                model_kinds=model_kinds, other_models=other_models)
 
 
 def group_kind(config, settings):
@@ -519,57 +588,88 @@ class StudyService:
             raise DataError('STUDY_NOT_FOUND', '寻优记录不存在')
         return path
 
-    def prepare(self, owner, turn, text, *, structured=False):
-        incoming = text
+    def _draft(self, owner, db):
+        row = db.execute('SELECT document FROM study_draft WHERE session_id=?', (owner,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def _draft_spec(draft):
+        return draft['spec'] if 'spec' in draft else legacy_spec(draft.get('text', ''))
+
+    def draft_summary(self, owner):
         with connect_database(self.dialogue.database) as db:
             projects.require(db, 'session', owner)
-            previous = db.execute('SELECT document FROM study_draft WHERE session_id=?',(owner,)).fetchone()
-        previous = json.loads(previous[0]) if previous else None
-        changing = bool(EDIT.match(text))
-        if EXTRACTION_OPTIONS.search(text):
-            raise ValueError('采样步长、每类上限和抽样种子需要在训练方案中修改，寻优会继承这些设置。'
-                             '如指波长网格步长，也请在训练方案中修改。本轮未应用改动。'
-                             '修改后可发“调整寻优，折数 2”或重新发起寻优。')
+            draft = self._draft(owner, db)
+        if draft is None:
+            return None
+        opts = draft['options']
+        return dict(study_preview_id=draft['id'], training_revision=draft['revision'],
+                    archive_id=draft.get('snapshot', {}).get('base_experiment_id'), spec=self._draft_spec(draft),
+                    folds=opts['folds'], grouping=draft['grouping'], evaluation_target=opts.get('evaluation_target', 'pixel'))
+
+    def prepare(self, owner, turn, text, *, structured=False):
+        check_extraction_request(text)
+        edit = bool(EDIT.match(text))
+        inherited_kinds = None
+        if edit:
+            with connect_database(self.dialogue.database) as db:
+                projects.require(db, 'session', owner)
+                previous = self._draft(owner, db)
+            if previous:
+                inherited_kinds = previous['options'].get('model_kinds')
+        spec = legacy_spec(text, inherited_kinds)
+        if archive := re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', text):
+            spec['archive_id'] = archive[0]
+        if 'folds' in spec and not 2 <= spec['folds'] <= 10:
+            raise ValueError('折数须为 2 至 10')
+        return self.prepare_structured(owner, turn, {**spec, 'edit': edit}, structured=structured)
+
+    def prepare_structured(self, owner, turn, spec, *, structured=False):
+        spec = StudySpec.model_validate(spec)
+        if not turn:
+            raise DataError('STUDY_CONFIRMATION_REQUIRED', '缺少当前会话回合，无法生成寻优确认方案。')
+        with connect_database(self.dialogue.database) as db:
+            projects.require(db, 'session', owner)
+            previous = self._draft(owner, db)
+            original = self.dialogue._read(owner, db)
+        changing = spec.edit
+        patch = spec.model_dump(mode='json', exclude={'edit'}, exclude_none=True)
+        archive_id = patch.get('archive_id')
         if changing:
             if not previous:
                 raise ValueError('当前还没有可调整的寻优方案。请先发起寻优，例如“发起寻优，折数 2，潜变量 2-8”。')
-            text = previous['text'] + '\n' + text
-        model = re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b',incoming if changing else text)
-        record = self.dialogue._read(owner)
-        resumed = bool(model or not record or not record['document'] or record['run_status'] != 'idle')
-        if resumed:
-            self.dialogue.resume_training(owner, archive_id=model[0] if model else None, study_only=True)
-        record = self.dialogue._read(owner)
+            patch = {**self._draft_spec(previous), **patch}
+
+        resumed = bool(archive_id or not original or not original['document'] or original['run_status'] != 'idle')
+        record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
         rows = []
-        config = self.dialogue._config(record, training_only=True, train_manifest_rows=rows,normalize_evaluation=False)
+        config = self.dialogue._config(record, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
         from .evaluation_definition import normalize_config, training_digest
         from .schema import SampleDefinition, StudySelection
         inherited = self.service.sample_evaluations.declared(record['base_experiment_id']) if resumed and record['base_experiment_id'] else None
-        if changing and previous['revision']==record['revision'] and previous.get('sample_specification') is not None:
-            inherited=previous['sample_specification']
-        if inherited: config=config.model_copy(update={'sample_evaluation':SampleDefinition.model_validate(inherited)})
-        modes=re.findall(r'(?:实物定义|数据关系|声明|模式)\s*[:：=]?\s*(IMAGE|MAPPED|MIXED)|(?<!多)(一图一物)|多图一物|(一图多物)',text,re.I)
-        if modes:
-            latest=modes[-1]
-            mode=latest[0].upper() if latest[0] else 'IMAGE' if latest[1] else 'MIXED' if latest[2] else 'MAPPED'
-            prior=config.sample_evaluation
-            config=config.model_copy(update={'sample_evaluation':SampleDefinition(mode=mode,
-                minimum_valid=prior.minimum_valid if prior else 100,mapping=prior.mapping if prior and mode==prior.mode else [])})
-        minimum=re.findall(r'(?:有效观测阈值|最少有效观测)\s*(?:N\s*)?[:：=为]?\s*(\d+)',text,re.I)
-        if minimum:
-            if not config.sample_evaluation: raise ValueError('请先明确IMAGE或MAPPED实物定义')
-            value=config.sample_evaluation.model_dump(); value['minimum_valid']=int(minimum[-1])
-            config=config.model_copy(update={'sample_evaluation':SampleDefinition.model_validate(value)})
+        if changing and previous['revision'] == record['revision'] and previous.get('sample_specification') is not None:
+            inherited = previous['sample_specification']
+        if inherited:
+            config = config.model_copy(update={'sample_evaluation': SampleDefinition.model_validate(inherited)})
+        prior = config.sample_evaluation
+        if mode := patch.get('sample_mode'):
+            prior = SampleDefinition(mode=mode, minimum_valid=prior.minimum_valid if prior else 100,
+                                     mapping=prior.mapping if prior and mode == prior.mode else [])
+        if 'sample_minimum_valid' in patch:
+            if prior is None:
+                raise ValueError('请先明确IMAGE或MAPPED实物定义')
+            prior = SampleDefinition.model_validate({**prior.model_dump(), 'minimum_valid': patch['sample_minimum_valid']})
+        config = config.model_copy(update={'sample_evaluation': prior})
         sample_specification=config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None
         config=normalize_config(config,training_only=True)
         hint = grid_hint(config.wavelengths_nm)
         grouping, fold_note = None, ''
         try:
-            settings = options(text, config.wavelengths_nm, record['document'].get('preprocessing', []),
+            settings = structured_options(patch, config.wavelengths_nm, record['document'].get('preprocessing', []),
                                config.study_selection.evaluation_target if config.study_selection else 'pixel')
             grouping = group_kind(config, settings)
             support = study_group_support(config, rows, grouping)
-            if settings['evaluation_target']=='pixel' and not FOLDS.search(text) and support and min(support.values()) == 2:
+            if settings['evaluation_target']=='pixel' and 'folds' not in patch and support and min(support.values()) == 2:
                 settings['folds'] = 2
                 limited = '、'.join(name for name,count in support.items() if count==2)
                 fold_note = f'未指定折数，{limited} 仅有 2 个训练组，采用 2 折。'
@@ -592,11 +692,17 @@ class StudyService:
         document = dict(id=identifier, turn=turn, revision=record['revision'], snapshot=record,
                         config=config.model_dump(mode='json', exclude={'test'}), options=settings, grouping=grouping,
                         sample_specification=sample_specification,
-                        text=text, expected_hashes={r[key]:r[key+'_sha256'] for r in rows
+                        spec=patch, expected_hashes={r[key]:r[key+'_sha256'] for r in rows
                                                     for key in ('hdr','img','annotation') if r.get(key+'_sha256')})
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
+            if self._draft(owner, db) != previous:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '寻优方案已更新，请查看最新方案再修改。')
+            if resumed:
+                self.dialogue._save_resumed_training(db, owner, original, record)
+            elif self.dialogue._read(owner, db) != original:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿已更新，请查看最新方案再发起寻优。')
             projects.register(db, 'study', identifier)
             db.execute('INSERT OR REPLACE INTO study_draft VALUES (?,?)',(owner,json.dumps(document,ensure_ascii=False)))
             self.dialogue.set_confirmation(db,owner,'study',record['revision'],identifier)
@@ -629,9 +735,9 @@ class StudyService:
         overview += ' · '+('实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值')
         reply = (f'{base}寻优方案 · {settings["folds"]} 折，{grouping_text}，分折种子 {settings["seed"]}。\n'
                 + (fold_note+'\n' if fold_note else '') + f'预处理候选 {candidates}。'+ ('SG 窗口 '+'、'.join(map(str,windows))+'，二阶多项式。' if windows else '') +
-                ('包含中心化。' if '不中心化' not in text else '') +
+                ('包含中心化。' if patch.get('center', True) else '') +
                 f'模型候选 {"、".join(model_notes)}。\n{sampling}。\n{axis_notice}{notice}\n'
-                f'可说“调整寻优，折数 3，潜变量 2-8”或提供“SG窗口：9、15；预处理候选：原谱、SG1；归一化候选：无、L2”。审阅后回复“{confirmation}”。')
+                f'可说“调整寻优，折数 3，潜变量 2-8”，也可以直接说明要比较哪些预处理或模型。审阅后回复“{confirmation}”。')
 
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
                          'study_sampling':sampling}) if structured else reply

@@ -50,7 +50,7 @@ POLICIES.update({
     'modeling.regression_plan_get':'global', 'modeling.regression_plan_update':'global',
     'modeling.regression_plan_review':'global', 'modeling.regression_plan_execute':'global',
     'experiments.draft_get':'global', 'experiments.draft_update':'global', 'experiments.input_inspect':'global',
-    'experiments.workspace_split':'global',
+    'experiments.workspace_split':'global', 'experiments.study_prepare':'global',
     'experiments.history_list':'global', 'experiments.history_select':'global', 'experiments.history_compare':'global',
     'experiments.inference_get':'global','experiments.inference_inspect':'global','experiments.inference_update':'global',
     'preprocess.runs':'global', 'preprocess.operators':'public','projects.paths_set':'public',
@@ -749,8 +749,10 @@ class ScopedToolRegistry:
             return {'status':'ambiguous' if matches else 'not_found','match_count':len(matches)}
         if self.work and name=='versions.list':
             return {'version_count':1,'truncated':False,'version_1_id':self.binding['dataset_version_ref'],'version_1_cube_count':self.binding['member_count'],'version_1_content_hash':self.binding['version_content_hash'],'version_1_is_frozen':1}
-        from .tool_context import owner_session
+        from .tool_context import owner_session, owner_turn
         token = owner_session.set(self.session_id)
+        turn = (self.call_round.get('turn_id') or self.call_round['id']) if self.call_round else None
+        turn_token = owner_turn.set(turn)
         try:
             from spectrumagent.preprocess import submissions
             if self.call_round is None or name not in {'workspace.preprocess','workspace.classify','preprocess.recipe_create','preprocess.recipe_version_add',
@@ -781,6 +783,7 @@ class ScopedToolRegistry:
                         and (result.get('run_id') or 'succeeded' in result)):
                     result={**result,'submission_ref':submission.submission_ref}
         finally:
+            owner_turn.reset(turn_token)
             owner_session.reset(token)
         if name=='annotations.context':
             context=self.service.store.context(self.session_id)

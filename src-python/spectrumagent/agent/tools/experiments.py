@@ -1,11 +1,12 @@
 """Typed conversational patches; spectra and local paths stay in the service."""
 from typing import Annotated, Literal, Union
 
-from pydantic import Field, FiniteFloat, model_validator
+from pydantic import Field, FiniteFloat, ValidationError, model_validator
 
 from . import ToolInput, NoArguments, Reference
-from ..tool_context import owner_session
-from spectrumagent.experiments.schema import Absorbance, BandSelect, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard
+from ..tool_context import owner_session, owner_turn
+from spectrumagent.data import DataError
+from spectrumagent.experiments.schema import Absorbance, BandSelect, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
 
 
 class ArchiveDraft(ToolInput):
@@ -189,6 +190,23 @@ def workspace_split(dialogue, args):
     return split(dialogue, owner_session.get(), args.test_numbers)
 
 
+def study_prepare(dialogue, args):
+    owner, turn = owner_session.get(), owner_turn.get()
+    if not owner or not turn:
+        raise DataError('STUDY_CONFIRMATION_REQUIRED', '缺少当前会话回合，无法生成寻优确认方案。')
+    try:
+        reply, card = dialogue.study.prepare_structured(owner, turn, args, structured=True)
+    except ValidationError:
+        raise DataError('STUDY_PREPARE_INVALID', '请核对训练输入、波长轴、类别定义与实物评价参数。') from None
+    except DataError as error:
+        raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, error.payload.detail)) from None
+    except ValueError as error:
+        raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error))) from None
+    except (OSError, KeyError, TypeError):
+        raise DataError('STUDY_PREPARE_INVALID', '寻优来源无法读取，请核对训练草稿或归档实验。') from None
+    return {**card, 'study_reply': dialogue.redact(owner, reply)}
+
+
 def register_experiments(registry, dialogue):
     registry.experiment_dialogue = dialogue
     from ..sample_evaluation import register as register_sample_evaluation
@@ -210,6 +228,9 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.workspace_split', WorkspaceSplit,
                       '按当前工作台草稿的图片清单编号设置完整测试集，其余图片留作训练。只改划分，不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
+    registry.register('experiments.study_prepare', StudySpec,
+                      '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
+                      lambda args: study_prepare(dialogue, args))
     registry.register('experiments.input_inspect', InspectInput,
                       '检查用户提供的输入源引用；只返回文件类型、NPZ字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))

@@ -2,3 +2,4 @@
 from contextvars import ContextVar
 
 owner_session = ContextVar('tool_owner_session', default=None)
+owner_turn = ContextVar('tool_owner_turn', default=None)

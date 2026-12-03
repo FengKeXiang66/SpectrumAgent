@@ -777,23 +777,17 @@ class ExperimentDialogue:
             db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
             self.clear_confirmation(db, session_id)
 
-    def resume_training(self, session_id, *, archive_id=None, study_only=False):
+    def _resumed_training(self, session_id, record, *, archive_id=None, study_only=False):
         if self.tasks.active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，请在当前训练结束后修改方案。')
         focus = self.focus(session_id)
         prior_inference = self.inference.read(session_id)
         model_id = (archive_id or (focus or (None, None))[1] or self.selected(session_id) or
                     (prior_inference or {}).get('document', {}).get('model_id'))
-        with connect_database(self.database) as db:
-            db.execute('BEGIN IMMEDIATE')
-            record = self._read(session_id, db)
-            self.clear_confirmation(db, session_id, 'inference')
-            db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
-            if not archive_id and record and record['document'] and (record['run_status'] == 'idle' or
+        if not archive_id and record and record['document'] and (record['run_status'] == 'idle' or
                                                    not model_id or model_id == record['experiment_id']):
-                base = record['base_experiment_id'] if record['run_status'] == 'idle' else record['experiment_id']
-                db.execute('UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?', (base, session_id))
-                return base
+            base = record['base_experiment_id'] if record['run_status'] == 'idle' else record['experiment_id']
+            return {**record, 'active': 1, 'base_experiment_id': base}
         if not model_id:
             raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供训练和测试数据，或选择一项已有实验作为起点。')
         from .service import read_json
@@ -832,18 +826,35 @@ class ExperimentDialogue:
                         value = member.pop(field+'_path', None)
                         if value:
                             member[field+'_ref'] = reference(value)
+        return dict(revision=(record['revision'] if record else 0) + 1, document=document,
+                    sources={ref: path for path, ref in sources.items()}, active=1, reviewed_revision=None,
+                    review_turn=None, run_status='idle', experiment_id=None, review_sources_json=None,
+                    previous_document_json=None, base_experiment_id=model_id)
+
+    def _save_resumed_training(self, db, session_id, previous, record):
+        if self._read(session_id, db) != previous:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。')
+        self.clear_confirmation(db, session_id, 'inference')
+        db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
+        if previous and record['revision'] == previous['revision']:
+            db.execute('UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?',
+                       (record['base_experiment_id'], session_id))
+            return
+        db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (session_id,))
+        db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=?,active=1,"
+                   "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',"
+                   "experiment_id=NULL,previous_document_json=NULL,base_experiment_id=? WHERE session_id=?",
+                   (json.dumps(record['document'], ensure_ascii=False), json.dumps(record['sources'], ensure_ascii=False),
+                    record['revision'], record['base_experiment_id'], session_id))
+        self.clear_confirmation(db, session_id)
+
+    def resume_training(self, session_id, *, archive_id=None, study_only=False):
+        previous = self._read(session_id)
+        record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only)
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (session_id,))
-            updated = db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
-                                 "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',"
-                                 "experiment_id=NULL,previous_document_json=NULL,base_experiment_id=? WHERE session_id=? AND revision=?",
-                                 (json.dumps(document, ensure_ascii=False), json.dumps({v:k for k,v in sources.items()}, ensure_ascii=False),
-                                  model_id, session_id, record['revision'] if record else 0))
-            if not updated.rowcount:
-                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。')
-            self.clear_confirmation(db, session_id)
-        return model_id
+            self._save_resumed_training(db, session_id, previous, record)
+        return record['base_experiment_id']
 
     def view(self, session_id):
         record = self._read(session_id)

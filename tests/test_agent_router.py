@@ -79,10 +79,10 @@ def test_router_uses_original_locally_and_only_sends_safe_classification(applica
 
 @pytest.mark.parametrize('stage,paired,focus,target,expected', [
     ('imported', False, None, '', {'workspace_training': True}),
-    ('cancelled', False, None, '', {'study': True}),
+    ('cancelled', False, None, '', {'study_tool': True}),
     ('imported', True, None, '', {'paired_training': 'offer'}),
-    ('imported', True, ('experiment', 'focused', None), '', {'study': True}),
-    ('imported', True, None, '基于 8e8d7bc2-d0dd-44e0-927c-92ad9706942a ', {'study': True}),
+    ('imported', True, ('experiment', 'focused', None), '', {'study_tool': True}),
+    ('imported', True, None, '基于 8e8d7bc2-d0dd-44e0-927c-92ad9706942a ', {'study_tool': True}),
 ])
 def test_study_route_respects_existing_sources(monkeypatch, stage, paired, focus, target, expected):
     intake = SimpleNamespace(
@@ -110,9 +110,9 @@ def test_confirm_buttons_bypass_router_and_invalid_router_falls_back(application
     model = RoutingModel('unparseable provider output')
     machine = machine_for(application,owner,model)
     for command in ('确认执行','确认寻优','确认探索性寻优','确认推理','取消推理','取消寻优','采用波长建议 3','查看当前实验方案',
-                    '用本次配对结果新建训练方案','采用候选 2新建正式训练','配对明细 第1页'):
+                    '用本次配对结果新建训练方案','采用候选 2新建正式训练','配对明细 第1页','调整寻优，按实物评分'):
         list(machine.message(content=command))
-    assert not model.routing_requests and len(selected)==11
+    assert not model.routing_requests and len(selected)==12 and selected[-1][1]=={'study':True}
     for invalid in (model, RoutingModel('{"intent":"study_tune","explain_result":false,"confidence":"low"}'),
                     RoutingModel(LLMError('LLM_TRANSPORT','transport_error'))):
         list(machine_for(application,owner,invalid).message(content='帮我寻优'))
@@ -268,3 +268,30 @@ def test_router_normalizes_spectral_and_chinese_slashes_but_blocks_relative_path
         route = router.classify(machine,dialogue,f'用训练/测试方案比较SG1/SG2，来源 {path}',None)
         assert route is None
     assert len(model.routing_requests)==1
+
+
+@pytest.mark.parametrize('content', ['解释刚才实验的回归系数图', '解释这次 PLS-DA 回归系数图和 VIP'])
+def test_classification_coefficient_question_stays_in_experiment_flow(application, monkeypatch, content):
+    owner = AgentStore(application.state.experiments.paths.database).create_session()['id']
+    model = RoutingModel('{"intent":"experiment_explain","explain_result":false,"confidence":"high"}')
+    calls = []
+    def experiment(machine, text, **flags):
+        calls.append((text, flags))
+        return iter(())
+    monkeypatch.setattr(router, 'experiment', experiment)
+    list(machine_for(application, owner, model).message(content=content))
+    assert len(model.routing_requests) == 1
+    assert calls == [(content, {'explain': True})]
+
+
+@pytest.mark.parametrize('terms', ['PLS-DA/SVM/RF', 'SG1/MSC', 'VIP/SPA', 'PCA/PLSDA'])
+def test_router_preserves_closed_model_and_preprocessing_notation(application, terms):
+    owner = AgentStore(application.state.experiments.paths.database).create_session()['id']
+    model = RoutingModel('{"intent":"study_tune","explain_result":false,"confidence":"high"}')
+    machine = machine_for(application, owner, model)
+    dialogue = machine.tools.experiment_dialogue
+    assert router.classify(machine, dialogue, f'寻优时比较 {terms}', None).intent == 'study_tune'
+    sent = json.loads(model.routing_requests[-1][-1]['content'])['text']
+    assert terms.replace('/', '、') in sent
+    assert router.classify(machine, dialogue, f'寻优时比较 {terms}/secret/folder', None) is None
+    assert len(model.routing_requests) == 1

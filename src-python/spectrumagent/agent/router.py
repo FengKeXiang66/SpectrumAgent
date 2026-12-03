@@ -30,10 +30,10 @@ PROMPT = """
 intent 取值：
 pairing_intake 收集或修正 ENVI 和外部标注目录；
 pairing_preview 请求检查目录或看配对结果；paired_to_training 用已配对数据新建训练草稿；
-group_split 根据外部数据目录或既有外部清单重新按组划分训练测试；study_tune 让程序自动比较或寻找预处理和模型参数；
+group_split 根据外部数据目录或既有外部清单重新按组划分训练测试；study_tune 让程序自动比较或寻找预处理和模型参数，或调整待确认的寻优方案（pending_confirmation_flow 为 study）；
 has_workspace_selection 为 true 且未提供新路径时，指定工作台清单编号或按清单规则选测试图（如“每类最后一张当测试”）属于 experiment_draft_edit，交主模型核对清单。
 experiment_draft_edit 手动改实验参数、准备新训练或重训；
-experiment_explain 解释已有结果、错分、指标；
+experiment_explain 解释已有结果、错分、指标，以及分类实验的 PLS-DA 回归系数图或 VIP；
 experiment_history 查询归档或历史实验，或继续填写已打开的实物评价表单。has_sample_evaluation_form 为 true 时，结合上次表单理解对实物定义和阈值的续答。
 inference 用训练好的模型预测、配置前景或查推理；annotation_workspace 画布、标注、数据工作台、回归和高级配方编辑处理；
 general_qa 普通咨询。将“为什么错分而且要改一下方案”分类为 experiment_draft_edit 且 explain_result 为 true。
@@ -50,7 +50,7 @@ NUMBER = re.compile(r'(?<![A-Za-z])[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?')
 SAMPLE_DEFINITION = re.compile(r'一图一物|多图一物|一图多物|有效观测阈值|(?ai:\b(?:IMAGE|MAPPED|MIXED)\b)')
 JSON_FENCE = re.compile(r'```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```', re.IGNORECASE | re.DOTALL)
 HAN_SLASH = re.compile(r'(?<=[\u3400-\u4dbf\u4e00-\u9fff])/(?=[\u3400-\u4dbf\u4e00-\u9fff])')
-SPECTRAL_TERM = r'(?:SG1|SG2|L2|SNV|PE|PP|PET|EPS)'
+SPECTRAL_TERM = r'(?:SG1|SG2|L2|SNV|PE|PP|PET|EPS|MSC|VIP|SPA|PCA|SVM|RF|PLS-DA|PLSDA)'
 SPECTRAL_TERM_LIST = re.compile(
     rf'(?<![A-Za-z0-9_./\\-]){SPECTRAL_TERM}(?:/{SPECTRAL_TERM})+(?![A-Za-z0-9_./\\-])', re.IGNORECASE,
 )
@@ -111,7 +111,7 @@ def direct(machine, dialogue, content):
     if (wavelength_proposal.ADOPT.fullmatch(text) or bare == '查看当前实验方案'
             or wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
         return experiment(machine,content,wavelength_action=True)
-    if (wavelength_proposal.AUTO_STUDY.fullmatch(text) or study.ADOPT.fullmatch(text)
+    if (wavelength_proposal.AUTO_STUDY.fullmatch(text) or study.SCORE_SHORTCUT.fullmatch(text) or study.ADOPT.fullmatch(text)
             or study.QUERY.fullmatch(text) or study.CONFIRM.fullmatch(text) or bare == '取消寻优'):
         return experiment(machine,content,study=True)
     if bare == pairing.TRAIN_COMMAND:
@@ -211,9 +211,9 @@ def dispatch(machine, dialogue, content, workspace=None):
     # An explicitly opened recipe form establishes which shared draft a later
     # "SG window" answer edits. Do not redirect it to a classification draft.
     context = machine.store.context(machine.session_id)
-    if (re.search(r'回归|高级配方', content) or context.get('recipe_editing')
+    if (re.search(r'回归(?!系数)|高级配方', content) or context.get('recipe_editing')
             and re.search(r'配方|草稿|算子|SG|SNV|平滑|导数|预处理|处理状态', content, re.I)):
-        if not re.search(r'分类|Study|寻优|推理|新建训练方案', content, re.I):
+        if not re.search(r'分类|Study|寻优|推理|新建训练方案|PLS|VIP', content, re.I):
             return None
     local = direct(machine,dialogue,content)
     if local is not None:
@@ -244,7 +244,7 @@ def dispatch(machine, dialogue, content, workspace=None):
             if (not EXPERIMENT_UUID.search(content) and not dialogue.focus(owner)
                     and not (dialogue._read(owner) or {}).get('document') and dialogue.has_paired_inputs(owner)):
                 return experiment(machine,content,paired_training='offer')
-            return experiment(machine,content,study=True)
+            return experiment(machine, content, study=True) if has_paths else experiment(machine, content, study_tool=True)
         case 'experiment_draft_edit':
             if workspace_selection and not has_paths and record.get('run_status') == 'idle':
                 return experiment(machine,content,explain_with_edit=route.explain_result)

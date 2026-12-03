@@ -6112,6 +6112,319 @@
             ],
             "title": "WorkspaceSplit",
             "type": "object"
+          },
+          "experiments.study_prepare": {
+            "additionalProperties": false,
+            "properties": {
+              "archive_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Archive Id"
+              },
+              "edit": {
+                "default": false,
+                "title": "Edit",
+                "type": "boolean"
+              },
+              "folds": {
+                "anyOf": [
+                  {
+                    "maximum": 10,
+                    "minimum": 2,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Folds"
+              },
+              "seed": {
+                "anyOf": [
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Seed"
+              },
+              "components_min": {
+                "anyOf": [
+                  {
+                    "maximum": 64,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Components Min"
+              },
+              "components_max": {
+                "anyOf": [
+                  {
+                    "maximum": 64,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Components Max"
+              },
+              "sg_windows": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "minimum": 3,
+                      "type": "integer"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Sg Windows"
+              },
+              "profiles": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "raw",
+                        "sg1",
+                        "sg2",
+                        "absorbance",
+                        "continuum"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Profiles"
+              },
+              "normalizations": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "none",
+                        "l2",
+                        "snv",
+                        "msc"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Normalizations"
+              },
+              "center": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Center"
+              },
+              "include_current_preprocessing": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Include Current Preprocessing"
+              },
+              "model_kinds": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "plsda",
+                        "svm",
+                        "rf"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Model Kinds"
+              },
+              "svm_kernels": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "linear",
+                        "rbf"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Svm Kernels"
+              },
+              "svm_c": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "exclusiveMinimum": 0,
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Svm C"
+              },
+              "rf_n_estimators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 1000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Rf N Estimators"
+              },
+              "rf_max_depths": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Rf Max Depths"
+              },
+              "grouping": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "auto",
+                      "sample",
+                      "batch",
+                      "image"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Grouping"
+              },
+              "evaluation_target": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pixel",
+                      "sample"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Evaluation Target"
+              },
+              "sample_mode": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "IMAGE",
+                      "MAPPED",
+                      "MIXED"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Sample Mode"
+              },
+              "sample_minimum_valid": {
+                "anyOf": [
+                  {
+                    "maximum": 1000000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Sample Minimum Valid"
+              }
+            },
+            "title": "StudySpec",
+            "type": "object"
           }
         }
       }

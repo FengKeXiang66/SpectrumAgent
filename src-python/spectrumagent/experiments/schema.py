@@ -9,6 +9,29 @@ class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_default=True)
 
 
+class StudySpec(InputModel):
+    archive_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
+    edit: bool = False
+    folds: Annotated[int, Field(ge=2, le=10)] | None = None
+    seed: Annotated[int, Field(ge=0, le=2**32-1)] | None = None
+    components_min: Annotated[int, Field(ge=1, le=64)] | None = None
+    components_max: Annotated[int, Field(ge=1, le=64)] | None = None
+    sg_windows: Annotated[list[Annotated[int, Field(ge=3)]], Field(min_length=1)] | None = None
+    profiles: Annotated[list[Literal['raw', 'sg1', 'sg2', 'absorbance', 'continuum']], Field(min_length=1)] | None = None
+    normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc']], Field(min_length=1)] | None = None
+    center: bool | None = None
+    include_current_preprocessing: bool | None = None
+    model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf']], Field(min_length=1)] | None = None
+    svm_kernels: Annotated[list[Literal['linear', 'rbf']], Field(min_length=1)] | None = None
+    svm_c: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=1)] | None = None
+    rf_n_estimators: Annotated[list[Annotated[int, Field(ge=1, le=1000)]], Field(min_length=1)] | None = None
+    rf_max_depths: Annotated[list[Annotated[int, Field(ge=1)] | None], Field(min_length=1)] | None = None
+    grouping: Literal['auto', 'sample', 'batch', 'image'] | None = None
+    evaluation_target: Literal['pixel', 'sample'] | None = None
+    sample_mode: Literal['IMAGE', 'MAPPED', 'MIXED'] | None = None
+    sample_minimum_valid: Annotated[int, Field(ge=1, le=1000000)] | None = None
+
+
 class ArchiveInput(InputModel):
     kind: Literal["npz"]
     paths: Annotated[list[str], Field(min_length=1)]
