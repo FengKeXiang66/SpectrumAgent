@@ -529,6 +529,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             # The router recognizes project-owned model IDs and recent regression
             # results even when the user does not say “回归”.
             active_regression = regression_inference(machine, content)
+        correction, correction_used = None, False
+        explanation = ''
         while True:
             visible = current_workspace()
             if visible and visible != workspace_sent:
@@ -553,8 +555,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 messages = _messages(machine, version, state, content, turn_id,
                                      reasoning_by_round=reasoning_by_round, single_kits=single_kits)
                 if single:
+                    if correction:
+                        messages.append({'role': 'system', 'content': correction})
                     messages = single.messages(messages, content, enabled_kits)
                 reply = machine._chat(messages, offered_tools)
+                correction = None
                 validate_tool_response(reply)
                 model_note = (reply.content or '').strip()
                 if not reply.tool_calls:
@@ -627,6 +632,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         raise DataError('SESSION_SCOPE_MISMATCH','本组包含范围外操作，整组未执行')
                     if not any(error.code in PARAMETER_ERRORS for _,_,error,_ in rejected):
                         machine.tools.preflight_group(calls)
+                if single and any(name.startswith('experiments.') and error.code == 'TOOL_NOT_FOUND'
+                                  for name, _, error, _ in rejected):
+                    raise DataError('EXPERIMENT_TOOL_PROTOCOL', '该实验工具不可用，请使用已展开的工具。')
+                invalid_write = next((error for name, _, error, _ in rejected
+                                      if single and name in unified.WRITES
+                                      and error.code in {'TOOL_ARGS_INVALID', 'STUDY_PREPARE_INVALID'}), None)
+                if invalid_write:
+                    calls = []
                 needs_plan = not OPEN_ACCESS and len([call for call in calls if call["name"] not in READ_TOOLS]) >= 2 and not _authorized(state)
                 if needs_plan and hasattr(machine.tools, 'authorizes_modeling_plan'):
                     needs_plan = not machine.tools.authorizes_modeling_plan(content, calls)
@@ -643,6 +656,23 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         # This message was assembled above from the closed kit names.
                         summary['detail'] = error.payload.detail
                     yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
+                if invalid_write and invalid_write.code == 'TOOL_ARGS_INVALID':
+                    if correction_used:
+                        detail = invalid_write.payload.detail.rstrip('。')
+                        raise DataError(invalid_write.code, detail + '。已保存的草稿保持不变。',
+                                        **invalid_write.payload.context) from invalid_write
+                    correction_used = True
+                    detail = parameter_answer(invalid_write) if invalid_write.payload.context.get('fields') else invalid_write.payload.detail
+                    correction = '上一组工具参数未通过校验，未执行。仅重试一次，请按字段修正：' + detail
+                    calls = None
+                    continue
+                if invalid_write and invalid_write.code == 'STUDY_PREPARE_INVALID':
+                    if (single.confirmation and single.confirmation[0] == 'study'
+                            and single.dialogue.confirmation(session_id) == single.confirmation):
+                        yield machine._step_event(store.add_step(row, 'experiments.study_preview_retained', {},
+                            'ok', {'retained_study_preview_id': single.confirmation[2]}, 0))
+                    yield from single_receipt((None, {}, invalid_write.payload.detail, True))
+                    return
                 invalid = next((error for _, _, error, _ in rejected if error.code in PARAMETER_ERRORS), None)
                 if single and rejected and unified.WRITES.intersection(names):
                     invalid = invalid or next((error for _, _, error, _ in rejected
@@ -775,7 +805,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                 {'retained_study_preview_id': single.confirmation[2]}, 0))
                         yield from single_receipt((None, {}, error.payload.detail, True))
                         return
-                    if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, model_note, check_request)):
+                    if not error and call['name'] == 'experiments.explain_result':
+                        explanation = result['answer']
+                    note = '\n\n'.join(filter(None, (explanation, model_note))) if call['name'] in {
+                        'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare',
+                    } else model_note
+                    if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, note, check_request)):
                         yield from single_receipt(receipt)
                         return
                 stalled=draft_parameter_stall(machine,turn_id,step,result) if not error else None

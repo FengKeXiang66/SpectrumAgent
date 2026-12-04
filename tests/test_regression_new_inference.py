@@ -114,7 +114,11 @@ def test_conversation_predicts_new_data_and_queries_result_without_classificatio
     cube, _ = new_cube(p, tmp_path)
     class Model:
         def __init__(self, response): self.responses = [response, ChatResult(content='已完成。', finish_reason='stop')]
-        def chat(self, *args): return self.responses.pop(0)
+        def chat(self, messages, tools):
+            requested = self.responses[0].tool_calls
+            if requested and requested[0].name not in {item['function']['name'] for item in tools}:
+                return tool('tools.enable_kit', {'kit':'regression'})
+            return self.responses.pop(0)
         def route_chat(self, *args, **kwargs):
             pytest.fail('a named regression model must never enter classification inference')
     script = Model(tool('modeling.infer', dict(model_id=model['id'], cube_id=cube)))

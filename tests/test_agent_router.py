@@ -47,12 +47,19 @@ class RoutingModel(ScriptedModel):
         return ChatResult(content=self.response,finish_reason='stop')
 
 
+@pytest.fixture
+def legacy_application(monkeypatch, request):
+    monkeypatch.setenv('SPECTRUMAGENT_SINGLE_LOOP', '0')  # legacy router fallback until R4-2b-2
+    return request.getfixturevalue('application')
+
+
 @pytest.mark.parametrize('intent,text,mode',[
     ('study_tune','针对这一轮实验做预处理和参数调试','study'),
     ('paired_to_training','拿刚才配对好的数据建模','paired_training'),
     ('experiment_draft_edit','PET 为什么全错分了顺便改改方案','explain_with_edit'),
 ])
-def test_router_uses_original_locally_and_only_sends_safe_classification(application, monkeypatch,intent,text,mode):
+def test_router_uses_original_locally_and_only_sends_safe_classification(legacy_application, monkeypatch,intent,text,mode):
+    application = legacy_application
     base = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(base.database).create_session()['id']
     with connect_database(base.database) as db:
@@ -99,7 +106,8 @@ def test_study_route_respects_existing_sources(monkeypatch, stage, paired, focus
     assert router.dispatch(machine, dialogue, target+'发起寻优') == expected
 
 
-def test_confirm_buttons_bypass_router_and_invalid_router_falls_back(application,monkeypatch):
+def test_confirm_buttons_bypass_router_and_invalid_router_falls_back(legacy_application,monkeypatch):
+    application = legacy_application
     owner = AgentStore(application.state.experiments.paths.database).create_session()['id']
     selected = []
     def route_target(machine, raw, **flags):
@@ -212,7 +220,8 @@ def test_crop_text_reaches_normal_npz_edit(application):
     assert model.requests and '已过期' not in str(events)
 
 
-def test_router_history_opens_recent_report_and_uses_compare_tool(application, tmp_path):
+def test_router_history_opens_recent_report_and_uses_compare_tool(legacy_application, tmp_path):
+    application = legacy_application
     from test_experiments import config_for
     from spectrumagent.experiments.schema import ExperimentConfig
 
@@ -271,7 +280,8 @@ def test_router_normalizes_spectral_and_chinese_slashes_but_blocks_relative_path
 
 
 @pytest.mark.parametrize('content', ['解释刚才实验的回归系数图', '解释这次 PLS-DA 回归系数图和 VIP'])
-def test_classification_coefficient_question_stays_in_experiment_flow(application, monkeypatch, content):
+def test_classification_coefficient_question_stays_in_experiment_flow(legacy_application, monkeypatch, content):
+    application = legacy_application
     owner = AgentStore(application.state.experiments.paths.database).create_session()['id']
     model = RoutingModel('{"intent":"experiment_explain","explain_result":false,"confidence":"high"}')
     calls = []

@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from test_experiment_conversation import application, workspace, ScriptedModel, machine_for, tool
+from test_experiment_conversation import application, workspace, ScriptedModel, enable_kit, machine_for, tool
 from test_experiment_inference import train, wait
 from test_experiment_study import envi_scene, chat
 from backend.database import connect_database
@@ -76,7 +76,7 @@ def test_repeated_request_offers_choice_then_uses_new_input(application, tmp_pat
         other = tmp_path/'other'
         other.mkdir()
         new_model, _ = train(application, other, image=True)
-    events = chat(application, owner, f'使用模型 {new_model} 进行推理，数据目录 "{header}"')
+    events = chat(application, owner, f'使用模型 {new_model} 进行推理，数据目录 "{header}"', enable_kit('inference'))
     shown = card(events)
     assert not shown['editable'] and shown['run_id'] == run and '暂存本次请求' in shown['todo']
     assert dialogue.read(owner) == before
@@ -84,9 +84,12 @@ def test_repeated_request_offers_choice_then_uses_new_input(application, tmp_pat
     fresh = create_app(dialogue.service.experiments.paths, EngineIdentity())
     dialogue = fresh.state.agent_tools.experiment_dialogue.inference
     assert dialogue.view(owner, structured=True)['presentation']['restart_command'] == shown['restart_command']
+    events = chat(fresh, owner, shown['restart_command'])
+    assert card(events)['editable']
+    current = dialogue.read(owner)
     scripted = ScriptedModel(tool('experiments.inference_update', {
-        'expected_revision':before['revision']+1+int(change_model), 'input':settings}))
-    events = list(machine_for(fresh, owner, scripted).message(content=shown['restart_command']))
+        'expected_revision':current['revision'], 'input':settings}))
+    events = list(machine_for(fresh, owner, scripted).message(content='沿用这份推理配置'))
     assert card(events)['editable'] and card(events)['ready'], events
     draft = dialogue.read(owner)
     assert draft['active'] == 1 and draft['run_id'] is None
@@ -130,8 +133,8 @@ def test_explicit_new_from_record_clones_plan_and_rejects_stale_action(applicati
 def test_latest_restart_choice_and_viewing_results_preserve_old_run(application, tmp_path):
     model, dialogue, owner, header, run, _ = completed(application, tmp_path)
     before, artifacts = dialogue.read(owner), files(dialogue, model, run)
-    first = card(chat(application, owner, f'使用模型 {model} 推理 "{header}"'))
-    second = card(chat(application, owner, f'使用模型 {model} 再次推理 "{header}"'))
+    first = card(chat(application, owner, f'使用模型 {model} 推理 "{header}"', enable_kit('inference')))
+    second = card(chat(application, owner, f'使用模型 {model} 再次推理 "{header}"', enable_kit('inference')))
     assert first['restart_command'] != second['restart_command']
     events = chat(application, owner, first['restart_command'])
     assert events[-1][0] == 'clarify' and '新建请求已更新' in events[-1][1]['question']

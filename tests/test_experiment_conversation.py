@@ -30,7 +30,6 @@ class ScriptedModel:
     def chat(self, messages, tools):
         self.requests.append((messages, tools))
         assert not _egress_blocked({'messages': messages, 'tools': tools})
-        assert all(tool['function']['name'].startswith('experiments.') for tool in tools)
         response = self.responses.pop(0)
         return response(messages) if callable(response) else response
 
@@ -38,6 +37,10 @@ class ScriptedModel:
 def tool(name, arguments):
     return ChatResult(content=None, finish_reason='tool_calls', tool_calls=[ToolCall(
         id=str(uuid4()), name=name, arguments_json=json.dumps(arguments, ensure_ascii=False))])
+
+
+def enable_kit(kit):
+    return tool('tools.enable_kit', {'kit': kit})
 
 
 def patch_for(tmp_path):
@@ -129,7 +132,7 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
         db.execute('UPDATE agent_session SET title=? WHERE id=?',('仅侧栏显示的会话标题',session))
     partial = copy.deepcopy(patch)
     partial['preprocessing'] = [{'op': 'savgol', 'derivative': 2}]
-    model = ScriptedModel(tool('experiments.draft_update', partial),
+    model = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update', partial),
         tool('experiments.draft_update', {'expected_revision': 1,
              'preprocessing': [{'op': 'savgol', 'derivative': 2, 'window': 5, 'polyorder': 2, 'delta_nm': 5.}, {'op': 'center'}]}))
     first = list(machine_for(app, session, model).message(content='PLSDA训练与测试，训练数据“' + body['train']['paths'][0]
@@ -137,7 +140,7 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     assert first[-1][0] == 'clarify', first
     assert '窗口长度' in first[-1][1]['question']
     assert not list(app.state.experiments.root.glob('*'))
-    sent = json.dumps(model.requests[0][0], ensure_ascii=False)
+    sent = json.dumps(model.requests[1][0], ensure_ascii=False)
     assert str(tmp_path) not in sent and 'S1' in sent
     second = list(machine_for(app, session, model).message(content='窗口5、多项式2阶、步长5nm，再中心化。'))
     assert second[-1][0] == 'clarify', second
@@ -250,7 +253,7 @@ def test_split_conflict_inside_directories_never_exposes_full_paths_to_model(tmp
     (training/'test.npz').unlink()
     base = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(base.database).create_session()['id']
-    create = ScriptedModel(tool('experiments.draft_update',patch))
+    create = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update',patch))
     message = f'PLS-DA 训练目录在 "{training}"，测试目录在 "{holdout}"'
     first = list(machine_for(application,owner,create).message(content=message))
     assert 'train.npz 与 copy with spaces.npz' in first[-1][1]['question']
@@ -320,7 +323,7 @@ def test_preprocessing_edit_retries_once_preserves_steps_and_shows_diff(tmp_path
     assert [item['op'] for item in draft._read(owner)['document']['preprocessing']] == ['savgol','center']
 
     other = AgentStore(draft.database).create_session()['id']
-    model = ScriptedModel(tool('experiments.draft_update', patch))
+    model = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update', patch))
     new = list(machine_for(application,other,model).message(content=f'重新训练，训练数据在 "{train}" 测试数据在 "{test}"'))
     assert new[-1][0] == 'clarify' and '确认执行' in new[-1][1]['question'], new
 
@@ -466,7 +469,7 @@ def test_input_inspection_directory_and_session_isolation(tmp_path, application)
 
 def test_http_chat_uses_registered_tools_and_no_external_model(tmp_path, application):
     body, patch = patch_for(tmp_path)
-    calls = ScriptedModel(tool('experiments.input_inspect', {'source_ref': 'S1'}),
+    calls = ScriptedModel(enable_kit('experiment'), tool('experiments.input_inspect', {'source_ref': 'S1'}),
                           tool('experiments.draft_update', patch))
     app, engine = application, application.state.testing_identity
     app.state.agent_llm_factory = lambda session_id: calls
@@ -493,8 +496,8 @@ def test_http_chat_uses_registered_tools_and_no_external_model(tmp_path, applica
         record = app.state.agent_tools.experiment_dialogue.result(session)
         artifact = client.get('/api/v1/experiments/' + record['experiment_id'] + '/artifacts/report.html')
         assert artifact.status_code == 200 and b'<html' in artifact.content
-    # Provider names also work when the tool list contains only experiments.
-    messages, tools = calls.requests[0]
+    # Provider names also work after the experiment kit is expanded.
+    messages, tools = calls.requests[1]
     _, wire, reverse = _workflow_wire(messages, tools)
     assert all('.' not in entry['function']['name'] for entry in wire)
     assert 'experiments.draft_update' in reverse.values()

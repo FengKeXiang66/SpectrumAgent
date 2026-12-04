@@ -93,10 +93,10 @@ def test_study_protocol_rejects_mixed_writes_and_sampling_change(application, re
     assert dialogue.confirmation(owner) == before_confirmation
     assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
 
-    model = RoutingModel(ROUTE)
+    model = RoutingModel(ROUTE, tool('experiments.study_prepare', {'edit': True, 'folds': 4}))
     events = list(machine_for(application, owner, model).message(content='调整寻优，步长保持不变，每类上限改成 30'))
     assert events[-1][0] == 'clarify' and '训练方案中修改' in events[-1][1]['question']
-    assert not model.requests
+    assert len(model.requests) == 1 and not model.routing_requests
     assert dialogue.confirmation(owner) == before_confirmation
 
 

@@ -1,4 +1,4 @@
-"""Native workflow and desktop receipt regressions for the opt-in agent loop."""
+"""Native workflow and desktop receipt regressions for the default agent loop."""
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -34,7 +34,7 @@ class Model:
 
     def route_chat(self, messages, control=None):
         self.routes.append(messages)
-        assert self.route is not None, 'R4-1 must not call route_chat'
+        assert self.route is not None, 'single loop must not call route_chat'
         return ChatResult(content=json.dumps({'intent': self.route, 'explain_result': False, 'confidence': 'high'}),
                           finish_reason='stop')
 
@@ -86,7 +86,7 @@ def seeded(app, root):
 
 @pytest.fixture
 def single_app(workspace, monkeypatch):
-    monkeypatch.setenv('SPECTRUMAGENT_SINGLE_LOOP', '1')
+    monkeypatch.delenv('SPECTRUMAGENT_SINGLE_LOOP', raising=False)
     return create_app(workspace, EngineIdentity())
 
 
@@ -137,6 +137,18 @@ def test_active_workspace_numbered_split(single_app, tmp_path):
     view = base._read(sid)['document']
     assert len(view['test']['members']) == 3 and len(view['train']['members']) == 9
     assert not model.routes and base.tasks.latest(sid) is None
+
+
+@pytest.mark.parametrize('command', ['发起寻优', '预处理用默认'])
+def test_workspace_training_shortcut_prepares_draft_without_model(single_app, tmp_path, command):
+    sid, base, _ = imported(single_app, tmp_path, prepare_training=False)
+    assert not (base._read(sid) or {}).get('document')
+    model = Model()
+    events = send(single_app, sid, command, model)
+    assert card(events, 'experiments.draft_presentation'), events
+    assert base._read(sid)['document']['workspace_selection']
+    assert base.study.latest(sid) is None and base.tasks.latest(sid) is None
+    assert not model.requests and not model.routes
 
 
 def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
@@ -362,7 +374,7 @@ def test_skip_confirmation_prompt_refuses_without_tools(single_app):
 
 
 def test_flag_zero_keeps_router_and_legacy_offer(workspace, monkeypatch):
-    monkeypatch.setenv('SPECTRUMAGENT_SINGLE_LOOP', '0')
+    monkeypatch.setenv('SPECTRUMAGENT_SINGLE_LOOP', '0')  # legacy router fallback until R4-2b-2
     app = create_app(workspace, EngineIdentity())
     model = Model(say('可以解释光谱知识。'), route='general_qa')
     events = send(app, owner(app), '什么是高光谱', model)

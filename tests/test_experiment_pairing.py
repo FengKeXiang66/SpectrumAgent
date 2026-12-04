@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from test_experiment_conversation import application, workspace, AgentStore, ScriptedModel, machine_for
+from test_agent_router import legacy_application
 from spectrumagent.experiments.pairing import inventory, requested
 from spectrumagent.experiments.conversation import PATHS
 
@@ -204,7 +205,8 @@ def test_duplicate_wrong_split_corrupt_and_manifest(tmp_path):
         assert any(expected in issue for issue in report['issues'])
 
 
-def test_natural_directory_handoff(tmp_path, application):
+def test_natural_directory_handoff(tmp_path, legacy_application):
+    application = legacy_application
     from spectrumagent.experiments import pairing_intake
     dialogue = application.state.agent_tools.experiment_dialogue
     store = AgentStore(dialogue.database)
@@ -237,7 +239,8 @@ def test_natural_directory_handoff(tmp_path, application):
     assert dialogue.tasks.latest(owner) is None
 
 
-def test_collect_directories_across_turns_and_cancel(tmp_path,application):
+def test_collect_directories_across_turns_and_cancel(tmp_path, legacy_application):
+    application = legacy_application
     from spectrumagent.experiments import pairing_intake
     dialogue = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(dialogue.database).create_session()['id']
@@ -254,7 +257,8 @@ def test_collect_directories_across_turns_and_cancel(tmp_path,application):
     assert pairing_intake.route(dialogue,owner,'对，先检查') is None
 
 
-def test_recover_directory_roles_from_last_experiment_turn(tmp_path, application):
+def test_recover_directory_roles_from_last_experiment_turn(tmp_path, legacy_application):
+    application = legacy_application
     dialogue = application.state.agent_tools.experiment_dialogue
     store = AgentStore(dialogue.database)
     owner = store.create_session()['id']

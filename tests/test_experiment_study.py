@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend.identity import EngineIdentity
 from test_experiment_conversation import application, machine_for, patch_for, ScriptedModel, tool, wait_task, workspace
+from test_agent_router import legacy_application
 from test_experiments import config_for
 from test_experiment_inference import train, wait
 from test_group_split import demo_data
@@ -63,8 +64,8 @@ def until(manager,owner,identifier):
     raise AssertionError('Study did not reach a terminal state')
 
 
-def chat(app,owner,text):
-    return list(machine_for(app,owner,ScriptedModel()).message(content=text))
+def chat(app, owner, text, *replies):
+    return list(machine_for(app, owner, ScriptedModel(*replies)).message(content=text))
 
 
 def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp_path,monkeypatch):
@@ -83,7 +84,9 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
         return real_fit(pipe,array,*args,**kwargs)
     monkeypatch.setattr(np,'load',load)
     monkeypatch.setattr(SpectralPipeline,'fit_transform',fit)
-    proposal = chat(application,owner,'分析一下哪种预处理和潜变量准确率最高，折数 3，潜变量 1-3；预处理候选：原谱、SG1；归一化候选：无、L2')
+    proposal = chat(application, owner, '比较原谱、SG1 与 L2 的准确率，三折，潜变量 1-3',
+                    tool('experiments.study_prepare', dict(folds=3, components_min=1, components_max=3,
+                         profiles=['raw','sg1'], normalizations=['none','l2'])))
     assert proposal[-1][0]=='clarify' and '确认寻优' in proposal[-1][1]['question'],proposal
     assert manager.latest(owner) is None
     submitted = chat(application,owner,'确认运行 Study')
@@ -170,7 +173,8 @@ def test_classifier_options_report_invalid_values_in_chinese(option, message):
     assert type(caught.value) is ValueError and str(caught.value) == message
 
 
-def test_invalid_classifier_study_shows_only_the_safe_parameter_error(application,tmp_path):
+def test_invalid_classifier_study_shows_only_the_safe_parameter_error(legacy_application,tmp_path):
+    application = legacy_application
     _,owner,_,_ = grouped_draft(application,tmp_path)
     events = chat(application,owner,"发起寻优；模型候选：RF；RF 树数：1001")
     assert events[-1][0] == "clarify"
@@ -193,8 +197,10 @@ def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application
     monkeypatch.setattr(SpectralPipeline,'fit_transform',observe_fit)
     monkeypatch.setattr(np,'load',observe_load)
 
-    events = chat(application,owner,'发起寻优，折数 3，潜变量 1-2；预处理候选：原谱；归一化候选：无；'
-                  '模型候选：PLS-DA、SVM、RF；SVM 核函数：linear；SVM C：1；RF 树数：8；RF 最大深度：3')
+    events = chat(application, owner, '按原谱比较 PLS-DA、线性 SVM 和随机森林',
+                  tool('experiments.study_prepare', dict(folds=3, components_min=1, components_max=2,
+                       profiles=['raw'], normalizations=['none'], model_kinds=['plsda','svm','rf'],
+                       svm_kernels=['linear'], svm_c=[1.0], rf_n_estimators=[8], rf_max_depths=[3])))
     assert 'SVM · linear · C=1' in events[-1][1]['question'] and 'RF · 8树' in events[-1][1]['question']
     identifier = base.confirmation(owner)[2]
     chat(application,owner,'确认寻优')
@@ -360,7 +366,8 @@ def test_pixel_precision_recall_follow_fold_and_pooled_sklearn_metrics(tmp_path,
         assert row['pixel_oof_'+metric]==pytest.approx(pooled[col])
 
 
-def test_study_cancel_recovery_and_exploratory_confirmation(application,tmp_path,monkeypatch):
+def test_study_cancel_recovery_and_exploratory_confirmation(legacy_application,tmp_path,monkeypatch):
+    application = legacy_application
     base,owner,_,_ = grouped_draft(application,tmp_path)
     base.update(owner,DraftUpdate(expected_revision=1,train={'kind':'npz','groups_key':None}))
     manager = base.study
@@ -622,7 +629,8 @@ def test_upper_bound_hint_and_progress_write_throttle(application,tmp_path,monke
             progress(candidate=1,total=2,component=2,fold=fold,folds=5)
         return {'best':1,'recommended':1,'component_upper_reached':True,'candidates':[]}
     monkeypatch.setattr(study,'evaluate',fixed_results)
-    chat(application,owner,'寻优，潜变量 1-2')
+    chat(application, owner, '寻优，潜变量 1-2',
+         tool('experiments.study_prepare', {'components_min':1, 'components_max':2}))
     submitted = chat(application,owner,'确认寻优')
     identifier = next(payload['result_summary']['study_id'] for kind,payload in submitted if kind=='step')
     assert until(manager,owner,identifier)['status']=='succeeded'
@@ -669,7 +677,8 @@ def test_wavelength_crop_requires_a_single_range_with_units(text,expected):
     assert (match.groups() if match else None)==expected
 
 
-def test_paired_preview_through_image_study_and_formal_training(application,tmp_path,monkeypatch):
+def test_paired_preview_through_image_study_and_formal_training(legacy_application,tmp_path,monkeypatch):
+    application = legacy_application
     base = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(base.database).create_session()['id']
     roots = {}

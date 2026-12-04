@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from spectrumagent.experiments import group_split, pairing, pairing_intake, study, wavelength_proposal
 from spectrumagent.experiments.conversation import PATHS, CONFIRM, CANCEL, EXPLAIN_RESULT, HISTORY, PARAMETER_EDIT, RETRAIN, START
 from spectrumagent.experiments import inference_dialogue as infer
-from .experiment_flow import generate as experiment
+from .experiment_flow import EXPERIMENT_LIST, RECENT_EXPERIMENT, RETRAIN_CLARIFICATION, generate as experiment
 from .inference_flow import generate as inference
 from .sample_evaluation import recent_form
 from .llm import ABSOLUTE_FRAGMENT, LLMError, _DENY_TEXT, _egress_blocked, _json
@@ -147,6 +147,15 @@ def direct(machine, dialogue, content, *, single_loop=False):
         return experiment(machine,content)
     if bare == '解释测试混淆情况' or re.fullmatch(r'解释实验 [0-9a-f-]{36} 的测试混淆情况',bare):
         return experiment(machine,content,explain=True)
+    if re.fullmatch(r'(?:请|帮我)?(?:预处理用默认的?|发起寻优|开始寻优|进入预处理|配置预处理与训练)[。！! ]*', text):
+        entry = workspace_training_entry(machine, dialogue, content)
+        if entry is not None:
+            return entry
+    if single_loop:
+        if RECENT_EXPERIMENT.fullmatch(text) or EXPERIMENT_LIST.fullmatch(text):
+            return experiment(machine, content)
+        if RETRAIN_CLARIFICATION.fullmatch(text) and ((dialogue._read(owner) or {}).get('document') or dialogue.focus(owner)):
+            return experiment(machine, content, retrain=True)
     return None
 
 
@@ -218,10 +227,6 @@ def dispatch(machine, dialogue, content, workspace=None):
     local = direct(machine,dialogue,content)
     if local is not None:
         return local
-    if re.fullmatch(r'(?:请|帮我)?(?:预处理用默认的?|发起寻优|开始寻优|进入预处理|配置预处理与训练)[。！! ]*', content.strip()):
-        entry = workspace_training_entry(machine, dialogue, content)
-        if entry is not None:
-            return entry
     route = classify(machine,dialogue,content,workspace,form)
     if route is None:
         return fallback(machine,dialogue,content)

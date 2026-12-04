@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
-from test_experiment_conversation import ScriptedModel, machine_for, tool, wait_task
+from test_experiment_conversation import ScriptedModel, enable_kit, machine_for, tool, wait_task
 from test_experiment_tasks import prepared
 from test_experiments import config_for
 from backend.identity import EngineIdentity
@@ -173,18 +173,19 @@ def test_history_ambiguity_and_comparison_keep_evaluation_boundaries(archived_ap
     assert events[-1][0] == 'clarify' and '共3条' in events[-1][1]['question']
     assert app.state.agent_tools.experiment_dialogue.selected(owner) is None
     assert not model.requests
-    model = ScriptedModel(tool('experiments.history_compare', {'first_id': second['experiment_id'], 'second_id': third['experiment_id']}))
+    model = ScriptedModel(enable_kit('results'), tool('experiments.history_compare',
+                          {'first_id': second['experiment_id'], 'second_id': third['experiment_id']}))
     events = list(machine_for(app, owner, model).message(content='比较这两次实验的测试指标'))
     assert events[-1][1]['task_result'] == 'succeeded', events
     assert '仅并列展示' in events[-1][1]['content']
-    assert len(model.requests) == 1
+    assert len(model.requests) == 2
     chosen = second['experiment_id']
-    model = ScriptedModel(tool('experiments.history_list', {}),
+    model = ScriptedModel(enable_kit('results'), tool('experiments.history_list', {}),
                           tool('experiments.history_select', {'experiment_id': chosen}))
     events = list(machine_for(app, owner, model).message(content='查找第二个历史实验并打开'))
     assert events[-1][1]['task_result'] == 'succeeded', events
     assert app.state.agent_tools.experiment_dialogue.selected(owner) == chosen
-    assert len(model.requests) == 2
+    assert len(model.requests) == 3
     # Historical records from both old format (no model_id) and new format stay readable.
     path = service.folder(first['experiment_id']) / 'result.json'
     legacy = json.loads(path.read_text('utf-8'))

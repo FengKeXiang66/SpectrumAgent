@@ -215,7 +215,12 @@ def test_recipe_form_to_conversation_preprocessing_and_pls_regression(applicatio
 
     class Model:
         def __init__(self, response): self.responses = [response, ChatResult(content='已完成。', finish_reason='stop')]
-        def chat(self, *args): return self.responses.pop(0)
+        def chat(self, messages, tools):
+            requested = self.responses[0].tool_calls
+            if requested and requested[0].name not in {item['function']['name'] for item in tools}:
+                kit = 'preprocess_recipe' if requested[0].name == 'workspace.preprocess' else 'regression'
+                return tool('tools.enable_kit', {'kit':kit})
+            return self.responses.pop(0)
         def route_chat(self, *args, **kwargs):
             return ChatResult(content='{"intent":"annotation_workspace","explain_result":false,"confidence":"high"}', finish_reason='stop')
 

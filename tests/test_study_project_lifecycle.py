@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from test_experiment_conversation import application, workspace, wait_task
+from test_experiment_conversation import application, enable_kit, tool, workspace, wait_task
 from test_experiment_study import chat, until
 from test_study_sample_scoring import image_draft
 from backend.database import connect_database
@@ -21,7 +21,10 @@ def proposal(app, tmp_path):
     project = projects.Projects(database).create('Study 生命周期')['id']
     with projects.bind(project):
         dialogue, owner, record = image_draft(app, tmp_path)
-        events = chat(app, owner, f'基于此数据寻优 {record["experiment_id"]}，折数 3，潜变量 1-2；预处理候选：原谱；归一化候选：无')
+        spec = dict(archive_id=record['experiment_id'], folds=3, components_min=1, components_max=2,
+                    profiles=['raw'], normalizations=['none'])
+        events = chat(app, owner, f'基于此数据寻优 {record["experiment_id"]}，三折，原谱',
+                      enable_kit('experiment'), tool('experiments.study_prepare', spec))
         assert events[-1][0] == 'clarify', events
     with connect_database(database) as db:
         row = db.execute('SELECT document FROM study_draft WHERE session_id=?', (owner,)).fetchone()

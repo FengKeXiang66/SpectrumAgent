@@ -60,7 +60,7 @@ RESULTS_PROMPT = """通过 history_list 核对真实实验编号，再按需用 
 
 
 def enabled():
-    return os.environ.get('SPECTRUMAGENT_SINGLE_LOOP') == '1'
+    return os.environ.get('SPECTRUMAGENT_SINGLE_LOOP') != '0'
 
 
 SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
@@ -290,6 +290,12 @@ class SingleLoop:
             from .experiment_flow import validate_preprocessing_edit
             validate_preprocessing_edit(self.dialogue, self.owner, self.redact(raw), [
                 {'name': name, 'arguments': arguments}])
+        if name == 'experiments.study_prepare':
+            from spectrumagent.experiments.study import check_extraction_request
+            try:
+                check_extraction_request(self.redact(raw))
+            except ValueError as error:
+                raise DataError('STUDY_PREPARE_INVALID', str(error)) from None
 
     def _scrub_message(self, message):
         clean = dict(message)

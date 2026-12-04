@@ -9,6 +9,13 @@ from spectrumagent.experiments.conversation import CANCEL, CONFIRM, HISTORY, PAR
 from spectrumagent.experiments.inputs import split_check_text
 
 
+RECENT_EXPERIMENT = re.compile(r'(?:请)?(?:查看|查询|打开|展示)?(?:上次|最近一次)(?:的)?实验(?:结果|报告)?[。！!\s]*')
+EXPERIMENT_LIST = re.compile(r'(?:请)?(?:查看|查询|列出)?(?:历史|归档)实验(?:列表)?[。！!\s]*')
+RETRAIN_CLARIFICATION = re.compile(
+    r'(?:请|帮我)?(?:换个?|改一下|改一改|调整一下)(?:光谱)?预处理(?:[，, ]*(?:重训|重新训练|再训)(?:一次)?)?[。！! ]*'
+)
+
+
 EXPERIMENT_PROMPT = """你是高光谱训练测试实验助手。把自然语言需求转成可校验草稿，通过工具推进，不生成科学数值。
 这是分类统一训练入口，人工保存的标注与外部ROI都接入此方案；用户无需先完成旧配方预处理，也无需知道任何“五分类固定版”名称。
 用户明确声明实物定义时可draft_update.sample_evaluation：mode为IMAGE（一图一物）、MAPPED（完整分组表）、MIXED（一图多物不适用），minimum_valid默认100。MAPPED空mapping表示明确复用已确认的逐图sample_id完整表，缺省HDR路径不能当实物编号；不把batch或NPZ groups当实物。未明确声明时不猜。
@@ -473,7 +480,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             row = store.new_round(session, content, [], 'running')
             dialogue.resume_training(session)
             dialogue.invalidate_review(session)
-            if re.fullmatch(r'(?:请|帮我)?(?:换个?|改一下|改一改|调整一下)(?:光谱)?预处理(?:[，, ]*(?:重训|重新训练|再训)(?:一次)?)?[。！! ]*', content.strip()):
+            if RETRAIN_CLARIFICATION.fullmatch(content.strip()):
                 view = dialogue.view(session)
                 view.update(can_run=False, question='请指定要改的预处理步骤或参数。你可以指定修改、插入或删除某一步。')
                 yield from draft_reply(view, '当前实验方案：\n')
@@ -496,14 +503,14 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             except ValueError as error:
                 yield from study_clarification('寻优 · ' + str(error))
                 return
-        if re.fullmatch(r'(?:请)?(?:查看|查询|打开|展示)?(?:上次|最近一次)(?:的)?实验(?:结果|报告)?[。！!\s]*', content.strip()):
+        if RECENT_EXPERIMENT.fullmatch(content.strip()):
             page = dialogue.service.archive.list(limit=1)
             if page['items']:
                 yield from open_history(page['items'][0]['experiment_id'])
             else:
                 yield from finish(history_choices())
             return
-        if re.fullmatch(r'(?:请)?(?:查看|查询|列出)?(?:历史|归档)实验(?:列表)?[。！!\s]*', content.strip()):
+        if EXPERIMENT_LIST.fullmatch(content.strip()):
             yield from finish(history_choices())
             return
         if CANCEL.fullmatch(content.strip()):

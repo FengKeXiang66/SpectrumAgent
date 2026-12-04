@@ -171,7 +171,11 @@ def test_native_ai_plan_tools_keep_numerical_confirmation(prepared):
     p = prepared
     class Model:
         def __init__(self, response): self.responses = [response, ChatResult(content='方案已更新。', finish_reason='stop')]
-        def chat(self, *args): return self.responses.pop(0)
+        def chat(self, messages, tools):
+            requested = self.responses[0].tool_calls
+            if requested and requested[0].name not in {item['function']['name'] for item in tools}:
+                return tool('tools.enable_kit', {'kit':'regression'})
+            return self.responses.pop(0)
         def route_chat(self, *args, **kwargs):
             return ChatResult(content='{"intent":"annotation_workspace","explain_result":false,"confidence":"high"}', finish_reason='stop')
     def call(name, args, message):

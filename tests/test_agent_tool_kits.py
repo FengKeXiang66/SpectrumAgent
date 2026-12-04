@@ -6,6 +6,7 @@ import pytest
 from pydantic import Field, TypeAdapter, ValidationError
 
 from test_experiment_conversation import application, machine_for, tool, workspace
+from test_agent_router import legacy_application
 from backend.database import connect_database
 from spectrumagent.agent import workflow
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
@@ -38,7 +39,8 @@ def answer():
     return ChatResult(content='当前信息已整理。', finish_reason='stop')
 
 
-def test_core_and_hidden_compatibility_handlers(application):
+def test_core_and_hidden_compatibility_handlers(legacy_application):
+    application = legacy_application
     owner = application.state.agent_sessions.create()['id']
     model = Model(answer())
     events = list(machine_for(application, owner, model).message(content='请整理一下当前的信息'))

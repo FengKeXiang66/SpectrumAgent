@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from test_experiment_conversation import application, workspace, machine_for, ScriptedModel, tool
+from test_experiment_conversation import application, workspace, machine_for, ScriptedModel, enable_kit, tool
 from test_experiments import config_for
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.sample_evaluation import PREFIX
@@ -191,7 +191,7 @@ def test_form_works_offline_and_native_tools_open_same_persisted_report(applicat
     assert dialogue.service.sample_evaluations.view(identifier)['form_id']==payload['form_id']
     assert submit({**payload,'form_id':str(uuid4())})[-1]['reply_status']=='needs_input'
     assert dialogue.service.sample_evaluations.view(identifier)['revision']==1
-    model=ScriptedModel(tool('experiments.sample_evaluation_get',dict(experiment_id=identifier)))
+    model=ScriptedModel(enable_kit('results'), tool('experiments.sample_evaluation_get',dict(experiment_id=identifier)))
     machine=machine_for(application,sid,model)
     events=list(machine.message(content='查看实验 '+identifier+' 的实物级报告'))
     assert any(kind=='step' and body.get('result_summary',{}).get('archived_experiment_id')==identifier for kind,body in events),events
@@ -209,7 +209,7 @@ def test_natural_followup_uses_the_open_sample_evaluation_form(application, tmp_
     identifier = base.service.run(roi_config(tmp_path))['experiment_id']
     from spectrumagent.agent.state import AgentStore
     owner = AgentStore(base.database).create_session()['id']
-    open_form = ScriptedModel(tool('experiments.history_list', {'limit':1}),
+    open_form = ScriptedModel(enable_kit('results'), tool('experiments.history_list', {'limit':1}),
                               tool('experiments.sample_evaluation_get', {'experiment_id':identifier}))
     events = list(machine_for(application,owner,open_form).message(content='打开上次实验的实物级评价报告'))
     assert events[-1][0]=='done'

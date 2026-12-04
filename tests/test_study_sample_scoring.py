@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sklearn.metrics import f1_score
 
 from test_sample_evaluation import application, workspace, roi_config
-from test_experiment_conversation import machine_for, ScriptedModel
+from test_experiment_conversation import machine_for, ScriptedModel, enable_kit, tool
 from test_experiment_study import until, grouped_draft
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.data import DataError
@@ -214,7 +214,10 @@ def test_three_fold_conversation_adopt_report_inherit_restart_and_no_holdout(app
         if str(path) in holdouts:raise AssertionError('holdout was opened during Study')
         return actual(path,*args,**kw)
     monkeypatch.setattr(np,'load',load)
-    events=list(machine_for(application,owner,ScriptedModel()).message(content=f'基于此数据寻优 {record["experiment_id"]}，按实物评分，{declaration}，折数 3，潜变量 1-2；预处理候选：原谱；归一化候选：无'))
+    spec = dict(archive_id=record['experiment_id'], evaluation_target='sample', sample_mode=mode,
+                folds=3, components_min=1, components_max=2, profiles=['raw'], normalizations=['none'])
+    model = ScriptedModel(enable_kit('experiment'), tool('experiments.study_prepare', spec))
+    events=list(machine_for(application,owner,model).message(content=f'基于此数据寻优 {record["experiment_id"]}，按实物评分，{declaration}，折数 3，潜变量 1-2；预处理候选：原谱；归一化候选：无'))
     assert 'pooled OOF' in events[-1][1]['question'],events
     assert '有效观测阈值 N=100' in events[-1][1]['question']
     identifier=base.confirmation(owner)[2]

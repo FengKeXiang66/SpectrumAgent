@@ -5,8 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from test_experiment_conversation import application, machine_for, tool, wait_task, workspace
-from test_agent_router import RoutingModel
+from test_experiment_conversation import application, machine_for, ScriptedModel, tool, wait_task, workspace
 from backend.database import connect_database
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.data import DataError
@@ -17,7 +16,7 @@ from test_data_intake import source, session
 from test_experiment_study import chat, until
 
 
-def imported(app, tmp_path, count=6):
+def imported(app, tmp_path, count=6, *, prepare_training=True):
     images, annotations = source(tmp_path, count)
     owner, send = session(app)
     send('创建标签：pe、pet')
@@ -26,7 +25,8 @@ def imported(app, tmp_path, count=6):
     send(f'选择导入方式 {intake} 已有标注')
     send(f'标注 "{annotations}"')
     reply, _ = send(f'使用已配对标注 {intake}')
-    send('接下来对数据进行预处理')
+    if prepare_training:
+        send('接下来对数据进行预处理')
     return owner, app.state.agent_tools.experiment_dialogue, send
 
 
@@ -50,11 +50,8 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
                     train={'kind': 'roi_images', 'sampling_stride': 2}))
     assert 'test' not in dialogue._read(owner)['document']
     # Explicit numbered split persists and keeps all training classes.
-    model = RoutingModel(json.dumps(dict(intent='group_split', explain_result=False, confidence='high')),
-                         tool('experiments.workspace_split', {'test_numbers': [2,4]}))
+    model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [2,4]}))
     events = list(machine_for(application, owner, model).message(content='2、4测试，其他用来训练'))
-    route_scope = json.loads(model.routing_requests[0][-1]['content'])['state']
-    assert route_scope['has_workspace_selection'] is True
     assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok' for kind,data in events),events
     assert not any(kind=='step' and data['tool']=='experiments.group_split' for kind,data in events)
     draft = json.loads(model.requests[0][0][1]['content'])['experiment_draft']
@@ -65,8 +62,7 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert len(record['document']['train']['members']) == 4
     assert len(record['document']['test']['members']) == 2
     assert dialogue.view(owner)['can_run']
-    model = RoutingModel(json.dumps(dict(intent='experiment_draft_edit', explain_result=False, confidence='high')),
-                         tool('experiments.workspace_split', {'test_numbers': [6]}))
+    model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [6]}))
     events = list(machine_for(application, owner, model).message(content='每类最后一张当测试'))
     assert events[-1][0]=='clarify'
     current = dialogue.workspace_selection(owner)
@@ -90,7 +86,8 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
         return real_load(file, *args, **kwargs)
     with monkeypatch.context() as scoped:
         scoped.setattr(np, 'load', no_test)
-        events = chat(application, owner, '发起寻优，折数 2，潜变量 1-2')
+        model = ScriptedModel(tool('experiments.study_prepare', {'folds': 2, 'components_min': 1, 'components_max': 2}))
+        events = list(machine_for(application, owner, model).message(content='发起寻优，折数 2，潜变量 1-2'))
         assert '确认探索性寻优' in events[-1][1]['question'], events
         chat(application, owner, '确认探索性寻优')
         identifier = dialogue.study.latest(owner)['study_id']
