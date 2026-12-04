@@ -65,12 +65,16 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
   const revision = card.draft_revision;
   const folds = card.study_folds;
   const changes = typeof card.draft_changes==='string' ? card.draft_changes.split('\n').filter(Boolean) : [];
+  const summaryLines = typeof card.draft_summary === 'string' ? card.draft_summary.split('\n') : [];
+  const isImageLine = (line:string) => /^第 \d+ 张 · /.test(line);
+  const pictures = typeof card.draft_images === 'string' ? card.draft_images : summaryLines.filter(isImageLine).join('\n');
+  const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
   return <section className="draft-review" aria-label="当前实验方案">
     {typeof card.draft_todo==='string'&&<p className="draft-todo">{card.draft_todo}</p>}
     {changes.length>0&&<section className="draft-changes" aria-label="本轮变更"><strong>本轮变更</strong>
       <ul>{changes.map((change,index)=><li key={index}>{change}</li>)}</ul>
     </section>}
-    {card.draft_summary&&<p className="draft-summary">{String(card.draft_summary)}</p>}
+    {summary&&<p className="draft-summary">{summary}</p>}
     {typeof card.draft_notes==='string'&&<p className="draft-notes">{card.draft_notes}</p>}
     <div className="work-actions">
       {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!canAct}
@@ -84,9 +88,13 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
     {active&&<div className="work-actions">
       <button disabled={!canAct} onClick={onPreprocess}>编辑预处理参数</button>
       <button disabled={!canAct} onClick={onEdit}>手动改参</button>
-      {card.draft_ready===true&&typeof revision==='number'&&<button disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:typeof card.draft_review_token==='string'?card.draft_review_token:undefined})}>
-        {card.study_folds?'直接运行当前方案':'确认执行'}</button>}
+      {card.draft_ready===true&&typeof revision==='number'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:typeof card.draft_review_token==='string'?card.draft_review_token:undefined})}>
+        {card.study_folds?'直接运行当前方案':'确认训练'}</button>}
     </div>}
+    {pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>图片清单与编号</summary>
+      {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
+      <pre>{pictures}</pre>
+    </details>}
     <details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
       <p>{changes.length ? details.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : details}</p>
     </details>
@@ -179,8 +187,13 @@ export default function AssistantBar({session,onHistory,onViewer}:{
       const tasks=taskPositions(state.entries,session.taskCards??[]);
       const legacy=(session.batchCards??[]).map(card=>({card,start:state.entries.findIndex(entry=>!!card.requestId&&entry.requestId===card.requestId)}))
         .filter(item=>item.start>=0).map(item=>({...item,anchor:replyPosition(state.entries,item.start)}));
-      const latestDraft = state.entries.reduce((last,entry,index)=>entry.event==='step'&&entry.data.status==='ok'
-        && ['experiments.draft_presentation','experiments.inference_presentation'].includes(entry.data.tool) ? index : last,-1);
+      const latestDraft = state.entries.reduce((last,entry,index)=>{
+        if(entry.event!=='step'||entry.data.status!=='ok') return last;
+        const tool = entry.data.tool;
+        if(tool==='experiments.draft_presentation'||tool==='experiments.inference_presentation') return index;
+        return ['experiments.run','experiments.inference_run','experiments.draft_cancelled',
+          'experiments.inference_draft_cancelled'].includes(tool) ? -1 : last;
+      },-1);
       const latestIntake = state.entries.reduce((last, entry, index) => entry.event === 'done' && entry.data.data_intake ? index : last, -1);
       let draftCard: Scalars|undefined;
       let inferCard: InferenceDraft|undefined;
@@ -211,7 +224,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             const reply = entry.event==='clarify'||entry.event==='done';
             const card = reply?draftCard:undefined;
             const inference = reply?inferCard:undefined;
-            const currentDraft = draftIndex===latestDraft && index>=requestStart;
+            const currentDraft = draftIndex>=0 && draftIndex===latestDraft;
             const draftTitle = inference ? '推理方案' : '训练方案';
             const ready = inference?.ready ?? card?.draft_ready===true;
             const revision = inference?.revision ?? card?.draft_revision;
@@ -235,9 +248,9 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             const actualText = entry.event==='done'&&outcome.hasTask?'超像素任务已受理，请查看任务卡片中的实时状态。':entry.event === 'done' && outcome.hasBatch
               ? outcome.batch ? batchExplanation(outcome.batch) : '本轮批量结果无法核验，未开启批量操作。' : entryText(entry);
             const draftContent = inference
-              ? <InferenceDraftCard card={inference} active={currentDraft} canAct={canAct} send={sendAction}/>
+              ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&actionsEnabled} send={sendAction}/>
               : card ? <DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
-                    canAct={canAct} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
+                    canAct={currentDraft&&actionsEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
                     onPreprocess={() => setEditorKind('classification')}/> : null;
             return [visible&&<li key={`message:${index}`} data-event={entry.event}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}

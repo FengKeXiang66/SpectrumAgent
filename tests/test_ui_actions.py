@@ -212,8 +212,13 @@ def test_action_message_rejects_unknown_mixed_or_out_of_range_input(client, body
     (TRAIN_CONFIRM, '好的，确认训练吧'),
     (STUDY_CONFIRM, '嗯，确认寻优'),
     (INFERENCE_CONFIRM, '没问题，确认推理'),
+    (TRAIN_CONFIRM, 'OK 开始训练'),
+    (TRAIN_CONFIRM, 'okay，确认训练'),
+    (STUDY_CONFIRM, '可以，确认寻优'),
+    (INFERENCE_CONFIRM, '行，确认推理'),
 ])
 def test_polite_confirmation_still_requires_complete_explicit_command(pattern, text):
     assert pattern.fullmatch(text)
     assert not pattern.fullmatch('还没准备好，' + text)
     assert not pattern.fullmatch(text + '，先不要执行')
+    assert all(not pattern.fullmatch(prefix) for prefix in ('OK', '好的', '可以', 'OK 但把窗口改 9'))

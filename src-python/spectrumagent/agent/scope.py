@@ -49,6 +49,7 @@ POLICIES = {
 SINGLE_LOOP_POLICIES = {
     'experiments.explain_result': 'global', 'experiments.pairing_preview': 'global',
     'experiments.paired_training_prepare': 'global', 'experiments.group_split_preview': 'global',
+    'experiments.workspace_training_prepare': 'global',
 }
 
 POLICIES.update({
@@ -638,9 +639,9 @@ class ScopedToolRegistry:
                     check(value,'recipe_version_id')
 
     @staticmethod
-    def _catalog(rows):
+    def _catalog(rows, *, start=1):
         result={'dataset_count':len(rows),'count':len(rows),'truncated':False}
-        for i,m in enumerate(rows,1):
+        for i,m in enumerate(rows,start):
             result.update({f'dataset_{i}_id':m['cube_id'],f'dataset_{i}_ref':m['ref'],f'dataset_{i}_name':m['display_name'],f'dataset_{i}_available':m['available']})
         return result
 
@@ -734,6 +735,14 @@ class ScopedToolRegistry:
             return {'cube_id':args['cube_id'],'status':'need_seed','class_code':args.get('class_code'),
                     'detail':'本会话没有有效种子，请在画布重新指认；共享草稿不继承其他会话手势。'}
         if self.work and name=='datasets.list':
+            if 'offset' in args:
+                offset = args['offset']
+                page = self.service.members(self.session_id, after=offset, limit=args['limit'])
+                rows = page['members']
+                total = self.binding['member_count']
+                return {**self._catalog(rows, start=offset+1), 'dataset_count':total, 'count':total,
+                        'offset':offset, 'page_count':len(rows), 'next_offset':page['next_after'],
+                        'truncated':page['next_after'] is not None}
             rows=self.service.members(self.session_id,limit=20)['members']
             return {**self._catalog(rows),'dataset_count':self.binding['member_count'],'count':self.binding['member_count'],'truncated':len(rows)<self.binding['member_count']}
         if self.work and name=='datasets.resolve':
@@ -755,10 +764,11 @@ class ScopedToolRegistry:
             return {'status':'ambiguous' if matches else 'not_found','match_count':len(matches)}
         if self.work and name=='versions.list':
             return {'version_count':1,'truncated':False,'version_1_id':self.binding['dataset_version_ref'],'version_1_cube_count':self.binding['member_count'],'version_1_content_hash':self.binding['version_content_hash'],'version_1_is_frozen':1}
-        from .tool_context import owner_session, owner_turn
+        from .tool_context import owner_session, owner_turn, request_control
         token = owner_session.set(self.session_id)
         turn = (self.call_round.get('turn_id') or self.call_round['id']) if self.call_round else None
         turn_token = owner_turn.set(turn)
+        control_token = request_control.set(getattr(self, 'control', None))
         try:
             from spectrumagent.preprocess import submissions
             if self.call_round is None or name not in {'workspace.preprocess','workspace.classify','preprocess.recipe_create','preprocess.recipe_version_add',
@@ -789,6 +799,7 @@ class ScopedToolRegistry:
                         and (result.get('run_id') or 'succeeded' in result)):
                     result={**result,'submission_ref':submission.submission_ref}
         finally:
+            request_control.reset(control_token)
             owner_turn.reset(turn_token)
             owner_session.reset(token)
         if name=='annotations.context':

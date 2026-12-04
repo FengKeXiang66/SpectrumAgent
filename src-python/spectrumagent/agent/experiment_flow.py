@@ -520,6 +520,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 yield from finish('已请求取消实验。准备数据时在当前文件、摘要分块或取谱行块的检查点停止，其他阶段在下一个安全检查点停止。', outcome='working')
                 return
             dialogue.cancel(session)
+            yield machine._step_event(store.add_step(row, 'experiments.draft_cancelled', {}, 'ok', {}, 0))
             yield from finish('已退出本次实验对话，草稿保留；可说“继续数值实验”恢复。', outcome='cancelled')
             return
         if CONFIRM.fullmatch(content.strip()):

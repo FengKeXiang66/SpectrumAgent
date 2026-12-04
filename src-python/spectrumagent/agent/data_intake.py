@@ -21,6 +21,7 @@ from spectrumagent.experiments.conversation import PATHS
 from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.experiments.pairing import resolve_annotation_header
 from .llm import ABSOLUTE_FRAGMENT
+from .single_loop import enabled as single_loop_enabled
 
 
 COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配对标注|调整标注路径|进入预处理|配置预处理与训练|进入人工标注|查看导入异常|取消数据导入)\s+([0-9a-f-]{36})(?:\s+(未标注|已有标注))?[。！!\s]*$')
@@ -28,6 +29,10 @@ UNLABELED = re.compile(r'未标注|尚未标注|没有标注|不带标注|不含
 LABELED = re.compile(r'已有标注|带有标注|带标注|有标注|标注好|已标注|带标签|有标签')
 VIEW = re.compile(r'(?:请|帮我)?(?:查看|列出|显示)(?:全部|所有)?(?:已导入|已登记)(?:的)?(?:数据|数据集|样品)[。！!\s]*$')
 TRAIN_ACTIONS = {'统一训练', '配置预处理与训练', '进入预处理'}
+DATASET_REF = re.compile(r'(?<![a-zA-Z0-9_-])D[0-9]+(?:\s*[-–—~～至到]\s*D?[0-9]+)?(?![a-zA-Z0-9_-])', re.I)
+IMPORTED_DIRECTORY = re.compile(r'已导入(?:的)?\s*([A-Za-z][A-Za-z0-9_-]*)\s*数据')
+CURRENT_TRAINING = re.compile(r'(?:请|帮我)?(?:使用|用|基于)(?:当前已导入数据|当前已标注数据|这批数据|当前项目数据)'
+                              r'(?:新建|创建|建立)(?:分类(?:训练)?方案|训练方案)')
 IMPORT_REQUEST = re.compile(r'^(?:(?:请你|请|帮我|麻烦|我想|我要|需要|希望|现在)\s*)*(?:导入|接入|重新导入|开始导入)')
 LABEL_COMMAND = re.compile(r'^创建导入标签\s+([0-9a-f-]{36})\s+([\s\S]+)$')
 LABEL_NAMES = re.compile(r'^(?:(?:请|帮我|我要|我想|需要)\s*)*(?:为(?:刚导入|本次导入|这批|当前)(?:的)?数据)?'
@@ -39,14 +44,16 @@ def snapshot(path):
     return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
-def workspace_training_requested(text):
+def workspace_training_requested(text, *, single_loop=False):
     """An action clause may be followed by questions about the created draft."""
-    if not re.search(r'已导入|已标注|当前项目|当前.*数据|这批数据', text):
+    explicit_reference = DATASET_REF.search(text)
+    if not explicit_reference and not re.search(r'已导入|已标注|当前项目|当前.*数据|这批数据', text):
         return False
     for clause in re.split(r'[，,。；;\n]', text):
         if (re.search(r'(?:新建|创建|建立).*(?:分类(?:训练)?方案|训练方案)', clause)
                 and not re.search(r'不要|不用|不需要|不想|先不|暂不|怎么|如何|是否|是不是|能否|为什么|有什么|[?？]', clause)):
-            return True
+            if not single_loop or explicit_reference or IMPORTED_DIRECTORY.search(clause) or CURRENT_TRAINING.fullmatch(clause.strip()):
+                return True
     return False
 
 
@@ -73,7 +80,7 @@ class DatasetIntake:
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
         current = dialogue._read(machine.session_id) if dialogue else None
-        if text == OPEN or workspace_training_requested(text):
+        if text == OPEN or workspace_training_requested(text, single_loop=single_loop_enabled()):
             return self.generate(machine, content, '统一训练', state)
         if state and state['imported_ids'] and re.fullmatch(
                 r'(?:我)?(?:已经|已)?(?:对(?:这批)?数据)?标(?:注)?(?:完成|完毕|完了|好了|好)(?:了)?', text):
@@ -108,7 +115,8 @@ class DatasetIntake:
             return self.generate(machine, content, 'list', state)
         # Explicit training/test, Study, NPZ and inference requests keep their
         # established experiment routes. A generic path does not select those.
-        explicit_experiment = bool(re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
+        explicit_experiment = bool(workspace_training_requested(text)
+                                   or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
                                    or any(Path(path).suffix.lower() == '.npz' for path in paths))
         active = state and state['stage'] not in {'imported', 'cancelled', 'labels'}
         new_request = bool(IMPORT_REQUEST.search(text))
@@ -133,6 +141,15 @@ class DatasetIntake:
                          created_at=now(), issues=[], pairs=[], imported_ids=[], ready_ids=[])
             return self.generate(machine, content, 'start', state, paths=paths, choice=choice)
         return None
+
+    def catalog_rows(self):
+        offset = 0
+        while True:
+            page = self.registry.catalog(limit=100, offset=offset)
+            yield from page['datasets']
+            offset += len(page['datasets'])
+            if offset >= page['total'] or not page['datasets']:
+                break
 
     def refresh_annotations(self, state):
         # A saved manual annotation is as usable as an imported ROI. Intake's
@@ -389,14 +406,16 @@ class DatasetIntake:
                         from spectrumagent.projects import current
                         targets = [r[0] for r in db.execute('SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? ORDER BY d.rowid', (current(db),))]
                 from spectrumagent.agent.authorization import dataset_references
-                catalog = self.registry.catalog(limit=100, offset=0)['datasets']
-                selected = dataset_references(content, [{'id':r['id'],'ref':'D'+str(i)} for i,r in enumerate(catalog,1)])
-                if selected:
-                    targets = selected
+                if DATASET_REF.search(content):
+                    catalog = [{'id': row['id'], 'ref': f'D{index}'}
+                               for index, row in enumerate(self.catalog_rows(), 1)]
+                    selected = dataset_references(content, catalog)
+                    if selected:
+                        targets = selected
                 from .step_plan import read as read_plan
                 plan = read_plan(self.database, sid)
                 scope_text = content + ('\n'+plan['document']['preamble'] if plan and plan['step'] == 0 else '')
-                named = re.search(r'已导入(?:的)?\s*([A-Za-z][A-Za-z0-9_-]*)\s*数据', scope_text)
+                named = IMPORTED_DIRECTORY.search(scope_text)
                 if named:
                     key = named[1].casefold()
                     targets = [cube for cube in targets if key in {p.casefold() for p in Path(self.registry.get(cube)[0].header_path).parts}]
@@ -439,18 +458,11 @@ class DatasetIntake:
                 ids = []
                 lines = []
                 listing = {}
-                offset = 0
-                while True:
-                    page = self.registry.catalog(limit=100, offset=offset)
-                    titles = {'need_annotation': '待标注', 'need_preprocess': '已标注，可配置训练', 'ready': '已标注，有配方结果'}
-                    for record in page['datasets']:
-                        ids.append(record['id'])
-                        index = len(ids)
-                        listing.update({f'dataset_{index}_id': record['id'], f'dataset_{index}_name': record['display_name']})
-                        lines.append(f"D{index} · {record['display_name']} · {titles.get(record.get('workflow_status'), '待标注')}")
-                    offset += len(page['datasets'])
-                    if offset >= page['total']:
-                        break
+                titles = {'need_annotation': '待标注', 'need_preprocess': '已标注，可配置训练', 'ready': '已标注，有配方结果'}
+                for index, record in enumerate(self.catalog_rows(), 1):
+                    ids.append(record['id'])
+                    listing.update({f'dataset_{index}_id': record['id'], f'dataset_{index}_name': record['display_name']})
+                    lines.append(f"D{index} · {record['display_name']} · {titles.get(record.get('workflow_status'), '待标注')}")
                 listing['count'] = len(ids)
                 from . import context as memory
                 context = json.loads(store.session(sid)['context_json'] or '{}')

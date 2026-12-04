@@ -10,7 +10,7 @@ from test_experiment_conversation import config_for, machine_for, patch_for, too
 
 from backend.identity import EngineIdentity
 from spectrumagent.agent import single_loop
-from spectrumagent.agent.llm import ChatResult, _egress_blocked
+from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, ChatResult, _egress_blocked, _hide_user_paths
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.agent.workflow import CORE_TOOLS, SINGLE_LOOP_CORE_TOOLS
@@ -137,6 +137,73 @@ def test_active_workspace_numbered_split(single_app, tmp_path):
     view = base._read(sid)['document']
     assert len(view['test']['members']) == 3 and len(view['train']['members']) == 9
     assert not model.routes and base.tasks.latest(sid) is None
+
+
+def test_path_redaction_preserves_prose_separators():
+    prose = 'infer_PE / infer_PET；**分类训练 / Study**'
+    assert not ABSOLUTE_FRAGMENT.search(prose)
+    for path in ('/Users/a/b', '/etc/passwd', '/tmp/with space/x.npz', r'C:\private folder\x.npz', r'\\server\share\a.npz'):
+        assert path not in ABSOLUTE_FRAGMENT.sub('本地输入源', f'打开 {path}')
+        [message] = _hide_user_paths([{'role': 'user', 'content': f'打开 {path}'}])
+        assert message['content'].strip() == '打开  本地输入源'
+
+
+def test_core_prompt_explains_saved_annotations_and_confirmation(single_app):
+    def answer(messages, tools):
+        prompt = system_messages(messages)
+        assert 'need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案' in prompt
+        assert all(word in prompt for word in ('卡片主按钮', '确认训练', '确认寻优', '确认推理'))
+        return say('可以使用已保存的标注。')
+
+    model = Model(answer)
+    assert send(single_app, owner(single_app), '这些图已经标注了，下一步怎么做？', model)[-1][0] == 'done'
+
+
+def test_inference_inspect_recovers_with_safe_header_summary(single_app, tmp_path):
+    sid = owner(single_app)
+    directory = tmp_path / 'private-envi'
+    directory.mkdir()
+    (directory / '00-damaged.hdr').write_text('broken')
+    source = directory / 'private-file.hdr'
+    envi_scene(source, np.arange(1100, 1145, 5))
+    base = single_app.state.agent_tools.experiment_dialogue
+    base.capture(sid, f'训练数据 "{directory}"')
+    base.inference.capture(sid, f'推理 "{directory}"')
+    inspect = lambda ref: tool('experiments.inference_inspect', {'source_ref': ref})
+
+    def wrong_ref(messages, _):
+        user = next(m['content'] for m in reversed(messages) if m['role'] == 'user')
+        assert '同一输入源（推理引用 I1；实验引用 S1）' in user and 'S1、I1' not in user
+        return inspect('S1')
+
+    def recover(messages, _):
+        summary = next(json.loads(m['content']) for m in messages if m['role'] == 'tool')
+        assert summary['error'] == 'INFERENCE_INPUT_INVALID' and summary['available_refs'] == 'I1'
+        return inspect('I1')
+
+    model = Model(wrong_ref, recover, say('已核验输入。'))
+    events = send(single_app, sid, f'请检查 "{directory}" 的推理输入', model)
+    assert events[-1][0] == 'done' and not any(event == 'error' for event, _ in events), events
+    metadata = card(events, 'experiments.inference_inspect')
+    assert metadata['envi_files'] == 2 and metadata['envi_bands'] == 9
+    assert metadata['envi_wavelength_min'] == 1100 and metadata['envi_wavelength_max'] == 1140
+    assert metadata['envi_has_wavelength_units'] and metadata['envi_wavelength_unit'] == 'nm'
+    assert all(secret not in str(events) + str(model.requests) for secret in (str(directory), source.name, '00-damaged'))
+
+
+def test_finished_experiment_does_not_capture_new_inference_path(single_app, tmp_path):
+    from backend.database import connect_database
+
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    with connect_database(base.database) as db:
+        db.execute("UPDATE experiment_dialogue SET run_status='succeeded' WHERE session_id=?", (sid,))
+    previous = base._read(sid)['sources']
+    path = tmp_path / 'independent-inference'
+    path.mkdir()
+    model = Model(enable('inference'), say('可以检查 I1。'))
+    events = send(single_app, sid, f'请用归档模型推理 "{path}"', model)
+    assert events[-1][0] == 'done' and base._read(sid)['sources'] == previous
+    assert base.inference.read(sid)['sources'] == {'I1': str(path)}
 
 
 @pytest.mark.parametrize('command', ['发起寻优', '预处理用默认'])

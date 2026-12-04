@@ -174,9 +174,17 @@ class InferenceDialogue:
 
     def inspect(self, owner, ref):
         row = self.read(owner)
-        path = Path(row['sources'].get(ref,''))
+        sources = (row or {}).get('sources', {})
+        path = Path(sources.get(ref, ''))
+        try:
+            return self._inspect_source(owner, ref, path)
+        except (OSError, ValueError, KeyError) as error:
+            raise DataError('INFERENCE_INPUT_INVALID', '输入源引用不存在或不可读',
+                            available_refs='、'.join(key for key in sources if key != ref)) from error
+
+    def _inspect_source(self, owner, ref, path):
         if not path.is_absolute() or not path.exists():
-            raise DataError('INFERENCE_INPUT_INVALID','输入源引用不存在或不可读')
+            raise ValueError('unavailable source')
         npzs = sorted(path.rglob('*.npz')) if path.is_dir() else ([path] if path.suffix.lower()=='.npz' else [])
         headers = sorted(path.rglob('*.hdr')) if path.is_dir() else ([path] if path.suffix.lower()=='.hdr' else [])
         result = {'source_ref':ref,'npz_files':len(npzs),'envi_files':len(headers)}
@@ -185,6 +193,30 @@ class InferenceDialogue:
                 for i,key in enumerate(data.files[:12],1):
                     result[f'field_{i}_name'] = self.redact(owner,key)
                     result[f'field_{i}_shape'] = ' × '.join(map(str,data[key].shape))
+        if headers:
+            from spectrumagent.data.readers import open_envi
+            from spectrumagent.data.readers.header import key_name
+            from .inputs import WAVELENGTH_UNITS
+
+            result['envi_metadata_available'] = False
+            for header in headers:
+                try:
+                    dataset = open_envi(header)
+                except (DataError, OSError, ValueError):
+                    continue
+                unit = next((value for key, value in dataset.metadata.items()
+                             if key_name(key) == 'wavelengthunits'), None)
+                result.update(envi_metadata_available=True, envi_bands=dataset.shape[2],
+                              envi_has_wavelength_units=unit is not None)
+                if dataset.wavelengths:
+                    result.update(envi_wavelength_min=min(dataset.wavelengths),
+                                  envi_wavelength_max=max(dataset.wavelengths))
+                if isinstance(unit, str):
+                    for canonical, aliases in WAVELENGTH_UNITS.items():
+                        if unit.strip().lower() in aliases:
+                            result['envi_wavelength_unit'] = canonical
+                            break
+                break
         return result
 
     def preset(self, model):

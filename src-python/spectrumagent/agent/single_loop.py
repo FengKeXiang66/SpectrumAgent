@@ -6,19 +6,20 @@ from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat
 
+from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.experiments.conversation import PATHS, describe
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .tool_context import owner_session
-from .tools import NoArguments, ToolInput
+from .tools import NoArguments, Reference, ToolInput
 
 EXPERIMENT_READS = frozenset({
-    'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list',
+    'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
 })
 EXPERIMENT_WRITES = frozenset({
     'experiments.draft_update', 'experiments.workspace_split', 'experiments.study_prepare',
     'experiments.pairing_preview',
-    'experiments.paired_training_prepare', 'experiments.group_split_preview',
+    'experiments.paired_training_prepare', 'experiments.group_split_preview', 'experiments.workspace_training_prepare',
 })
 RESULTS_READS = frozenset({
     'experiments.history_list', 'experiments.history_select', 'experiments.history_compare',
@@ -52,7 +53,8 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；preprocess_recipe 配方；regression 定量回归；admin 数据源、导入、删除和系统设置。
 查询、比较归档实验、实物评价或解读 PLS-DA 回归系数、VIP 时，使用 results 中对应工具（系数和 VIP 解读用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
-分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。"""
+工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
+分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
 RESULTS_PROMPT = """通过 history_list 核对真实实验编号，再按需用 history_select 打开、history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
 解读现有结果用 explain_result，PLS-DA 回归系数或 VIP 用 topic=coefficients。
@@ -92,6 +94,11 @@ class ExplainResult(ToolInput):
     topic: Literal['result', 'coefficients'] = 'result'
 
 
+class WorkspaceTrainingPrepare(ToolInput):
+    cube_ids: Annotated[list[Reference], Field(min_length=1)] | None = None
+    no_defaults: bool = False
+
+
 def draft_metadata(dialogue, owner):
     draft = dialogue._read(owner) or {}
     document = draft.get('document') or {}
@@ -120,7 +127,8 @@ def register_tools(registry, dialogue):
         try:
             return {key: [dialogue._source(record, ref) for ref in refs] for key, refs in specified.items() if refs}
         except ValueError:
-            raise DataError('EXPERIMENT_SOURCE_INVALID', '输入源不可读，请核对本轮引用') from None
+            raise DataError('EXPERIMENT_SOURCE_INVALID', '输入源不可读，请核对本轮引用',
+                            available_refs='、'.join(record['sources'])) from None
 
     def pair(args):
         owner = owner_session.get()
@@ -136,6 +144,19 @@ def register_tools(registry, dialogue):
 
     def paired_training(_):
         dialogue.prepare_paired_baseline(owner_session.get())
+        return {'status': 'draft'}
+
+    def workspace_training(args):
+        from spectrumagent.experiments.workspace_training import confirmed_cube_ids, prepare
+        from .tool_context import request_control
+
+        owner = owner_session.get()
+        intake = registry.data_intake
+        with connect_database(dialogue.database) as db:
+            targets = confirmed_cube_ids(db) if args.cube_ids is None else args.cube_ids
+        control = request_control.get()
+        prepare(dialogue, intake.registry, intake.sessions, owner, targets,
+                control.check if control else lambda: None, no_defaults=args.no_defaults)
         return {'status': 'draft'}
 
     def split(args):
@@ -172,6 +193,9 @@ def register_tools(registry, dialogue):
                       '预览用户给定的训练和测试 ENVI / ROI 配对。只接收当前 S 引用，不启动计算。', pair)
     registry.register('experiments.paired_training_prepare', NoArguments,
                       '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
+    registry.register('experiments.workspace_training_prepare', WorkspaceTrainingPrepare,
+                      '使用当前项目已确认的区域标注新建草稿。指定样品时传目录核验后的实际 cube_ids；全部已确认标注才省略。'
+                      '用户要求不用默认值时传 no_defaults=true。只建草稿，等待用户另行确认，不启动训练。', workspace_training)
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
@@ -207,7 +231,12 @@ class SingleLoop:
     def bind(self, raw, kits):
         paths = bool(PATHS.search(raw))
         if 'experiment' in kits and 'experiments.draft_update' in self.names and 'experiment' not in self.captured:
-            if paths or not self.dialogue._read(self.owner):
+            from spectrumagent.experiments.inference_dialogue import INTENT
+
+            draft = self.dialogue._read(self.owner)
+            archived_inference = draft and draft['run_status'] != 'idle' and (
+                'inference' in kits or INTENT.search(PATHS.sub(' ', raw)))
+            if not archived_inference and (paths or not draft):
                 self.dialogue.capture(self.owner, raw, pairing=True)
             self.captured.add('experiment')
         if 'inference' in kits and 'experiments.inference_update' in self.names and 'inference' not in self.captured:
@@ -270,8 +299,15 @@ class SingleLoop:
         for kit, sources in self.sources.items():
             if kit in kits:
                 for ref, path in sources.items():
-                    refs.setdefault(path, []).append(ref)
-        safe = PATHS.sub(lambda match: '、'.join(refs.get(match['quoted'] or match['bare'], ['本地输入源'])), raw)
+                    refs.setdefault(path, {})[kit] = ref
+
+        def label(match):
+            roles = refs.get(match['quoted'] or match['bare'], {})
+            if len(roles) == 2:
+                return f"同一输入源（推理引用 {roles['inference']}；实验引用 {roles['experiment']}）"
+            return next(iter(roles.values()), '本地输入源')
+
+        safe = PATHS.sub(label, raw)
         # _messages appends this turn's tool exchanges after the current user message.
         user = max(i for i, message in enumerate(messages) if message['role'] == 'user')
         messages[user] = {'role': 'user', 'content': self.redact(safe)}
@@ -320,7 +356,8 @@ class SingleLoop:
         """Publish the existing desktop cards after a local tool completes."""
         from .experiment_flow import result_answer
 
-        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare'}:
+        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare',
+                    'experiments.workspace_training_prepare'}:
             view = self.dialogue.presented(self.owner, turn, check=check)
             card = self.dialogue.draft_presentation(self.owner, view, check)
             notes = '\n\n'.join(filter(None, [summary.get('unapplied_notes'), note]))

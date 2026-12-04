@@ -35,6 +35,11 @@ LIMIT = 50
 Revision = Annotated[int, Field(ge=0)]
 
 
+class DatasetPage(ToolInput):
+    offset: Annotated[int, Field(ge=0)] = 0
+    limit: Annotated[int, Field(ge=1, le=100)] = LIMIT
+
+
 def _resource_operation(*, restore=True, required=False):
     def decorate(method):
         @wraps(method)
@@ -203,6 +208,19 @@ def dataset_catalog(datasets):
                        f"dataset_{index}_name": names[identifier]})
         for key, value in zip(("n_lines", "n_samples", "n_bands"), data.get("shape", ())):
             result[f"dataset_{index}_{key}"] = value
+    return result
+
+
+def dataset_page(datasets, args):
+    page = datasets.catalog(offset=args.offset, limit=args.limit)
+    rows, total = page['datasets'], page['total']
+    end = args.offset + len(rows)
+    result = dict(dataset_count=total, count=total, offset=args.offset, page_count=len(rows),
+                  next_offset=end if end < total and rows else None, truncated=end < total)
+    for index, row in enumerate(rows, args.offset+1):
+        result.update({f'dataset_{index}_id': row['id'], f'dataset_{index}_ref': f'D{index}',
+                       f'dataset_{index}_name': row['display_name'],
+                       f'dataset_{index}_workflow_status': row['workflow_status']})
     return result
 
 
@@ -847,14 +865,19 @@ class Workflows:
         return summary
 
 
-def register_workflows(registry, **services):
+def register_workflows(registry, *, paged_datasets=False, **services):
     workflows = Workflows(**services)
     datasets, sessions, diffusion, runner = workflows.datasets, workflows.sessions, workflows.diffusion, workflows.runner
     # Replace only v2 observations. v1 snapshots/descriptions remain byte-stable.
     registry._tools.pop("datasets.list")
     registry._tools.pop("datasets.describe")
-    registry.register("datasets.list", NoArguments, "可读数据集目录；返回 dataset_i_id、dataset_i_name、dataset_i_ref，按导入顺序，禁止要求用户抄 UUID",
-                      (lambda _: dataset_catalog(datasets)) if datasets is not None else None)
+    if paged_datasets:
+        registry.register("datasets.list", DatasetPage,
+                          "分页读取当前项目数据集的名称、D 序号、实际 ID 和工作状态。按 next_offset 继续核对范围，禁止要求用户抄 UUID。",
+                          (lambda args: dataset_page(datasets, args)) if datasets is not None else None)
+    else:
+        registry.register("datasets.list", NoArguments, "可读数据集目录；返回 dataset_i_id、dataset_i_name、dataset_i_ref，按导入顺序，禁止要求用户抄 UUID",
+                          (lambda _: dataset_catalog(datasets)) if datasets is not None else None)
     from . import DescribeArguments
     registry.register("datasets.describe", DescribeArguments, "按内部 ID 查询数据集的安全名称与形状摘要",
                       (lambda a: dataset_description(datasets, a.dataset_id)) if datasets is not None else None)

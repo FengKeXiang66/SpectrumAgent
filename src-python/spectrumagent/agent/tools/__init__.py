@@ -283,7 +283,9 @@ class ToolRegistry:
             safe = safe_error(error)
             fields = [{"field": safe[f"field_{i}_location"], "message": safe[f"field_{i}_message"]}
                       for i in range(1, 9) if f"field_{i}_location" in safe]
-            metadata = {key:value for key,value in safe.items() if key in {'latest_revision','run_id','completed_count'} or key.startswith('difference_')}
+            metadata = {key:value for key,value in safe.items()
+                        if key in {'latest_revision','run_id','completed_count','available_refs','workspace_sample_error'}
+                        or key.startswith('difference_')}
             raise DataError(error.code, safe.get('detail', error.code), **metadata, **({'fields': fields} if fields else {})) from None
         # Return summaries only. Future draft bindings must implement their
         # specified scalar whitelist here, never return full REST documents.
@@ -403,7 +405,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         registry.register(ENABLE_KIT, EnableKitArguments if unified else LegacyEnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
                           lambda arguments: {"kit": arguments.kit, "enabled": True})
         from .workflows import register_workflows
-        register_workflows(registry, datasets=datasets, runner=runner, comparison=comparison,
+        register_workflows(registry, paged_datasets=unified, datasets=datasets, runner=runner, comparison=comparison,
                            sessions=sessions, diffusion=diffusion, batch_prepare=batch_prepare)
         # Bound by the request-local ScopedToolRegistry, never by a shared
         # Workflows.current_session field. v1's pinned snapshot is unchanged.

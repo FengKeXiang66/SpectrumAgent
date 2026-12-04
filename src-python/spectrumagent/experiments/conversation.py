@@ -957,11 +957,12 @@ class ExperimentDialogue:
         axis = document.get('axis') or {}
         counts = document.get('split_counts')
         summary = []
+        pictures = []
+        workspace_notes = ''
         if document.get('workspace_selection'):
-            summary.append('已保存区域标注已接入统一训练流程；无需先运行旧配方预处理。')
-            summary.append(document['notes'])
-            summary.extend(f"第 {item['number']} 张 · {item['name']} · " + '、'.join(
-                f'{name} {count} 像元' for name, count in item['counts'].items()) for item in document['workspace_selection'])
+            workspace_notes = document.get('notes', '')
+            pictures = [f"第 {item['number']} 张 · {item['name']} · " + '、'.join(
+                f'{name} {count} 像元' for name, count in item['counts'].items()) for item in document['workspace_selection']]
         if counts:
             summary.append(f"训练 {counts['训练']} 幅 · 测试 {counts['测试']} 幅 · {len(document.get('classes', []))} 类 · 按中心像元评价")
         else:
@@ -972,11 +973,20 @@ class ExperimentDialogue:
                     sizes.append(f"{title} {len(spec['members'])} 幅")
                 elif spec.get('kind') == 'npz' and spec.get('source_refs'):
                     sizes.append(f"{title} {len(spec['source_refs'])} 个 NPZ 来源")
+                elif key == 'test' and pictures:
+                    sizes.append('测试待划分')
             if sizes:
                 summary.append(' · '.join(sizes))
         usage = document.get('test_usage')
         if usage:
             summary.append('测试用途：开发复现核验' if usage == 'development_regression' else '测试用途：独立测试')
+        plan_lines = view['plan'].splitlines()
+        preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
+        if preprocessing:
+            summary.append('预处理：' + ' → '.join(line.partition('：')[2].split('，', 1)[0] for line in preprocessing))
+        model = next((line for line in plan_lines if line.startswith(('PLS-DA：', 'SVM：', '随机森林：'))), '')
+        if model:
+            summary.append(model.split('，', 1)[0])
         checks = view.get('split_checks')
         if checks and checks['conflicts']:
             summary.append(f"划分核验发现 {len(checks['conflicts'])} 项交叉，请展开核对。")
@@ -991,6 +1001,7 @@ class ExperimentDialogue:
         previous = record['previous_document_json']
         changes = draft_changes(json.loads(previous) if previous else None, document)
         result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
+                      draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes,
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
         if view['can_run'] and record['reviewed_revision'] == record['revision'] == view['revision']:
             result['draft_review_token'] = record['review_turn']

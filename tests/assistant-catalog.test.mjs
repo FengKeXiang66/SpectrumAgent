@@ -189,5 +189,33 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.equal((html.match(/历史导入记录/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);
     });
+    await t.test('latest training draft stays actionable until submitted or cancelled', () => {
+      const review = { draft_revision: 4, draft_ready: true, draft_review_token: id,
+        draft_summary: '训练 11 幅 · 测试 1 幅\n测试用途：独立测试\n预处理：SNV',
+        draft_changes: '测试输入已更新', draft_images: '第 1 张 · PE_01 · PE 32 像元' };
+      const user = content => ({ event: 'user', data: { content } });
+      const receipt = (tool, result_summary = {}) => ({event:'step',data:{seq:1,tool,status:'ok',result_summary}});
+      const reply = {event:'clarify',data:{question:'请核对并确认执行。'}};
+      const prefix = [user('生成方案'), receipt('experiments.draft_presentation', review), reply,
+        user('谢谢，我先看一下'), {event:'done',data:{content:'可以查看方案。'}}];
+      function render(entries, busy = false) {
+        function Probe() {
+          const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
+          return createElement(AssistantBar, { session: { ...session, state: { ...session.state, entries, busy } },
+            onHistory() {}, onViewer() {} });
+        }
+        return renderToStaticMarkup(createElement(Probe));
+      }
+      const html = render(prefix);
+      assert.match(html, /<button class="draft-primary">确认训练<\/button>/);
+      assert.match(html, /<details class="draft-details"><summary>图片清单与编号<\/summary><pre>第 1 张/);
+      assert.match(html, /本轮变更/);
+      assert.match(render(prefix, true), /<button class="draft-primary" disabled="">确认训练<\/button>/);
+      for (const terminal of ['experiments.run', 'experiments.inference_run', 'experiments.draft_cancelled']) {
+        assert.doesNotMatch(render([...prefix, receipt(terminal)]), /<button[^>]*>确认训练<\/button>/);
+      }
+      assert.match(render([user('生成方案'), receipt('experiments.draft_presentation', {...review, study_folds:3}), reply]),
+        /<button class="draft-primary">直接运行当前方案<\/button>/);
+    });
   } finally { await server.close(); }
 });

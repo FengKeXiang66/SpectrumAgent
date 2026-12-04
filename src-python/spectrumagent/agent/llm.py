@@ -204,8 +204,8 @@ def _json(value):
 _DENY_TEXT = re.compile(r"[a-z]:|\\|/[^\s/]+|\.(?:img|hdr|mat)\b|\blabel_map\b", re.I)
 _NESTED_ARRAY = re.compile(r"\[\s*\[")
 _REASONING_FILE = re.compile(r"\b[^\s/\\]+\.(?:npz|img|hdr|mat|csv|xlsx|json|ya?ml)\b", re.I)
-ABSOLUTE_FRAGMENT = re.compile(r"""(?i)["“‘'](?:[a-z]:[\\/]|[\\/])[^"”’'\r\n]+["”’']|"""
-                               r"""(?:(?<![a-z0-9_])[a-z]:[\\/]|\\\\|(?<![\w:/])\/)[^\r\n，,。；;、！？!?]+""")
+ABSOLUTE_FRAGMENT = re.compile(r"""(?i)["“‘'](?:[a-z]:[\\/]|\\|/(?=\S))[^"”’'\r\n]+["”’']|"""
+                               r"""(?:(?<![a-z0-9_])[a-z]:[\\/]|\\\\|(?<![\w:/])/(?=\S))[^\r\n，,。；;、！？!?]+""")
 
 
 def _hide_user_paths(messages):

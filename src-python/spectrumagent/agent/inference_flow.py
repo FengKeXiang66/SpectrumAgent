@@ -101,6 +101,7 @@ def generate(machine, content, *, confirmation=None, ui_action=None, single_loop
             return
         if not ui_action and CANCEL.fullmatch(content.strip()):
             dialogue.cancel(owner)
+            yield machine._step_event(store.add_step(row, 'experiments.inference_draft_cancelled', {}, 'ok', {}, 0))
             yield from finish('已取消推理草稿或请求取消后台推理，后台任务在批次边界停止；已有产物保留。',outcome='cancelled')
             return
         if kind == 'inference_confirm' or not ui_action and CONFIRM.fullmatch(content.strip()):

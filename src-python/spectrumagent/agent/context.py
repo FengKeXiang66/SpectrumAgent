@@ -437,14 +437,20 @@ def observe(state, tool, arguments, result, round_id=None):
         return state
     if tool == "datasets.list":
         count = result.get("dataset_count", result.get("count", 0))
+        offset = int(result.get('offset', 0))
+        page_count = int(result.get('page_count', min(int(count), 200)))
         rows = []
-        for i in range(1, min(int(count), 200) + 1):
+        for i in range(offset+1, offset+page_count+1):
             identifier = result.get(f"dataset_{i}_id")
             if identifier:
                 rows.append({"index": i, "id": identifier,
                              "name": result.get(f"dataset_{i}_name", f"数据 {i}"),
                              "ref": result.get(f"dataset_{i}_ref", f"D{i}")})
-        if rows or count == 0:
+        if offset and rows:
+            previous = {row['index']: row for row in state.get('dataset_catalog', []) if row['index'] <= count}
+            previous.update({row['index']: row for row in rows})
+            rows = sorted(previous.values(), key=lambda row: row['index'])
+        if rows or count == 0 or 'offset' in result and offset == 0:
             state["dataset_catalog"] = rows
             _catalog(state, "dataset", [{"ordinal": row["index"], "id": row["id"], "ref": row["ref"],
                      "display": row["name"], "version": None} for row in rows], tool, round_id)

@@ -1,6 +1,6 @@
 """Bridge saved pixel annotations to the shared experiment/Study pipeline."""
 from copy import deepcopy
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -10,11 +10,36 @@ from scipy.ndimage import label as components
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
+from spectrumagent.api.registry import safe_name
+from spectrumagent.projects import current as current_project
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS
 from .service import save_arrays, sha256, write_json
 
 OPEN = '使用当前已标注数据新建训练方案'
+
+
+def confirmed_cube_ids(db):
+    return [row[0] for row in db.execute(
+        'SELECT c.cube_id FROM annotation_confirmation_state c '
+        'JOIN dataset_registry r ON r.id=c.cube_id '
+        'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
+        'JOIN annotation_version v ON v.id=c.annotation_version_id '
+        'WHERE r.project_id=? AND v.labeled_pixels>0 ORDER BY r.rowid', (current_project(db),))]
+
+
+@contextmanager
+def _sample_diagnostic(display_name):
+    from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT
+
+    try:
+        yield
+    except DataError as error:
+        detail = ABSOLUTE_FRAGMENT.sub('本地输入源', error.payload.detail)
+        raise DataError(error.code, f'样品“{display_name}”：{detail}', workspace_sample_error=True) from error
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise DataError('INVALID_LABEL_MAP', f'样品“{display_name}”：已保存标注无法读取，请重新保存标注。',
+                        workspace_sample_error=True) from error
 
 
 def verified_output(path, digest):
@@ -41,10 +66,11 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     with connect_database(dialogue.database) as db:
         for cube in cube_ids:
             projects.require(db, 'cube', cube)
+    names_by_id = registry.display_names()
     for cube in cube_ids:
         check()
         lease = sessions.resources.lease(cube, required=False) if sessions.resources else nullcontext()
-        with lease, sessions._lock, connect_database(dialogue.database) as db:
+        with _sample_diagnostic(safe_name(names_by_id.get(cube))), lease, sessions._lock, connect_database(dialogue.database) as db:
             row = db.execute('SELECT v.snapshot_ref,c.draft_revision,d.revision FROM annotation_confirmation_state c '
                 'JOIN annotation_version v ON v.id=c.annotation_version_id '
                 'JOIN annotation_draft d ON d.cube_id=c.cube_id WHERE c.cube_id=?', (cube,)).fetchone()
@@ -168,8 +194,10 @@ def split(dialogue, owner, test_numbers):
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
-            "review_turn=NULL,review_sources_json=NULL,active=1 WHERE session_id=? AND revision=? AND run_status='idle'",
-            (json.dumps(document, ensure_ascii=False), owner, record['revision']))
+            "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1 "
+            "WHERE session_id=? AND revision=? AND run_status='idle'",
+            (json.dumps(document, ensure_ascii=False), json.dumps(record['document'], ensure_ascii=False),
+             owner, record['revision']))
         if not updated.rowcount:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
         dialogue.clear_confirmation(db, owner)

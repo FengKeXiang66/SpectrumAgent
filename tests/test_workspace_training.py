@@ -5,13 +5,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from test_experiment_conversation import application, machine_for, ScriptedModel, tool, wait_task, workspace
+from test_experiment_conversation import application, enable_kit, machine_for, ScriptedModel, tool, wait_task, workspace
 from backend.database import connect_database
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.data import DataError
 from spectrumagent.experiments.inputs import image_samples
 from spectrumagent.experiments.study import group_kind
 from spectrumagent.experiments.workspace_training import prepare
+from spectrumagent import projects
 from test_data_intake import source, session
 from test_experiment_study import chat, until
 
@@ -28,6 +29,96 @@ def imported(app, tmp_path, count=6, *, prepare_training=True):
     if prepare_training:
         send('接下来对数据进行预处理')
     return owner, app.state.agent_tools.experiment_dialogue, send
+
+
+def test_workspace_training_tool_and_d_numbers_beyond_first_hundred(application, tmp_path, monkeypatch):
+    sid, base, send = imported(application, tmp_path, 15, prepare_training=False)
+    registry = application.state.dataset_registry
+    catalog = registry.catalog()['datasets']
+    names = [f'PE_{index:02}' for index in range(1, 9)] + [f'PP_{index:02}' for index in range(1, 8)]
+    rows = [dict(row, display_name=name) for row, name in zip(catalog, names)]
+    desired = [row['id'] for row in rows[:12]]
+    preceding = [dict(rows[0], display_name=f'先导入 {i}') for i in range(130)]
+    pages = []
+
+    def paged_catalog(*, limit=100, offset=0):
+        pages.append(offset)
+        return {'datasets': (preceding+rows)[offset:offset+limit], 'total':145}
+
+    monkeypatch.setattr(registry, 'catalog', paged_catalog)
+    send('用 D131–D142 的已标注图新建训练方案')
+    assert pages == [0, 100]
+    assert [row['cube_id'] for row in base._read(sid)['document']['workspace_selection']] == desired
+    send('用 D131-D142 的已标注图新建训练方案')
+    assert pages == [0, 100, 0, 100]
+    assert [row['cube_id'] for row in base._read(sid)['document']['workspace_selection']] == desired
+
+    def choose(messages):
+        page = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
+        assert page['dataset_count'] == 145 and page['dataset_131_name'] == 'PE_01'
+        assert page['dataset_142_name'] == 'PP_04' and page['dataset_142_workflow_status'] == 'need_preprocess'
+        return tool('experiments.workspace_training_prepare',
+                    {'cube_ids': [page[f'dataset_{i}_ref'] for i in range(131, 143)], 'no_defaults': True})
+
+    model = ScriptedModel(tool('datasets.list', {'offset':100}), choose)
+    events = list(machine_for(application, sid, model).message(content='用 PE_01 到 PP_04 这 12 张已标注图新建训练方案'))
+    assert events[-1][0] == 'clarify' and pages[-1] == 100, events
+    result = base._read(sid)['document']
+    assert [row['cube_id'] for row in result['workspace_selection']] == desired and not result['model']
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+
+
+def test_workspace_training_tool_rejects_foreign_and_work_session(application, tmp_path, monkeypatch):
+    sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
+    registry = application.state.dataset_registry
+    foreign_project = projects.Projects(base.database).create('其他项目')['id']
+    foreign_dir = tmp_path / 'foreign'
+    foreign_dir.mkdir()
+    images, _ = source(foreign_dir, 1)
+    with projects.bind(foreign_project):
+        foreign = str(registry.import_path(str(images)).datasets[0].id)
+    call = tool('experiments.workspace_training_prepare', {'cube_ids': [foreign]})
+    events = list(machine_for(application, sid, ScriptedModel(enable_kit('experiment'), call)).message(content='选指定图建草稿'))
+    assert events[-1][1]['code'] == 'RESOURCE_NOT_FOUND' and not base._read(sid)['document']
+
+    machine = machine_for(application, sid, ScriptedModel(call))
+    monkeypatch.setattr(machine.tools, 'work', True)
+    events = list(machine.message(content='选指定图建草稿'))
+    assert events[-1][1]['code'] == 'SESSION_SCOPE_MISMATCH' and not base._read(sid)['document']
+
+
+def test_workspace_training_names_stale_sample_and_split_compares_last_revision(application, tmp_path, monkeypatch):
+    sid, base, _ = imported(application, tmp_path, 3)
+    registry, sessions = application.state.dataset_registry, application.state.annotation_sessions
+    sources = base._read(sid)['document']['workspace_selection']
+    cube = sources[0]['cube_id']
+    with monkeypatch.context() as scoped:
+        def stale(*_args, **_kwargs):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def lease():
+                raise DataError('SEGMENTATION_STALE', f'过期来源 {tmp_path / "private.hdr"}')
+                yield
+            return lease()
+
+        scoped.setattr(sessions.resources, 'lease', stale)
+        with pytest.raises(DataError) as failure:
+            prepare(base, registry, sessions, sid, [cube])
+        assert failure.value.code == 'SEGMENTATION_STALE'
+        assert registry.display_names()[cube] in failure.value.payload.detail
+        assert str(tmp_path) not in failure.value.payload.detail
+
+    base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'],
+                                preprocessing=[{'op':'l2'}], model={'n_components':2}))
+    before = base._read(sid)['document']
+    from spectrumagent.experiments.workspace_training import split
+    split(base, sid, [1])
+    after = base._read(sid)
+    assert json.loads(after['previous_document_json']) == before
+    card = base.draft_presentation(sid, base.view(sid))
+    assert '测试输入已更新' in card['draft_changes']
+    assert 'l2' not in card['draft_changes'] and '模型参数' not in card['draft_changes']
 
 
 def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypatch):

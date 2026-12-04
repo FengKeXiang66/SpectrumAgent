@@ -105,6 +105,18 @@ def validation_error(code, error, allowed_fields=()):
 def safe_error(error):
     """Only curated diagnostics cross the tool boundary, as bounded scalars."""
     result = {'error': error.code}
+    if error.payload.context.get('workspace_sample_error') is True:
+        return {**result, 'detail': error.payload.detail, 'workspace_sample_error': True}
+    if error.code in {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}:
+        prefix = 'I' if error.code == 'INFERENCE_INPUT_INVALID' else 'S'
+        refs = error.payload.context.get('available_refs', '')
+        if not isinstance(refs, str):
+            refs = ''
+        refs = '、'.join(ref for ref in refs.split('、')[:12] if re.fullmatch(prefix + r'[1-9][0-9]{0,8}', ref))
+        result['detail'] = '输入源引用不存在或不可读，请核对已绑定的输入引用。'
+        if refs:
+            result['available_refs'] = refs
+        return result
     if error.code == 'STUDY_PREPARE_INVALID':
         return {**result, 'detail': error.payload.detail}
     if error.code in SAMPLE_EVALUATION_ERRORS:

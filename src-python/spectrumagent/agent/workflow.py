@@ -28,6 +28,8 @@ READ_TOOLS.update({'modeling.regression_plan_get', ENABLE_KIT})
 READ_TOOLS.update(unified.READS)
 RECOVERABLE = {"DRAFT_REVISION_CONFLICT", "SUPERPIXELS_REQUIRED", "LABEL_NOT_FOUND", "LABEL_REMOVED", "GESTURE_NOT_FOUND",
                "GESTURE_EXPIRED", "GESTURE_NOT_CURRENT", "CANDIDATE_STALE", "SEGMENTATION_STALE", "CANDIDATE_NOT_FOUND", "ANNOTATION_VERSION_REQUIRED"}
+SOURCE_ERRORS = {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}
+RECOVERABLE.update(SOURCE_ERRORS)
 
 
 def _authorized(state, cube_id=None):
@@ -797,6 +799,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     state.pop("save_requested", None)
                 store.save_context(session_id, state)
                 yield machine._step_event(step)
+                if error and error.code in SOURCE_ERRORS and call['name'] in READ_TOOLS:
+                    break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if single and call['name'].startswith('experiments.'):
                     if error and error.code == 'STUDY_PREPARE_INVALID':
                         if (single.confirmation and single.confirmation[0] == 'study'
@@ -809,6 +813,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         explanation = result['answer']
                     note = '\n\n'.join(filter(None, (explanation, model_note))) if call['name'] in {
                         'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare',
+                        'experiments.workspace_training_prepare',
                     } else model_note
                     if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, note, check_request)):
                         yield from single_receipt(receipt)
