@@ -14,21 +14,49 @@ from .tools import NoArguments, ToolInput
 
 EXPERIMENT_READS = frozenset({
     'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list',
-    'experiments.history_select', 'experiments.history_compare', 'experiments.sample_evaluation_get',
-    'experiments.explain_result',
 })
 EXPERIMENT_WRITES = frozenset({
     'experiments.draft_update', 'experiments.workspace_split', 'experiments.study_prepare',
-    'experiments.sample_evaluation_update', 'experiments.pairing_preview',
+    'experiments.pairing_preview',
     'experiments.paired_training_prepare', 'experiments.group_split_preview',
 })
+RESULTS_READS = frozenset({
+    'experiments.history_list', 'experiments.history_select', 'experiments.history_compare',
+    'experiments.sample_evaluation_get', 'experiments.explain_result',
+})
+RESULTS_WRITES = frozenset({'experiments.sample_evaluation_update'})
 INFERENCE_TOOLS = frozenset({
     'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update',
     'experiments.history_list',
 })
-WRITES = EXPERIMENT_WRITES | {'experiments.inference_update'}
-READS = EXPERIMENT_READS | (INFERENCE_TOOLS - WRITES)
-KITS = {'experiment': EXPERIMENT_READS | EXPERIMENT_WRITES, 'inference': INFERENCE_TOOLS}
+WRITES = EXPERIMENT_WRITES | RESULTS_WRITES | {'experiments.inference_update'}
+READS = EXPERIMENT_READS | RESULTS_READS | (INFERENCE_TOOLS - WRITES)
+KITS = {
+    'experiment': EXPERIMENT_READS | EXPERIMENT_WRITES,
+    'results': RESULTS_READS | RESULTS_WRITES,
+    'inference': INFERENCE_TOOLS,
+}
+WORKSPACE_ADDITIONS = {
+    'annotation': frozenset({
+        'annotations.open', 'labels.create', 'labels.update', 'labels.delete', 'labels.merge',
+        'labels.samples', 'ui.show',
+    }),
+    'preprocess_recipe': frozenset({'ui.show'}),
+    'regression': frozenset({'ui.show'}),
+    'admin': frozenset({
+        'sources.list', 'sources.scan', 'datasets.import', 'datasets.delete_preview', 'datasets.delete',
+    }),
+}
+
+CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
+按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；preprocess_recipe 配方；regression 定量回归；admin 数据源、导入、删除和系统设置。
+查询、比较归档实验、实物评价或解读 PLS-DA 回归系数、VIP 时，使用 results 中对应工具（系数和 VIP 解读用 experiments.explain_result），不要调用 ui.show。
+已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
+分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。"""
+
+RESULTS_PROMPT = """通过 history_list 核对真实实验编号，再按需用 history_select 打开、history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
+解读现有结果用 explain_result，PLS-DA 回归系数或 VIP 用 topic=coefficients。
+实物报告通过 sample_evaluation_get 打开表单，不先调用 history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
 
 
 def enabled():
@@ -66,8 +94,19 @@ class ExplainResult(ToolInput):
 
 def draft_metadata(dialogue, owner):
     draft = dialogue._read(owner) or {}
-    return {'revision': draft.get('revision', 0), 'run_status': draft.get('run_status', 'idle'),
-            'plan': describe(draft.get('document') or {})}
+    document = draft.get('document') or {}
+    summary = {'revision': draft.get('revision', 0), 'run_status': draft.get('run_status', 'idle'),
+               'plan': describe(document),
+               **{key: document[key] for key in ('preprocessing', 'model', 'classes', 'test_usage') if key in document}}
+    return redact_values(summary, lambda value: ABSOLUTE_FRAGMENT.sub('本地输入源', value))
+
+
+def redact_values(value, redact):
+    if isinstance(value, dict):
+        return {redact(key): redact_values(item, redact) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_values(item, redact) for item in value]
+    return redact(value) if isinstance(value, str) else value
 
 
 def register_tools(registry, dialogue):
@@ -153,8 +192,10 @@ class SingleLoop:
         self.kits = set()
         draft = self.dialogue._read(self.owner)
         infer = self.inference.read(self.owner)
-        if 'experiments.draft_get' in self.names and ((draft and draft['active']) or self.study or self.form):
+        if 'experiments.draft_get' in self.names and ((draft and draft['active']) or self.study):
             self.kits.add('experiment')
+        if 'experiments.sample_evaluation_get' in self.names and self.form:
+            self.kits.add('results')
         if 'experiments.inference_get' in self.names and infer and infer['active'] and not infer['run_id']:
             self.kits.add('inference')
         self.captured = set()
@@ -198,9 +239,15 @@ class SingleLoop:
             context = {'experiment_draft': view, 'input_sources': self.dialogue.source_summary(self.owner) if draft else {}}
             if self.study:
                 context['study_draft'] = self.study
+            prompt = EXPERIMENT_PROMPT.replace(
+                '先读draft_get获得真实revision。',
+                '系统上下文 experiment_draft.revision、preprocessing、model、classes 和 test_usage 是当前草稿状态。'
+                '已有活跃草稿时直接用 draft_update、workspace_split 或 study_prepare，无需先调用 draft_get。')
+            prompts.extend([prompt, _json(context)])
+        if 'results' in kits and 'experiments.history_select' in self.names:
+            prompts.append(RESULTS_PROMPT)
             if self.form:
-                context['sample_evaluation_form'] = self.form
-            prompts.extend([EXPERIMENT_PROMPT, _json(context)])
+                prompts.append(_json({'sample_evaluation_form': self.form}))
         if 'inference' in kits and 'experiments.inference_get' in self.names:
             sources = (self.inference.read(self.owner) or {}).get('sources', {})
             context = {'inference_draft': self.inference.view(self.owner),
@@ -261,13 +308,7 @@ class SingleLoop:
         except ValueError:
             return self.redact(text)
 
-        def visit(value):
-            if isinstance(value, dict):
-                return {self.redact(k): visit(v) for k, v in value.items()}
-            if isinstance(value, list):
-                return [visit(v) for v in value]
-            return self.redact(value) if isinstance(value, str) else value
-        return _json(visit(value))
+        return _json(redact_values(value, self.redact))
 
     def receipt(self, name, summary, turn, note, check):
         """Publish the existing desktop cards after a local tool completes."""

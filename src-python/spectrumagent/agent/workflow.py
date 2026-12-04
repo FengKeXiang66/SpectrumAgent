@@ -79,13 +79,44 @@ def _workspace(state):
     return result
 
 
-def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=None, single_loop=False):
-    from spectrumagent.experiments.pairing import CAPABILITY
-    result = [{"role": "system", "content": version["system_prompt"]},
+def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=None, single_kits=None):
+    compact = single_kits is not None and not unified.WORKSPACE_ADDITIONS.keys() & single_kits
+    result = [{"role": "system", "content": unified.CORE_PROMPT if compact else version["system_prompt"]},
               {"role": "system", "content": _json({"task_state": {
                   k: v for k, v in state.items() if k not in {'canvas_focus', 'operation_authorization','preprocess_selection'}
               }})}]
-    result.append({'role':'system', 'content':CAPABILITY + '\n'
+    if not compact:
+        result.append({'role': 'system', 'content': workspace_intake_prompt()})
+    if single_kits is None:
+        result.append({'role': 'system', 'content':
+            '工具默认只加载核心套件，按当前任务展开其他套件。若所需工具未展开，调用 tools.enable_kit 并继续：'
+            'annotation 标注、preprocess_recipe 高级配方、regression 回归建模、admin 系统设置。'})
+    elif not compact:
+        result.append({'role': 'system', 'content': unified.CORE_PROMPT})
+    if state.get('preprocess_selection'):
+        result.append({'role':'system','content':_json({'confirmed_preprocess_inputs':state['preprocess_selection']['inputs'],
+            'policy':'本轮用户明确选择已展示方案后，服务端绑定的完整版本范围。执行须显式传入这些引用，不换为最新，不添加成员。'})})
+    if not compact and (examples := json.loads(version["examples_json"])):
+        result.append({"role": "system", "content": _json({"workflow_examples": examples})})
+    result.extend(machine._history_messages(version, exclude_turn_id=turn_id))
+    if state.get('current_datasets') is not None and (not compact or not single_kits):
+        result.append({'role':'system','content':_json({
+            'current_registered_datasets':state['current_datasets'],
+            'source':'本请求从当前应用登记库读取，优先于历史数据数量和数据源设置。',
+            'policy':'未登记数据源不代表没有已导入数据。登记数量不等于已经核验可读；需要时调用工具检查。'
+                     '当前目录仅供查询，不替代用户最后看到的D编号目录，不授予操作权限。'})})
+    result.append({"role": "user", "content": content})
+    if turn_id:
+        for row in machine.store.turn_rounds(machine.session_id, turn_id):
+            reasoning = reasoning_by_round.get(row["id"]) if reasoning_by_round is not None else None
+            result.extend(machine._round_messages(row, reasoning_content=reasoning))
+    return result
+
+
+def workspace_intake_prompt():
+    from spectrumagent.experiments.pairing import CAPABILITY
+
+    return (CAPABILITY + '\n'
                    '1. 用户泛泛咨询用本地高光谱数据训练分类模型且尚未说明数据形态时，先简明说明以下两条路线，'
                    '再问用户手头是已有配套标注或 NPZ，还是只有未标注原图。不要把去设置页登记数据源当成默认第一步。\n'
                    '2. 通用导入使用数据接入卡片：未说明标注情况时让用户选择尚未标注或已有标注；已说明时沿用，不重复询问。'
@@ -102,32 +133,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
                    '用户提供路径后可直接使用数据接入卡片导入，随后建标签、做超像素画布标注、按配方预处理并训练。'
                    'sources.scan 和 datasets.import 仍可用于已登记的数据源，但不能要求路径导入用户先去设置页。\n'
                    '4. 前后一致地说明当前路线的入口。工作台已导入数据集为 0 只描述工作台状态，不能据此要求路线 A 先登记。'
-                   '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。'})
-    result.append({'role': 'system', 'content':
-        '工具默认只加载核心套件，按当前任务展开其他套件。若所需工具未展开，调用 tools.enable_kit 并继续：'
-        'annotation 标注、preprocess_recipe 高级配方、regression 回归建模、admin 系统设置。'
-        + (' experiment 分类训练、划分、Study、实物评价与归档解释；inference 分类模型推理。'
-           ' 可在同轮展开后继续。模型只更新方案和生成预览，不代替用户确认训练、寻优或推理。'
-           ' 本地输入先用对应套件绑定为 S 或 I 引用，随后再检查或保存。' if single_loop else '')})
-    if state.get('preprocess_selection'):
-        result.append({'role':'system','content':_json({'confirmed_preprocess_inputs':state['preprocess_selection']['inputs'],
-            'policy':'本轮用户明确选择已展示方案后，服务端绑定的完整版本范围。执行须显式传入这些引用，不换为最新，不添加成员。'})})
-    examples = json.loads(version["examples_json"])
-    if examples:
-        result.append({"role": "system", "content": _json({"workflow_examples": examples})})
-    result.extend(machine._history_messages(version, exclude_turn_id=turn_id))
-    if state.get('current_datasets') is not None:
-        result.append({'role':'system','content':_json({
-            'current_registered_datasets':state['current_datasets'],
-            'source':'本请求从当前应用登记库读取，优先于历史数据数量和数据源设置。',
-            'policy':'未登记数据源不代表没有已导入数据。登记数量不等于已经核验可读；需要时调用工具检查。'
-                     '当前目录仅供查询，不替代用户最后看到的D编号目录，不授予操作权限。'})})
-    result.append({"role": "user", "content": content})
-    if turn_id:
-        for row in machine.store.turn_rounds(machine.session_id, turn_id):
-            reasoning = reasoning_by_round.get(row["id"]) if reasoning_by_round is not None else None
-            result.extend(machine._round_messages(row, reasoning_content=reasoning))
-    return result
+                   '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。')
 
 
 CORE_TOOLS = {
@@ -135,6 +141,9 @@ CORE_TOOLS = {
     'sources.list', 'sources.scan', 'labels.create', 'labels.update', 'labels.delete', 'labels.merge', 'labels.samples',
     'annotations.open', 'workspace.current', 'ui.show', ENABLE_KIT,
 }
+SINGLE_LOOP_CORE_TOOLS = frozenset({
+    'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', ENABLE_KIT,
+})
 KIT_KEYWORDS = {
     'annotation': re.compile(r'标注|画布|超像素|(?<![a-z])SAM(?![a-z])|分割|背景|区域|选区|擦除|撤销', re.I),
     'preprocess_recipe': re.compile(r'配方|算子|预处理|SNV|(?<![a-z])SG\d?(?![a-z])|平滑|导数', re.I),
@@ -165,32 +174,48 @@ def tool_kit(name):
     return None  # experiments.* have their own flows.
 
 
-def request_tools(tools, content, state=None, *, enabled_kits=(), active_regression=False, single_loop=False):
-    """Select the per-call subset of the already scope-filtered live catalogue."""
-    state, content = state or {}, content or ''
-    matching = set() if single_loop else {kit for kit, pattern in KIT_KEYWORDS.items() if pattern.search(content)}
-    active = {'core', *enabled_kits, *matching}
+def context_kits(state, active_regression):
+    active = set()
     if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref')) or state.get('stage') == 'annotation':
         active.add('annotation')
     if state.get('recipe_editing'):
         active.add('preprocess_recipe')
     if active_regression:
         active.add('regression')
+    return active
 
+
+def single_loop_tool_kits(name):
+    kits = {kit for kit, names in unified.KITS.items() if name in names}
+    kits.update(kit for kit, names in unified.WORKSPACE_ADDITIONS.items() if name in names)
+    legacy = tool_kit(name)
+    if legacy and legacy != 'core':
+        kits.add(legacy)
+    return kits
+
+
+def request_tools(tools, content, state=None, *, enabled_kits=(), active_regression=False, single_loop=False):
+    """Select the per-call subset of the already scope-filtered live catalogue."""
+    state, content = state or {}, content or ''
+    active = context_kits(state, active_regression) | set(enabled_kits)
+    if single_loop:
+        focused = active & unified.KITS.keys() and not active & unified.WORKSPACE_ADDITIONS.keys()
+        core = {ENABLE_KIT} if focused else SINGLE_LOOP_CORE_TOOLS
+        return [tool for tool in tools if (name := tool['function']['name']) in core
+                or single_loop_tool_kits(name) & active]
+
+    matching = {kit for kit, pattern in KIT_KEYWORDS.items() if pattern.search(content)}
+    active.update({'core', *matching})
     # Recipe composition has no annotation/data dependency. Explicitly enabled
     # kits remain available even when the existing recipe-only subset applies.
     recipe_only = (
-        not single_loop
-        and not (matching - {'preprocess_recipe'})
+        not (matching - {'preprocess_recipe'})
         and (re.search(r'配方|算子|SNV|SG|平滑|导数', content, re.I) or state.get('recipe_editing'))
         and not re.search(r'预处理|执行|运行|标注|查询数据|查看数据|分割|训练|建模|回归|测量|连续量|含量|展示|结果|对比|比较|导出|(?:使用|采用|用)(?:默认|上述|这个|该)(?:配方|方案)', content)
     )
     result = []
     for tool in tools:
         name = tool['function']['name']
-        if single_loop and any(kit in active and name in names for kit, names in unified.KITS.items()):
-            result.append(tool)
-            continue
         kit = tool_kit(name)
         if kit not in active:
             continue
@@ -524,8 +549,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 offered_tools = request_tools(tools, content, state, enabled_kits=enabled_kits,
                                               active_regression=active_regression, single_loop=bool(single))
                 offered_names = {tool['function']['name'] for tool in offered_tools}
+                single_kits = context_kits(state, active_regression) | enabled_kits if single else None
                 messages = _messages(machine, version, state, content, turn_id,
-                                     reasoning_by_round=reasoning_by_round, single_loop=bool(single))
+                                     reasoning_by_round=reasoning_by_round, single_kits=single_kits)
                 if single:
                     messages = single.messages(messages, content, enabled_kits)
                 reply = machine._chat(messages, offered_tools)
@@ -573,9 +599,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             raise DataError("TOOL_SEQUENCE_LIMIT", "工具序列超限")
                         if call.name not in offered_names:
                             machine.tools.resolve(call.name)  # work scope still rejects forged global/unknown calls
-                            kit = tool_kit(call.name)
-                            if single and not kit:
-                                kit = next((key for key, names in unified.KITS.items() if call.name in names), None)
+                            kit = (next(iter(sorted(single_loop_tool_kits(call.name))), None)
+                                   if single else tool_kit(call.name))
                             if call.name in available_names and kit and kit != 'core':
                                 raise DataError("TOOL_KIT_NOT_ENABLED",
                                                 f"请先调用 tools.enable_kit，kit={kit}，再在后续调用使用该工具")

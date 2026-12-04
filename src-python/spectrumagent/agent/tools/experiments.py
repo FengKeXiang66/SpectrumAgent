@@ -225,8 +225,10 @@ def register_experiments(registry, dialogue, *, single_loop=False):
     def get_draft(_):
         owner = owner_session.get()
         if single_loop:
+            from ..llm import _json
             from ..single_loop import draft_metadata
-            return draft_metadata(dialogue, owner)
+            return {key: _json(value) if isinstance(value, (dict, list)) else value
+                    for key, value in draft_metadata(dialogue, owner).items()}
         return dialogue.view(owner)
 
     registry.register('experiments.draft_get', NoArguments,

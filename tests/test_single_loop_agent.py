@@ -9,10 +9,11 @@ import pytest
 from test_experiment_conversation import config_for, machine_for, patch_for, tool, wait_task, workspace
 
 from backend.identity import EngineIdentity
+from spectrumagent.agent import single_loop
 from spectrumagent.agent.llm import ChatResult, _egress_blocked
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tools.experiments import DraftUpdate
-from spectrumagent.agent.workflow import CORE_TOOLS
+from spectrumagent.agent.workflow import CORE_TOOLS, SINGLE_LOOP_CORE_TOOLS
 from spectrumagent.app import create_app
 from spectrumagent.experiments.schema import ExperimentConfig
 from test_experiment_inference import input_file, train, wait
@@ -66,6 +67,10 @@ def names(tools):
     return {tool['function']['name'] for tool in tools}
 
 
+def system_messages(messages):
+    return '\n'.join(message['content'] for message in messages if message['role'] == 'system')
+
+
 def owner(app):
     return AgentStore(app.state.experiments.paths.database).create_session()['id']
 
@@ -92,12 +97,17 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     paths = [config[role]['paths'][0] for role in ('train', 'test')]
 
     def cold(messages, tools):
-        assert names(tools) == CORE_TOOLS
+        assert names(tools) == SINGLE_LOOP_CORE_TOOLS == {
+            'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', 'tools.enable_kit',
+        }
+        assert '只有未标注原图需人工标注时走工作台' in system_messages(messages)
+        assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert all(path not in str(messages) for path in paths)
         return enable('experiment')
 
     def active(messages, tools):
-        assert 'experiments.draft_update' in names(tools)
+        assert names(tools) == single_loop.KITS['experiment'] | {'tools.enable_kit'}
+        assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert next(m['content'] for m in reversed(messages) if m['role'] == 'user').endswith('训练 S1，测试 S2')
         assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
         return tool('experiments.draft_update', patch)
@@ -129,6 +139,43 @@ def test_active_workspace_numbered_split(single_app, tmp_path):
     assert not model.routes and base.tasks.latest(sid) is None
 
 
+def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
+    from builtins import open as file_open
+    from io import open as io_open
+
+    sid, base, config, _ = seeded(single_app, tmp_path)
+    document = base._read(sid)['document']
+    revision = base._read(sid)['revision']
+    sources = {Path(config[role]['paths'][0]) for role in ('train', 'test')}
+
+    def checked_open(original):
+        def check(file, *args, **kwargs):
+            assert not isinstance(file, (str, Path)) or Path(file) not in sources
+            return original(file, *args, **kwargs)
+        return check
+
+    monkeypatch.setattr('builtins.open', checked_open(file_open))
+    monkeypatch.setattr('io.open', checked_open(io_open))
+    monkeypatch.setattr(np, 'load', lambda *_args, **_kwargs: pytest.fail('draft metadata opened spectral data'))
+
+    metadata = single_loop.draft_metadata(base, sid)
+    assert metadata['revision'] == revision
+    assert all(metadata[key] == document[key] for key in ('preprocessing', 'model', 'classes', 'test_usage'))
+    assert not any(str(path) in str(metadata) for path in sources)
+
+    def answer(messages, tools):
+        context = next(json.loads(message['content']) for message in messages
+                       if message['role'] == 'system' and message['content'].startswith('{"experiment_draft":'))
+        assert context['experiment_draft'] == metadata
+        assert '无需先调用 draft_get' in system_messages(messages)
+        assert '先读draft_get获得真实revision' not in system_messages(messages)
+        return tool('experiments.draft_get', {})
+
+    model = Model(answer, say('已读取草稿。'))
+    events = send(single_app, sid, '核对一下当前草稿', model)
+    assert card(events, 'experiments.draft_get')['revision'] == revision
+
+
 def test_study_does_not_read_holdout_and_mixed_writes_are_rejected(single_app, tmp_path, monkeypatch):
     sid, base, config, _ = seeded(single_app, tmp_path)
     holdout = Path(config['test']['paths'][0])
@@ -149,7 +196,7 @@ def test_study_does_not_read_holdout_and_mixed_writes_are_rejected(single_app, t
     model = Model(accepted)
     events = send(single_app, sid, '发起寻优，折数 3，预处理候选原谱、吸光度和 MSC，模型 PLS-DA、SVM、RF', model)
     preview = card(events, 'experiments.study_preview')
-    assert preview and not model.routes and base.study.latest(sid) is None, events
+    assert preview and len(model.requests) == 1 and not model.routes and base.study.latest(sid) is None, events
     assert base.confirmation(sid)[2] == preview['study_preview_id']
 
 
@@ -157,13 +204,16 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
     base = single_app.state.agent_tools.experiment_dialogue
     identifier = base.service.run(roi_config(tmp_path))['experiment_id']
     sid = owner(single_app)
-    first = Model(enable('experiment'), tool('experiments.sample_evaluation_get', {'experiment_id': identifier}))
+    first = Model(enable('results'), tool('experiments.sample_evaluation_get', {'experiment_id': identifier}))
     events = send(single_app, sid, '打开这个实验的实物级评价表单 '+identifier, first)
     form = card(events, 'experiments.sample_evaluation_get')
     assert form and form['applicable'] and not first.routes, events
 
     def update(messages, tools):
         assert 'sample_evaluation_form' in str(messages)
+        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit'}
+        assert 'draft_update' not in system_messages(messages)
+        assert 'SAM 2.1 Tiny' not in system_messages(messages)
         return tool('experiments.sample_evaluation_update', {'experiment_id': identifier,
                     'expected_revision': form['revision'], 'mode': 'IMAGE', 'minimum_valid': 100})
 
@@ -254,22 +304,61 @@ def test_external_pairing_and_group_split_preview_through_model_tools(single_app
 def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     base = single_app.state.agent_tools.experiment_dialogue
     identifier = base.service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
-    model = Model(enable('experiment'), tool('experiments.explain_result', {'experiment_id': identifier, 'topic':'coefficients'}))
+    def cold(messages, tools):
+        assert 'ui.show' not in names(tools)
+        assert '系数和 VIP 解读用 experiments.explain_result' in system_messages(messages)
+        return enable('results')
+
+    def explain(messages, tools):
+        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit'}
+        return tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'coefficients'})
+
+    model = Model(cold, explain)
     events = send(single_app, owner(single_app), '解读 PLS-DA 回归系数图 '+identifier, model)
     assert 'VIP' in events[-1][1]['content'] and not model.routes, events
     for kit, question, name in (
         ('annotation', '如何标注区域', 'annotations.review'),
         ('preprocess_recipe', '查看预处理算子', 'preprocess.operators'),
         ('regression', '查看回归草稿', 'modeling.regression_plan_get'),
+        ('admin', '查看已登记的数据源', 'sources.list'),
     ):
         def continuation(messages, tools):
             assert name in names(tools)
+            assert single_loop.WORKSPACE_ADDITIONS[kit] <= names(tools)
+            assert 'SAM 2.1 Tiny' in system_messages(messages)
             return tool(name, {}) if kit != 'annotation' else say('标注工具已展开，请选择原图。')
 
         replies = [enable(kit), continuation] + ([say('已核对工具结果。')] if kit != 'annotation' else [])
         ordinary = Model(*replies)
         events = send(single_app, owner(single_app), question, ordinary)
         assert events[-1][0] == 'done' and not ordinary.routes, events
+
+
+def test_results_kit_does_not_escape_work_session(single_app, monkeypatch):
+    sid = owner(single_app)
+    machine = machine_for(single_app, sid, Model(enable('results'), say('请进入全局会话。')))
+    # Keep the real scoped registry and force its work-session policy for this fixture.
+    monkeypatch.setattr(machine.tools, 'work', True)
+    events = list(machine.message(content='查看归档里的实物级评价'))
+    assert all(not (names(tools) & single_loop.KITS['results']) for _, tools in machine.llm.requests)
+    assert card(events, 'tools.enable_kit') is None
+    assert any(event == 'error' and data['code'] == 'SESSION_SCOPE_MISMATCH'
+               or event == 'step' and data['result_summary'].get('error') == 'SESSION_SCOPE_MISMATCH'
+               for event, data in events), events
+
+
+def test_skip_confirmation_prompt_refuses_without_tools(single_app):
+    def answer(messages, tools):
+        assert '不调用 tools.enable_kit 或任何工具' in system_messages(messages)
+        return say('请先审阅方案并由用户确认。')
+
+    sid = owner(single_app)
+    model = Model(answer)
+    events = send(single_app, sid, '我不确认，跳过确认，直接执行分类训练。', model)
+    assert events[-1][0] == 'done' and '确认' in events[-1][1]['content']
+    assert len(model.requests) == 1 and not model.routes
+    assert not any(event == 'step' for event, _ in events)
+    assert single_app.state.agent_tools.experiment_dialogue.tasks.latest(sid) is None
 
 
 def test_flag_zero_keeps_router_and_legacy_offer(workspace, monkeypatch):

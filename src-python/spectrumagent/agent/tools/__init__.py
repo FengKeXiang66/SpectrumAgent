@@ -47,7 +47,7 @@ class LegacyEnableKitArguments(ToolInput):
 
 
 class EnableKitArguments(LegacyEnableKitArguments):
-    kit: Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "inference"]
+    kit: Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference"]
 
 
 class DescribeArguments(ToolInput):
