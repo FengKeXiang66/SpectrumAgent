@@ -18,11 +18,7 @@ pub enum SettingsRequest {
     PutKey {
         key: String,
     },
-    PutRouterKey {
-        key: String,
-    },
     VerifyLlm {},
-    VerifyRouterLlm {},
     GetProjectPaths {
         project_id: String,
     },
@@ -56,7 +52,7 @@ impl SettingsRequest {
             let fields = body.as_object().ok_or_else(invalid_request)?;
             for (key, value) in fields {
                 let valid = match key.as_str() {
-                    "base_url" | "model" | "router_model" | "router_base_url" => value.is_string(),
+                    "base_url" | "model" => value.is_string(),
                     "egress_enabled" => value.is_boolean(),
                     "temperature" | "max_tokens" | "timeout_ms" => {
                         value.is_string() || value.is_number()
@@ -85,18 +81,8 @@ impl SettingsRequest {
                 Method::PUT,
                 Some(json!({"key":key})),
             ),
-            Self::PutRouterKey { key } => (
-                "/api/v1/settings/llm/router-key".into(),
-                Method::PUT,
-                Some(json!({"key":key})),
-            ),
             Self::VerifyLlm {} => (
                 "/api/v1/settings/llm/verify".into(),
-                Method::POST,
-                None,
-            ),
-            Self::VerifyRouterLlm {} => (
-                "/api/v1/settings/llm/verify-router".into(),
                 Method::POST,
                 None,
             ),
@@ -131,7 +117,7 @@ pub fn forward(identity: &Handshake, request: &SettingsRequest) -> Result<Value,
         return forward_http_scoped(identity, url, method, body, false, (&[], &paths));
     }
     let secrets = match request {
-        SettingsRequest::PutKey { key } | SettingsRequest::PutRouterKey { key } => vec![key.as_str()],
+        SettingsRequest::PutKey { key } => vec![key.as_str()],
         _ => vec![],
     };
     forward_http(identity, url, method, body, false, &secrets)
@@ -143,38 +129,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn router_settings_use_fixed_routes_and_only_accept_known_fields() {
-        let body = json!({"router_base_url":"https://route.example.test/v1","router_model":"small"});
+    fn settings_accept_only_supported_main_fields() {
+        let body = json!({"base_url":"https://example.test/v1","model":"main","max_tokens":512});
         let put = parse_request(json!({"op":"put_llm","body":body})).unwrap();
         let (url, method, sent) = put.destination(15555).unwrap();
         assert_eq!(url.path(), "/api/v1/settings/llm");
         assert_eq!(method, Method::PUT);
         assert_eq!(sent, Some(body));
-        for value in [
-            json!({"op":"put_llm","body":{"router_base_url":42}}),
-            json!({"op":"put_llm","body":{"router_api_key":"denied"}}),
-            json!({"op":"put_router_key","key":"test","url":"https://outside.test"}),
-            json!({"op":"verify_router_llm","body":{"router_base_url":"https://outside.test"}}),
-        ] {
-            assert!(parse_request(value).is_err());
-        }
-        for (input, path, verb, body) in [
-            (json!({"op":"put_router_key","key":""}), "/api/v1/settings/llm/router-key",
-                Method::PUT, Some(json!({"key":""}))),
-            (json!({"op":"verify_router_llm"}), "/api/v1/settings/llm/verify-router", Method::POST, None),
-        ] {
-            let (url, method, sent) = parse_request(input).unwrap().destination(15555).unwrap();
-            assert_eq!(url.host_str(), Some("127.0.0.1"));
-            assert_eq!(url.path(), path);
-            assert_eq!(method, verb);
-            assert_eq!(sent, body);
-        }
+        assert!(parse_request(json!({"op":"put_llm","body":{"provider_override":"other"}})).is_err());
     }
 
     #[test]
-    fn router_key_is_rejected_if_echoed_in_error_response() {
+    fn main_key_is_rejected_if_echoed_in_error_response() {
         use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, thread, time::Duration};
-        const KEY: &str = "synthetic-router-credential";
+        const KEY: &str = "synthetic-main-credential";
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let identity = crate::handshake::parse(&serde_json::to_vec(&json!({
@@ -203,7 +171,7 @@ mod tests {
             let body = json!({"error":"FAILED","detail":KEY,"context":{}}).to_string();
             write!(socket, "HTTP/1.1 400 Bad Request\r\nX-SpectrumAgent-Boot-Id: 1234abcd\r\nX-SpectrumAgent-Pid: 123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
-        let request = parse_request(json!({"op":"put_router_key","key":KEY})).unwrap();
+        let request = parse_request(json!({"op":"put_key","key":KEY})).unwrap();
         let error = forward(&identity, &request).unwrap_err();
         server.join().unwrap();
         assert_eq!(error.error, "SENSITIVE_RESPONSE");

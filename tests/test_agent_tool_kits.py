@@ -6,7 +6,6 @@ import pytest
 from pydantic import Field, TypeAdapter, ValidationError
 
 from test_experiment_conversation import application, machine_for, tool, workspace
-from test_agent_router import legacy_application
 from backend.database import connect_database
 from spectrumagent.agent import workflow
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
@@ -39,52 +38,41 @@ def answer():
     return ChatResult(content='当前信息已整理。', finish_reason='stop')
 
 
-def test_core_and_hidden_compatibility_handlers(legacy_application):
-    application = legacy_application
+def test_core_and_hidden_compatibility_handlers(application):
     owner = application.state.agent_sessions.create()['id']
     model = Model(answer())
     events = list(machine_for(application, owner, model).message(content='请整理一下当前的信息'))
     assert events[-1][0] == 'done', events
     _, offered = model.requests[0]
     assert names(offered) == workflow.CORE_TOOLS
-    assert len(offered) <= 20
+    assert len(offered) == 5
 
     registry = application.state.agent_tools
     snapshot = names(registry.snapshot())
     assert not snapshot & HIDDEN_CLASSIFICATION_TOOLS
     assert all(registry.resolve(name).ready for name in HIDDEN_CLASSIFICATION_TOOLS)
-    assert not [name for name in snapshot if not name.startswith('experiments.') and not workflow.tool_kit(name)]
+    assert not [name for name in snapshot if name not in workflow.CORE_TOOLS and not workflow.tool_kits(name)]
     assert POLICIES.keys() == registry._tools.keys()
     with pytest.raises(DataError, match='工具未注册'):
         registry.resolve('training_sets.confirm')
 
 
-def test_topic_and_current_workspace_automatically_offer_kits(application):
+def test_seven_kits_offer_only_tools_for_the_selected_context(application):
     tools = application.state.agent_tools.snapshot()
-    core = workflow.CORE_TOOLS
-
-    def offered(text='', state=None, **kwargs):
-        return names(workflow.request_tools(tools, text, state, **kwargs))
-
-    for kit, state, text, representative in (
-        ('annotation', {'selected_cube_id': 'cube'}, '请检查当前画布上的选区', 'annotations.review'),
-        ('annotation', {'annotation_pending_target': {'target_id': 'choice'}}, '请撤销上一步', 'annotations.undo'),
-        ('preprocess_recipe', {}, '查询预处理状态', 'preprocess.runs'),
-        ('regression', {}, '做定量分析，目标值是含量', 'modeling.regression_plan_get'),
-        ('admin', {}, '查看模型服务的 temperature', 'settings.llm_get'),
-    ):
-        expected = {name for name in names(tools) if workflow.tool_kit(name) == kit}
-        assert representative in expected
-        assert offered(text) == core | expected
-        if state:
-            assert offered(state=state) == core | expected
-
-    recipe_edit = offered('调整这个配方', {'recipe_editing': True, 'selected_cube_id': 'cube'})
-    assert {'preprocess.draft_update', 'workspace.recipe_edit', ENABLE_KIT} <= recipe_edit
-    assert not recipe_edit & {'preprocess.recipe_create', 'workspace.preprocess', 'annotations.review'}
-    assert 'settings.llm_get' in offered('调整配方', enabled_kits={'admin'})
-    assert 'settings.llm_get' not in offered('设置当前配方')
-    assert {'settings.llm_get', 'preprocess.recipes'} <= offered('调整配方并查看模型服务 timeout')
+    kits = {
+        'annotation': 'annotations.review', 'preprocess_recipe': 'preprocess.runs',
+        'regression': 'modeling.regression_plan_get', 'admin': 'settings.llm_get',
+        'experiment': 'experiments.draft_update', 'results': 'experiments.history_select',
+        'inference': 'experiments.inference_update',
+    }
+    for kit, representative in kits.items():
+        visible = names(workflow.request_tools(tools, {kit}))
+        assert representative in visible
+        assert not visible & (set(kits.values()) - {representative})
+        assert ENABLE_KIT in visible
+    assert workflow.context_kits({'selected_cube_id': 'cube', 'recipe_editing': True}, True) == {
+        'annotation', 'preprocess_recipe', 'regression',
+    }
 
 
 def test_active_regression_plan_is_session_local(application):

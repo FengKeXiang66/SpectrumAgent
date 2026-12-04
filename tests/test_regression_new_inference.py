@@ -119,8 +119,6 @@ def test_conversation_predicts_new_data_and_queries_result_without_classificatio
             if requested and requested[0].name not in {item['function']['name'] for item in tools}:
                 return tool('tools.enable_kit', {'kit':'regression'})
             return self.responses.pop(0)
-        def route_chat(self, *args, **kwargs):
-            pytest.fail('a named regression model must never enter classification inference')
     script = Model(tool('modeling.infer', dict(model_id=model['id'], cube_id=cube)))
     events = list(machine_for(p['app'], p['sid'], script).message(content=f"用模型 {model['id']} 对未标注新数据 {cube} 推理"))
     check = next(event for kind, event in events if kind == 'human_check')
@@ -134,10 +132,6 @@ def test_conversation_predicts_new_data_and_queries_result_without_classificatio
     queried = [event['result_summary'] for kind, event in events if kind == 'step' and event['tool'] == 'modeling.inference' and event['status'] == 'ok']
     assert queried and queried[-1]['statistics_scope'] == 'whole_image', events
     assert queried[-1]['stats_sample_prediction'] == actual['sample_prediction']
-    from spectrumagent.agent.router import regression_inference
-    machine = machine_for(p['app'], p['sid'], query)
-    assert not regression_inference(machine, f'使用模型 {uuid4()} 对新数据推理')
-    assert regression_inference(machine, f'预测新数据 {cube}')
 
 
 def test_nullable_inference_migration_preserves_old_results_and_artifacts(prepared, tmp_path):

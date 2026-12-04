@@ -430,13 +430,8 @@ class StateMachine:
                     return routed
             dialogue = getattr(self.tools, 'experiment_dialogue', None)
             if dialogue and kwargs.get('content'):
-                from .single_loop import enabled as single_loop_enabled
-                if single_loop_enabled():
-                    from .router import direct
-                    routed = direct(self, dialogue, kwargs['content'], single_loop=True)
-                else:
-                    from .router import dispatch
-                    routed = dispatch(self, dialogue, kwargs['content'], kwargs.get('workspace'))
+                from .router import direct
+                routed = direct(self, dialogue, kwargs['content'])
                 if routed is not None:
                     return routed
             from .workflow import generate

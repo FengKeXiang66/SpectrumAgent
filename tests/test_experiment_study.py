@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 
 from backend.identity import EngineIdentity
 from test_experiment_conversation import application, machine_for, patch_for, ScriptedModel, tool, wait_task, workspace
-from test_agent_router import legacy_application
 from test_experiments import config_for
 from test_experiment_inference import train, wait
 from test_group_split import demo_data
@@ -173,12 +172,15 @@ def test_classifier_options_report_invalid_values_in_chinese(option, message):
     assert type(caught.value) is ValueError and str(caught.value) == message
 
 
-def test_invalid_classifier_study_shows_only_the_safe_parameter_error(legacy_application,tmp_path):
-    application = legacy_application
-    _,owner,_,_ = grouped_draft(application,tmp_path)
-    events = chat(application,owner,"发起寻优；模型候选：RF；RF 树数：1001")
-    assert events[-1][0] == "clarify"
-    assert events[-1][1]["question"] == "寻优 · 随机森林树数须为 1–1000 的整数。"
+def test_invalid_classifier_study_shows_only_the_safe_parameter_error(application, tmp_path):
+    base, owner, _, _ = grouped_draft(application, tmp_path)
+    invalid = tool('experiments.study_prepare', {'model_kinds': ['rf'], 'rf_n_estimators': [1001]})
+    model = ScriptedModel(invalid, invalid)
+    events = list(machine_for(application, owner, model).message(content='模型候选 RF，树数 1001'))
+    assert events[-1][0] == 'error' and events[-1][1]['code'] == 'TOOL_ARGS_INVALID'
+    correction = model.requests[1][0][-1]['content']
+    assert 'rf_n_estimators' in correction and '不得大于' in correction
+    assert 'ValidationError' not in str(events) and base.study.latest(owner) is None
 
 
 def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application,tmp_path,monkeypatch):
@@ -366,20 +368,20 @@ def test_pixel_precision_recall_follow_fold_and_pooled_sklearn_metrics(tmp_path,
         assert row['pixel_oof_'+metric]==pytest.approx(pooled[col])
 
 
-def test_study_cancel_recovery_and_exploratory_confirmation(legacy_application,tmp_path,monkeypatch):
-    application = legacy_application
+def test_study_cancel_recovery_and_exploratory_confirmation(application,tmp_path,monkeypatch):
     base,owner,_,_ = grouped_draft(application,tmp_path)
     base.update(owner,DraftUpdate(expected_revision=1,train={'kind':'npz','groups_key':None}))
     manager = base.study
-    view = chat(application,owner,'寻优，潜变量 1-2')
+    view = chat(application,owner,'寻优，潜变量 1-2',
+                tool('experiments.study_prepare', {'components_min': 1, 'components_max': 2}))
     assert '缺少实物／批次分组' in view[-1][1]['question']
     preview_id = next(p['result_summary']['study_preview_id'] for kind,p in view if kind=='step')
     confirmation = base.confirmation(owner)
     for command in ('调整寻优，步长 1，每类上限 1200','修改寻优，潜变量 1-2'):
-        rejected = chat(application,owner,command)
+        rejected = chat(application, owner, command, tool('experiments.study_prepare', {'edit': True, 'components_min': 1, 'components_max': 2}))
         steps = [p for kind,p in rejected if kind=='step']
-        assert [p['tool'] for p in steps]==['experiments.study_preview_retained']
-        assert steps[0]['result_summary']['retained_study_preview_id']==preview_id
+        assert steps[-1]['tool'] == 'experiments.study_preview_retained'
+        assert steps[-1]['result_summary']['retained_study_preview_id']==preview_id
         assert '上一张寻优方案仍待确认' in rejected[-1][1]['question']
         assert base.confirmation(owner)==confirmation
     assert '确认探索性寻优' in chat(application,owner,'确认执行')[-1][1]['question']
@@ -677,8 +679,7 @@ def test_wavelength_crop_requires_a_single_range_with_units(text,expected):
     assert (match.groups() if match else None)==expected
 
 
-def test_paired_preview_through_image_study_and_formal_training(legacy_application,tmp_path,monkeypatch):
-    application = legacy_application
+def test_paired_preview_through_image_study_and_formal_training(application,tmp_path,monkeypatch):
     base = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(base.database).create_session()['id']
     roots = {}
@@ -702,14 +703,13 @@ def test_paired_preview_through_image_study_and_formal_training(legacy_applicati
             if i:
                 annotation['source_hdr'] = str(hdr)
             (roots[role+'标注']/(hdr.stem+'.json')).write_text(json.dumps(annotation),'utf8')
-    def answer(text):
-        event = chat(application,owner,text)[-1][1]
+    def answer(text, *replies):
+        event = chat(application,owner,text, *replies)[-1][1]
         return event.get('content') or event['question']
     from spectrumagent.experiments.pairing import TRAIN_COMMAND
     from spectrumagent.experiments.group_split import manifest_path
     msg = '配对预览；'+'；'.join(f'{k}：“{path}”' for k,path in roots.items())
     assert TRAIN_COMMAND in answer(msg)
-    assert TRAIN_COMMAND in answer('帮我寻优')
     review_events = chat(application,owner,TRAIN_COMMAND)
     review = review_events[-1][1]['question']
     card = next(event['result_summary'] for kind,event in review_events if kind=='step')
@@ -726,7 +726,7 @@ def test_paired_preview_through_image_study_and_formal_training(legacy_applicati
     assert not record['document']['train'].get('members')
     with monkeypatch.context() as m:
         m.setattr(study,'load_input',lambda *a,**kw: pytest.fail('preflight extracted spectra'))
-        preview_events = chat(application,owner,'帮我寻优')
+        preview_events = chat(application, owner, '帮我寻优', tool('experiments.study_prepare', {}))
         preview_card = next(data['result_summary'] for kind,data in preview_events
                             if kind=='step' and data['tool']=='experiments.study_preview')
         assert preview_card['study_confirm']=='确认探索性寻优'
@@ -735,18 +735,19 @@ def test_paired_preview_through_image_study_and_formal_training(legacy_applicati
         for command,wording in (('整寻优，步长1，每类上限1200','在训练方案中修改'),
                                 ('改寻优，折数 2','未重发寻优方案'),
                                 ('调整寻优，未识别参数 9','未重发寻优方案')):
-            feedback = chat(application,owner,command)
+            feedback = chat(application, owner, command, tool('experiments.study_prepare', {'edit': True, 'folds': 2}))
             assert wording in feedback[-1][1]['question']
-            assert [p['tool'] for kind,p in feedback if kind=='step']==['experiments.study_preview_retained']
-        revised = chat(application,owner,'整寻优，潜变量 1-2')
+            assert [p['tool'] for kind,p in feedback if kind=='step'][-1] == 'experiments.study_preview_retained'
+        revised = chat(application, owner, '整寻优，潜变量 1-2',
+                       tool('experiments.study_prepare', {'edit': True, 'components_min': 1, 'components_max': 2}))
         revised_card = next(data['result_summary'] for kind,data in revised if kind=='step')
         assert revised_card['study_sampling']==preview_card['study_sampling']
         assert '潜变量 1 至 2' in revised[-1][1]['question']
-        failure = answer('寻优，折数 3')
+        failure = answer('寻优，折数 3', tool('experiments.study_prepare', {'folds': 3}))
         assert '改为 2' in failure and 'EPS 2 组' in failure and '非严格等步长' in failure
         assert base.confirmation(owner)[2]==revised_card['study_preview_id']
         assert revised_card['study_preview_id']!=preview_card['study_preview_id']
-        ready = answer('寻优，折数 2')
+        ready = answer('寻优，折数 2', tool('experiments.study_prepare', {'folds': 2}))
         assert '确认探索性寻优' in ready and '按原图分组' in ready
         assert '请单独回复' in answer('确认寻优')
     revision = record['revision']
@@ -864,8 +865,10 @@ def test_paired_preview_through_image_study_and_formal_training(legacy_applicati
                                                     train={'kind':'roi_images','sampling_stride':1,'max_per_class':1200}))
     changes = base.draft_presentation(owner,edited_sampling)['draft_changes']
     assert '训练采样步长 · 3 → 1' in changes and '每类上限 · 不限 → 1200' in changes
-    limited = chat(application,owner,'寻优，折数 2，SG窗口：3；潜变量 1-1')
-    limited_card = next(data['result_summary'] for kind,data in limited if kind=='step')
+    limited = chat(application, owner, '寻优，折数 2，SG窗口：3；潜变量 1-1',
+                   tool('experiments.study_prepare', {'folds': 2, 'sg_windows': [3], 'components_min': 1, 'components_max': 1}))
+    limited_card = next(data['result_summary'] for kind, data in limited
+                        if kind == 'step' and data['tool'] == 'experiments.study_preview')
     assert limited_card['study_sampling']=='采样步长 1 像元 · 每类上限 1200 · 抽样种子 42'
     proposal = limited[-1][1]['question']
     assert 'SG1' in proposal and 'SG2' in proposal and '确认探索性寻优' in proposal

@@ -7,18 +7,19 @@ import pytest
 from test_experiment_conversation import application, machine_for
 from test_experiments import workspace
 from backend.database import connect_database
-from spectrumagent.agent import experiment_flow, inference_flow, llm, workflow
+from spectrumagent.agent import llm
 from spectrumagent.agent.state import AgentStore
 
 
-@pytest.mark.parametrize(('flow', 'tool'), [
-    (experiment_flow, 'experiments.draft_get'),
-    (inference_flow, 'experiments.inference_get'),
-    (workflow, 'datasets.list'),
-])
-def test_reasoning_replays_only_within_current_user_turn(application, monkeypatch, flow, tool):
+@pytest.mark.parametrize('tool', ['experiments.draft_get', 'experiments.inference_get', 'datasets.list'])
+def test_reasoning_replays_only_within_current_user_turn(application, monkeypatch, tool):
     database = application.state.experiments.paths.database
     session = AgentStore(database).create_session()['id']
+    dialogue = application.state.agent_tools.experiment_dialogue
+    if tool == 'experiments.draft_get':
+        dialogue.capture(session, '训练数据')
+    elif tool == 'experiments.inference_get':
+        dialogue.inference.capture(session, '配置推理')
     llm.write_settings(database, llm.LLMSettings(base_url='https://model.example/v1', model='mock'))
     key = 'test-secret-key'
     monkeypatch.setattr(llm._credentials, 'key', key)
@@ -52,8 +53,8 @@ def test_reasoning_replays_only_within_current_user_turn(application, monkeypatc
 
     model = llm.OpenAICompatibleClient(database, transport=httpx.MockTransport(mock), session_id=session)
     machine = machine_for(application, session, model)
-    events = list(flow.generate(machine, content='请帮我整理一下当前的信息'))
-    events += list(flow.generate(machine, content='请再整理一下有哪些信息'))
+    events = list(machine.message(content='请帮我整理一下当前的信息'))
+    events += list(machine.message(content='请再整理一下有哪些信息'))
     assert all(kind != 'error' for kind, _ in events), events
     assert len(requests) == 4
     assert all('reasoning_content' not in message for message in requests[0])

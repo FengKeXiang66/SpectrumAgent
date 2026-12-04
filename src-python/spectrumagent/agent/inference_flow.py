@@ -8,7 +8,6 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.conversation import PATHS
 from spectrumagent.experiments.inference_dialogue import CONFIRM, CANCEL, QUERY, PROBE, PROBE_ACTIONS, INLINE_PREFIX, NEW
 from .execution import RequestCancelled
-from .llm import _json, validate_tool_response
 
 PROMPT = """你是高光谱推理助手，仅用原生工具解释用户输入，不产生科学数值。
 需要确认最新草稿修订号时调用experiments.inference_get；已经拿到真实最新revision就直接使用。
@@ -33,7 +32,7 @@ reset=true重置输入和任务记录，未指定新model_id时保留已选模�
 """
 
 
-def generate(machine, content, *, confirmation=None, ui_action=None, single_loop=False):
+def generate(machine, content, *, confirmation=None, ui_action=None):
     from .state import State
     dialogue = machine.tools.experiment_dialogue.inference
     store, owner, row = machine.store, machine.session_id, None
@@ -149,62 +148,17 @@ def generate(machine, content, *, confirmation=None, ui_action=None, single_loop
             return
         if new := NEW.fullmatch(content.strip()):
             try:
-                content = dialogue.restart(owner, int(new[1]) if new[1] else None, new[2])
-                if single_loop and content:
-                    dialogue.capture(owner, content)
+                staged = dialogue.restart(owner, int(new[1]) if new[1] else None, new[2])
+                if staged:
+                    dialogue.capture(owner, staged)
             except DataError as error:
                 yield from finish(error.payload.detail, True)
                 return
             prior_document = {}
-            if single_loop or content is None:
-                note = '请核对暂存的输入并补齐缺失参数。\n' if single_loop and content else ''
-                yield from present(note)
-                return
-        draft = dialogue.read(owner)
-        if draft and (draft['run_id'] or not draft['active']):
-            dialogue.request_restart(owner, content)
-            yield from present()
+            note = '请核对暂存的输入并补齐缺失参数。\n' if staged else ''
+            yield from present(note)
             return
-        safe = dialogue.capture(owner,content)
-        names_allowed = {'experiments.inference_get','experiments.inference_inspect','experiments.inference_update','experiments.history_list'}
-        tools = [tool for tool in machine.tools.snapshot() if tool['function']['name'] in names_allowed]
-        version = store.skill(owner)
-        history = machine._history_messages(version,exclude_turn_id=row['turn_id'])
-        reasoning_by_round = {}
-        for _ in range(6):
-            draft = dialogue.read(owner)
-            sources = {ref:('目录' if Path(path).is_dir() else Path(path).suffix)
-                       for ref,path in draft['sources'].items()}
-            messages = [{'role':'system','content':PROMPT},{'role':'system','content':_json({'draft':dialogue.view(owner),'input_sources':sources})},*history,{'role':'user','content':safe}]
-            for part in store.turn_rounds(owner,row['turn_id']):
-                messages.extend(machine._round_messages(part, reasoning_content=reasoning_by_round.get(part['id'])))
-            messages = [{**message,**({'content':dialogue.redact(owner,message['content'])} if isinstance(message.get('content'),str) else {})} for message in messages]
-            yield 'progress',{'phase':'model'}
-            reply = machine._chat(messages,tools);validate_tool_response(reply)
-            if not reply.tool_calls:
-                if dialogue.view(owner)['can_run'] or not reply.content:
-                    yield from present()
-                else:
-                    view = dialogue.view(owner,structured=True,previous_document=prior_document)
-                    guidance = dialogue.redact(owner,reply.content)
-                    if card := view.get('presentation'):
-                        card['todo'] = guidance or card['todo']
-                    yield from card_step(view)
-                    yield from finish(guidance+'\n\n'+view['question'],True)
-                return
-            names = [call.name for call in reply.tool_calls]
-            if len(names)>8 or any(name not in names_allowed for name in names) or names.count('experiments.inference_update')>1 or 'experiments.inference_update' in names and names[-1]!='experiments.inference_update':
-                raise DataError('INFERENCE_TOOL_PROTOCOL','请先检查输入，再一次更新推理草稿')
-            calls = [{'id':call.id,'name':call.name,'arguments':machine.tools.validate(call.name,call.arguments_json).model_dump(mode='json',exclude_unset=True)} for call in reply.tool_calls]
-            store.round_status(row['id'],'done');row = store.new_round(owner,content,calls,'running',turn_id=row['turn_id'])
-            if reply.reasoning_content is not None:
-                reasoning_by_round[row['id']] = dialogue.redact(owner, reply.reasoning_content)
-            for call in calls:
-                step,error = machine._execute(row,call);yield machine._step_event(step)
-                if error:raise error
-            if names[-1]=='experiments.inference_update':
-                yield from present();return
-        yield from present()
+        raise DataError('INVALID_REQUEST', '无法识别该推理快捷操作。')
     except (GeneratorExit,RequestCancelled):
         if row:store.cancel_running(row['id'])
         raise

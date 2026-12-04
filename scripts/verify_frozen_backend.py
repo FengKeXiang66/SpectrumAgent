@@ -18,33 +18,23 @@ SETTINGS = '/api/v1/settings/llm'
 
 
 @contextmanager
-def inference_provider():
-    """A loopback-only fixture for the router and inference tool call."""
+def tool_provider(request, kit, tool_name, arguments):
+    """Supply one fixture tool through the real loopback model gateway."""
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             assert self.path == '/v1/chat/completions'
             request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            if request['model'] == 'smoke-router':
-                assert not request.get('tools')
-                answer = {'content': json.dumps({'intent': 'inference', 'explain_result': False, 'confidence': 'high'})}
-                finish = 'stop'
+            offered = {tool['function']['name'] for tool in request['tools']}
+            name = 'sa_' + tool_name.replace('.', '__')
+            if name not in offered:
+                name = 'sa_tools__enable_kit'
+                assert name in offered
+                patch = {'kit': kit}
             else:
-                name = 'sa_experiments__inference_update'
-                assert name in {tool['function']['name'] for tool in request['tools']}
-                draft = next(json.loads(message['content'])['draft'] for message in request['messages']
-                             if message['role'] == 'system' and message['content'].startswith('{"draft"'))
-                patch = {
-                    'expected_revision': draft['revision'],
-                    'input': {
-                        'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
-                        'mapping_window_nm': 5.0, 'nearest_tolerance_nm': 5.0,
-                        'quality': {'min_mean': 0.0, 'min_std': 0.0, 'max_zero_fraction': 1.0, 'saturation': None},
-                        'foreground': {'mode': 'none'},
-                    },
-                }
-                answer = {'tool_calls': [{'index': 0, 'id': 'smoke-inference', 'type': 'function',
-                                          'function': {'name': name, 'arguments': json.dumps(patch)}}]}
-                finish = 'tool_calls'
+                patch = arguments(request['messages'])
+            answer = {'tool_calls': [{'index': 0, 'id': name, 'type': 'function',
+                                      'function': {'name': name, 'arguments': json.dumps(patch)}}]}
+            finish = 'tool_calls'
             if request['stream']:
                 payload = {'choices': [{'index': 0, 'delta': answer, 'finish_reason': finish}]}
                 message = ('data: ' + json.dumps(payload) + '\n\ndata: [DONE]\n\n').encode()
@@ -65,8 +55,11 @@ def inference_provider():
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f'http://127.0.0.1:{server.server_port}/v1'
+            request(SETTINGS, {'base_url': f'http://127.0.0.1:{server.server_port}/v1', 'model': 'smoke',
+                               'timeout_ms': '10000'}, method='PUT')
+            yield
         finally:
+            request(SETTINGS, {}, method='PUT')
             server.shutdown()
             worker.join()
 
@@ -94,13 +87,20 @@ def verify_sessions(request):
 
 
 def verify_inference(request, chat, owner, model, header, experiment_folder):
-    with inference_provider() as base_url:
-        request(SETTINGS, {'base_url': base_url, 'model': 'smoke-inference', 'router_model': 'smoke-router',
-                           'timeout_ms': '10000'}, method='PUT')
+    def input_patch(messages):
+        draft = next(json.loads(message['content'])['inference_draft'] for message in messages
+                     if message['role'] == 'system' and message['content'].startswith('{"inference_draft"'))
+        return {'expected_revision': draft['revision'], 'input': {
+            'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+            'mapping_window_nm': 5.0, 'nearest_tolerance_nm': 5.0,
+            'quality': {'min_mean': 0.0, 'min_std': 0.0, 'max_zero_fraction': 1.0, 'saturation': None},
+            'foreground': {'mode': 'none'},
+        }}
+
+    with tool_provider(request, 'inference', 'experiments.inference_update', input_patch):
         _, plan = chat(owner, f'使用模型 {model} 推理 ENVI "{header}"')
         assert '确认推理' in plan, plan
         identifier = chat(owner, '确认推理')[0]['inference_run_id']
-        request(SETTINGS, {}, method='PUT')
     url = f'{SESSIONS}/{owner}/experiment-history/{model}/inferences/{identifier}'
     wait_for_task(request, url)
     result = request(url + '/result')
@@ -117,7 +117,11 @@ def verify_inference(request, chat, owner, model, header, experiment_folder):
 def verify_study(request, chat, owner, model):
     preview, reply = chat(owner, f'基于此数据寻优 {model}')
     assert '确认寻优' in reply and preview.get('study_preview_id'), reply
-    chat(owner, '调整寻优，折数 2，潜变量 1-2；预处理候选：原谱；归一化候选：无')
+    with tool_provider(request, 'experiment', 'experiments.study_prepare', lambda _: {
+        'edit': True, 'folds': 2, 'components_min': 1, 'components_max': 2,
+        'profiles': ['raw'], 'normalizations': ['none'],
+    }):
+        chat(owner, '调整寻优，折数 2，潜变量 1-2；预处理候选：原谱；归一化候选：无')
     identifier = chat(owner, '确认寻优')[0]['study_id']
     url = f'{SESSIONS}/{owner}/studies/{identifier}'
     wait_for_task(request, url)
@@ -126,7 +130,7 @@ def verify_study(request, chat, owner, model):
     assert report['recommended'] in {candidate['id'] for candidate in report['candidates'] if 'cv_f1' in candidate}
 
 
-def verify_milp(chat, owner, source, header):
+def verify_milp(request, chat, owner, source, header):
     images, labels = source / 'images', source / 'labels'
     images.mkdir()
     labels.mkdir()
@@ -138,7 +142,9 @@ def verify_milp(chat, owner, source, header):
         annotation = {'source_hdr': str(copy), 'sample_id': stem, 'imageWidth': 8, 'imageHeight': 8,
                       'shapes': [{'label': label, 'shape_type': 'rectangle', 'points': [[0, 0], [7, 7]]}]}
         (labels / (stem + '.json')).write_text(json.dumps(annotation), 'utf-8')
-    _, reply = chat(owner, f'原图在“{images}”，标注在“{labels}”，帮我划分训练集和测试集。')
+    with tool_provider(request, 'experiment', 'experiments.group_split_preview',
+                       lambda _: {'images': ['S1'], 'annotations': ['S2']}):
+        _, reply = chat(owner, f'原图在“{images}”，标注在“{labels}”，帮我划分训练集和测试集。')
     assert '分组交叉 0' in reply, reply
     _, reply = chat(owner, '确认保存划分')
     assert '已保存逐图划分清单' in reply, reply
@@ -266,7 +272,8 @@ def verify(executable,output):
         checks['frozen_envi_inference_and_offline_report'] = 'passed'
         verify_study(request, chat, owner, experiment['experiment_id'])
         checks['frozen_study'] = 'passed'
-        verify_milp(chat, owner, source, header)
+        split_owner = request(SESSIONS, {})['id']
+        verify_milp(request, chat, split_owner, source, header)
         checks['frozen_group_split_milp'] = 'passed'
     finally:
         process.terminate()

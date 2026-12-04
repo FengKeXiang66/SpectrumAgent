@@ -83,17 +83,15 @@ def machine_for(app, session, model):
 
 
 def test_metric_update_keeps_same_reply_explanation(application):
-    from spectrumagent.agent.experiment_flow import generate
-
     store = AgentStore(application.state.experiments.paths.database)
     session = store.create_session()['id']
     update = tool('experiments.draft_update', {'expected_revision': 0, 'additional_metrics': ['kappa']})
     path = r'E:\private\data.npz'
     update.content = f'已加入 Kappa。AUC 尚未实现。输入位置：{path}'
-    model = ScriptedModel(update)
+    model = ScriptedModel(enable_kit('experiment'), update)
     machine = machine_for(application, session, model)
 
-    events = list(generate(machine, '请附加 Kappa 和 AUC。'))
+    events = list(machine.message(content='请附加 Kappa 和 AUC。'))
 
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
@@ -106,15 +104,13 @@ def test_metric_update_keeps_same_reply_explanation(application):
 
 
 def test_unapplied_metric_report_is_shown_and_is_not_part_of_the_draft(application):
-    from spectrumagent.agent.experiment_flow import generate
-
     store = AgentStore(application.state.experiments.paths.database)
     session = store.create_session()['id']
-    model = ScriptedModel(tool('experiments.draft_update', {
+    model = ScriptedModel(enable_kit('experiment'), tool('experiments.draft_update', {
         'expected_revision': 0, 'additional_metrics': ['kappa'],
         'unapplied_requests': [{'topic': 'metrics', 'requested': 'AUC', 'reason': '当前未实现'}],
     }))
-    events = list(generate(machine_for(application, session, model), '加上 kappa 和 AUC'))
+    events = list(machine_for(application, session, model).message(content='加上 kappa 和 AUC'))
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
     assert '本轮未生效请求' in events[-1][1]['question']

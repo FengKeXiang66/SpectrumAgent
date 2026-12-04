@@ -180,8 +180,6 @@ def test_recipe_form_then_natural_language_edit_does_not_touch_existing_classifi
             self.replies = [tool('preprocess.draft_update', dict(draft_id=current['draft_id'],
                 expected_revision=current['revision'], step_updates=[{'step_no': 1, 'window': 5}])),
                 ChatResult(content='SG 窗口已改为 5。', finish_reason='stop')]
-        def route_chat(self, *args, **kwargs):
-            raise AssertionError('the recipe form already established the editing domain')
         def chat(self, *args): return self.replies.pop(0)
 
     events = list(machine_for(application, sid, Model()).message(content='把 SG 窗口改为 5'))
@@ -221,9 +219,6 @@ def test_recipe_form_to_conversation_preprocessing_and_pls_regression(applicatio
                 kit = 'preprocess_recipe' if requested[0].name == 'workspace.preprocess' else 'regression'
                 return tool('tools.enable_kit', {'kit':kit})
             return self.responses.pop(0)
-        def route_chat(self, *args, **kwargs):
-            return ChatResult(content='{"intent":"annotation_workspace","explain_result":false,"confidence":"high"}', finish_reason='stop')
-
     def call(name, args, text):
         model = Model(tool(name, args))
         events = list(machine_for(application, sid, model).message(content=text))

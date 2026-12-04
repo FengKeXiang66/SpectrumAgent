@@ -1136,7 +1136,13 @@ class ExperimentDialogue:
         if record['run_status'] == 'running':
             raise DataError('EXPERIMENT_BUSY', '本次实验正在运行，不能修改其配置')
 
-    def update(self, session_id, arguments, *, check=None):
+    def focused_training(self, session_id, record):
+        if record and record['document']:
+            return record
+        focus = self.focus(session_id)
+        return self._resumed_training(session_id, record, archive_id=focus[1]) if focus and focus[0] == 'experiment' else record
+
+    def update(self, session_id, arguments, *, check=None, resume_focused=False):
         if self.tasks.active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，不能修改正在运行的方案')
         patch = arguments.model_dump(mode='json', exclude_unset=True)
@@ -1146,10 +1152,11 @@ class ExperimentDialogue:
         unapplied = patch.pop('unapplied_requests', None) or []
         crop = patch.pop('axis') if (patch.get('axis') or {}).get('kind') == 'crop' else None
         with connect_database(self.database) as db:
-            record = self._read(session_id, db)
+            original = self._read(session_id, db)
             saved = (db.execute('SELECT document FROM experiment_wavelength_proposal WHERE session_id=? AND revision=?',
                                 (session_id, revision)).fetchone() if crop and not reset else None)
-        self._check_update_revision(record, revision)
+        self._check_update_revision(original, revision)
+        record = self.focused_training(session_id, original) if resume_focused and not reset else original
         if (record['document'].get('split_id') or record['document'].get('workspace_selection')) and not reset:
             extraction = {}
             sampling = {}
@@ -1207,8 +1214,12 @@ class ExperimentDialogue:
             db.execute('BEGIN IMMEDIATE')
             current = self._read(session_id, db)
             self._check_update_revision(current, revision)
-            if any(current[key] != record[key] for key in ('run_status', 'experiment_id', 'active')):
+            if any(current[key] != original[key] for key in ('run_status', 'experiment_id', 'active')):
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿状态已变化，请重新查看当前方案')
+            if record is not original:
+                self._save_resumed_training(db, session_id, original, record)
+                revision = record['revision']
+                current = record
             if document != record['document'] or reset:
                 db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
                            "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"

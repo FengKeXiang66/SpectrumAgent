@@ -38,7 +38,7 @@
 | `classification_export` | 4 | 4 |
 | `classification_model` | 3 | 9 |
 | `dataset_intake` | 2 | 3 |
-| `dataset_registry` | 31 | 62 |
+| `dataset_registry` | 30 | 61 |
 | `experiment_dialogue` | 4 | 25 |
 | `inference_draft` | 3 | 17 |
 | `inference_foreground_probe` | 1 | 4 |
@@ -47,7 +47,7 @@
 | `label` | 17 | 45 |
 | `label_alias` | 3 | 4 |
 | `label_schema` | 7 | 17 |
-| `model_registry` | 3 | 11 |
+| `model_registry` | 2 | 10 |
 | `preprocess_recipe` | 4 | 14 |
 | `preprocess_recipe_version` | 11 | 27 |
 | `preprocess_run` | 17 | 25 |
@@ -59,21 +59,21 @@
 | `sample_target` | 3 | 6 |
 | `study_draft` | 2 | 6 |
 | `training_job` | 5 | 11 |
-| `training_run` | 12 | 27 |
+| `training_run` | 11 | 26 |
 
 ## 逐条访问位置
 
 | 文件:行 / 函数 | 表 | 类型 | 处理方式 | 验收组 | SQL 摘要 |
 |---|---|---|---|---|---|
 | `src-python/spectrumagent/agent/authorization.py:165` · `capture` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
-| `src-python/spectrumagent/agent/data_intake.py:67` · `read` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
-| `src-python/spectrumagent/agent/data_intake.py:72` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
-| `src-python/spectrumagent/agent/data_intake.py:103` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/agent/data_intake.py:407` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? ORDER BY d.ro` |
-| `src-python/spectrumagent/agent/data_intake.py:447` · `generate` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT COUNT(DISTINCT l.name) FROM annotation_confirmation_state c JOIN annotation a ON a.version_id=c.annotation_version_id JOIN ` |
-| `src-python/spectrumagent/agent/data_intake.py:505` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/agent/experiment_flow.py:19` · `<module>` | study_draft | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `你是高光谱训练测试实验助手。把自然语言需求转成可校验草稿，通过工具推进，不生成科学数值。 这是分类统一训练入口，人工保存的标注与外部ROI都接入此方案；用户无需先完成旧配方预处理，也无需知道任何“五分类固定版”名称。 用户明确声明实物定义时可draft_upd` |
-| `src-python/spectrumagent/agent/inference_flow.py:126` · `generate` | inference_restart_request | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `DELETE FROM inference_restart_request WHERE session_id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:66` · `read` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:71` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
+| `src-python/spectrumagent/agent/data_intake.py:102` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:406` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? ORDER BY d.ro` |
+| `src-python/spectrumagent/agent/data_intake.py:446` · `generate` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT COUNT(DISTINCT l.name) FROM annotation_confirmation_state c JOIN annotation a ON a.version_id=c.annotation_version_id JOIN ` |
+| `src-python/spectrumagent/agent/data_intake.py:504` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/agent/experiment_flow.py:18` · `<module>` | study_draft | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `你是高光谱训练测试实验助手。把自然语言需求转成可校验草稿，通过工具推进，不生成科学数值。 这是分类统一训练入口，人工保存的标注与外部ROI都接入此方案；用户无需先完成旧配方预处理，也无需知道任何“五分类固定版”名称。 用户明确声明实物定义时可draft_upd` |
+| `src-python/spectrumagent/agent/inference_flow.py:125` · `generate` | inference_restart_request | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `DELETE FROM inference_restart_request WHERE session_id=?` |
 | `src-python/spectrumagent/agent/migrations.py:4` · `<module>` | agent_session, dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `-- G1：LLM 配置（非敏感，key 不在此表，2026-11-12 起 key 密文另存 credential_store 独立文件，仍不入库） CREATE TABLE IF NOT EXISTS llm_settings ( key TEXT PRI` |
 | `src-python/spectrumagent/agent/migrations.py:137` · `migrate` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `ALTER TABLE agent_session ADD COLUMN auto_confirm INTEGER NOT NULL DEFAULT 0` |
 | `src-python/spectrumagent/agent/preprocess_authorization.py:30` · `capture` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
@@ -95,14 +95,12 @@
 | `src-python/spectrumagent/agent/regression_plan.py:227` · `execute` | agent_regression_plan | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `UPDATE agent_regression_plan SET status='draft',review=NULL,digest=NULL WHERE session_id=? AND revision=? AND status='reviewed'` |
 | `src-python/spectrumagent/agent/regression_plan.py:231` · `execute` | agent_regression_plan | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `UPDATE agent_regression_plan SET status='running',run_id=?,boot_id=?,error=NULL WHERE session_id=? AND revision=? AND status='revi` |
 | `src-python/spectrumagent/agent/regression_plan.py:243` · `execute` | agent_regression_plan | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `UPDATE agent_regression_plan SET status='failed',error=? WHERE session_id=? AND run_id=?` |
-| `src-python/spectrumagent/agent/router.py:170` · `regression_inference` | model_registry, training_run | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT m.id FROM model_registry m JOIN training_run t ON t.id=m.run_id WHERE t.task='regression'` |
-| `src-python/spectrumagent/agent/router.py:181` · `regression_inference` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=?` |
-| `src-python/spectrumagent/agent/scope.py:210` · `authorize_annotation` | project | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id,name FROM project` |
-| `src-python/spectrumagent/agent/scope.py:214` · `authorize_annotation` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/agent/scope.py:218` · `authorize_annotation` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT code FROM label WHERE project_id=? AND deleted_at IS NULL` |
-| `src-python/spectrumagent/agent/scope.py:451` · `_live_reference` | annotation_sam_candidate | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT owner_session,status FROM annotation_sam_candidate WHERE ref=? AND cube_id=?` |
-| `src-python/spectrumagent/agent/scope.py:467` · `owns_candidate` | annotation_sam_candidate | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT 1 FROM annotation_sam_candidate WHERE ref=? AND owner_session=?` |
-| `src-python/spectrumagent/agent/scope.py:755` · `_invoke_project` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT m.ordinal,m.cube_id,json_extract(r.payload,'$.name') FROM agent_session_member m LEFT JOIN dataset_registry r ON r.id=m.cub` |
+| `src-python/spectrumagent/agent/scope.py:207` · `authorize_annotation` | project | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id,name FROM project` |
+| `src-python/spectrumagent/agent/scope.py:211` · `authorize_annotation` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/agent/scope.py:215` · `authorize_annotation` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT code FROM label WHERE project_id=? AND deleted_at IS NULL` |
+| `src-python/spectrumagent/agent/scope.py:448` · `_live_reference` | annotation_sam_candidate | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT owner_session,status FROM annotation_sam_candidate WHERE ref=? AND cube_id=?` |
+| `src-python/spectrumagent/agent/scope.py:464` · `owns_candidate` | annotation_sam_candidate | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT 1 FROM annotation_sam_candidate WHERE ref=? AND owner_session=?` |
+| `src-python/spectrumagent/agent/scope.py:752` · `_invoke_project` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT m.ordinal,m.cube_id,json_extract(r.payload,'$.name') FROM agent_session_member m LEFT JOIN dataset_registry r ON r.id=m.cub` |
 | `src-python/spectrumagent/agent/session_history.py:70` · `startup` | agent_session | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM agent_session ORDER BY id` |
 | `src-python/spectrumagent/agent/session_history.py:145` · `start` | agent_session | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `UPDATE agent_session SET updated_at=? WHERE id=?` |
 | `src-python/spectrumagent/agent/session_migrations.py:5` · `<module>` | agent_session, agent_session_scope, dataset_intake, dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TABLE IF NOT EXISTS dataset_intake ( session_id TEXT PRIMARY KEY REFERENCES agent_session(id), document_json TEXT NOT NULL ` |
@@ -144,7 +142,7 @@
 | `src-python/spectrumagent/agent/step_plan.py:55` · `prepare` | agent_step_plan | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `DELETE FROM agent_step_plan WHERE session_id=?` |
 | `src-python/spectrumagent/agent/step_plan.py:68` · `prepare` | agent_step_plan | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `UPDATE agent_step_plan SET current_step=?,waiting=0,revision=revision+1 WHERE session_id=? AND revision=?` |
 | `src-python/spectrumagent/agent/step_plan.py:80` · `wait` | agent_step_plan | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `UPDATE agent_step_plan SET waiting=1 WHERE session_id=? AND revision=?` |
-| `src-python/spectrumagent/agent/tools/__init__.py:339` · `list_datasets` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY id` |
+| `src-python/spectrumagent/agent/tools/__init__.py:335` · `list_datasets` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY id` |
 | `src-python/spectrumagent/agent/tools/interactive.py:192` · `runs` | preprocess_run | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM preprocess_run WHERE cube_id=? ORDER BY created_at,id` |
 | `src-python/spectrumagent/agent/tools/modeling.py:335` · `run_members` | training_run | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT cube_ids,annotation_version_ids,preprocess_run_ids FROM training_run WHERE id=?` |
 | `src-python/spectrumagent/agent/tools/modeling.py:351` · `run_members` | preprocess_run | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT annotation_version_id FROM preprocess_run WHERE id=?` |
@@ -167,7 +165,7 @@
 | `src-python/spectrumagent/agent/tools/workflows.py:673` · `background` | dataset_registry, label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id,code,is_background FROM label WHERE project_id=(SELECT project_id FROM dataset_registry WHERE id=?) AND deleted_at IS NU` |
 | `src-python/spectrumagent/agent/tools/workflows.py:832` · `run_batch` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT 1 FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/agent/tools/workflows.py:834` · `run_batch` | preprocess_recipe_version | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT 1 FROM preprocess_recipe_version WHERE id=?` |
-| `src-python/spectrumagent/agent/workflow.py:303` · `task_result` | preprocess_run | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT status FROM preprocess_run WHERE id=?` |
+| `src-python/spectrumagent/agent/workflow.py:254` · `task_result` | preprocess_run | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT status FROM preprocess_run WHERE id=?` |
 | `src-python/spectrumagent/annotation/aliases.py:17` · `resolve` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id,code,name FROM label WHERE project_id=? AND deleted_at IS NULL` |
 | `src-python/spectrumagent/annotation/aliases.py:18` · `resolve` | label_alias | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT label_id FROM label_alias WHERE project_id=? AND alias=?` |
 | `src-python/spectrumagent/annotation/aliases.py:33` · `add` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id FROM label WHERE project_id=? AND code=? AND deleted_at IS NULL` |
@@ -278,15 +276,15 @@
 | `src-python/spectrumagent/experiments/conversation.py:848` · `_save_resumed_training` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?` |
 | `src-python/spectrumagent/experiments/conversation.py:851` · `_save_resumed_training` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)` |
 | `src-python/spectrumagent/experiments/conversation.py:852` · `_save_resumed_training` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=?,active=1,reviewed_revision=NULL,review_turn=NULL,review_s` |
-| `src-python/spectrumagent/experiments/conversation.py:1213` · `update` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,review_turn=NULL,review_sources_json=NUL` |
-| `src-python/spectrumagent/experiments/conversation.py:1247` · `presented` | inference_draft | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE inference_draft SET active=0 WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1249` · `presented` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1253` · `presented` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1277` · `cancel` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,review_turn=NULL WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1282` · `invalidate_review` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1308` · `run_confirmed` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET run_status='running' WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1321` · `run_confirmed` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET run_status=?,experiment_id=? WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/conversation.py:1324` · `run_confirmed` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET run_status='succeeded',experiment_id=?,active=0 WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1224` · `update` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,review_turn=NULL,review_sources_json=NUL` |
+| `src-python/spectrumagent/experiments/conversation.py:1258` · `presented` | inference_draft | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE inference_draft SET active=0 WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1260` · `presented` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1264` · `presented` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1288` · `cancel` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,review_turn=NULL WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1293` · `invalidate_review` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1319` · `run_confirmed` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET run_status='running' WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1332` · `run_confirmed` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET run_status=?,experiment_id=? WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/conversation.py:1335` · `run_confirmed` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET run_status='succeeded',experiment_id=?,active=0 WHERE session_id=?` |
 | `src-python/spectrumagent/experiments/inference_dialogue.py:55` · `__init__` | agent_session, inference_draft | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `CREATE TABLE IF NOT EXISTS inference_draft ( session_id TEXT PRIMARY KEY REFERENCES agent_session(id), revision INTEGER NOT NULL D` |
 | `src-python/spectrumagent/experiments/inference_dialogue.py:61` · `__init__` | inference_draft | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `ALTER TABLE inference_draft ADD COLUMN previous_document_json TEXT` |
 | `src-python/spectrumagent/experiments/inference_dialogue.py:62` · `__init__` | agent_session, inference_foreground_probe | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `CREATE TABLE IF NOT EXISTS inference_foreground_probe ( session_id TEXT PRIMARY KEY REFERENCES agent_session(id), revision INTEGER` |
@@ -323,11 +321,11 @@
 | `src-python/spectrumagent/experiments/study.py:960` · `adopt` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL` |
 | `src-python/spectrumagent/experiments/tasks.py:24` · `__init__` | agent_session | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `CREATE TABLE IF NOT EXISTS experiment_task ( task_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES agent_session(id), revi` |
 | `src-python/spectrumagent/experiments/workspace_training.py:24` · `confirmed_cube_ids` | dataset_registry | 编号读取/校验 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry r ON r.id=c.cube_id JOIN annotation_draft d ON d.cube_` |
-| `src-python/spectrumagent/experiments/workspace_training.py:86` · `prepare` | label | 编号读取/校验 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `SELECT id,name,is_background,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL` |
-| `src-python/spectrumagent/experiments/workspace_training.py:162` · `prepare` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)` |
-| `src-python/spectrumagent/experiments/workspace_training.py:163` · `prepare` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL` |
-| `src-python/spectrumagent/experiments/workspace_training.py:167` · `prepare` | inference_draft | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE inference_draft SET active=0 WHERE session_id=?` |
-| `src-python/spectrumagent/experiments/workspace_training.py:196` · `split` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,review_turn=NULL,review_sources_json=NUL` |
+| `src-python/spectrumagent/experiments/workspace_training.py:118` · `prepare` | label | 编号读取/校验 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `SELECT id,name,is_background,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL` |
+| `src-python/spectrumagent/experiments/workspace_training.py:194` · `prepare` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)` |
+| `src-python/spectrumagent/experiments/workspace_training.py:195` · `prepare` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL` |
+| `src-python/spectrumagent/experiments/workspace_training.py:199` · `prepare` | inference_draft | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE inference_draft SET active=0 WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/workspace_training.py:233` · `split` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,review_turn=NULL,review_sources_json=NUL` |
 | `src-python/spectrumagent/modeling/classification.py:43` · `load_data` | label | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id,code,name,color_hex,is_background,sort_order FROM label ORDER BY sort_order,code,id` |
 | `src-python/spectrumagent/modeling/classification.py:47` · `load_data` | label | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id,code,name,color_hex,is_background FROM label ORDER BY sort_order,code,id` |
 | `src-python/spectrumagent/modeling/classification.py:315` · `train` | label, training_run | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `INSERT INTO training_run (id,cube_ids,annotation_version_ids,preprocess_run_ids,task,target,cv_strategy,cv_folds,seed,model_family` |

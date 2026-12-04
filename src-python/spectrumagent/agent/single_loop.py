@@ -1,6 +1,5 @@
-"""Experiment and inference tools for the opt-in workflow loop."""
+"""Experiment and inference tools for the workflow loop."""
 import json
-import os
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -59,10 +58,6 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 RESULTS_PROMPT = """通过 history_list 核对真实实验编号，再按需用 history_select 打开、history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
 解读现有结果用 explain_result，PLS-DA 回归系数或 VIP 用 topic=coefficients。
 实物报告通过 sample_evaluation_get 打开表单，不先调用 history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
-
-
-def enabled():
-    return os.environ.get('SPECTRUMAGENT_SINGLE_LOOP') != '0'
 
 
 SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
@@ -266,12 +261,17 @@ class SingleLoop:
             if selection := self.dialogue.workspace_selection(self.owner) if draft else None:
                 view['workspace_selection'] = selection
             context = {'experiment_draft': view, 'input_sources': self.dialogue.source_summary(self.owner) if draft else {}}
+            focus = self.dialogue.focus(self.owner)
+            if focus and focus[0] == 'experiment' and not (draft or {}).get('document'):
+                context['focused_experiment_id'] = focus[1]
             if self.study:
                 context['study_draft'] = self.study
             prompt = EXPERIMENT_PROMPT.replace(
                 '先读draft_get获得真实revision。',
                 '系统上下文 experiment_draft.revision、preprocessing、model、classes 和 test_usage 是当前草稿状态。'
-                '已有活跃草稿时直接用 draft_update、workspace_split 或 study_prepare，无需先调用 draft_get。')
+                '已有活跃草稿时直接用 draft_update、workspace_split 或 study_prepare，无需先调用 draft_get。'
+                '有 focused_experiment_id 且没有草稿时，这些操作会以该归档为起点，保留原归档。'
+                '用户明确用新数据新建实验时，draft_update 传 reset=true。')
             prompts.extend([prompt, _json(context)])
         if 'results' in kits and 'experiments.history_select' in self.names:
             prompts.append(RESULTS_PROMPT)
@@ -361,9 +361,11 @@ class SingleLoop:
             view = self.dialogue.presented(self.owner, turn, check=check)
             card = self.dialogue.draft_presentation(self.owner, view, check)
             notes = '\n\n'.join(filter(None, [summary.get('unapplied_notes'), note]))
+            answer = f"当前实验方案（修订 {view['revision']}）：\n{view['plan']}\n\n{view['question']}"
             if notes:
                 card['draft_notes'] = self.redact(notes)
-            return 'experiments.draft_presentation', card, view['plan'] + '\n\n' + view['question'], True
+                answer = card['draft_notes'] + '\n\n' + answer
+            return 'experiments.draft_presentation', card, answer, True
         if name == 'experiments.study_prepare':
             return 'experiments.study_preview', {k: v for k, v in summary.items() if k != 'study_reply'}, summary['study_reply'], True
         if name == 'experiments.inference_update':

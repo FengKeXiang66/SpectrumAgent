@@ -5,7 +5,6 @@ import { settings, type LLMConfig, type SettingsApi } from './settings-forward.t
 export type SettingsPanelViewProps = { state: FormState; dialogRef?: RefObject<HTMLDialogElement | null>;
   onField(field: Exclude<keyof LLMConfig, 'egress_enabled'>, value: string): void;
   onSwitch(checked: boolean): void; onKey(value: string): void;
-  onRouterKey(value: string): void; onClearRouterKey(): void | Promise<void>;
   onSave(): void | Promise<void>; onClose(): void };
 
 export function SettingsPanelView(p: SettingsPanelViewProps) {
@@ -20,7 +19,6 @@ export function SettingsPanelView(p: SettingsPanelViewProps) {
         ...(field === 'max_tokens' || field === 'timeout_ms' ? { min: 1, step: 1 } : {}),
         autoComplete: 'off', onChange: (event: { target: { value: string } }) => p.onField(field, event.target.value) })));
   const probe = p.state.modelStatus;
-  const routeProbe = p.state.routerStatus;
   const statusText = !probe ? '模型状态：尚未验证。点击「保存」后会发起一次真实调用，检查模型是否可以正常使用。'
     : probe.status === 'available' ? `模型状态：模型可以正常使用。${probe.detail}`
     : probe.status === 'unavailable' ? `模型状态：暂不可用 — ${probe.detail}`
@@ -48,27 +46,6 @@ export function SettingsPanelView(p: SettingsPanelViewProps) {
       h('label', { className: 'settings-field' }, 'API KEY（留空保留已配置密钥）',
         h('input', { name: 'key', type: 'password', autoComplete: 'new-password', value: p.state.keyInput, disabled,
           onChange: (event: { target: { value: string } }) => p.onKey(event.target.value) })),
-      h('fieldset', { className: 'settings-router', disabled },
-        h('legend', null, '路由小模型（选填，留空复用主模型）'),
-        h('p', { className: 'settings-hint' },
-          '同平台换模型时，只填写路由模型 ID。路由 API KEY 在填写路由地址后生效。路由地址与主地址不同时，请为需要鉴权的网关配置独立密钥。'),
-        h('label', { className: 'settings-field' }, '路由 API 基地址',
-          h('input', { name: 'router_base_url', type: 'url', autoComplete: 'off',
-            value: p.state.values.router_base_url ?? '', placeholder: '留空复用主地址与主密钥',
-            onChange: (event: { target: { value: string } }) => p.onField('router_base_url', event.target.value) })),
-        h('label', { className: 'settings-field' }, '路由模型 ID',
-          h('input', { name: 'router_model', type: 'text', autoComplete: 'off',
-            value: p.state.values.router_model ?? '', placeholder: '留空复用主模型 ID',
-            onChange: (event: { target: { value: string } }) => p.onField('router_model', event.target.value) })),
-        h('p', { className: `key-status${p.state.hasRouterKey ? ' configured' : ''}`, role: 'status', 'aria-label': '路由 API KEY 配置状态' },
-          p.state.hasRouterKey === null ? '正在读取路由 API KEY 配置状态…'
-            : p.state.hasRouterKey ? '路由 API KEY 已配置' : '路由 API KEY 未配置'),
-        h('label', { className: 'settings-field' }, '路由 API KEY（留空保留已配置密钥）',
-          h('input', { name: 'router_key', type: 'password', autoComplete: 'new-password', value: p.state.routerKeyInput,
-            onChange: (event: { target: { value: string } }) => p.onRouterKey(event.target.value) })),
-        h('div', null, h('button', { type: 'button', disabled: !p.state.hasRouterKey, onClick: p.onClearRouterKey }, '清除路由密钥')),
-        routeProbe && h('p', { className: `model-status ${routeProbe.status}`,
-          role: 'status', 'aria-label': '路由模型可用状态' }, routeProbe.detail)),
       p.state.phase === 'loading' && h('p', null, '正在读取设置…'),
       p.state.error && h('p', { role: 'alert' }, p.state.error),
       p.state.message && h('p', { role: 'status' }, p.state.message),
@@ -90,7 +67,5 @@ export default function SettingsPanel({ onClose, api = settings }: { onClose(): 
   return h(SettingsPanelView, { state, onClose,
     onField: (field, value) => form.current?.edit(field, value), onSwitch: checked => form.current?.editSwitch(checked),
     onKey: value => form.current?.editKey(value),
-    onRouterKey: value => form.current?.editRouterKey(value),
-    onClearRouterKey: () => form.current?.clearRouterKey(),
     onSave: () => form.current?.save() });
 }

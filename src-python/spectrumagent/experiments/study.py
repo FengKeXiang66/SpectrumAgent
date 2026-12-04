@@ -23,7 +23,7 @@ from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig
 from .service import read_json, save_arrays, write_json
 
 CONFIRM = confirmation_command(r'确认(?P<exploratory>探索性)?(?:运行)?\s*(?:寻优|Study)')
-ADOPT = re.compile(r'采用(?:(推荐方案|最高分方案)|候选\s*(\d+))\s*新建正式训练(?:\s+([0-9a-f-]{36}))?[。！!\s]*')
+ADOPT = re.compile(r'采用(?:(推荐方案|最高分方案)|候选\s*(\d+))(?:\s*新建正式训练)?(?:\s+([0-9a-f-]{36}))?[。！!\s]*')
 QUERY = re.compile(r'(?:查看|查询)(?:本次|最近)?(?:(?:Study|寻优)(?:结果|进度|推荐)?|推荐)[。！!\s]*', re.I)
 INTENT = re.compile(r'寻优|\bStudy\b|交叉验证|(?:哪种|选|寻找).{0,24}预处理.{0,24}潜变量', re.I)
 TERMINAL = {'succeeded','failed','cancelled','interrupted'}

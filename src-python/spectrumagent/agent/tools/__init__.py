@@ -42,11 +42,7 @@ class NoArguments(ToolInput):
 ENABLE_KIT = "tools.enable_kit"
 
 
-class LegacyEnableKitArguments(ToolInput):
-    kit: Literal["annotation", "preprocess_recipe", "regression", "admin"]
-
-
-class EnableKitArguments(LegacyEnableKitArguments):
+class EnableKitArguments(ToolInput):
     kit: Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference"]
 
 
@@ -400,12 +396,10 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
             "modeling.classification_infer", "modeling.classification_result", "modeling.classification_task",
             "workspace.preflight",
         })
-        from ..single_loop import enabled as single_loop_enabled
-        unified = single_loop_enabled() and experiments is not None
-        registry.register(ENABLE_KIT, EnableKitArguments if unified else LegacyEnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
+        registry.register(ENABLE_KIT, EnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
                           lambda arguments: {"kit": arguments.kit, "enabled": True})
         from .workflows import register_workflows
-        register_workflows(registry, paged_datasets=unified, datasets=datasets, runner=runner, comparison=comparison,
+        register_workflows(registry, datasets=datasets, runner=runner, comparison=comparison,
                            sessions=sessions, diffusion=diffusion, batch_prepare=batch_prepare)
         # Bound by the request-local ScopedToolRegistry, never by a shared
         # Workflows.current_session field. v1's pinned snapshot is unchanged.
@@ -425,10 +419,9 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
             from spectrumagent.experiments.conversation import ExperimentDialogue
             from .experiments import register_experiments
             dialogue = ExperimentDialogue(experiments)
-            register_experiments(registry, dialogue, single_loop=unified)
-            if unified:
-                from ..single_loop import register_tools
-                register_tools(registry, dialogue)
+            from ..single_loop import register_tools
+            register_experiments(registry, dialogue)
+            register_tools(registry, dialogue)
     from .current import register_current
     register_current(registry, sessions, runner)
     if catalogue_version == 2 and datasets is not None and sessions is not None and paths is not None:

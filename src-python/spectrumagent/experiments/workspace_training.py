@@ -54,6 +54,38 @@ def verified_output(path, digest):
     raise DataError('ANNOTATION_SNAPSHOT_CHANGED', '训练区域副本与生成记录不一致，请重新建立训练方案。')
 
 
+def restore_selection(dialogue, record):
+    """Recover the numbered image list from a managed, archived workbench snapshot."""
+    from spectrumagent import projects
+    from .service import read_json
+
+    document, sources = record['document'], record['sources']
+    members = [row for role in ('train', 'test') for row in document.get(role, {}).get('members', [])]
+    root = (dialogue.service.paths.exports / 'workspace-training').resolve()
+    masks = [Path(sources[row['roi_ref']]).resolve() for row in members]
+    if not masks or any(path.parent.parent != root for path in masks):
+        return []
+    inventory = read_json(dialogue.service.folder(record['base_experiment_id']) / 'sources.json')
+    classes = {item['label']: item['name'] for item in document['classes']}
+    rows = []
+    with connect_database(dialogue.database) as db:
+        for number, (member, path) in enumerate(zip(members, masks), 1):
+            cube = path.stem
+            projects.require(db, 'cube', cube)
+            source = inventory.get(str(path), {})
+            digest = source.get('sha256')
+            with _sample_diagnostic(safe_name(Path(sources[member['header_ref']]).stem)):
+                if not digest or sha256(path) != digest:
+                    raise DataError('ANNOTATION_SNAPSHOT_CHANGED', '归档中的标注副本已变化，请用当前标注重新建立方案。')
+                verified_output(path, digest)
+                with np.load(path, allow_pickle=False) as data:
+                    labels, counts = np.unique(data['label_map'], return_counts=True)
+            rows.append(dict(number=number, cube_id=cube, name=safe_name(Path(sources[member['header_ref']]).stem),
+                             counts={classes[label]: int(count) for label, count in zip(labels, counts) if label in classes},
+                             roi_ref=member['roi_ref'], roi_sha256=digest))
+    return rows
+
+
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
@@ -170,11 +202,14 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
 
 
 def split(dialogue, owner, test_numbers):
-    record = dialogue._read(owner)
-    if not record or not record['document'].get('workspace_selection'):
-        raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
+    original = dialogue._read(owner)
+    record = dialogue.focused_training(owner, original)
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，暂不能修改划分。')
+    if record is not original:
+        record['document']['workspace_selection'] = restore_selection(dialogue, record)
+    if not record or not record['document'].get('workspace_selection'):
+        raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
     selected = set(test_numbers)
     document = deepcopy(record['document'])
     members = {item['roi_ref']: item for role in ('train', 'test') for item in document.get(role, {}).get('members', [])}
@@ -193,6 +228,8 @@ def split(dialogue, owner, test_numbers):
         document[role] = spec
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
+        if record is not original:
+            dialogue._save_resumed_training(db, owner, original, record)
         updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
             "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1 "
             "WHERE session_id=? AND revision=? AND run_status='idle'",

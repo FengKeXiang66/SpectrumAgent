@@ -5,9 +5,9 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
+from spectrumagent.agent.llm import ChatResult
 
-from test_experiment_conversation import application, workspace, AgentStore, ScriptedModel, machine_for
-from test_agent_router import legacy_application
+from test_experiment_conversation import application, workspace, AgentStore, ScriptedModel, machine_for, enable_kit, tool
 from spectrumagent.experiments.pairing import inventory, requested
 from spectrumagent.experiments.conversation import PATHS
 
@@ -205,72 +205,64 @@ def test_duplicate_wrong_split_corrupt_and_manifest(tmp_path):
         assert any(expected in issue for issue in report['issues'])
 
 
-def test_natural_directory_handoff(tmp_path, legacy_application):
-    application = legacy_application
-    from spectrumagent.experiments import pairing_intake
-    dialogue = application.state.agent_tools.experiment_dialogue
-    store = AgentStore(dialogue.database)
-    owner = store.create_session()['id']
-    other = store.create_session()['id']
-    def chat(text):
-        events = list(machine_for(application,owner,ScriptedModel()).message(content=text))
-        return events[-1][1].get('question') or events[-1][1]['content']
-    roots = inputs(tmp_path)
-    extra = []
-    for index in range(3):
-        folder = tmp_path / f'额外原图 {index}'
-        folder.mkdir()
-        extra.append(folder)
-    assert 'source_hdr' in chat('人工标注这块我已经有了json标注，后面我把ENVI文件目录和json目录发给你，能用吗')
-    message = (f'做5分类，具体训练和测试ENVI数据的目录，以及对应的标注文件JSON如下：训练数据：“{roots["训练原图"][0]}”、'
-               f'“{extra[0]}”、“{extra[1]}”，对应标注：“{roots["训练标注"][0]}” '
-               f'测试数据：“{roots["测试原图"][0]}”、“{extra[2]}”，对应标注：“{roots["测试标注"][0]}”')
-    assert '对，先检查' in chat(message)
-    fields = pairing_intake.draft(dialogue.database,owner)['fields']
-    assert fields == {'训练原图':['S1','S2','S3'], '训练标注':['S4'], '测试原图':['S5','S6'], '测试标注':['S7']}
-    assert pairing_intake.route(dialogue,other,'对，先检查') is None
-    assert '请指出' in chat('调整目录用途')
-    assert '训练标注：S4' in chat('第四个目录是训练标注')
-    assert '异常记录 0 条' in chat('对，先检查')
-    assert '共 2 条' in chat('配对明细')
-    assert not pairing_intake.draft(dialogue.database,owner)
-    history = str(machine_for(application,owner,ScriptedModel())._history_messages({},limit=20))
-    assert str(tmp_path) not in history and '额外原图 0' not in history
-    assert dialogue.tasks.latest(owner) is None
-
-
-def test_collect_directories_across_turns_and_cancel(tmp_path, legacy_application):
-    application = legacy_application
-    from spectrumagent.experiments import pairing_intake
+def test_natural_directory_handoff(tmp_path, application):
     dialogue = application.state.agent_tools.experiment_dialogue
     owner = AgentStore(dialogue.database).create_session()['id']
     roots = inputs(tmp_path)
-    def chat(text):
-        events = list(machine_for(application,owner,ScriptedModel()).message(content=text))
-        return events[-1][1].get('question') or events[-1][1]['content']
-    assert 'source_hdr' in chat('我已有 ENVI 和 JSON 标注，能用吗')
-    assert '还需指定' in chat(f'训练原图：“{roots["训练原图"][0]}”')
-    assert '还需指定' in chat(f'训练标注：“{roots["训练标注"][0]}”')
-    assert '还需指定' in chat(f'测试原图：“{roots["测试原图"][0]}”')
-    assert '对，先检查' in chat(f'测试标注：“{roots["测试标注"][0]}”')
-    assert '已取消' in chat('取消检查')
-    assert pairing_intake.route(dialogue,owner,'对，先检查') is None
+    message = '做分类，'+'；'.join(f'{name}：“{paths[0]}”' for name, paths in roots.items())
+    model = ScriptedModel(enable_kit('experiment'), tool('experiments.pairing_preview',
+        dict(train_images=['S1'], train_annotations=['S2'], test_images=['S3'], test_annotations=['S4'])))
+    machine = machine_for(application, owner, model)
+    events = list(machine.message(content=message))
+    assert '异常记录 0 条' in events[-1][1]['question']
+    assert {path for path in roots if str(roots[path][0]) in str(model.requests)} == set()
+    assert dialogue.pairing_preview_id(owner)
+    other = AgentStore(dialogue.database).create_session()['id']
+    assert not dialogue.pairing_preview_id(other)
+    assert '共 2 条' in str(list(machine.message(content='配对明细')))
+    assert dialogue.tasks.latest(owner) is None
 
 
-def test_recover_directory_roles_from_last_experiment_turn(tmp_path, legacy_application):
-    application = legacy_application
+def test_collect_directories_across_turns_and_cancel(tmp_path, application):
+    from spectrumagent.experiments import pairing_intake
+
+    dialogue = application.state.agent_tools.experiment_dialogue
+    owner = AgentStore(dialogue.database).create_session()['id']
+    roots = inputs(tmp_path)
+    for index, (name, paths) in enumerate(roots.items(), 1):
+        ask = ChatResult(content='已记录目录用途。', finish_reason='stop')
+        model = ScriptedModel(enable_kit('experiment'), ask)
+        list(machine_for(application, owner, model).message(content=f'{name}：“{paths[0]}”'))
+        assert dialogue._read(owner)['sources'][f'S{index}'] == str(paths[0])
+        assert str(paths[0]) not in str(model.requests)
+    assert not dialogue.pairing_preview_id(owner)
+
+    # Explicit cancellation also works for a review that was pending before the upgrade.
+    pairing_intake.save(dialogue.database, owner, {'listening':True, 'ready':True})
+    model = ScriptedModel()
+    events = list(machine_for(application, owner, model).message(content='取消检查'))
+    assert '已取消' in events[-1][1]['content'] and not model.requests
+    assert pairing_intake.route(dialogue, owner, '对，先检查') is None
+
+
+def test_recover_directory_roles_from_last_experiment_turn(tmp_path, application):
     dialogue = application.state.agent_tools.experiment_dialogue
     store = AgentStore(dialogue.database)
     owner = store.create_session()['id']
     roots = inputs(tmp_path)
-    text = (f'ENVI 数据和 JSON 标注。训练数据：“{roots["训练原图"][0]}”，对应标注：“{roots["训练标注"][0]}”。'
-            f'测试数据：“{roots["测试原图"][0]}”，对应标注：“{roots["测试标注"][0]}”')
-    previous = store.new_round(owner, dialogue.capture(owner,text), [], 'running')
-    store.save_answer(previous['id'],'请补充训练输入。')
-    store.round_status(previous['id'],'done')
-    def reply(message):
-        events = list(machine_for(application,owner,ScriptedModel()).message(content=message))
-        return events[-1][1].get('question') or events[-1][1]['content']
-    assert '测试标注：S4' in reply('请检查之前给你的目录')
-    assert '异常记录 0 条' in reply('按这个关系检查')
-    assert '异常记录 0 条' in reply('请核对原图和标注。'+text)
+    text = '；'.join(f'{name}：“{paths[0]}”' for name, paths in roots.items())
+    previous = store.new_round(owner, dialogue.capture(owner, text, pairing=True), [], 'running')
+    store.save_answer(previous['id'], '请补充训练输入。')
+    store.round_status(previous['id'], 'done')
+
+    def choose(messages):
+        history = str(messages)
+        assert all(ref in history for ref in ('S1', 'S2', 'S3', 'S4'))
+        assert not any(str(paths[0]) in history for paths in roots.values())
+        return tool('experiments.pairing_preview', dict(train_images=['S1'], train_annotations=['S2'],
+                                                       test_images=['S3'], test_annotations=['S4']))
+
+    model = ScriptedModel(enable_kit('experiment'), choose)
+    events = list(machine_for(application, owner, model).message(content='请检查之前给你的目录'))
+    assert '异常记录 0 条' in events[-1][1]['question']
+    assert not dialogue.tasks.latest(owner)

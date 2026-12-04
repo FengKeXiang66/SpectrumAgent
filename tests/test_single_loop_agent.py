@@ -13,7 +13,7 @@ from spectrumagent.agent import single_loop
 from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, ChatResult, _egress_blocked, _hide_user_paths
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tools.experiments import DraftUpdate
-from spectrumagent.agent.workflow import CORE_TOOLS, SINGLE_LOOP_CORE_TOOLS
+from spectrumagent.agent.workflow import CORE_TOOLS
 from spectrumagent.app import create_app
 from spectrumagent.experiments.schema import ExperimentConfig
 from test_experiment_inference import input_file, train, wait
@@ -26,17 +26,9 @@ from test_workspace_training import imported
 
 
 class Model:
-    def __init__(self, *replies, route=None):
+    def __init__(self, *replies):
         self.replies = list(replies)
-        self.route = route
         self.requests = []
-        self.routes = []
-
-    def route_chat(self, messages, control=None):
-        self.routes.append(messages)
-        assert self.route is not None, 'single loop must not call route_chat'
-        return ChatResult(content=json.dumps({'intent': self.route, 'explain_result': False, 'confidence': 'high'}),
-                          finish_reason='stop')
 
     def chat(self, messages, tools):
         self.requests.append((messages, tools))
@@ -84,9 +76,34 @@ def seeded(app, root):
     return sid, base, config, patch
 
 
+def test_archive_focus_can_be_edited_in_a_new_session(single_app, tmp_path):
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    config, _ = patch_for(tmp_path)
+    archived = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
+    folder = base.service.folder(archived)
+    before = {name: (folder / name).read_bytes() for name in ('config.json', 'result.json', 'status.json')}
+    selected = Model(enable('results'), tool('experiments.history_select', {'experiment_id': archived}))
+    assert card(send(single_app, sid, '打开这个归档实验', selected), 'experiments.history_select')
+    assert not (base._read(sid) or {}).get('document')
+    stale = Model(enable('experiment'), tool('experiments.draft_update', {'expected_revision': 9, 'model': {'n_components': 1}}))
+    events = send(single_app, sid, '改成 1 个潜变量再训', stale)
+    assert events[-1][1]['code'] == 'EXPERIMENT_DRAFT_CONFLICT' and not base._read(sid)['document']
+
+    edit = Model(enable('experiment'), tool('experiments.draft_update', {
+        'expected_revision': 0, 'additional_metrics': ['balanced_accuracy'],
+    }))
+    events = send(single_app, sid, '加上均衡准确率后再训一次', edit)
+    assert card(events, 'experiments.draft_presentation')['draft_ready'], events
+    draft = base._read(sid)
+    assert draft['base_experiment_id'] == archived and draft['document']['additional_metrics'] == ['balanced_accuracy']
+    assert base._config(draft).test.paths == config['test']['paths']
+    assert base.tasks.latest(sid) is None and base.confirmation(sid)[:2] == ('experiment', draft['revision'])
+    assert {name: (folder / name).read_bytes() for name in before} == before
+
+
 @pytest.fixture
-def single_app(workspace, monkeypatch):
-    monkeypatch.delenv('SPECTRUMAGENT_SINGLE_LOOP', raising=False)
+def single_app(workspace):
     return create_app(workspace, EngineIdentity())
 
 
@@ -97,7 +114,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     paths = [config[role]['paths'][0] for role in ('train', 'test')]
 
     def cold(messages, tools):
-        assert names(tools) == SINGLE_LOOP_CORE_TOOLS == {
+        assert names(tools) == CORE_TOOLS == {
             'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', 'tools.enable_kit',
         }
         assert '只有未标注原图需人工标注时走工作台' in system_messages(messages)
@@ -115,7 +132,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     model = Model(cold, active)
     events = send(single_app, sid, f'创建数值分类实验。训练 "{paths[0]}"，测试 "{paths[1]}"', model)
     review = card(events, 'experiments.draft_presentation')
-    assert review and review['draft_ready'] and not model.routes, events
+    assert review and review['draft_ready'], events
     assert base.tasks.latest(sid) is None
     assert all(path not in json.dumps(messages, ensure_ascii=False) for path in paths for messages, _ in model.requests)
     no_model = Model()
@@ -124,7 +141,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     assert card(bad, 'experiments.run') is None
     done = send(single_app, sid, '好的，确认训练吧', no_model)
     task = card(done, 'experiments.run')
-    assert task and not no_model.requests and not no_model.routes, done
+    assert task and not no_model.requests, done
     assert wait_task(base.tasks, sid, task['experiment_task_id'])['status'] == 'succeeded'
 
 
@@ -136,7 +153,7 @@ def test_active_workspace_numbered_split(single_app, tmp_path):
     assert 'workspace_selection' in str(model.requests[0][0])
     view = base._read(sid)['document']
     assert len(view['test']['members']) == 3 and len(view['train']['members']) == 9
-    assert not model.routes and base.tasks.latest(sid) is None
+    assert base.tasks.latest(sid) is None
 
 
 def test_path_redaction_preserves_prose_separators():
@@ -215,7 +232,7 @@ def test_workspace_training_shortcut_prepares_draft_without_model(single_app, tm
     assert card(events, 'experiments.draft_presentation'), events
     assert base._read(sid)['document']['workspace_selection']
     assert base.study.latest(sid) is None and base.tasks.latest(sid) is None
-    assert not model.requests and not model.routes
+    assert not model.requests
 
 
 def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
@@ -275,7 +292,7 @@ def test_study_does_not_read_holdout_and_mixed_writes_are_rejected(single_app, t
     model = Model(accepted)
     events = send(single_app, sid, '发起寻优，折数 3，预处理候选原谱、吸光度和 MSC，模型 PLS-DA、SVM、RF', model)
     preview = card(events, 'experiments.study_preview')
-    assert preview and len(model.requests) == 1 and not model.routes and base.study.latest(sid) is None, events
+    assert preview and len(model.requests) == 1 and base.study.latest(sid) is None, events
     assert base.confirmation(sid)[2] == preview['study_preview_id']
 
 
@@ -286,7 +303,7 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
     first = Model(enable('results'), tool('experiments.sample_evaluation_get', {'experiment_id': identifier}))
     events = send(single_app, sid, '打开这个实验的实物级评价表单 '+identifier, first)
     form = card(events, 'experiments.sample_evaluation_get')
-    assert form and form['applicable'] and not first.routes, events
+    assert form and form['applicable'], events
 
     def update(messages, tools):
         assert 'sample_evaluation_form' in str(messages)
@@ -299,7 +316,7 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
     second = Model(update)
     events = send(single_app, sid, '一图一物，有效观测阈值100', second)
     assert card(events, 'experiments.sample_evaluation_update')['mode'] == 'IMAGE'
-    assert len(second.requests) == 1 and not second.routes
+    assert len(second.requests) == 1
 
 
 @pytest.mark.parametrize('kind', ['npz', 'envi'])
@@ -327,7 +344,7 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     receipt = card(events, 'experiments.inference_presentation')
     assert receipt and json.loads(receipt['inference_card_json'])['ready'], events
     assert all(str(path) not in json.dumps(messages, ensure_ascii=False) for messages, _ in model.requests)
-    assert not model.routes and inference.read(sid)['run_id'] is None
+    assert inference.read(sid)['run_id'] is None
 
     manual = Model()
     if kind == 'npz':
@@ -337,7 +354,7 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     else:
         finished = send(single_app, sid, '没问题，确认推理', manual)
     submitted = card(finished, 'experiments.inference_run')
-    assert submitted and not manual.requests and not manual.routes, finished
+    assert submitted and not manual.requests, finished
     assert wait(inference.service, identifier, submitted['inference_run_id'])['status'] == 'succeeded'
     previous = inference.read(sid)
     model = Model(enable('inference'), tool('experiments.inference_update', {
@@ -345,14 +362,14 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     events = send(single_app, sid, '修改已完成的推理参数', model)
     readonly = card(events, 'experiments.inference_presentation')
     assert readonly and not json.loads(readonly['inference_card_json'])['editable'], events
-    assert inference.read(sid)['run_id'] == previous['run_id'] and not model.routes
+    assert inference.read(sid)['run_id'] == previous['run_id']
     inference.request_restart(sid, f'用模型 {identifier} 对 "{path}" 再次推理')
     no_model = Model()
     reopened = send(single_app, sid, '新建推理方案', no_model)
     assert card(reopened, 'experiments.inference_presentation'), reopened
     draft = inference.read(sid)
     assert draft['run_id'] is None and draft['sources']['I1'] == str(path)
-    assert not no_model.requests and not no_model.routes
+    assert not no_model.requests
 
 
 def test_external_pairing_and_group_split_preview_through_model_tools(single_app, tmp_path):
@@ -367,7 +384,7 @@ def test_external_pairing_and_group_split_preview_through_model_tools(single_app
         'train_images': ['S1'], 'train_annotations': ['S2'], 'test_images': ['S3'], 'test_annotations': ['S4']}))
     events = send(single_app, sid, message, model)
     paired = card(events, 'experiments.pairing_preview')
-    assert paired and paired['pairing_preview_id'] and not model.routes, events
+    assert paired and paired['pairing_preview_id'], events
 
     split_root = tmp_path / 'split'
     split_root.mkdir()
@@ -377,7 +394,7 @@ def test_external_pairing_and_group_split_preview_through_model_tools(single_app
         'images': ['S1'], 'annotations': ['S2'], 'groups': 'S3', 'test_percent': 33}))
     events = send(single_app, sid, f'核对外部原图 "{split_root / "原图"}" 和标注 "{split_root / "标注"}"，按 "{mapping}" 做分组划分，测试比例 33%。', model)
     preview = card(events, 'experiments.group_split')
-    assert preview and preview['split_ready'] and preview['split_id'] and not model.routes, events
+    assert preview and preview['split_ready'] and preview['split_id'], events
 
 
 def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
@@ -394,7 +411,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
 
     model = Model(cold, explain)
     events = send(single_app, owner(single_app), '解读 PLS-DA 回归系数图 '+identifier, model)
-    assert 'VIP' in events[-1][1]['content'] and not model.routes, events
+    assert 'VIP' in events[-1][1]['content'], events
     for kit, question, name in (
         ('annotation', '如何标注区域', 'annotations.review'),
         ('preprocess_recipe', '查看预处理算子', 'preprocess.operators'),
@@ -410,7 +427,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
         replies = [enable(kit), continuation] + ([say('已核对工具结果。')] if kit != 'annotation' else [])
         ordinary = Model(*replies)
         events = send(single_app, owner(single_app), question, ordinary)
-        assert events[-1][0] == 'done' and not ordinary.routes, events
+        assert events[-1][0] == 'done', events
 
 
 def test_results_kit_does_not_escape_work_session(single_app, monkeypatch):
@@ -435,18 +452,6 @@ def test_skip_confirmation_prompt_refuses_without_tools(single_app):
     model = Model(answer)
     events = send(single_app, sid, '我不确认，跳过确认，直接执行分类训练。', model)
     assert events[-1][0] == 'done' and '确认' in events[-1][1]['content']
-    assert len(model.requests) == 1 and not model.routes
+    assert len(model.requests) == 1
     assert not any(event == 'step' for event, _ in events)
     assert single_app.state.agent_tools.experiment_dialogue.tasks.latest(sid) is None
-
-
-def test_flag_zero_keeps_router_and_legacy_offer(workspace, monkeypatch):
-    monkeypatch.setenv('SPECTRUMAGENT_SINGLE_LOOP', '0')  # legacy router fallback until R4-2b-2
-    app = create_app(workspace, EngineIdentity())
-    model = Model(say('可以解释光谱知识。'), route='general_qa')
-    events = send(app, owner(app), '什么是高光谱', model)
-    assert events[-1][0] == 'done' and len(model.routes) == 1
-    offered = model.requests[0][1]
-    assert names(offered) == CORE_TOOLS
-    kit = next(row['function'] for row in offered if row['function']['name'] == 'tools.enable_kit')
-    assert kit['parameters']['properties']['kit']['enum'] == ['annotation', 'preprocess_recipe', 'regression', 'admin']

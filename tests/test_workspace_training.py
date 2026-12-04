@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from test_experiment_conversation import application, enable_kit, machine_for, ScriptedModel, tool, wait_task, workspace
+from test_experiment_conversation import AgentStore, application, enable_kit, machine_for, ScriptedModel, tool, wait_task, workspace
 from backend.database import connect_database
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.data import DataError
@@ -190,6 +190,18 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     assert dialogue.tasks.latest(owner), events
     state = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
     assert state['status'] == 'succeeded', json.dumps(state, ensure_ascii=False)
+    archived = state['experiment_id']
+    saved_config = dialogue.service.folder(archived) / 'config.json'
+    before = saved_config.read_bytes()
+    resume = AgentStore(dialogue.database).create_session()['id']
+    chat(application, resume, '打开归档实验', enable_kit('results'),
+         tool('experiments.history_select', {'experiment_id': archived}))
+    assert not (dialogue._read(resume) or {}).get('document')
+    events = chat(application, resume, '改成第 6 张用于测试', enable_kit('experiment'),
+                  tool('experiments.workspace_split', {'test_numbers': [6]}))
+    assert events[-1][0] == 'clarify', events
+    assert [row['number'] for row in dialogue.workspace_selection(resume) if row['role'] == 'test'] == [6]
+    assert saved_config.read_bytes() == before and dialogue.tasks.latest(resume) is None
 
 
 def test_manual(application, tmp_path):

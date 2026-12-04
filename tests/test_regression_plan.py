@@ -176,8 +176,6 @@ def test_native_ai_plan_tools_keep_numerical_confirmation(prepared):
             if requested and requested[0].name not in {item['function']['name'] for item in tools}:
                 return tool('tools.enable_kit', {'kit':'regression'})
             return self.responses.pop(0)
-        def route_chat(self, *args, **kwargs):
-            return ChatResult(content='{"intent":"annotation_workspace","explain_result":false,"confidence":"high"}', finish_reason='stop')
     def call(name, args, message):
         model = Model(tool(name, args))
         return model, list(machine_for(p['app'], p['sid'], model).message(content=message))

@@ -29,7 +29,6 @@ from .execution import RequestCancelled
 @dataclass(repr=False)
 class _Credentials:
     key: str = field(default="", repr=False)
-    router_key: str = field(default="", repr=False)
 
 
 # Process memory only. Never serialize this container or include it in logs.
@@ -46,20 +45,10 @@ def has_api_key() -> bool:
     return bool(_credentials.key)
 
 
-def set_router_api_key(key: str) -> None:
-    _credentials.router_key = key
-
-
-def has_router_api_key() -> bool:
-    return bool(_credentials.router_key)
-
-
 class LLMSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     base_url: StrictStr = ""
     model: StrictStr = ""
-    router_model: StrictStr = ""
-    router_base_url: StrictStr = ""
     temperature: StrictStr = ""
     max_tokens: StrictStr = ""
     timeout_ms: StrictStr = ""
@@ -74,7 +63,7 @@ class LLMSettings(BaseModel):
             return value == "1"
         raise ValueError("egress_enabled must be a boolean or the string 1/0")
 
-    @field_validator("base_url", "router_base_url")
+    @field_validator("base_url")
     @classmethod
     def valid_url(cls, value):
         if value:
@@ -101,18 +90,6 @@ class LLMSettings(BaseModel):
         elif int(text) <= 0:
             raise ValueError("positive integer required")
         return text
-
-
-    def router_target(self) -> tuple[str, str]:
-        return self.router_base_url or self.base_url, self.router_model or self.model
-
-
-def _main_key_for(settings: LLMSettings, target_url: str) -> str:
-    # Compare the effective base (including its path), never just the origin.
-    # Explicit empty credentials must stay empty on a different gateway.
-    if settings.base_url and httpx.URL(target_url.rstrip("/")) == httpx.URL(settings.base_url.rstrip("/")):
-        return _credentials.key
-    return ""
 
 
 def read_settings(database: Path) -> LLMSettings:
@@ -257,9 +234,8 @@ def _egress_blocked(value):
 
 def redact_reasoning(text: str) -> str:
     """Keep safe reasoning verbatim; keep the required field even after redaction."""
-    for key in (_credentials.key, _credentials.router_key):
-        if key:
-            text = text.replace(key, "[密钥已隐藏]")
+    if _credentials.key:
+        text = text.replace(_credentials.key, "[密钥已隐藏]")
     text = ABSOLUTE_FRAGMENT.sub("本地输入源", text)
     if _DENY_TEXT.search(text) or _NESTED_ARRAY.search(text) or _REASONING_FILE.search(text):
         return "[敏感内容已隐藏]"
@@ -369,18 +345,7 @@ class OpenAICompatibleClient(LLMClient):
     def chat_cancellable(self, messages, tools, control):
         return self.chat(messages, tools, control=control)
 
-    def route_chat(self, messages, control=None):
-        settings = read_settings(self.database)
-        address, model = settings.router_target()
-        if not settings.egress_enabled or not address or not model:
-            return None
-        # A stored router key is only active with an explicit router address.
-        key = (_credentials.router_key if settings.router_base_url else "") or _main_key_for(settings, address)
-        return self.chat(messages, [], control=control, model=model, base_url=address, api_key=key,
-                         temperature=0, max_tokens=512, timeout_cap=8.0)
-
-    def chat(self, messages, tools, *, stream=False, control=None, model=None,
-             temperature=None, max_tokens=None, timeout_cap=None, base_url=None, api_key=None) -> ChatResult:
+    def chat(self, messages, tools, *, stream=False, control=None) -> ChatResult:
         started = perf_counter_ns()
         audit_id = str(uuid4())
         self.last_audit_id = audit_id
@@ -391,8 +356,8 @@ class OpenAICompatibleClient(LLMClient):
                           for message in messages]
         digest = sha256(_json(audit_messages).encode("utf-8")).hexdigest()
         settings = read_settings(self.database)
-        actual_model = model or settings.model
-        address = settings.base_url if base_url is None else base_url
+        actual_model = settings.model
+        address = settings.base_url
         names = [tool["function"]["name"] for tool in (tools or [])]
         usage = None
         http_status, error_stage = None, None
@@ -411,19 +376,17 @@ class OpenAICompatibleClient(LLMClient):
             payload = {"model": actual_model, "messages": wire_messages, "stream": stream}
             if wire_tools:
                 payload["tools"] = wire_tools
-            if temperature is not None or settings.temperature != "":
-                payload["temperature"] = temperature if temperature is not None else float(settings.temperature)
-            if max_tokens is not None or settings.max_tokens != "":
-                payload["max_tokens"] = max_tokens if max_tokens is not None else int(settings.max_tokens)
+            if settings.temperature != "":
+                payload["temperature"] = float(settings.temperature)
+            if settings.max_tokens != "":
+                payload["max_tokens"] = int(settings.max_tokens)
             if stream:
                 payload["stream_options"] = {"include_usage": True}
             # Empty timeout is explicitly unconfigured, not an invented number.
             # A caller may supply a bounded default for its own probe request.
             timeout = (int(settings.timeout_ms) / 1000 if settings.timeout_ms != ""
                        else self.default_timeout)
-            if timeout_cap is not None:
-                timeout = min(timeout,timeout_cap) if timeout is not None else timeout_cap
-            key = _main_key_for(settings, address) if api_key is None else api_key
+            key = _credentials.key
             headers = {"Authorization": "Bearer " + key} if key else {}
             if control is not None and not stream:
                 bounded_timeout = timeout if timeout is not None else 300

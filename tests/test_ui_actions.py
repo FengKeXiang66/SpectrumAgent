@@ -51,7 +51,6 @@ def no_llm(monkeypatch):
         pytest.fail('structured desktop actions must never reach an LLM')
 
     monkeypatch.setattr(OpenAICompatibleClient, 'chat', unexpected)
-    monkeypatch.setattr(OpenAICompatibleClient, 'route_chat', unexpected)
 
 
 def test_intake_action_replay_uses_server_label_and_does_not_duplicate_import(client, tmp_path, monkeypatch):

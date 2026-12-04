@@ -865,19 +865,15 @@ class Workflows:
         return summary
 
 
-def register_workflows(registry, *, paged_datasets=False, **services):
+def register_workflows(registry, **services):
     workflows = Workflows(**services)
     datasets, sessions, diffusion, runner = workflows.datasets, workflows.sessions, workflows.diffusion, workflows.runner
     # Replace only v2 observations. v1 snapshots/descriptions remain byte-stable.
     registry._tools.pop("datasets.list")
     registry._tools.pop("datasets.describe")
-    if paged_datasets:
-        registry.register("datasets.list", DatasetPage,
-                          "分页读取当前项目数据集的名称、D 序号、实际 ID 和工作状态。按 next_offset 继续核对范围，禁止要求用户抄 UUID。",
-                          (lambda args: dataset_page(datasets, args)) if datasets is not None else None)
-    else:
-        registry.register("datasets.list", NoArguments, "可读数据集目录；返回 dataset_i_id、dataset_i_name、dataset_i_ref，按导入顺序，禁止要求用户抄 UUID",
-                          (lambda _: dataset_catalog(datasets)) if datasets is not None else None)
+    registry.register("datasets.list", DatasetPage,
+                      "分页读取当前项目数据集的名称、D 序号、实际 ID 和工作状态。按 next_offset 继续核对范围，禁止要求用户抄 UUID。",
+                      (lambda args: dataset_page(datasets, args)) if datasets is not None else None)
     from . import DescribeArguments
     registry.register("datasets.describe", DescribeArguments, "按内部 ID 查询数据集的安全名称与形状摘要",
                       (lambda a: dataset_description(datasets, a.dataset_id)) if datasets is not None else None)

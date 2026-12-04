@@ -207,7 +207,7 @@ def study_prepare(dialogue, args):
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
 
 
-def register_experiments(registry, dialogue, *, single_loop=False):
+def register_experiments(registry, dialogue):
     registry.experiment_dialogue = dialogue
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
@@ -224,12 +224,10 @@ def register_experiments(registry, dialogue, *, single_loop=False):
                       lambda args: dialogue.compare(args.first_id, args.second_id))
     def get_draft(_):
         owner = owner_session.get()
-        if single_loop:
-            from ..llm import _json
-            from ..single_loop import draft_metadata
-            return {key: _json(value) if isinstance(value, (dict, list)) else value
-                    for key, value in draft_metadata(dialogue, owner).items()}
-        return dialogue.view(owner)
+        from ..llm import _json
+        from ..single_loop import draft_metadata
+        return {key: _json(value) if isinstance(value, (dict, list)) else value
+                for key, value in draft_metadata(dialogue, owner).items()}
 
     registry.register('experiments.draft_get', NoArguments,
                       '读取本会话的训练测试实验草稿、修订号、方案与待补字段',
@@ -247,4 +245,4 @@ def register_experiments(registry, dialogue, *, single_loop=False):
                       '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit（从 1 开始）；'
                       'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
                       'SG缺参允许留空以便追问。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
-                      lambda args: dialogue.update(owner_session.get(), args))
+                      lambda args: dialogue.update(owner_session.get(), args, resume_focused=True))

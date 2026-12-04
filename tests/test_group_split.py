@@ -7,8 +7,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from test_experiment_conversation import application, wait_task, workspace
-from test_agent_router import legacy_application
+from test_experiment_conversation import application, enable_kit, tool, wait_task, workspace
 from spectrumagent.experiments.group_split import BASELINE_COMMAND, propose, requested
 from spectrumagent.experiments.conversation import PATHS
 
@@ -36,8 +35,20 @@ def demo_data(root):
     return f'原图在“{images}”，标注在“{annotations}”，我想识别新塑料样品，帮我划分训练集和测试集。',mapping
 
 
-def test_preview_adjust_holdout_confirm_restart_and_stale(tmp_path, legacy_application):
-    application = legacy_application
+def stub_group_preview(monkeypatch):
+    from spectrumagent.agent.llm import OpenAICompatibleClient
+
+    def chat(_client, messages, tools, **_options):
+        names = {item['function']['name'] for item in tools}
+        if 'experiments.group_split_preview' not in names:
+            return enable_kit('experiment')
+        return tool('experiments.group_split_preview', {'images': ['S1'], 'annotations': ['S2']})
+
+    monkeypatch.setattr(OpenAICompatibleClient, 'chat', chat)
+
+
+def test_preview_adjust_holdout_confirm_restart_and_stale(tmp_path, application, monkeypatch):
+    stub_group_preview(monkeypatch)
     msg,mapping = demo_data(tmp_path/'样例')
     with TestClient(application) as client:
         client.headers['Authorization'] = 'Bearer ' + application.state.testing_identity.token
@@ -92,8 +103,8 @@ def test_known_sample_cannot_cross_batch_and_multilabel_group():
     assert not requested('训练原图：“D:/fixed”，测试原图：“D:/test”，标注已划分',PATHS)
 
 
-def test_saved_split_to_baseline_http(tmp_path, legacy_application, monkeypatch):
-    application = legacy_application
+def test_saved_split_to_baseline_http(tmp_path, application, monkeypatch):
+    stub_group_preview(monkeypatch)
     msg, mapping = demo_data(tmp_path/'baseline')
     for hdr in mapping.parent.joinpath('原图').glob('*.hdr'):
         hdr.write_text(hdr.read_text().replace('samples=4', 'samples=8').replace('lines=4', 'lines=8')

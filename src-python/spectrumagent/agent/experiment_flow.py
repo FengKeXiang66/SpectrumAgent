@@ -4,8 +4,7 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from .execution import RequestCancelled
-from .llm import _json, validate_tool_response
-from spectrumagent.experiments.conversation import CANCEL, CONFIRM, HISTORY, PARAMETER_EDIT, PATHS, describe
+from spectrumagent.experiments.conversation import CANCEL, CONFIRM, PARAMETER_EDIT, PATHS
 from spectrumagent.experiments.inputs import split_check_text
 
 
@@ -158,9 +157,9 @@ def validate_preprocessing_edit(dialogue, session, safe_content, calls):
             and any(call['name'] == 'experiments.draft_update' and 'preprocessing' in call['arguments'] for call in calls)):
         raise DataError('TOOL_ARGS_INVALID', '局部预处理修改请使用 preprocessing_edit，保留其他步骤。')
 
-def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False, retrain=False, explain_with_edit=False,
+def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False, retrain=False,
              confirmation=None, missing_confirmation=False, pairing_intake_action=None, paired_training=None, wavelength_action=False,
-             sample_form=None, study_tool=False, ui_action=None):
+             ui_action=None):
     from .state import State
     dialogue, store, session = machine.tools.experiment_dialogue, machine.store, machine.session_id
     row = None
@@ -476,33 +475,18 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 yield machine._step_event(step)
             yield from finish(answer, outcome='succeeded' if answer.startswith('中心取谱核验通过') else 'needs_input')
             return
+        row = store.new_round(session, content, [], 'running')
+        if content.strip(' 。！!') == '继续数值实验':
+            dialogue.resume_training(session)
+            yield from present()
+            return
         if retrain:
-            row = store.new_round(session, content, [], 'running')
             dialogue.resume_training(session)
             dialogue.invalidate_review(session)
-            if RETRAIN_CLARIFICATION.fullmatch(content.strip()):
-                view = dialogue.view(session)
-                view.update(can_run=False, question='请指定要改的预处理步骤或参数。你可以指定修改、插入或删除某一步。')
-                yield from draft_reply(view, '当前实验方案：\n')
-                return
-        if explain_with_edit:
-            facts = explain_result(dialogue, session, content)
-        if study_tool:
-            from .router import SPECTRAL_TERM_LIST
-            safe_content = SPECTRAL_TERM_LIST.sub(lambda match: match[0].replace('/', '、'), dialogue.redact(session, content))
-        else:
-            safe_content = dialogue.capture(session, content)
-        # The user-visible journal retains the original input; model history is separately redacted.
-        if row is None:
-            row = store.new_round(session, content, [], 'running')
-        if study_tool:
-            from spectrumagent.experiments.study import check_extraction_request
-            prior_study_confirmation = dialogue.confirmation(session)
-            try:
-                check_extraction_request(content)
-            except ValueError as error:
-                yield from study_clarification('寻优 · ' + str(error))
-                return
+            view = dialogue.view(session)
+            view.update(can_run=False, question='请指定要改的预处理步骤或参数。你可以指定修改、插入或删除某一步。')
+            yield from draft_reply(view, '当前实验方案：\n')
+            return
         if RECENT_EXPERIMENT.fullmatch(content.strip()):
             page = dialogue.service.archive.list(limit=1)
             if page['items']:
@@ -546,141 +530,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 answer += '\n已记录失败：' + result.get('error', {}).get('error', 'EXPERIMENT_FAILED')
             yield from finish(answer, outcome='succeeded' if result and result.get('status') == 'succeeded' else 'needs_input')
             return
-        if study_tool:
-            allowed = {'experiments.study_prepare', 'experiments.history_list'}
-            tools = [tool for tool in machine.tools.snapshot() if tool['function']['name'] in allowed]
-        else:
-            tools = [tool for tool in machine.tools.snapshot() if tool['function']['name'].startswith('experiments.')
-                     and not tool['function']['name'].startswith('experiments.inference_')
-                     and tool['function']['name'] != 'experiments.study_prepare']
-        version = store.skill(session)
-        history = machine._history_messages(version, exclude_turn_id=row['turn_id'])
-        reasoning_by_round = {}
-        correction = None
-        correction_used = False
-        for _ in range(7):
-            if study_tool:
-                # The model can configure a Study from draft metadata without opening holdout files.
-                record = dialogue._read(session) or {}
-                view = {'revision': record.get('revision', 0), 'run_status': record.get('run_status', 'idle'),
-                        'plan': describe(record.get('document') or {})}
-                context = {'experiment_draft': view, 'input_sources': {}}
-                if study_draft := dialogue.study.draft_summary(session):
-                    context['study_draft'] = study_draft
-            else:
-                view = dialogue.view(session)
-                if selection := dialogue.workspace_selection(session):
-                    view['workspace_selection'] = selection
-                context = {'experiment_draft': view, 'input_sources': dialogue.source_summary(session)}
-            messages = [{'role': 'system', 'content': EXPERIMENT_PROMPT},
-                        {'role': 'system', 'content': _json(context)}]
-            if sample_form:
-                messages.append({'role':'system', 'content':_json({'sample_evaluation_form': sample_form})})
-            if retrain:
-                messages.append({'role':'system', 'content':
-                    '用户要在现有训练／测试数据上修改方案再训练。保留当前数据、类型、划分、波长轴和未要求变更的参数，不使用 reset。'
-                    '用户未指明要改哪一步或改成什么值时，先澄清，由用户选择，不得擅自更改步骤。'})
-            if facts:
-                messages.append({'role':'system', 'content':'本地核验的结果事实如下。只按事实解释，同时继续处理用户的改参或训练要求。\n'+facts})
-            if correction:
-                messages.append({'role':'system', 'content':correction})
-            messages.extend(history)
-            messages.append({'role': 'user', 'content': safe_content})
-            for round_ in store.turn_rounds(session, row['turn_id']):
-                messages.extend(machine._round_messages(round_, reasoning_content=reasoning_by_round.get(round_['id'])))
-            messages = [{**message, **({'content': dialogue.redact(session, message['content'])}
-                        if isinstance(message.get('content'), str) else {})} for message in messages]
-            machine.state = State.PARSE
-            yield 'progress', {'phase': 'model'}
-            reply = machine._chat(messages, tools)
-            validate_tool_response(reply)
-            if not reply.tool_calls:
-                if correction:
-                    raise DataError('TOOL_ARGS_INVALID', correction)
-                if study_tool:
-                    yield from study_clarification(reply.content or '请说明希望比较的寻优选项，或使用默认候选。')
-                    return
-                if HISTORY.search(content) and not (retrain or facts):
-                    yield from finish(dialogue.redact(session, reply.content) if reply.content else history_choices())
-                    return
-                if retrain and reply.content:
-                    dialogue.invalidate_review(session)
-                    view.update(can_run=False, question=dialogue.redact(session, reply.content))
-                    yield from draft_reply(view, '当前实验方案：\n')
-                    return
-                if view['can_run'] or not reply.content:
-                    yield from present()
-                else:
-                    # A prose answer never advances the numerical execution state.
-                    yield from finish(dialogue.redact(session, reply.content) + '\n\n' + view['question'], clarify=True)
-                return
-            names = [call.name for call in reply.tool_calls]
-            draft_writes = {'experiments.draft_update', 'experiments.workspace_split', 'experiments.study_prepare'}
-            if (len(names) > 8 or any(name not in {t['function']['name'] for t in tools} for name in names)
-                    or sum(name in draft_writes for name in names) > 1
-                    or draft_writes.intersection(names) and names[-1] not in draft_writes):
-                raise DataError('EXPERIMENT_TOOL_PROTOCOL', '请先查询输入，再一次更新实验草稿')
-            try:
-                calls = [{'id': call.id, 'name': call.name,
-                          'arguments': machine.tools.validate(call.name, call.arguments_json).model_dump(mode='json', exclude_unset=True)}
-                         for call in reply.tool_calls]
-                validate_preprocessing_edit(dialogue, session, safe_content, calls)
-            except DataError as error:
-                if error.code != 'TOOL_ARGS_INVALID':
-                    raise
-                fields = error.payload.context.get('fields', [])
-                detail = '；'.join(f"{field['field']}：{field['message']}（期望 {field['expected']}）" for field in fields)
-                if correction_used:
-                    raise DataError('TOOL_ARGS_INVALID', detail or error.payload.detail) from error
-                correction_used = True
-                correction = '上一组工具参数未通过校验，未执行。仅重试一次，请按字段修正：' + (detail or error.payload.detail)
-                continue
-            correction = None
-            store.round_status(row['id'], 'done')
-            row = store.new_round(session, content, calls, 'running', turn_id=row['turn_id'])
-            if reply.reasoning_content is not None:
-                reasoning_by_round[row['id']] = dialogue.redact(session, reply.reasoning_content)
-            for call in calls:
-                step, error = machine._execute(row, call)
-                event = machine._step_event(step)
-                yield event
-                if error:
-                    raise error
-            if names[-1] in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
-                yield from finish('实物评价表单与报告已在对话中打开。请核对实物定义、逐实物结果和排除列表；本次不训练或改变Study排序。', outcome='succeeded')
-                return
-            if names[-1] == 'experiments.history_select':
-                result = dialogue.result(session)
-                yield from finish(result_answer(result), outcome='succeeded' if result['status'] == 'succeeded' else 'needs_input')
-                return
-            if names[-1] == 'experiments.history_compare':
-                summary = event[1]['result_summary']
-                yield from finish(comparison_answer(summary), outcome='succeeded')
-                return
-            if names[-1] == 'experiments.study_prepare':
-                summary = event[1]['result_summary']
-                card = {key: value for key, value in summary.items() if key != 'study_reply'}
-                yield machine._step_event(store.add_step(row, 'experiments.study_preview', {}, 'ok', card, 0))
-                yield from finish(summary['study_reply'], clarify=True)
-                return
-            if names[-1] == 'experiments.workspace_split':
-                yield from present()
-                return
-            if names[-1] == 'experiments.draft_update':
-                feedback = event[1]['result_summary'].get('unapplied_notes')
-                if feedback:
-                    facts = '\n\n'.join(filter(None, [facts, feedback]))
-                if reply.content and reply.content.strip():
-                    note = dialogue.redact(session, reply.content.strip())
-                    facts = f'{facts}\n\n{note}' if facts else note
-                yield from present()
-                return
-        if correction:
-            raise DataError('TOOL_ARGS_INVALID', correction)
-        if study_tool:
-            yield from study_clarification('还没有生成寻优方案，请说明要使用的训练草稿或归档实验。')
-        else:
-            yield from present()
+        raise DataError('INVALID_REQUEST', '无法识别该实验快捷操作。')
     except (GeneratorExit, RequestCancelled):
         if row is not None:
             store.cancel_running(row['id'])
@@ -688,13 +538,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
     except Exception as error:
         code = error.code if isinstance(error, DataError) else 'EXPERIMENT_DIALOGUE_FAILED'
         detail = dialogue.redact(session, error.payload.detail) if isinstance(error, DataError) else '实验对话处理失败，请核对草稿后继续。'
-        if study_tool and row is not None:
-            if code in {'STUDY_PREPARE_INVALID', 'TOOL_ARGS_INVALID'}:
-                yield from study_clarification('寻优 · ' + detail)
-                return
-            retained = yield from retain_study()
-        else:
-            retained = ''
+        retained = (yield from retain_study()) if row is not None else ''
         if row is not None:
             store.cancel_running(row['id'])
         detail = detail.rstrip('。，,；;、. ')

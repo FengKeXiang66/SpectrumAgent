@@ -4,8 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_experiment_conversation import application, machine_for, patch_for, tool, workspace
-from test_agent_router import RoutingModel
+from test_experiment_conversation import application, machine_for, patch_for, ScriptedModel, tool, workspace
 
 from backend.database import connect_database
 from spectrumagent.agent.state import AgentStore
@@ -13,7 +12,6 @@ from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.experiments import study
 
 
-ROUTE = '{"intent":"study_tune","explain_result":false,"confidence":"high"}'
 MULTIMODEL = dict(folds=3, profiles=['raw', 'absorbance'], normalizations=['none', 'msc'],
                   model_kinds=['plsda', 'svm', 'rf'], svm_kernels=['linear'], svm_c=[10, 100])
 
@@ -50,7 +48,7 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
         return original_load(path, *args, **kwargs)
 
     monkeypatch.setattr(study.np, 'load', train_only)
-    model = RoutingModel(ROUTE, tool('experiments.study_prepare', MULTIMODEL))
+    model = ScriptedModel(tool('experiments.study_prepare', MULTIMODEL))
     text = ('发起寻优，折数 3，预处理候选原谱、吸光度、MSC，模型候选 PLS-DA、SVM、RF，'
             'SVM 核函数用 linear，C 取 10 和 100，步长保持不变')
     first = preview(list(machine_for(application, owner, model).message(content=text)))
@@ -64,15 +62,16 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
     assert dialogue.confirmation(owner) == ('study', initial['revision'], first['study_preview_id'])
     assert not dialogue.study.has_active(owner) and dialogue.study.latest(owner) is None
 
-    model = RoutingModel(ROUTE, tool('experiments.study_prepare', {'edit': True, 'folds': 4}))
+    model = ScriptedModel(tool('experiments.study_prepare', {'edit': True, 'folds': 4}))
     second = preview(list(machine_for(application, owner, model).message(content='折数改成四折，其他保持不变')))
-    context = json.loads(model.requests[0][0][1]['content'])
+    context = next(json.loads(m['content']) for m in model.requests[0][0]
+                   if m['role'] == 'system' and m['content'].startswith('{"experiment_draft"'))
     assert context['study_draft']['spec'] == MULTIMODEL and 'experiment_draft' in context
     assert second['study_preview_id'] != first['study_preview_id']
     assert draft(dialogue.study, owner)['spec'] == {**MULTIMODEL, 'folds': 4}
 
     prior = dialogue.confirmation(owner)
-    invalid = RoutingModel(ROUTE, tool('experiments.study_prepare', {'edit': True, 'sg_windows': [4]}))
+    invalid = ScriptedModel(tool('experiments.study_prepare', {'edit': True, 'sg_windows': [4]}))
     events = list(machine_for(application, owner, invalid).message(content='调整寻优，把 SG 窗口改成 4'))
     assert events[-1][0] == 'clarify' and '奇数' in events[-1][1]['question']
     assert any(kind == 'step' and p['tool'] == 'experiments.study_preview_retained' for kind, p in events)
@@ -86,17 +85,17 @@ def test_study_protocol_rejects_mixed_writes_and_sampling_change(application, re
     before_confirmation = dialogue.confirmation(owner)
     mixed = tool('experiments.study_prepare', {'edit': True, 'folds': 4})
     mixed.tool_calls = tool('experiments.draft_update', {'expected_revision': before['revision'], 'name': '不应修改'}).tool_calls + mixed.tool_calls
-    model = RoutingModel(ROUTE, mixed)
+    model = ScriptedModel(mixed)
     events = list(machine_for(application, owner, model).message(content='调整寻优，改为四折'))
     assert events[-1][0] == 'error' and events[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL', events
     assert dialogue._read(owner) == before
     assert dialogue.confirmation(owner) == before_confirmation
     assert draft(dialogue.study, owner)['id'] == card['study_preview_id']
 
-    model = RoutingModel(ROUTE, tool('experiments.study_prepare', {'edit': True, 'folds': 4}))
+    model = ScriptedModel(tool('experiments.study_prepare', {'edit': True, 'folds': 4}))
     events = list(machine_for(application, owner, model).message(content='调整寻优，步长保持不变，每类上限改成 30'))
     assert events[-1][0] == 'clarify' and '训练方案中修改' in events[-1][1]['question']
-    assert len(model.requests) == 1 and not model.routing_requests
+    assert len(model.requests) == 1
     assert dialogue.confirmation(owner) == before_confirmation
 
 

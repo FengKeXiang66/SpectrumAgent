@@ -26,7 +26,6 @@ import sys
 MAGIC = b"SPECTRUMAGENT-LLM-KEY-v1\0"
 DIRECTORY = "credentials"
 FILENAME = "llm_api_key.bin"
-ROUTER_FILENAME = "llm_router_api_key.bin"
 _DESCRIPTION = "SpectrumAgent LLM API key"
 _UI_FORBIDDEN = 0x01
 
@@ -63,8 +62,8 @@ def available() -> bool:
     return _API is not None
 
 
-def credential_path(root: Path, *, router: bool = False) -> Path:
-    return Path(root) / DIRECTORY / (ROUTER_FILENAME if router else FILENAME)
+def credential_path(root: Path) -> Path:
+    return Path(root) / DIRECTORY / FILENAME
 
 
 def _blob(data: bytes):
@@ -89,7 +88,7 @@ def _transform(name: str, data: bytes) -> bytes:
         kernel32.LocalFree(ctypes.cast(target.pbData, ctypes.c_void_p))
 
 
-def save(root: Path, key: str, *, router: bool = False) -> bool:
+def save(root: Path, key: str) -> bool:
     """Encrypt and atomically persist ``key``. False means no OS crypto available.
 
     A failed write leaves any previous file intact and propagates the error:
@@ -99,7 +98,7 @@ def save(root: Path, key: str, *, router: bool = False) -> bool:
     if _API is None or not key:
         return False
     cipher = _transform("CryptProtectData", key.encode("utf-8"))
-    path = credential_path(root, router=router)
+    path = credential_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     try:
@@ -115,7 +114,7 @@ def save(root: Path, key: str, *, router: bool = False) -> bool:
     return True
 
 
-def load(root: Path, *, router: bool = False) -> str | None:
+def load(root: Path) -> str | None:
     """Return the restored key, or None when absent, corrupt or undecryptable.
 
     A DPAPI blob cannot be decrypted by another OS user or after a credential
@@ -125,7 +124,7 @@ def load(root: Path, *, router: bool = False) -> str | None:
     if _API is None:
         return None
     try:
-        raw = credential_path(root, router=router).read_bytes()
+        raw = credential_path(root).read_bytes()
     except OSError:
         return None
     if not raw.startswith(MAGIC) or len(raw) == len(MAGIC):
@@ -137,6 +136,6 @@ def load(root: Path, *, router: bool = False) -> str | None:
     return plain or None
 
 
-def clear(root: Path, *, router: bool = False) -> None:
+def clear(root: Path) -> None:
     """Remove the saved blob so an empty key cannot be resurrected on restart."""
-    credential_path(root, router=router).unlink(missing_ok=True)
+    credential_path(root).unlink(missing_ok=True)

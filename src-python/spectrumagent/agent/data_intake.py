@@ -21,7 +21,6 @@ from spectrumagent.experiments.conversation import PATHS
 from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.experiments.pairing import resolve_annotation_header
 from .llm import ABSOLUTE_FRAGMENT
-from .single_loop import enabled as single_loop_enabled
 
 
 COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配对标注|调整标注路径|进入预处理|配置预处理与训练|进入人工标注|查看导入异常|取消数据导入)\s+([0-9a-f-]{36})(?:\s+(未标注|已有标注))?[。！!\s]*$')
@@ -44,7 +43,7 @@ def snapshot(path):
     return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
-def workspace_training_requested(text, *, single_loop=False):
+def workspace_training_requested(text, *, explicit_only=False):
     """An action clause may be followed by questions about the created draft."""
     explicit_reference = DATASET_REF.search(text)
     if not explicit_reference and not re.search(r'已导入|已标注|当前项目|当前.*数据|这批数据', text):
@@ -52,7 +51,7 @@ def workspace_training_requested(text, *, single_loop=False):
     for clause in re.split(r'[，,。；;\n]', text):
         if (re.search(r'(?:新建|创建|建立).*(?:分类(?:训练)?方案|训练方案)', clause)
                 and not re.search(r'不要|不用|不需要|不想|先不|暂不|怎么|如何|是否|是不是|能否|为什么|有什么|[?？]', clause)):
-            if not single_loop or explicit_reference or IMPORTED_DIRECTORY.search(clause) or CURRENT_TRAINING.fullmatch(clause.strip()):
+            if not explicit_only or explicit_reference or IMPORTED_DIRECTORY.search(clause) or CURRENT_TRAINING.fullmatch(clause.strip()):
                 return True
     return False
 
@@ -80,7 +79,7 @@ class DatasetIntake:
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
         current = dialogue._read(machine.session_id) if dialogue else None
-        if text == OPEN or workspace_training_requested(text, single_loop=single_loop_enabled()):
+        if text == OPEN or workspace_training_requested(text, explicit_only=True):
             return self.generate(machine, content, '统一训练', state)
         if state and state['imported_ids'] and re.fullmatch(
                 r'(?:我)?(?:已经|已)?(?:对(?:这批)?数据)?标(?:注)?(?:完成|完毕|完了|好了|好)(?:了)?', text):
