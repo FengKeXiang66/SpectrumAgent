@@ -16,7 +16,7 @@ export type StudyCandidate = {id:number;name:string;n_components?:number|null;pr
   pixel_oof_precision?:number;pixel_oof_recall?:number;
   cv_f1?:number;cv_f1_sd?:number;cv_accuracy?:number;cv_accuracy_sd?:number;train_f1?:number;train_accuracy?:number;error?:string};
 export type StudyResult = {study_id:string;best:number|null;recommended?:number|null;one_se_threshold?:number|null;folds:number;
-  evaluation_target?:'sample'|'pixel';scoring?:string;recommendation_rule?:string;ranking_status?:string;
+  evaluation_target?:'sample'|'pixel';scoring?:string;protocol?:string;recommendation_rule?:string;ranking_status?:string;
   sample_evaluation?:{mode:string;minimum_valid:number}|null;pixel_ranking?:number[];
   classes?:Record<string,string>;
   grouping:string;group_count:number|null;samples:number;evaluation_unit:string;candidates:StudyCandidate[];
@@ -30,7 +30,7 @@ export type ExperimentTask = {task_id:string;session_id:string;status:'queued'|'
   subprogress?:{role:'train'|'test';file_index:number;file_total:number;rows_done:number;rows_total:number|null}|null};
 export type ExperimentScore = {n:number;correct:number;accuracy:number;macro_precision:number;macro_recall:number;macro_f1:number;
   kappa?:number|null;weighted_f1?:number|null;balanced_accuracy?:number|null;evaluation_unit:string;purpose:string;
-  confusion:number[][];confusion_labels:number[];macro_labels:number[];
+  confusion:number[][];confusion_labels:number[];macro_labels:number[];confusion_unclassified?:number[];unclassified?:number;
   per_class:{label:number;name:string;support:number;precision:number|null;recall:number|null;f1:number|null}[]};
 export type ExperimentResult = {experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
   processed_wavelengths_nm?:number[];
@@ -91,7 +91,8 @@ export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch:
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
 export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
-export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string} | {op:'select_project';project_id:string}
+export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root:string} | {op:'select_project';project_id:string}
+  | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
   | {op:'restore_project';project_id:string} | {op:'project_migration_preview'} | ({ op: 'create_session' } & CreateSessionInput)
   | {op:'preprocessing_editor';id:string;kind:'classification'|'recipe';cube_id?:string}
@@ -125,9 +126,9 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | { op: 'get_history'; id: string; before?: number; after?: number; limit?: number }
   | { op: 'select_cube'; id: string; cube_id: string | null } | { op: 'get_steps'; id: string } | { op: 'get_runtime' } | { op: 'send_message'; id: string; body: MessageBody };
 export type Scope = { kind: 'global' };
-export type Project = {id:string;name:string;dataset_count?:number;session_count?:number;deleted_at?:string|null};
-export type ProjectList = {projects:Project[];current_project_id:string;deleted_projects?:Project[]};
-export type ProjectDeletionPreview = Project & {dataset_count:number;session_count:number;label_count:number;recipe_count:number;experiment_count:number;confirmation_token:string};
+export type Project = {id:string;name:string;dataset_count?:number;table_count?:number;session_count?:number;deleted_at?:string|null};
+export type ProjectList = {projects:Project[];current_project_id:string|null;deleted_projects?:Project[]};
+export type ProjectDeletionPreview = Project & {dataset_count:number;session_count:number;label_count:number;recipe_count:number;experiment_count:number;table_run_count?:number;confirmation_token:string};
 export type CreateSessionInput = { scope?: Scope; request_id?: string; project_id?:string };
 export type Availability = { available_members: number | null; total_members: number; availability_checked_at: string | null;
   availability_status: 'available' | 'partial' | 'unavailable' | 'unknown' };
@@ -230,10 +231,11 @@ export function agentClient(send: InvokeAgent = invoke) {
     checkBatchPrepare: async (id: string, version?: string) => parseBatchAssessment(
       await forward<unknown>(requests.checkBatchPrepare(id, version)), id, version),
     listProjects: () => forward<ProjectList>({op:'list_projects'}),
-    createProject: (name:string) => forward<Project>({op:'create_project',name}),
+    createProject: (name:string,output_root:string) => forward<Project>({op:'create_project',name,output_root}),
+    recordLocalExchange: (id:string,body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}) => forward<HistoryPage>({op:'local_exchange',id,body}),
     selectProject: (project_id:string) => forward<{current_project_id:string}>({op:'select_project',project_id}),
     projectDeletionPreview: (project_id:string) => forward<ProjectDeletionPreview>({op:'project_deletion_preview',project_id}),
-    deleteProject: (project_id:string,confirm_name:string,confirmation_token:string) => forward<{project_id:string;deleted:boolean;current_project_id:string}>({op:'delete_project',project_id,confirm_name,confirmation_token}),
+    deleteProject: (project_id:string,confirm_name:string,confirmation_token:string) => forward<{project_id:string;deleted:boolean;current_project_id:string|null}>({op:'delete_project',project_id,confirm_name,confirmation_token}),
     restoreProject: (project_id:string) => forward<Project>({op:'restore_project',project_id}),
     createSession: (body: CreateSessionInput = {}) => forward<Session>(requests.createSession(body)),
     getSession: (id: string) => forward<SessionDetail>(requests.getSession(id)),

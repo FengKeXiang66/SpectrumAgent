@@ -39,6 +39,14 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "_current", None)
     paths = AppPaths(tmp_path / "app")
     paths.create_directories()
+    # Numerical/workflow tests explicitly opt into a named test project. Real
+    # first-launch behavior is covered separately with an empty workspace.
+    from spectrumagent.api.registry import DatasetRegistry
+    from spectrumagent.agent.session_migrations import initialize as initialize_sessions
+    from spectrumagent.projects import Projects
+    DatasetRegistry(paths.database)
+    initialize_sessions(paths.database)
+    Projects(paths.database).create('默认项目')
     yield paths
     for instance in guard._guards.values():
         instance.close()

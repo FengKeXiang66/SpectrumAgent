@@ -257,7 +257,7 @@ class StudySelection(InputModel):
     study_id: str
     evaluation_target: Literal['pixel', 'sample']
     grouping: Literal['sample', 'image', 'batch', 'npz_group', 'exploratory']
-    scoring: Literal['fold_mean_macro_f1', 'pooled_oof_sample_macro_f1']
+    scoring: Literal['fold_mean_macro_f1', 'pooled_oof_sample_macro_f1', 'pooled_oof_sample_macro_f1_fixed_cohort_v2']
     definition_digest: str | None = None
 
 

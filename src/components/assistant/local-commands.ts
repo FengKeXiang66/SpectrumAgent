@@ -12,7 +12,7 @@ export function localInputLabel(text:string):string {
   return /^设置API\s*KEY为/i.test(text.trim())?'设置 API KEY（内容已隐藏）':text;
 }
 
-export async function executeLocalCommand(text:string,dependencies:Dependencies=defaults):Promise<{content:string;summary?:Scalars}> {
+export async function executeLocalCommand(text:string,dependencies:Dependencies=defaults,projectId?:string):Promise<{content:string;summary?:Scalars}> {
   // Values such as API keys and paths may legitimately end in punctuation.
   const raw=text.trim();
   const value=raw.startsWith('设置')?raw:raw.replace(/[。！!]+$/,'').trim();
@@ -24,14 +24,14 @@ export async function executeLocalCommand(text:string,dependencies:Dependencies=
   }
   if(/^(?:选择(?:数据源|输出)目录|设置(?:数据源|输出目录)为)/.test(value)) {
     const projects=await dependencies.projects();
-    if(projects.length!==1)throw new Error('请先明确需要配置的项目。');
-    const project=projects[0].id;
+    const project=projectId ?? (projects.length===1 ? projects[0].id : undefined);
+    if(!project || !projects.some(p=>p.id===project))throw new Error('请先明确需要配置的项目。');
     const before=await dependencies.settings.getProjectPaths(project);
     const chosen=value.startsWith('选择')?(await dependencies.choose())?.[0]:value.slice(value.indexOf('为')+1);
     if(!chosen)return {content:'目录选择已取消，配置保持原值。'};
     const source=/数据源/.test(value);
     const after=await dependencies.settings.putProjectPaths(project,{source_path:source?chosen:before.source_path,output_root:source?before.output_root:chosen});
-    return {content:source?'数据源目录已登记，可以继续导入。':after.output_enabled?'输出目录已登记并可用。':'输出目录已登记；启用时机遵循引擎写守卫，不会自动重启应用。'};
+    return {content:source?'数据源目录已登记，可以继续导入。':after.output_enabled?`项目保存位置已永久保存并立即启用：${after.data_root}`:'项目目录不可用，请检查保存位置。'};
   }
   const key=/^设置API\s*KEY为([\s\S]+)$/i.exec(value);
   if(key){await dependencies.settings.putKey(key[1].trim());return {content:'API KEY 已在本机保存。'};}

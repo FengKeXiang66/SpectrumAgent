@@ -4,7 +4,7 @@ from uuid import uuid4
 from .labels import now
 
 
-DDL = r"""-- 项目（阶段一：仅默认项目一条；project_id 为阶段二账号体系预留）
+DDL = r"""-- 项目由用户创建；旧版无归属记录仅在迁移时使用兼容项目
 CREATE TABLE IF NOT EXISTS project (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
@@ -116,7 +116,21 @@ CREATE TABLE IF NOT EXISTS label_alias (
 
 
 def default_project_id(db):
-    return db.execute("SELECT id FROM project WHERE name=? ORDER BY created_at,id LIMIT 1", ("默认项目",)).fetchone()[0]
+    row = db.execute("SELECT id FROM project WHERE name=? ORDER BY created_at,id LIMIT 1", ("默认项目",)).fetchone()
+    return row[0] if row else None
+
+
+def legacy_project(db):
+    """Only existing unassigned records need a compatibility project."""
+    project_id = default_project_id(db)
+    if project_id is None:
+        project_id = str(uuid4())
+        db.execute('INSERT INTO project(id,name,created_at) VALUES(?,?,?)', (project_id, '默认项目', now()))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='label_schema'").fetchone() and not db.execute(
+            "SELECT 1 FROM label_schema WHERE project_id=? AND tree_path='材料'", (project_id,)).fetchone():
+        db.execute("INSERT INTO label_schema(id,project_id,name,tree_path,field_type,created_at) VALUES(?,?,'材料','材料','enum',?)",
+                   (str(uuid4()), project_id, now()))
+    return project_id
 
 
 def migrate(db):
@@ -130,15 +144,8 @@ def migrate(db):
     db.execute('CREATE TABLE IF NOT EXISTS annotation_confirmation_state ('
                'cube_id TEXT PRIMARY KEY,annotation_version_id TEXT NOT NULL REFERENCES annotation_version(id) ON DELETE CASCADE,'
                'draft_revision INTEGER NOT NULL,document_sha256 TEXT NOT NULL)')
-    if not db.execute("SELECT 1 FROM project WHERE name=?", ("默认项目",)).fetchone():
-        db.execute("INSERT INTO project (id,name,created_at) VALUES (?,?,?)", (str(uuid4()), "默认项目", now()))
-    project_id = default_project_id(db)
-    if not db.execute("SELECT 1 FROM label_schema WHERE project_id=? AND tree_path=?", (project_id, "材料")).fetchone():
-        db.execute("INSERT INTO label_schema (id,project_id,name,tree_path,field_type,created_at) VALUES (?,?,?,?,?,?)",
-                   (str(uuid4()), project_id, "材料", "材料", "enum", now()))
-    # A fresh project starts with zero labels. Labels are created only when the
-    # user declares them, never pre-seeded here.
     columns = {row[1] for row in db.execute("PRAGMA table_info(dataset_registry)")}
     if "project_id" not in columns:
         db.execute("ALTER TABLE dataset_registry ADD COLUMN project_id TEXT")
-    db.execute("UPDATE dataset_registry SET project_id=? WHERE project_id IS NULL", (project_id,))
+    if db.execute('SELECT 1 FROM dataset_registry WHERE project_id IS NULL LIMIT 1').fetchone():
+        db.execute('UPDATE dataset_registry SET project_id=? WHERE project_id IS NULL', (legacy_project(db),))

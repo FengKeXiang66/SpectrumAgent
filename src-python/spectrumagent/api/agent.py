@@ -71,6 +71,14 @@ class SessionSelection(AgentInput):
     cube_id: UUIDText | None
 
 
+class LocalExchange(AgentInput):
+    request_id: UUIDText
+    user_input: str = Field(min_length=1, max_length=8192)
+    answer: str = Field(max_length=8192)
+    view_kind: Literal['settings'] | None = None
+    failed: bool = False
+
+
 class BatchPrepareCheck(AgentInput):
     dataset_version_id: UUIDText | None = None
 
@@ -326,6 +334,13 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def prepare_inference_report(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
         return inference_service(session_id).prepare_report(model_id,run_id)
 
+    @router.get('/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/report-location')
+    def inference_report_location(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
+        service = inference_service(session_id)
+        service.prepare_report(model_id, run_id)
+        return {'path': str(service.folder(model_id, run_id).resolve() / 'report.html'),
+                'archive_root': str(service.experiments.root.parent.resolve())}
+
     @router.get('/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/export', response_class=Response,
                 responses={200: {'content': {'application/octet-stream': {'schema': {'type':'string','format':'binary'}}}}})
     def export_inference(session_id: UUIDText, model_id: UUIDText, run_id: UUIDText):
@@ -536,6 +551,34 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         session["skill_version_no"] = skill["version_no"]
         session["runtime"] = describe_runtime(registry)
         return session
+
+    @router.post('/sessions/{session_id}/local-exchanges')
+    def local_exchange(session_id: UUIDText, body: LocalExchange, request: Request):
+        queries(request, set())
+        session_service.scope(session_id)
+        import re
+        from spectrumagent.agent.sessions import canonical
+        from spectrumagent.agent.state import _now
+        label = '设置 API KEY（内容已隐藏）' if re.match(r'^设置API\s*KEY为', body.user_input.strip(), re.I) else body.user_input
+        with connect_database(database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (session_id,)).fetchone():
+                raise _failure('SESSION_ARCHIVED', '会话已从列表移除', 404)
+            user = {'content': label}
+            source = 'local:' + body.request_id
+            old = db.execute('SELECT payload_json FROM agent_session_event WHERE session_id=? AND source_key=?', (session_id, source+':user')).fetchone()
+            if old and old[0] != canonical(user):
+                raise _failure('REQUEST_ID_CONFLICT', '请求编号已用于不同消息', 409)
+            history._append(db, session_id, 'user', user, body.request_id, source_key=source+':user')
+            if body.view_kind:
+                history._append(db, session_id, 'step', {'seq': 1, 'tool': 'ui.local', 'status': 'ok',
+                    'result_summary': {'view_kind': body.view_kind}}, body.request_id, source_key=source+':step')
+            payload = {'code': 'LOCAL_COMMAND_FAILED', 'detail': body.answer} if body.failed else {
+                'content': body.answer, 'step_count': 0, 'request_status': 'finished', 'reply_status': 'replied'}
+            history._append(db, session_id, 'error' if body.failed else 'done', payload, body.request_id, source_key=source+':answer')
+            db.execute('UPDATE agent_session SET updated_at=? WHERE id=?', (_now(), session_id))
+            db.execute("UPDATE agent_session SET title=? WHERE id=? AND title=''", (label[:80], session_id))
+        return history.page(session_id)
 
     @router.post('/sessions/{session_id}/batch-prepare/check', response_model=BatchPrepareAssessment)
     def check_batch_prepare(session_id: UUIDText, body: BatchPrepareCheck, request: Request):

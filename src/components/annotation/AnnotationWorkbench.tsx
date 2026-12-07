@@ -462,6 +462,16 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     after?.(saved);
     return saved;
   };
+  const [exportFormat, setExportFormat] = useState<'csv'|'npz'|'mat'>('npz');
+  const [dataExportPath, setDataExportPath] = useState('');
+  useEffect(() => {setDataExportPath('');}, [id]);
+  const exportData = async () => {
+    if (!await save()) return;
+    await execute(async () => {
+      const result = await api.export(id, exportFormat);
+      if (alive.current) setDataExportPath(result.path);
+    }, `标注数据已导出为 ${exportFormat.toUpperCase()}，保存在项目目录。`);
+  };
   const canNavigate = (delta: number) => {
     const target = navigationRecords[position + delta];
     return !draft && !busyRef.current && synchronized && position >= 0 && !!target
@@ -651,6 +661,13 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           </>}
         </section>
         <section className="annotation-card" aria-label="保存与校验">
+          <h3>导出标注数据</h3>
+          <label>数据格式<select value={exportFormat} disabled={busy} onChange={e => setExportFormat(e.target.value as 'csv'|'npz'|'mat')}>
+            <option value="csv">CSV</option><option value="npz">NPZ</option><option value="mat">MAT</option>
+          </select></label>
+          <button disabled={busy || !ready || !hasLabels} onClick={() => void exportData()}>保存标注并导出</button>
+          <p>导出已确认像素的原始 DN 光谱、类别和行列坐标。波长与类别映射保存在导出文件或同目录说明 JSON 中。</p>
+          {dataExportPath && <label>导出文件<textarea readOnly rows={3} value={dataExportPath} onFocus={e => e.currentTarget.select()}/></label>}
           <details style={{ fontSize: 13 }}>
             <summary>保存与校验</summary>
             <label>备注（可选，≤2000 字符）<textarea value={note} onChange={event => setNote(event.target.value)} /></label>

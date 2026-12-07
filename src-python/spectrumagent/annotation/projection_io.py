@@ -18,6 +18,8 @@ def _json(value):
 
 
 def project_config_path(paths, project_id):
+    if paths.product_root != paths.root:
+        return paths.product_root / 'projection.json'
     return paths.root / "projects" / str(UUID(str(project_id))) / "projection.json"
 
 

@@ -2186,6 +2186,98 @@
         }
       }
     },
+    "/api/v1/datasets/{identifier}/annotations/export": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Export Saved",
+        "operationId": "export_saved_api_v1_datasets__identifier__annotations_export_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/export-directory": {
+      "get": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Export Directory",
+        "operationId": "export_directory_api_v1_datasets__identifier__annotations_export_directory_get",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{identifier}/annotations": {
       "get": {
         "tags": [
@@ -5086,6 +5178,220 @@
         }
       }
     },
+    "/api/v1/agent/spectral-tables": {
+      "get": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "List",
+        "operationId": "list_api_v1_agent_spectral_tables_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/inspect": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Inspect",
+        "operationId": "inspect_api_v1_agent_spectral_tables_inspect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Inspect"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/import": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Import Csv",
+        "operationId": "import_csv_api_v1_agent_spectral_tables_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Import"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/preprocess": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Preprocess",
+        "operationId": "preprocess_api_v1_agent_spectral_tables_preprocess_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Transform"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/train": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Train",
+        "operationId": "train_api_v1_agent_spectral_tables_train_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Train"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/predict": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Predict",
+        "operationId": "predict_api_v1_agent_spectral_tables_predict_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Predict"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/preprocessing-editor": {
       "get": {
         "tags": [
@@ -6097,6 +6403,67 @@
         ],
         "summary": "Prepare Inference Report",
         "operationId": "prepare_inference_report_api_v1_agent_sessions__session_id__experiment_history__model_id__inferences__run_id__report_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Model Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/experiment-history/{model_id}/inferences/{run_id}/report-location": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Inference Report Location",
+        "operationId": "inference_report_location_api_v1_agent_sessions__session_id__experiment_history__model_id__inferences__run_id__report_location_get",
         "parameters": [
           {
             "name": "session_id",
@@ -7309,6 +7676,57 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/local-exchanges": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Local Exchange",
+        "operationId": "local_exchange_api_v1_agent_sessions__session_id__local_exchanges_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalExchange"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -11053,6 +11471,25 @@
         ],
         "title": "ExperimentSelection"
       },
+      "ExportRequest": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "npz",
+              "mat"
+            ],
+            "title": "Format"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "format"
+        ],
+        "title": "ExportRequest"
+      },
       "FieldDiagnostic": {
         "properties": {
           "field": {
@@ -11252,6 +11689,109 @@
           "sample_id"
         ],
         "title": "ImageMember"
+      },
+      "Import": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8-sig",
+              "gb18030"
+            ],
+            "title": "Encoding",
+            "default": "utf-8-sig"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "source_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Sha256"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name",
+            "default": ""
+          },
+          "spectral_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Spectral Columns"
+          },
+          "target_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Column"
+          },
+          "sample_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Column"
+          },
+          "wavelength_unit": {
+            "type": "string",
+            "enum": [
+              "nm",
+              "um"
+            ],
+            "title": "Wavelength Unit"
+          },
+          "wavelengths_nm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelengths Nm"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "raw_dn",
+              "reflectance",
+              "preprocessed"
+            ],
+            "title": "Stage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "session_id",
+          "source_sha256",
+          "spectral_columns",
+          "wavelength_unit",
+          "stage"
+        ],
+        "title": "Import"
       },
       "ImportRequest": {
         "properties": {
@@ -11653,6 +12193,29 @@
         ],
         "title": "InferenceView"
       },
+      "Inspect": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8-sig",
+              "gb18030"
+            ],
+            "title": "Encoding",
+            "default": "utf-8-sig"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "Inspect"
+      },
       "IntakeAction": {
         "properties": {
           "kind": {
@@ -11950,6 +12513,51 @@
         ],
         "title": "LabelRecord"
       },
+      "LocalExchange": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Request Id"
+          },
+          "user_input": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "User Input"
+          },
+          "answer": {
+            "type": "string",
+            "maxLength": 8192,
+            "title": "Answer"
+          },
+          "view_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "settings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Kind"
+          },
+          "failed": {
+            "type": "boolean",
+            "title": "Failed",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "user_input",
+          "answer"
+        ],
+        "title": "LocalExchange"
+      },
       "MSC": {
         "properties": {
           "op": {
@@ -12097,12 +12705,19 @@
             "maxLength": 100,
             "minLength": 1,
             "title": "Name"
+          },
+          "output_root": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Output Root"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "name"
+          "name",
+          "output_root"
         ],
         "title": "Name"
       },
@@ -12431,6 +13046,30 @@
           "polygon"
         ],
         "title": "PolygonGeometry"
+      },
+      "Predict": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "table_id",
+          "run_id"
+        ],
+        "title": "Predict"
       },
       "PredictRequest": {
         "properties": {
@@ -12815,6 +13454,17 @@
           "output_enabled": {
             "type": "boolean",
             "title": "Output Enabled"
+          },
+          "save_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Save Error"
           }
         },
         "additionalProperties": false,
@@ -14306,7 +14956,8 @@
             "type": "string",
             "enum": [
               "fold_mean_macro_f1",
-              "pooled_oof_sample_macro_f1"
+              "pooled_oof_sample_macro_f1",
+              "pooled_oof_sample_macro_f1_fixed_cohort_v2"
             ],
             "title": "Scoring"
           },
@@ -14778,6 +15429,147 @@
         ],
         "title": "TaskSubmit"
       },
+      "Train": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name",
+            "default": ""
+          },
+          "steps": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SG"
+                },
+                {
+                  "$ref": "#/components/schemas/L2"
+                },
+                {
+                  "$ref": "#/components/schemas/Center"
+                },
+                {
+                  "$ref": "#/components/schemas/Standard"
+                },
+                {
+                  "$ref": "#/components/schemas/SNV"
+                },
+                {
+                  "$ref": "#/components/schemas/PCA"
+                },
+                {
+                  "$ref": "#/components/schemas/Absorbance"
+                },
+                {
+                  "$ref": "#/components/schemas/MSC"
+                },
+                {
+                  "$ref": "#/components/schemas/Continuum"
+                },
+                {
+                  "$ref": "#/components/schemas/BandSelect"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "op",
+                "mapping": {
+                  "absorbance": "#/components/schemas/Absorbance",
+                  "band_select": "#/components/schemas/BandSelect",
+                  "center": "#/components/schemas/Center",
+                  "continuum": "#/components/schemas/Continuum",
+                  "l2": "#/components/schemas/L2",
+                  "msc": "#/components/schemas/MSC",
+                  "pca": "#/components/schemas/PCA",
+                  "savgol": "#/components/schemas/SG",
+                  "snv": "#/components/schemas/SNV",
+                  "standard_scale": "#/components/schemas/Standard"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "allow_reprocess": {
+            "type": "boolean",
+            "title": "Allow Reprocess",
+            "default": false
+          },
+          "task": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression"
+            ],
+            "title": "Task"
+          },
+          "model": {
+            "type": "string",
+            "enum": [
+              "pls",
+              "svm",
+              "rf"
+            ],
+            "title": "Model"
+          },
+          "test_fraction": {
+            "type": "number",
+            "exclusiveMaximum": 0.6,
+            "exclusiveMinimum": 0.0,
+            "title": "Test Fraction"
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Seed"
+          },
+          "independent_rows": {
+            "type": "boolean",
+            "title": "Independent Rows",
+            "default": false
+          },
+          "n_components": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "N Components",
+            "default": 2
+          },
+          "C": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "C",
+            "default": 1
+          },
+          "n_estimators": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "N Estimators",
+            "default": 100
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "table_id",
+          "task",
+          "model",
+          "test_fraction",
+          "seed"
+        ],
+        "title": "Train"
+      },
       "TrainingSampling": {
         "properties": {
           "max_per_class": {
@@ -14807,6 +15599,89 @@
           "class_counts"
         ],
         "title": "TrainingSampling"
+      },
+      "Transform": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name",
+            "default": ""
+          },
+          "steps": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SG"
+                },
+                {
+                  "$ref": "#/components/schemas/L2"
+                },
+                {
+                  "$ref": "#/components/schemas/Center"
+                },
+                {
+                  "$ref": "#/components/schemas/Standard"
+                },
+                {
+                  "$ref": "#/components/schemas/SNV"
+                },
+                {
+                  "$ref": "#/components/schemas/PCA"
+                },
+                {
+                  "$ref": "#/components/schemas/Absorbance"
+                },
+                {
+                  "$ref": "#/components/schemas/MSC"
+                },
+                {
+                  "$ref": "#/components/schemas/Continuum"
+                },
+                {
+                  "$ref": "#/components/schemas/BandSelect"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "op",
+                "mapping": {
+                  "absorbance": "#/components/schemas/Absorbance",
+                  "band_select": "#/components/schemas/BandSelect",
+                  "center": "#/components/schemas/Center",
+                  "continuum": "#/components/schemas/Continuum",
+                  "l2": "#/components/schemas/L2",
+                  "msc": "#/components/schemas/MSC",
+                  "pca": "#/components/schemas/PCA",
+                  "savgol": "#/components/schemas/SG",
+                  "snv": "#/components/schemas/SNV",
+                  "standard_scale": "#/components/schemas/Standard"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "allow_reprocess": {
+            "type": "boolean",
+            "title": "Allow Reprocess",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "table_id"
+        ],
+        "title": "Transform"
       },
       "ValidationError": {
         "properties": {

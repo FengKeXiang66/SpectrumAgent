@@ -268,7 +268,10 @@ class SessionService:
             identifier(dataset_version_id)
         from spectrumagent.projects import current, require_project
         with connect_database(self.database) as db:
-            project_id = require_project(db, project_id or current(db))
+            selected_project = project_id or current(db)
+            if selected_project is None and project_id is None:
+                return {'sessions': [], 'next_cursor': None}
+            project_id = require_project(db, selected_project)
         filters = {'kind':kind,'dataset_version_id':dataset_version_id,'project_id':project_id}
         boundary = self._decode(cursor) if cursor else None
         if boundary and boundary.get('filters')!=filters:

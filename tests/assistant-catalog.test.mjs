@@ -29,6 +29,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
     agent.createSession = async () => detail;
     agent.getSession = async () => detail;
     agent.getHistory = async () => ({ session_id: id, events: [], next_before: null });
+    agent.selectProject = async project_id => ({current_project_id: project_id});
+    agent.listSessions = async () => ({sessions: [], next_cursor: null});
 
     for (const mode of ['streamed', 'buffered', 'three_directories', 'external_annotations', 'interrupted', 'need_confirm', 'deleted']) {
       await t.test(mode, async () => {
@@ -41,12 +43,12 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         } }, () => {});
         controller.reset(1);
         await controller.load();
-        const before = reads;
         let navigated = false, navigation, session;
         function Probe() {
           session = useSession({ enabled: true, generation: 1, bootId: 'boot',
             onCatalogChanged: () => (refresh = controller.load()),
-            onWorkspaceChange: () => {
+            onWorkspaceChange: selection => {
+              if (!selection.cube_id) return;
               navigated = true;
               assert.equal(controller.snapshot().records.length, 11);
             },
@@ -55,6 +57,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
           return null;
         }
         renderToStaticMarkup(createElement(Probe));
+        await session.changeProject('test-project');
+        const before = reads;
         agent.sendMessage = async (_id, _body, receive) => {
           const workspace = { event: 'workspace', data: { cube_id: rows[0].id, display_name: rows[0].display_name,
             ...(mode === 'external_annotations' ? { stage: 'preprocess' } : {}) } };
@@ -178,7 +182,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       ];
       function Probe() {
         const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
-        return createElement(AssistantBar, { session: { ...session, state: { ...session.state, entries } }, onHistory() {}, onViewer() {} });
+        return createElement(AssistantBar, { session: { ...session, projectId: 'test-project', canSend: true, state: { ...session.state, entries } }, onHistory() {}, onViewer() {} });
       }
       const html = renderToStaticMarkup(createElement(Probe));
       assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 1);
@@ -201,7 +205,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       function render(entries, busy = false) {
         function Probe() {
           const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
-          return createElement(AssistantBar, { session: { ...session, state: { ...session.state, entries, busy } },
+          return createElement(AssistantBar, { session: { ...session, projectId: 'test-project', canSend: true, state: { ...session.state, entries, busy } },
             onHistory() {}, onViewer() {} });
         }
         return renderToStaticMarkup(createElement(Probe));

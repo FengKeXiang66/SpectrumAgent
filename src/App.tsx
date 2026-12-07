@@ -21,7 +21,6 @@ import { failureMessage } from './components/modeling/chart';
 import type { CatalogRecord, DatasetRecord, DatasetReference } from './components/datasets/types';
 import { describeError } from './components/datasets/types';
 import { createCatalogController, emptyCatalog } from './components/datasets/catalog';
-import ProjectPathsPanel from './components/settings/ProjectPathsPanel';
 import AnnotationWorkbench from './components/annotation/AnnotationWorkbench';
 import ProjectLabels from './components/annotation/ProjectLabels';
 import { preprocessingPrompt } from './components/assistant/preprocessing-navigation';
@@ -290,7 +289,6 @@ export default function App() {
         <p role="status">引擎已就绪</p>
         <p>选择数据目录，查看数据集与单波段预览。</p>
         <p>进程 {status.pid} · 端口 {status.port} · 启动代次 {status.generation_id}</p>
-        <ProjectPathsPanel key={`paths-${status.generation_id}`} />
         <DatasetPanel key={status.generation_id} api={datasets} records={records} phase={catalog.phase} error={catalog.error}
           onReload={() => { void catalogController.load(status.generation_id); }} onImported={rows => catalogController.imported(rows)}
           onDeleted={async id => {

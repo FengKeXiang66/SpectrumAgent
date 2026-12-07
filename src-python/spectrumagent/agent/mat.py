@@ -83,7 +83,7 @@ class MatStore:
 
     def file(self, row):
         relative = PurePosixPath(row["relative_path"])
-        path = self.paths.root.joinpath(*relative.parts)
+        path = self.paths.product_root.joinpath(*relative.parts)
         if relative.is_absolute() or ".." in relative.parts or "\\" in row["relative_path"] or ":" in row["relative_path"] or not path.resolve().is_relative_to(self.paths.exports.resolve()):
             raise DataError("INVALID_EXPORT_REF", "导出物须位于 exports 内")
         if not path.is_file():
@@ -155,7 +155,7 @@ class MatStore:
                     "wavelengths": np.asarray(dataset.wavelengths, dtype=np.float64),
                     "has_wavelengths": bool(dataset.wavelengths), "metadata": metadata}, do_compression=False)
             digest = file_sha256(temporary / "training_mat.mat")
-            relative = target.relative_to(self.paths.root).as_posix()
+            relative = target.relative_to(self.paths.product_root).as_posix()
             with connect_database(self.database) as db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute("SELECT id FROM training_mat WHERE annotation_version_id=?", (version_id,)).fetchone()

@@ -18,8 +18,16 @@ from spectrumagent.data import DataError
 from .report import metrics
 
 PROTOCOL = 'sample_vote_v1'
+FIXED_COHORT_PROTOCOL = 'sample_vote_fixed_cohort_v2'
+FIXED_COHORT_SCORING = 'pooled_oof_sample_macro_f1_fixed_cohort_v2'
 MODES = ('IMAGE', 'MAPPED', 'MIXED')
 INPUT_ARTIFACTS = ('config.json', 'metrics.json', 'train_predictions.npz', 'test_predictions.npz', 'train_origins.json', 'test_origins.json')
+
+
+def voting_definition(value, selection=None):
+    fixed = (selection or {}).get('scoring') == FIXED_COHORT_SCORING
+    return dict(value, merge='pool_observations', tie='count_as_error' if fixed else 'exclude',
+                truth='unique_or_exclude', protocol=FIXED_COHORT_PROTOCOL if fixed else PROTOCOL)
 
 
 def encode(value):
@@ -98,8 +106,11 @@ def origin_rows(path):
 def aggregate(parts, classes, definition, declared_sources=None):
     """Pool all valid observations across views. Conflicts/ties never vote truth."""
     mode, minimum = definition['mode'], definition['minimum_valid']
+    fixed = definition.get('tie') == 'count_as_error'
+    protocol = FIXED_COHORT_PROTOCOL if fixed else PROTOCOL
+    abstention = min(classes)-1  # Internal metric sentinel, never a predicted class.
     if mode == 'MIXED':
-        return dict(protocol=PROTOCOL, status='not_applicable', reason='一图多物／混合材质，不存在唯一整图类别，实物级评价不适用。',
+        return dict(protocol=protocol, status='not_applicable', reason='一图多物／混合材质，不存在唯一整图类别，实物级评价不适用。',
                     definition=definition, total_objects=None, roles={})
     mappings = {row['source_ref']: row['sample_id'] for row in definition.get('mapping', [])}
     groups, image_truth, sample_truth, sides = {}, defaultdict(set), defaultdict(set), defaultdict(set)
@@ -130,6 +141,7 @@ def aggregate(parts, classes, definition, declared_sources=None):
             row = group(role, source)
             target, predicted = int(truth[i]), int(prediction[i])
             if target not in classes: raise ValueError('保存真值不在类别表内')
+            if fixed and predicted not in classes: raise ValueError('固定实物评价的观测预测不在类别表内')
             row['truth'][target] += 1
             image_truth[ref].add(target)
             sample_truth[row['sample_id']].add(target)
@@ -141,7 +153,7 @@ def aggregate(parts, classes, definition, declared_sources=None):
     roles = {}
     for role in ('train', 'test'):
         rows, accepted_truth, accepted_prediction = [], [], []
-        reasons = Counter()
+        reasons, failures = Counter(), Counter()
         for (side, _), row in sorted(groups.items()):
             if side != role: continue
             flags = []
@@ -153,17 +165,28 @@ def aggregate(parts, classes, definition, declared_sources=None):
             if len(leaders) > 1: flags.append('tie')
             target = next(iter(row['truth'])) if len(row['truth']) == 1 and 'truth_conflict' not in flags else None
             predicted = leaders[0] if len(leaders) == 1 else None
-            if not flags:
-                accepted_truth.append(target); accepted_prediction.append(predicted)
-            reasons.update(flags)
+            included = not flags or (fixed and flags == ['tie'])
+            if included:
+                accepted_truth.append(target)
+                accepted_prediction.append(predicted if predicted is not None else abstention)
+                failures.update(flags)
+            else:
+                reasons.update(flags)
             rows.append(dict(sample_id=row['sample_id'], display_id=row['display_id'], image_count=len(row['sources']),
                 observations=row['observations'], valid=row['valid'], truth_counts=dict(row['truth']), votes=dict(row['votes']),
-                truth=target, prediction=predicted, correct=target == predicted if not flags else None,
-                status=flags[0] if flags else 'included', reasons=flags))
+                truth=target, prediction=predicted, correct=target == predicted if included else None,
+                status='included' if included else flags[0], reasons=flags))
         score = metrics(np.asarray(accepted_truth), np.asarray(accepted_prediction), classes, []) if accepted_truth else None
+        if fixed and score is not None:
+            score['confusion_unclassified'] = [sum(t == label and p == abstention
+                for t, p in zip(accepted_truth, accepted_prediction)) for label in score['confusion_labels']]
+            score['unclassified'] = sum(score['confusion_unclassified'])
+            score['definition'] += '; tied votes remain in support as false negatives; no class is assigned'
         roles[role] = dict(total=len(rows), included=len(accepted_truth), excluded=len(rows)-len(accepted_truth),
                            exclusion_counts=dict(reasons), metrics=score, rows=rows)
-    return dict(protocol=PROTOCOL, status='ready', definition=definition, total_objects=len(sides), roles=roles,
+        if fixed:
+            roles[role].update(tie_policy='count_as_error', failure_counts=dict(failures))
+    return dict(protocol=protocol, status='ready', definition=definition, total_objects=len(sides), roles=roles,
         truth_basis='已保存预测对应观测的真值；未通过质量筛选或未被抽样的区域不参与本报告。',
         observation_note='阈值作用于保存的有效像元／中心像元观测，不等于原图全部前景像元。',
         macro_definition='与像素指标一致：仅在纳入评价的真值中出现的类别上宏平均。')
@@ -217,7 +240,7 @@ class SampleEvaluations:
             '当前报告需要原图来源。NPZ 的 groups 可能表示批次，本阶段不能将其认定为实物编号。')
         inherited = config.get('sample_evaluation')
         if inherited:
-            inherited = dict(inherited, merge='pool_observations', tie='exclude', truth='unique_or_exclude', protocol=PROTOCOL)
+            inherited = voting_definition(inherited, config.get('study_selection'))
         base = dict(revision=0, definition=inherited, definition_origin='experiment_config' if inherited else 'unconfigured',
                     report=None, sources=self.sources(config),
                     applicable=image_input and complete, unavailable_reason=reason, form_id=None)
@@ -260,8 +283,7 @@ class SampleEvaluations:
             mapping = [dict(source_ref=row['source_ref'], sample_id=row['sample_id'].strip()) for row in mapping]
         elif mapping:
             raise ValueError('仅多图一物模式使用分组表')
-        definition = dict(mode=mode, minimum_valid=minimum, mapping=mapping,
-            merge='pool_observations', tie='exclude', truth='unique_or_exclude', protocol=PROTOCOL)
+        definition = voting_definition(dict(mode=mode, minimum_valid=minimum, mapping=mapping), config.get('study_selection'))
         digest = self._digest(record, verify=True)
         classes = {int(k): v for k, v in config['classes'].items()}
         parts = []
@@ -301,8 +323,9 @@ def report_html(view, classes):
     report = view.get('report')
     if not report: return ''
     definition = report['definition']
-    body = [f'<section data-sample-evaluation="true"><h2>实物级派生评价 · {PROTOCOL} · 修订 {view["revision"]}</h2>',
-        '<p>声明：'+escape(definition['mode'])+f'；有效观测阈值 N={definition["minimum_valid"]}；同实物所有图观测合并投票，平票与真值冲突排除。</p>']
+    tie_note = '平票保留并计识别失败；真值冲突排除' if definition.get('tie') == 'count_as_error' else '平票与真值冲突排除'
+    body = [f'<section data-sample-evaluation="true"><h2>实物级派生评价 · {escape(report["protocol"])} · 修订 {view["revision"]}</h2>',
+        '<p>声明：'+escape(definition['mode'])+f'；有效观测阈值 N={definition["minimum_valid"]}；同实物所有图观测合并投票，{tie_note}。</p>']
     if view.get('selection_warning'): body.append('<p role="alert">'+escape(view['selection_warning'])+'</p>')
     if report['status'] != 'ready': return ''.join(body)+ '<p>'+escape(report['reason'])+'</p></section>'
     body += [f'<p><strong>全实验实物数 n={report["total_objects"]}</strong>，不是像元数；训练与测试指标分别计数。</p>',
@@ -316,6 +339,8 @@ def report_html(view, classes):
         body.append(f'<p>原观测指标（{escape(str(pixel["evaluation_unit"]))}）：n={pixel["n"]}，accuracy={pixel["accuracy"]:.4%}，macro-F1={pixel["macro_f1"]:.6f}。以下实物指标与其并列，不替代原指标。</p>')
         body.append(f'<p>accuracy={score["accuracy"]:.4%}；macro-F1={score["macro_f1"]:.6f}</p>' if score else '<p>没有可评价实物，指标未定义。</p>')
         body.append('<p>排除原因（可重叠）：'+escape(encode(result['exclusion_counts']))+'</p>')
+        if result.get('tie_policy') == 'count_as_error':
+            body.append(f'<p>纳入评价的预测平票 {result["failure_counts"].get("tie", 0)} 个，均计识别失败；混淆矩阵中的未分类数量按真值类别单列。</p>')
         if score: body.append('<details><summary>实物混淆矩阵与各类指标</summary><pre>'+escape(encode(score))+'</pre></details>')
         for included, caption in ((True, '纳入评价的逐实物结果'), (False, '未计入实物指标的完整列表')):
             body.append('<h4>'+caption+'</h4><table><tr><th>实物</th><th>图数</th><th>有效观测</th><th>真值</th><th>预测</th><th>判对</th><th>状态</th></tr>')

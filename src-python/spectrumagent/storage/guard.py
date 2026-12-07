@@ -66,6 +66,8 @@ class WriteGuard:
         self.output_root = Path(output_root).resolve() if output_root is not None else None
         self.output_root_available = False
         self.output_projects = ()
+        self.project_outputs = {}
+        self.project_save_errors = {}
         self.output_settings_loaded = False
         self._output_root_failed = False  # Latch failure until a new process binds its settings.
         self.temp_root = Path(temp_root or tempfile.gettempdir()).resolve()
@@ -84,7 +86,8 @@ class WriteGuard:
 
     @property
     def roots(self):
-        return tuple(path for path in (self.root, self.output_root, self.temp_root, self.archive_root) if path is not None)
+        return tuple(dict.fromkeys(path for path in (self.root, self.output_root, self.temp_root, self.archive_root,
+                                                     *self.project_outputs.values()) if path is not None))
 
     @property
     def sources(self):
@@ -178,6 +181,8 @@ class WriteGuard:
             if not (self.root / 'trash').is_dir():
                 raise OSError('trash missing')
             for root in self.roots:
+                if root in self.project_outputs.values():
+                    continue  # A disconnected project must not disable other projects.
                 if root == self.output_root and self._output_root_failed:
                     continue
                 try:
@@ -225,6 +230,8 @@ class WriteGuard:
             if deleting and target in self.roots:
                 reason = 'WRITE_TO_SOURCE_DENIED'
             if not startup and self.output_root is not None and target.is_relative_to(self.output_root) and not self.output_root_available:
+                reason = reason or 'OUTPUT_ROOT_UNAVAILABLE'
+            if not startup and any(target.is_relative_to(root) and not root.is_dir() for root in self.project_outputs.values()):
                 reason = reason or 'OUTPUT_ROOT_UNAVAILABLE'
             if not startup and not self.ready:
                 reason = reason or 'STORAGE_SELF_CHECK_FAILED'
@@ -296,7 +303,7 @@ def _prepare(paths, *, output_root=None, source_roots=(), temp_root=None):
     with _registration_lock:
         guard = _guards.get(key)
         if guard is None:
-            archive = paths.experiment_archive.resolve()
+            archive = (paths.credential_root / 'experiments').resolve()
             guard = WriteGuard(key, output_root=output_root, source_roots=source_roots, temp_root=temp_root,
                                archive_root=archive if not archive.is_relative_to(key) else None)
             _guards[key] = guard
@@ -351,29 +358,53 @@ def bootstrap_output_root(paths):
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='project_path_settings'").fetchone()
             rows = db.execute("SELECT project_id,output_root FROM project_path_settings WHERE output_root<>'' ORDER BY project_id").fetchall() if exists else []
         normalized = [(project, validate_output_root(paths, normalize_path(value))) for project, value in rows]
-        roots = {value for _, value in normalized}
-        if len(roots) > 1:
-            error = DataError('OUTPUT_ROOT_CONFLICT', '多个项目的输出根不一致')
-            error.status_code = 409
-            raise error
+        for project, output in normalized:
+            from spectrumagent.storage.workspaces import migrate_products, project_directory
+            from spectrumagent.projects import bind
+            target = project_directory(output, project)
+            try:
+                bind_project_output(paths, project, output)
+                if not (target / 'project.json').is_file():
+                    with bind(project):
+                        migrate_products(paths, project, None, target, legacy_output=output)
+            except OSError:
+                guard.project_outputs[project] = target
+                guard.project_save_errors[project] = '项目目录不可用，请恢复连接后重新保存位置'
         guard.output_settings_loaded = True
-        if not roots:
-            return None
-        output = roots.pop()
-        guard.output_projects = tuple(project for project, _ in normalized)
-        guard.ready = guard.database_ready = False  # Startup transition; audit is buffered until self_check flushes it.
-        guard.output_root_available = False
-        guard._output_root_failed = False
-        # Explicit bootstrap exception, matching AppPaths' trash creation.
-        # Never resolve_write: the new root is not yet in the write whitelist.
+        return None
+
+
+def bind_project_output(paths, project, output):
+    """Validate and probe one project's new directory without restarting workers."""
+    from spectrumagent.storage.workspaces import project_directory
+    guard = for_database(paths.database)
+    target = project_directory(output, project)
+    with guard.lock:
+        if any(owner != project and (target.is_relative_to(root) or root.is_relative_to(target))
+               for owner, root in guard.project_outputs.items()):
+            raise DataError('OUTPUT_ROOT_CONFLICT', '项目文件夹不能与其他项目文件夹相互包含')
+        if any(target.is_relative_to(source) or source.is_relative_to(target) for source in guard.sources):
+            raise DataError('WRITE_TO_SOURCE_DENIED', '项目目录不得与数据源目录重叠')
+        previous = guard.project_outputs.get(project)
+        guard.project_outputs[project] = target
         try:
-            if not output.is_dir():
-                output.mkdir(parents=True, exist_ok=True)
-                guard._audit('OUTPUT_ROOT_CREATE', output, 'ALLOW')
-        except OSError:
-            guard._output_root_failed = True
-            guard._audit('OUTPUT_ROOT_UNAVAILABLE', output, 'DENY', 'OUTPUT_ROOT_UNAVAILABLE')
-        return output
+            guard._check_source_overlap()
+            # Explicit settings bootstrap: authorize this root before creating it.
+            guard._resolve(target, 'PROJECT_ROOT_CREATE', startup=True)
+            target.mkdir(parents=True, exist_ok=True)
+            probe = target / ('.write-guard-' + uuid4().hex)
+            try:
+                guard.resolve_write(probe, kind='PROJECT_ROOT_PROBE').write_bytes(b'project')
+            finally:
+                if probe.exists():
+                    guard.resolve_delete(probe).unlink()
+        except BaseException:
+            if previous is None:
+                guard.project_outputs.pop(project, None)
+            else:
+                guard.project_outputs[project] = previous
+            raise
+    return target
 
 
 def for_database(database):
@@ -397,7 +428,7 @@ def _guard_for(path):
         raise DataError('STORAGE_SELF_CHECK_FAILED', '存储未初始化，已拒绝写任务')
     with _registration_lock:
         matches = [(len(root.parts), guard) for guard in _guards.values()
-                   for root in (guard.root, guard.output_root, guard.archive_root) if root is not None and target.is_relative_to(root)]
+                   for root in (guard.root, guard.output_root, guard.archive_root, *guard.project_outputs.values()) if root is not None and target.is_relative_to(root)]
         guard = max(matches, key=lambda item: item[0])[1] if matches else _current
     if guard is None:
         raise DataError('STORAGE_SELF_CHECK_FAILED', '存储未初始化，已拒绝写任务')

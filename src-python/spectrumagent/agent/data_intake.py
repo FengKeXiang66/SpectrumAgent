@@ -75,6 +75,8 @@ class DatasetIntake:
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
+        if any(Path(path).suffix.lower()=='.csv' for path in paths) and not re.search(r'如何|怎么|是否|能否|不要|不用',text):
+            return self.generate(machine, content, 'csv_table', None)
         state = self.read(machine.session_id)
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
@@ -386,6 +388,9 @@ class DatasetIntake:
                                 **({'data_intake': self.card(state)} if state and card else {}))
         try:
             check()
+            if action == 'csv_table':
+                yield finish('这是 CSV 光谱表，请在上方“CSV 光谱表”入口读取预览，确认光谱列、标签／目标值列和数据阶段。可以仅预处理，也可直接分类或回归建模，无需图像标注。',card=False)
+                return
             if action in TRAIN_ACTIONS:
                 if (expected_id or command) and (not state or (expected_id or command[2]) != state['id']):
                     yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)

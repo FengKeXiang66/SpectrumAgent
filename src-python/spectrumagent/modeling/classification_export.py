@@ -68,7 +68,7 @@ def figures(store, identifier, folder, checkpoint=lambda phase: None, options=No
     short_names = any(len(c["name"]) > 14 for c in ev["classes"]) or len(ev["classes"]) > 12
     names = ["C"+str(i+1) if short_names else c["name"] for i, c in enumerate(ev["classes"])]
     # Matplotlib cache is session-local, never written into a user profile.
-    cache = store.paths.root / "plot-cache"
+    cache = store.paths.product_root / "plot-cache"
     storage.mkdir(cache, parents=True, exist_ok=True)
     os.environ.setdefault("MPLCONFIGDIR", str(cache))
     import matplotlib
@@ -236,7 +236,7 @@ def export_report(store, identifier, fmt="bundle", figure="confusion-pixel", che
         return _export_report(store, identifier, fmt, figure, checkpoint, owned, options)
     except BaseException:
         guard = storage.for_database(store.database)
-        root = (guard.output_root if guard.output_root is not None else store.paths.root/"exports").resolve()
+        root = store.paths.exports.resolve()
         for folder in owned:
             # Only the unique directories allocated by this export are eligible.
             target = folder.resolve()
@@ -256,7 +256,7 @@ def _export_report(store, identifier, fmt, figure, checkpoint, owned, options):
     guard = storage.for_database(store.database)
     with connect_database(store.database) as db:
         project = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (ev["cubes"][0]["cube_id"],)).fetchone()[0]
-    root = guard.output_root if guard.output_root is not None else store.paths.root / "exports"
+    root = store.paths.exports
     # Keep Windows MAX_PATH compatibility; complete immutable identities live
     # in the manifest, never rely on long directory names as the evidence.
     final = root / str(project)[:10] / (ev.get("training_set_ref") or "explicit")[:10] / ev["run_id"][:10] / identifier[:10] / export_id[:12]

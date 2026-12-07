@@ -34,7 +34,14 @@ class AppPaths:
 
     @property
     def experiment_archive(self) -> Path:
-        return self.credential_root / 'experiments'
+        base = self.product_root
+        return (base if base != self.root else self.credential_root) / 'experiments'
+
+    @property
+    def product_root(self) -> Path:
+        """Project products follow the trusted request/worker identity."""
+        from spectrumagent.storage.workspaces import product_root
+        return product_root(self)
 
     @property
     def run(self) -> Path:
@@ -54,7 +61,7 @@ class AppPaths:
 
     @property
     def segmentation_cache(self) -> Path:
-        return self.root / "cache" / "segmentations" / "v1"
+        return self.product_root / "cache" / "segmentations" / "v1"
 
     @property
     def database(self) -> Path:
@@ -62,26 +69,31 @@ class AppPaths:
 
     @property
     def snapshots(self) -> Path:
-        return self.root / "annotations"
+        return self.product_root / "annotations"
 
     @property
     def preprocessed(self) -> Path:
-        return self.root / "preprocessed"
+        return self.product_root / "preprocessed"
 
     @property
     def artifact_root(self) -> Path:
         from spectrumagent.storage.guard import for_database
         guard = for_database(self.database)
+        if self.product_root != self.root:
+            return self.preprocessed
         return guard.output_root if guard.output_root is not None else self.preprocessed
 
     def preprocess_directory(self, project_id, cube_id, run_id) -> Path:
         from spectrumagent.storage.guard import for_database
         root = self.artifact_root
-        return root / str(cube_id) / str(run_id) if for_database(self.database).output_root is None else root / str(project_id) / str(cube_id) / str(run_id)
+        legacy = root / str(project_id) / str(cube_id) / str(run_id)
+        if self.product_root != self.root and legacy.is_dir():
+            return legacy
+        return root / str(cube_id) / str(run_id) if self.product_root != self.root or for_database(self.database).output_root is None else root / str(project_id) / str(cube_id) / str(run_id)
 
     @property
     def exports(self) -> Path:
-        return self.root / "exports"
+        return self.product_root / "exports"
 
     @property
     def trash(self) -> Path:
@@ -91,8 +103,8 @@ class AppPaths:
         from spectrumagent.storage.guard import bootstrap_output_root, initialize, validate_bootstrap
         validate_bootstrap(self)
         # Explicit bootstrap exception: create trash before the storage self-check.
-        for directory in (self.run, self.logs, self.testdata, self.database.parent, self.exports, self.trash,
-                          self.experiment_archive):
+        for directory in (self.run, self.logs, self.testdata, self.database.parent, self.root / 'exports', self.trash,
+                          self.credential_root / 'experiments'):
             directory.mkdir(parents=True, exist_ok=True)
         initialize(self)
         if activate_output:

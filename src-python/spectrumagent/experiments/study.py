@@ -19,6 +19,7 @@ from .confirmation import command as confirmation_command
 from .classifiers import MODEL_NAMES, fit_estimator, make_estimator, responses_for
 from .inputs import check_sources, load_input, sha256
 from .pipeline import SpectralPipeline
+from .sample_evaluation import FIXED_COHORT_SCORING
 from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
 
@@ -404,9 +405,11 @@ def evaluate(config, data, folds, opts, progress, groups=None):
     rows = []
     target=opts.get('evaluation_target','pixel')
     scorer=None
+    fixed_cohort=False
     if target=='sample':
         from .study_metrics import SampleScorer
-        scorer=SampleScorer(config,data)
+        fixed_cohort = not config.study_selection or config.study_selection.scoring == FIXED_COHORT_SCORING
+        scorer=SampleScorer(config,data,fixed_cohort=fixed_cohort)
         if groups is None or not np.array_equal(groups,scorer.groups):
             raise ValueError('Study实物编号与评分定义不一致')
         if any(set(groups[t]) & set(groups[v]) for t,v in folds): raise ValueError('发现同实物跨折，停止评分')
@@ -517,8 +520,8 @@ def evaluate(config, data, folds, opts, progress, groups=None):
     upper = opts['components'][-1] if opts['components'] else None
     return dict(candidates=ranked+[row for row in rows if 'error' in row],best=best['id'] if best else None,
                 recommended=best['id'] if best else None,one_se_threshold=None,
-                evaluation_target=target,scoring='pooled_oof_sample_macro_f1' if target=='sample' else 'fold_mean_macro_f1',
-                protocol='study_sample_oof_v1' if target=='sample' else 'study_pixel_fold_v1',
+                evaluation_target=target,scoring=(FIXED_COHORT_SCORING if fixed_cohort else 'pooled_oof_sample_macro_f1') if target=='sample' else 'fold_mean_macro_f1',
+                protocol=('study_sample_oof_v2' if fixed_cohort else 'study_sample_oof_v1') if target=='sample' else 'study_pixel_fold_v1',
                 recommendation_rule='best_pooled_oof' if target=='sample' else 'best_cv_f1',pixel_ranking=[row['id'] for row in pixel_ranked],
                 ranking_status='ready' if best else 'sample_metric_undefined',component_upper=upper,
                 component_upper_reached=bool(best and best['model_kind']=='plsda' and best['n_components']==upper and upper<min(64,len(config.wavelengths_nm))))
@@ -527,13 +530,16 @@ def evaluate(config, data, folds, opts, progress, groups=None):
 class StudyService:
     def __init__(self, dialogue):
         self.dialogue, self.service = dialogue, dialogue.service
-        self.root = self.service.root / 'studies'
         self.active = {}
         self.lock = RLock()
         with connect_database(dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('CREATE TABLE IF NOT EXISTS study_draft (session_id TEXT PRIMARY KEY REFERENCES agent_session(id), document TEXT NOT NULL)')
             self._restore_ownership(db)
+
+    @property
+    def root(self):
+        return self.service.root / 'studies'
 
     def _restore_ownership(self, db):
         """Index legacy drafts and archives from sessions, never the desktop.
@@ -563,7 +569,7 @@ class StudyService:
         # Older completed studies may no longer be the session's current draft.
         # Their receipt still identifies the immutable owning session. Reading
         # these files is metadata migration only; their contents are not rewritten.
-        for path in self.root.glob('*/status.json'):
+        for path in (path for root in self.service.archive_roots() for path in (root / 'studies').glob('*/status.json')):
             try:
                 state = read_json(path)
                 if state.get('study_id', path.parent.name) != path.parent.name:
@@ -688,7 +694,7 @@ class StudyService:
         identifier = str(uuid4())
         config=config.model_copy(update={'study_selection':StudySelection(study_id=identifier,
             evaluation_target=settings['evaluation_target'],grouping=grouping,
-            scoring='pooled_oof_sample_macro_f1' if settings['evaluation_target']=='sample' else 'fold_mean_macro_f1',
+            scoring=FIXED_COHORT_SCORING if settings['evaluation_target']=='sample' else 'fold_mean_macro_f1',
             definition_digest=training_digest(config,config.sample_evaluation.model_dump() if config.sample_evaluation else None))})
         document = dict(id=identifier, turn=turn, revision=record['revision'], snapshot=record,
                         config=config.model_dump(mode='json', exclude={'test'}), options=settings, grouping=grouping,
@@ -719,8 +725,8 @@ class StudyService:
         if config.sample_evaluation and config.sample_evaluation.mode!='MIXED' and grouping in ('sample','image'):
             grouping_text=f'按已声明 {config.sample_evaluation.mode} 实物分组'
         if settings['evaluation_target']=='sample':
-            notice += (f' 有效观测阈值 N={config.sample_evaluation.minimum_valid}，作用于质量筛选／抽样后保存的观测，不等于原图全部前景。真值须唯一，所有视图观测合并投票，平票排除。'
-                       ' 排序目标为实物级 pooled OOF Macro-F1；每折排除后必须覆盖全部类别，否则候选无效，绝不降级。'
+            notice += (f' 有效观测阈值 N={config.sample_evaluation.minimum_valid}，作用于质量筛选／抽样后保存的观测，不等于原图全部前景。真值须唯一，所有视图观测合并投票，平票保留并计识别失败，不猜类别。'
+                       ' 排序目标为固定评价总体的实物级 pooled OOF Macro-F1；真值冲突和观测不足统一排除，每折须覆盖全部类别，否则候选无效，绝不降级。'
                        '同时展示观测级 pooled OOF 排名与逐实物投票。小样本排名差异不代表显著优劣。')
         notice += ' 折间标准差仅作波动参考；最高分优先，同分依次比较模型复杂度、算子数及候选编号。'
         if len(settings['model_kinds']) > 1:
@@ -881,7 +887,7 @@ class StudyService:
         return state
 
     def recover(self):
-        for path in self.root.glob('*/status.json'):
+        for path in (path for root in self.service.archive_roots() for path in (root / 'studies').glob('*/status.json')):
             try:
                 state = read_json(path)
                 if state['status'] not in TERMINAL:

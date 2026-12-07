@@ -137,9 +137,9 @@ class AgentStore:
             identifier, timestamp = str(uuid4()), _now()
             columns = {r[1] for r in db.execute('PRAGMA table_info(agent_session)')}
             if 'project_id' in columns:
-                from spectrumagent.projects import current
+                from spectrumagent.projects import current, require_project
                 db.execute("INSERT INTO agent_session (id,title,skill_version_id,created_at,updated_at,project_id) VALUES (?,?,?,?,?,?)",
-                           (identifier, "", version["id"], timestamp, timestamp, current(db)))
+                           (identifier, "", version["id"], timestamp, timestamp, require_project(db, current(db))))
             else:
                 db.execute("INSERT INTO agent_session (id,title,skill_version_id,created_at,updated_at) VALUES (?,?,?,?,?)",
                            (identifier, "", version["id"], timestamp, timestamp))

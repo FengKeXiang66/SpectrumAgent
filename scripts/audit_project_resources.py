@@ -12,10 +12,12 @@ preprocess_recipe preprocess_recipe_version project_recipe preprocess_run
 training_run classification_model classification_evaluation classification_export
 training_job experiment_dialogue model_registry inference_run sample_target
 agent_session agent_session_scope dataset_intake agent_regression_plan study_draft annotation_sam_view annotation_sam_candidate
-project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request'''.split())
+project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run'''.split())
 
 
 def enforcement(path, function, sql):
+    if path.endswith('/spectral_tables.py'):
+        return '当前项目校验；表/模型直取按 project_id；写入重验会话归属；模型仅从本项目受校验归档加载', 'test_spectral_tables：CSV 校验、分组划分、训练内拟合、预测重放、跨项目拒绝与重启'
     if any(part in path for part in ('/migrations.py', 'session_migrations.py')) or function in {'migrate', 'initialize', 'install_guards', 'recover_interrupted', '_recover_interrupted', '_existing_sources', 'cleanup'}:
         return '启动/结构维护；不作为会话发现入口', '迁移备份与重启用例'
     if path.endswith('projects.py'):

@@ -34,7 +34,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
     try{
       const prepared=await agent.prepareInferenceReport(sessionId,modelId,runId);
       if(!prepared.ready)throw new Error('报告尚未就绪');
-      await invoke('open_inference_report',{modelId,runId});
+      await invoke('open_inference_report',{sessionId,modelId,runId});
       setMessage('');
     }catch(error){
       setMessage(typeof error==='string'?error:error&&typeof error==='object'&&'detail' in error

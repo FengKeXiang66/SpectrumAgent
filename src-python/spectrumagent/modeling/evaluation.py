@@ -139,7 +139,7 @@ class Evaluations:
 
     def create(self, run_id, snapshot, *, documents=None, arrays=None, matrices=None, links=None):
         identifier = str(uuid4())
-        folder = self.paths.root / "models" / run_id / identifier
+        folder = self.paths.product_root / "models" / run_id / identifier
         storage.mkdir(folder, parents=True)
         artifacts, created = {}, []
         try:
@@ -149,21 +149,21 @@ class Evaluations:
                 storage.resolve_write(path, kind="WRITE_BYTES").write_bytes(raw)
                 created.append(path)
                 artifacts[kind] = {"artifact_id": str(uuid4()), "sha256": hashlib.sha256(raw).hexdigest(),
-                                   "relative_path": path.relative_to(self.paths.root / "models").as_posix()}
+                                   "relative_path": path.relative_to(self.paths.product_root / "models").as_posix()}
             for kind, values in (arrays or {}).items():
                 path = folder / (kind + ".npz")
                 with storage.resolve_write(path, kind="WRITE_BYTES").open("wb") as stream:
                     np.savez_compressed(stream, **values)
                 created.append(path)
                 artifacts[kind] = {"artifact_id": str(uuid4()), "sha256": self.file_hash(path),
-                                   "relative_path": path.relative_to(self.paths.root / "models").as_posix()}
+                                   "relative_path": path.relative_to(self.paths.product_root / "models").as_posix()}
             for kind, values in (matrices or {}).items():
                 path = folder/(kind+".npy")
                 with storage.resolve_write(path, kind="WRITE_BYTES").open("wb") as stream:
                     np.save(stream, values, allow_pickle=False)
                 created.append(path)
                 artifacts[kind] = {"artifact_id": str(uuid4()), "sha256": self.file_hash(path),
-                                   "relative_path": path.relative_to(self.paths.root/"models").as_posix()}
+                                   "relative_path": path.relative_to(self.paths.product_root/"models").as_posix()}
             for kind, source in (links or {}).items():
                 # Immutable owned artifact; derived thresholds need no spectrum copy.
                 with connect_database(self.database) as db:
@@ -254,7 +254,7 @@ class Evaluations:
         snapshot = self.get(identifier)
         if not kind.replace("-", "").replace("_", "").isalnum():
             raise ModelingError("INVALID_ARTIFACT", "派生产物类型非法")
-        folder = self.paths.root / "models" / snapshot["run_id"] / identifier
+        folder = self.paths.product_root / "models" / snapshot["run_id"] / identifier
         raw = encode(document).encode("utf-8")
         expected = hashlib.sha256(raw).hexdigest()
         path = folder / (kind + "-" + expected[:16] + ".json")
@@ -263,7 +263,7 @@ class Evaluations:
         with connect_database(self.database) as db:
             db.execute("INSERT INTO evaluation_artifact VALUES (?,?,?,?,?) ON CONFLICT(evaluation_id,kind) DO UPDATE SET "
                        "relative_path=excluded.relative_path,sha256=excluded.sha256",
-                       (artifact_id, identifier, kind, path.relative_to(self.paths.root / "models").as_posix(), expected))
+                       (artifact_id, identifier, kind, path.relative_to(self.paths.product_root / "models").as_posix(), expected))
         return {"artifact_id": artifact_id, "sha256": expected}
 
     def scalar(self, identifier, identity, value, n_effective=0, reason=None):
@@ -284,7 +284,7 @@ class Evaluations:
         if not row:
             raise ModelingError("ARTIFACT_NOT_FOUND", "评价产物不存在")
         relative = PurePosixPath(row[0])
-        base = (self.paths.root / "models").resolve()
+        base = (self.paths.product_root / "models").resolve()
         path = base.joinpath(*relative.parts).resolve()
         if relative.is_absolute() or ".." in relative.parts or "\\" in row[0] or ":" in row[0] or not path.is_relative_to(base):
             raise ModelingError("INVALID_ARTIFACT", "评价产物引用非法")

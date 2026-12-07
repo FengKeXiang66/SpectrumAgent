@@ -17,5 +17,8 @@ def connect_database(path, *, timeout=5):
     try:
         with connection:
             yield connection
+        if connection.total_changes:
+            from spectrumagent.storage.workspaces import persist_committed
+            persist_committed(path)
     finally:
         connection.close()

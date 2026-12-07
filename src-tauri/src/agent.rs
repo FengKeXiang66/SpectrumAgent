@@ -208,8 +208,10 @@ pub struct SessionQuery {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
+    SpectralTables { action: String, #[serde(default)] body: Option<Value> },
     ListProjects {},
-    CreateProject { name: String },
+    LocalExchange { id: String, body: Value },
+    CreateProject { name: String, output_root: String },
     SelectProject { project_id: String },
     ProjectDeletionPreview { project_id: String },
     DeleteProject { project_id: String, confirm_name: String, confirmation_token: String },
@@ -222,6 +224,7 @@ pub enum AgentRequest {
     InferencePlot { id: String, model_id: String, run_id: String, file_index: u32, kind: Option<String> },
     InferenceExport { id: String, model_id: String, run_id: String, destination: String },
     PrepareInferenceReport { id: String, model_id: String, run_id: String },
+    InferenceReportLocation { id: String, model_id: String, run_id: String },
     ExperimentHistory { id: String, offset: Option<u32>, limit: Option<u32> },
     PairingView { id: String, preview_id: Option<String>, section: String, offset: u32, limit: u32,
                   search: Option<String>, role: Option<String>, label: Option<String> },
@@ -332,7 +335,17 @@ fn page_limit(limit: &Option<u32>, maximum: u32) -> Result<(), ForwardError> {
 impl AgentRequest {
     fn validate(&self) -> Result<(), ForwardError> {
         match self {
+            Self::SpectralTables { action, body } => {
+                if action == "list" && body.is_none() || ["inspect","import","preprocess","train","predict"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
+                    Ok(())
+                } else { Err(invalid_request()) }
+            }
             Self::ListProjects {} | Self::ProjectMigrationPreview {} => Ok(()),
+            Self::LocalExchange { id, body } => {
+                uuid(id)?;
+                if !body.is_object() || serde_json::to_vec(body).map_err(|_| invalid_request())?.len() > 65536 { return Err(invalid_request()); }
+                Ok(())
+            },
             Self::SelectProject { project_id } | Self::ProjectDeletionPreview { project_id }
             | Self::RestoreProject { project_id } => uuid(project_id),
             Self::DeleteProject { project_id, confirm_name, confirmation_token } => {
@@ -343,8 +356,9 @@ impl AgentRequest {
                 }
                 Ok(())
             },
-            Self::CreateProject { name } => {
+            Self::CreateProject { name, output_root } => {
                 if name.trim().is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) { return Err(invalid_request()); }
+                if output_root.trim().is_empty() || output_root.len() > 4096 || !std::path::Path::new(output_root).is_absolute() { return Err(invalid_request()); }
                 Ok(())
             },
             Self::RegressionPlan { id } => uuid(id),
@@ -365,7 +379,7 @@ impl AgentRequest {
                 if kind.as_ref().is_some_and(|v| !["prediction","input"].contains(&v.as_str())) { return Err(invalid_request()); }
                 Ok(())
             }
-            Self::PrepareInferenceReport { id, model_id, run_id } => {
+            Self::PrepareInferenceReport { id, model_id, run_id } | Self::InferenceReportLocation { id, model_id, run_id } => {
                 uuid(id)?; uuid(model_id)?; uuid(run_id)
             }
             Self::InferenceExport { id, model_id, run_id, destination } => {
@@ -579,8 +593,14 @@ impl AgentRequest {
     pub fn destination(&self, port: u16) -> Result<(Url, Method, Option<Value>), ForwardError> {
         self.validate()?;
         let (path, method, body) = match self {
+            Self::SpectralTables { action, body } => if action == "list" {
+                ("/api/v1/agent/spectral-tables".into(), Method::GET, None)
+            } else { (format!("/api/v1/agent/spectral-tables/{action}"), Method::POST, body.clone()) },
             Self::ListProjects {} => ("/api/v1/agent/projects".into(), Method::GET, None),
-            Self::CreateProject { name } => ("/api/v1/agent/projects".into(), Method::POST, Some(json!({"name":name}))),
+            Self::InferenceReportLocation { id, model_id, run_id } => (
+                format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences/{run_id}/report-location"), Method::GET, None),
+            Self::LocalExchange { id, body } => (format!("/api/v1/agent/sessions/{id}/local-exchanges"), Method::POST, Some(body.clone())),
+            Self::CreateProject { name, output_root } => ("/api/v1/agent/projects".into(), Method::POST, Some(json!({"name":name,"output_root":output_root}))),
             Self::SelectProject { project_id } => (format!("/api/v1/agent/projects/{project_id}/current"), Method::PUT, None),
             Self::ProjectDeletionPreview { project_id } => (format!("/api/v1/agent/projects/{project_id}/deletion-preview"), Method::GET, None),
             Self::DeleteProject { project_id, confirm_name, confirmation_token } => (format!("/api/v1/agent/projects/{project_id}/trash"), Method::POST,
@@ -1489,6 +1509,28 @@ mod streaming_tests {
         assert!(parse_request(json!({"op":"pairing_file","id":id,"preview_id":preview,"index":0,"kind":"img"})).is_err());
         let file = parse_request(json!({"op":"pairing_file","id":id,"preview_id":preview,"index":0,"kind":"hdr"}))?;
         assert!(file.destination(8844)?.0.path().ends_with("/files/0/hdr"));
+        Ok(())
+    }
+
+    #[test]
+    fn spectral_table_routes_have_a_fixed_operation_allowlist() -> Result<(), ForwardError> {
+        let request=parse_request(json!({"op":"spectral_tables","action":"list"}))?;
+        let (url,method,body)=request.destination(1234)?;
+        assert_eq!(url.path(),"/api/v1/agent/spectral-tables");
+        assert_eq!(method,Method::GET);assert!(body.is_none());
+        for action in ["inspect","import","preprocess","train","predict"] {
+            let payload=json!({"session_id":"00000000-0000-0000-0000-000000000001"});
+            let request=parse_request(json!({"op":"spectral_tables","action":action,"body":payload}))?;
+            let (url,method,body)=request.destination(1234)?;
+            assert_eq!(url.path(),format!("/api/v1/agent/spectral-tables/{action}"));
+            assert_eq!(method,Method::POST);assert_eq!(body,Some(payload));
+        }
+        for request in [json!({"op":"spectral_tables","action":"../projects","body":{}}),
+            json!({"op":"spectral_tables","action":"train"}),
+            json!({"op":"spectral_tables","action":"list","body":{}}),
+            json!({"op":"spectral_tables","action":"inspect","body":[],"url":"http://other"})] {
+            assert!(parse_request(request).is_err());
+        }
         Ok(())
     }
 

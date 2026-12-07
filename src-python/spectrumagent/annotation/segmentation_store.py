@@ -83,13 +83,17 @@ class RestoredFeatures:
 
 class SegmentationStore:
     def __init__(self, paths, *, disk_limit=DISK_LIMIT):
-        self.root = paths.segmentation_cache
+        self.paths = paths
         self.disk_limit = disk_limit
         self.lock = RLock()
         self.reserved = 0
         self.pins = {}
         self.access = {}
         self._tick = 0
+
+    @property
+    def root(self):
+        return self.paths.segmentation_cache
 
     def directory(self, cube):
         base = self.root / cube_uuid(cube)

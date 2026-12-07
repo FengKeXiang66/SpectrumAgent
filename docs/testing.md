@@ -18,7 +18,7 @@ python scripts/audit_project_resources.py --check
 
 ## 项目、对话与数据的界面引导
 
-项目管理回归：`python -m pytest -q tests/test_project_lifecycle.py tests/test_project_scopes.py tests/test_session_management.py --basetemp=.tmp-project-lifecycle`，`node --test --test-concurrency=1 tests/project-management.test.mjs tests/project-guidance.test.mjs tests/project-scopes.test.mjs`。Rust 转发用例为 `project_operations_have_fixed_routes_and_session_identity`。覆盖可恢复删除、旧编号拒绝、恢复、最后项目保护、并发删除、预览过期、各类后台任务阻塞及删除后新会话归属。
+项目管理回归：`python -m pytest -q tests/test_project_lifecycle.py tests/test_first_project.py tests/test_project_scopes.py tests/test_session_management.py --basetemp=.tmp-project-lifecycle`，`node --test --test-concurrency=1 tests/first-project.test.mjs tests/project-management.test.mjs tests/project-guidance.test.mjs tests/project-scopes.test.mjs`。Rust 转发用例为 `project_operations_have_fixed_routes_and_session_identity`。覆盖可恢复删除、旧编号拒绝、恢复、全部删除后的空项目状态、回收站名称复用与同名恢复、并发删除与创建、预览过期、各类后台任务阻塞及删除后新会话归属。
 
 本轮实测：项目生命周期与作用域/会话专项 27 项通过，前端全量 39 项通过，Rust 95 项通过，生产构建通过。受限进程中的完整后端回归为 **284 通过、1 跳过、1 失败**；失败为 `test_router_key_is_encrypted_restored_and_cleared_independently`，Windows `CryptProtectData` 返回 `WinError 2`，单独在同一受限上下文复跑仍失败。相同源码在正常 Windows 用户上下文下，单项通过，整个 `tests/test_router_settings.py` **8 项全部通过**。因此将该项定性为测试进程的 DPAPI 上下文限制，不是项目删除的回归；未跳过它、未改加密实现或保存明文。完整后端命令不应记作单次全绿。1 项原有跳过需配置显式本地发布数据路径。
 

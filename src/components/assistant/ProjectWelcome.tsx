@@ -1,8 +1,8 @@
 import type { AssistantSession } from './useSession';
 import { currentProjectName } from './SessionScope';
 
-export default function ProjectWelcome({session, onImport, onEdit, onHistory}: {
-  session: AssistantSession; onImport(): void; onEdit(text: string): void; onHistory(): void;
+export default function ProjectWelcome({session, onImport, onImportFile, onEdit, onHistory}: {
+  session: AssistantSession; onImport(): void; onImportFile?(): void; onEdit(text: string): void; onHistory(): void;
 }) {
   const disabled = !session.canSend || !!session.state.pending || !session.projectId;
   return <section className="project-welcome" aria-label="开始本项目的对话">
@@ -15,6 +15,7 @@ export default function ProjectWelcome({session, onImport, onEdit, onHistory}: {
     </ol>
     <div className="work-actions">
       <button type="button" disabled={disabled} onClick={onImport}>选择目录导入数据</button>
+      {onImportFile && <button type="button" disabled={disabled} onClick={onImportFile}>选择 ENVI 文件导入</button>}
       <button type="button" disabled={disabled} onClick={() => onEdit('查看已导入的数据')}>查看项目数据</button>
       <button type="button" disabled={disabled} onClick={onHistory}>查看本项目模型与结果</button>
     </div>

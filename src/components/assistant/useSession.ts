@@ -61,6 +61,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const [projects, setProjects] = useState<Project[]>([]);
   const [deletedProjects, setDeletedProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>('');
+  const [projectError, setProjectError] = useState<string | null>(null);
   const projectRef = useRef('');
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [batchCards, setBatchCards] = useState<BatchCard[]>([]);
@@ -114,6 +115,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     updateSessionRow(detail.id,summarize(detail));
   }
   async function fetchSessions(cursor?: string) {
+    if (!projectRef.current) {setSessionRows([]); setSessionsCursor(null); return [];}
     if (!callbacks.current.enabled || listOperation.current) return;
     const operation = {overrides:new Map<string, SessionSummary | null>()};
     const startingGeneration = callbacks.current.generation;
@@ -147,6 +149,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const loadMoreSessions=()=>sessionsCursor ? fetchSessions(sessionsCursor) : Promise.resolve(undefined);
 
   const ensureSession=async()=>{
+    if (!projectRef.current) throw new Error('请先新建项目并选择保存位置');
     if (sessionOperation.current) throw new Error('请等待会话切换或移除完成');
     if(restoringSession.current) await restoringSession.current;
     if(sessionId.current)return sessionId.current;
@@ -264,6 +267,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     finally { endSessionChange(operation); }
   };
   const createSession = async () => {
+    if (!projectRef.current) return;
     const current=activeRef.current;
     if (current && !current.title && current.history_watermark===0 && !state.entries.length && !state.pending) return;
     const operation=beginSessionChange();
@@ -283,9 +287,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       endSessionChange(operation);
     }
   };
-  const openProject = async (id:string) => {
+  const openProject = async (id:string|null) => {
     clearSession(); rememberSession(null);
-    projectRef.current=id; setProjectId(id);
+    projectRef.current=id ?? ''; setProjectId(id ?? '');
     setSessionRows([]); setSessionsCursor(null);
     await onCatalogChanged?.(true);
     const rows=await refreshSessions();
@@ -295,17 +299,17 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     if (id===projectRef.current) return;
     const operation=beginSessionChange();
     if (!operation) return;
-    setLoading(true);
+    setLoading(true); setProjectError(null);
     try {
       await agent.selectProject(id);
       await openProject(id);
-    } catch(error) {setSessionsError(requestError(error));}
+    } catch(error) {setProjectError(requestError(error));}
     finally {setLoading(false);endSessionChange(operation);}
   };
   const deleteProject = async (id:string, name:string, token:string) => {
     const operation=beginSessionChange();
     if(!operation) return false;
-    setLoading(true); setSessionsError(null);
+    setLoading(true); setProjectError(null);
     let deleted=false;
     try {
       const receipt=await agent.deleteProject(id,name,token);
@@ -316,44 +320,50 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if(projectRef.current===id) await openProject(receipt.current_project_id);
       const page=await agent.listProjects();
       setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);
-    } catch(error) {setSessionsError(requestError(error));}
+      if(!page.projects.some(project=>project.id===projectRef.current) && page.current_project_id!==(projectRef.current||null))
+        await openProject(page.current_project_id);
+    } catch(error) {setProjectError(requestError(error));}
     finally {setLoading(false);endSessionChange(operation);}
     return deleted;
   };
   const restoreProject = async (id:string) => {
     const operation=beginSessionChange();
     if(!operation) return false;
-    setLoading(true); setSessionsError(null);
+    setLoading(true); setProjectError(null);
     try {
       const project=await agent.restoreProject(id);
       setProjects(rows=>[...rows.filter(row=>row.id!==id),project]);
       setDeletedProjects(rows=>rows.filter(row=>row.id!==id));
+      if(!projectRef.current) {
+        await agent.selectProject(project.id);
+        await openProject(project.id);
+      }
       return true;
-    } catch(error) {setSessionsError(requestError(error));return false;}
+    } catch(error) {setProjectError(requestError(error));return false;}
     finally {setLoading(false);endSessionChange(operation);}
   };
-  const createProject = async (name:string) => {
+  const createProject = async (name:string, outputRoot:string) => {
     const operation=beginSessionChange();
     if(!operation) return false;
-    setLoading(true); setSessionsError(null);
+    setLoading(true); setProjectError(null);
     try {
-      const item=await agent.createProject(name);
+      const item=await agent.createProject(name, outputRoot);
       setProjects(current=>[...current,item]);
       await agent.selectProject(item.id);
       await openProject(item.id);
       return projectRef.current === item.id;
-    } catch(error) {setSessionsError(requestError(error));return false;}
+    } catch(error) {setProjectError(requestError(error));return false;}
     finally {setLoading(false);endSessionChange(operation);}
   };
   const refreshProjects = async () => {
     const operation=beginSessionChange();
     if(!operation) return;
-    setLoading(true); setSessionsError(null);
+    setLoading(true); setProjectError(null);
     try {
       const page=await agent.listProjects();
       setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);
       if(!page.projects.some(project=>project.id===projectRef.current)) await openProject(page.current_project_id);
-    } catch(error) {setSessionsError(requestError(error));}
+    } catch(error) {setProjectError(requestError(error));}
     finally {setLoading(false);endSessionChange(operation);}
   };
   const startNew = () => { void createSession(); };
@@ -427,7 +437,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     creatingSession.current=null;
     restoringSession.current=null;setLoading(false);
     sessionOperation.current=null;listOperation.current=null;setSessionRows([]);setSessionsCursor(null);
-    setSessionsLoading(false);setSessionsError(null);setArchivingSessionId(null);
+    setSessionsLoading(false);setSessionsError(null);setProjectError(null);setArchivingSessionId(null);
     dispatch({type:'reset'});setBatchCards([]);setTaskCards([]);callbacks.current.onBatchReset?.();setRuntime(null);
     if (!enabled) return;
     setLoading(true);
@@ -435,7 +445,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const ticket=epoch.current;
     const listing=agent.listProjects().then(page=>{
       if(!currentTicket(ticket))return;
-      setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);setProjectId(page.current_project_id);projectRef.current=page.current_project_id;
+      setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);setProjectId(page.current_project_id ?? '');projectRef.current=page.current_project_id ?? '';
+      if (!projectRef.current) rememberSession(null);
       return refreshSessions();
     });
     const restoration=(async()=>{
@@ -535,7 +546,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return true;
   };
   const request = async (body: MessageBody, options: { preserveComposer?: boolean } = {}) => {
-    if (!enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
+    if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
     if ('ui_action' in body && state.pending) return;
     if ('check_id' in body && (!state.pending || !('check_id' in state.pending) || state.pending.check_id !== body.check_id)) return;
@@ -556,21 +567,34 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     try {
       if('content' in body&&/^(?:打开(?:设置|模型设置)|(?:开启|关闭)(?:LLM)?外发|检查模型连接|运行冒烟测试|选择(?:数据源|输出)目录|设置(?:数据源|输出目录|模型|接口地址|API\s*KEY)为[\s\S]+)[。！!\s]*$/i.test(body.content.trim())) {
         const {executeLocalCommand,localInputLabel}=await import('./local-commands.ts');
+        const localSessionId=await ensureSession();
+        const persistLocal=async (answer:string,failed=false,viewKind?:'settings') => {
+          try {
+            const page=await agent.recordLocalExchange(localSessionId,{request_id:requestId,user_input:localInputLabel(body.content),answer,failed,...(viewKind?{view_kind:viewKind}:{})});
+            if(currentTicket(requestEpoch)) {historyRows.current=page.events;setHistoryBefore(page.next_before);}
+            return true;
+          } catch(error) {
+            if(currentTicket(requestEpoch))setSyncError('本地操作已完成，但对话保存失败：'+requestError(error));
+            return false;
+          }
+        };
         let answer:Awaited<ReturnType<typeof executeLocalCommand>>;
-        try {answer=await executeLocalCommand(body.content);}
+        try {answer=await executeLocalCommand(body.content, undefined, projectRef.current ?? undefined);}
         catch(error) {
+          const recorded=await persistLocal(requestError(error),true);
           if(currentTicket(requestEpoch)) {
             const event:AgentEvent={event:'error',data:{code:'LOCAL_COMMAND_FAILED',detail:requestError(error)}};
-            localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
+            if(!recorded)localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
               {event:'user',data:{content:localInputLabel(body.content)},requestId},{...event,requestId}]});
             dispatch({type:'events',events:[event],requestId});
           }
           return;
         }
+        const recorded=await persistLocal(answer.content,false,answer.summary?.view_kind==='settings'?'settings':undefined);
         if(currentTicket(requestEpoch)) {
           const events:AgentEvent[]=[...(answer.summary?[{event:'step' as const,data:{seq:1,tool:'ui.local',status:'ok',result_summary:answer.summary}}]:[]),
             {event:'done',data:{content:answer.content,step_count:0,request_status:'finished',reply_status:'replied'}}];
-          localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
+          if(!recorded)localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
             {event:'user',data:{content:localInputLabel(body.content)},requestId},...events.map(event=>({...event,requestId}))]});
           dispatch({type:'events',events,requestId});
         }
@@ -747,8 +771,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
     }
   };
-  return { projects, deletedProjects, projectId, changeProject, createProject, deleteProject, restoreProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
-    enabled: enabled && !loading, canSend:enabled&&!loading&&!archivingSessionId&&!recoveryFailed&&!state.busy&&active?.request?.status!=='running',
+  return { projects, deletedProjects, projectId, projectError, changeProject, createProject, deleteProject, restoreProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
+    enabled: enabled && !loading, canSend:!!projectId&&enabled&&!loading&&!archivingSessionId&&!recoveryFailed&&!state.busy&&active?.request?.status!=='running',
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
     sessionControlsDisabled:!enabled||loading||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',

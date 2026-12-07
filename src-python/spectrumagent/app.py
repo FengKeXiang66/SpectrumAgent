@@ -102,6 +102,8 @@ def create_app(paths, identity):
     app.add_middleware(ProjectMiddleware, database=paths.database, token=identity.token,
                        boot_id=identity.boot_id, pid=identity.pid)
     app.state.agent_sessions = SessionService(paths.database, app.state.dataset_scope, identity.boot_id)
+    from spectrumagent.api.spectral_tables import make_router as make_spectral_tables_router
+    app.include_router(make_spectral_tables_router(paths))
     from spectrumagent.modeling.run import TrainingRuns
     from spectrumagent.modeling.registry import ModelRegistry
     from spectrumagent.modeling.inference import InferenceRuns

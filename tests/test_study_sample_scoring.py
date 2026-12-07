@@ -17,7 +17,8 @@ from spectrumagent.agent.state import AgentStore
 from spectrumagent.data import DataError
 from spectrumagent.experiments import study
 from spectrumagent.experiments.inputs import Samples
-from spectrumagent.experiments.schema import ExperimentConfig, SampleDefinition
+from spectrumagent.experiments.schema import ExperimentConfig, SampleDefinition, StudySelection
+from spectrumagent.experiments.sample_evaluation import FIXED_COHORT_SCORING
 from spectrumagent.experiments.study_metrics import SampleScorer, physical_ids
 from spectrumagent.experiments.service import write_json, sha256
 
@@ -60,7 +61,8 @@ def test_same_candidates_dual_ranks_and_pooled_oof_match_hand_calculation(tmp_pa
     result=study.evaluate(config,data,folds,opts,lambda **_:None,groups=physical_ids(config,data.origins))
     one,two=({row['id']:row for row in result['candidates']}[i] for i in (1,2))
     assert result['best']==result['recommended']==2 and result['one_se_threshold'] is None
-    assert result['evaluation_target']=='sample' and result['scoring']=='pooled_oof_sample_macro_f1'
+    assert result['evaluation_target']=='sample' and result['scoring']==FIXED_COHORT_SCORING
+    assert result['protocol']=='study_sample_oof_v2'
     assert one['pixel_rank']==1 and one['sample_rank']==2 and one['rank_change']==-1
     assert two['pixel_rank']==2 and two['sample_rank']==1
     assert one['pixel_oof_f1']==pytest.approx(20/24)
@@ -112,9 +114,13 @@ def test_pooled_oof_is_not_mean_of_fold_sample_scores(tmp_path,monkeypatch):
     assert row['cv_f1']!=pytest.approx(row['fold_f1_mean'])
 
 
-def test_missing_class_after_ties_invalidates_candidate_without_pixel_fallback(tmp_path,monkeypatch):
+@pytest.mark.parametrize('legacy',[False,True])
+def test_ties_remain_in_fixed_cohort_and_legacy_protocol_keeps_exclusion(tmp_path,monkeypatch,legacy):
     from sklearn import cross_decomposition
     config,data,folds,opts=synthetic(tmp_path)
+    if legacy:
+        config.study_selection=StudySelection(study_id='legacy',evaluation_target='sample',grouping='image',
+            scoring='pooled_oof_sample_macro_f1')
     class Ties(RuleEstimator):
         def predict(self,X):
             pred=X[:,0].astype(int).copy()
@@ -125,11 +131,32 @@ def test_missing_class_after_ties_invalidates_candidate_without_pixel_fallback(t
     monkeypatch.setattr(cross_decomposition,'PLSRegression',Ties)
     result=study.evaluate(config,data,folds,{**opts,'components':[1]},lambda **_:None,groups=physical_ids(config,data.origins))
     row=result['candidates'][0]
-    assert result['best'] is None and result['recommended'] is None
-    assert row['error_code']=='sample_metric_undefined' and 'cv_f1' not in row
-    assert row['pixel_rank']==1 and row['pixel_oof_f1']>0  # auxiliary only, cannot adopt
+    if legacy:
+        assert result['best'] is None and result['recommended'] is None
+        assert row['error_code']=='sample_metric_undefined' and 'cv_f1' not in row
+        assert row['sample_folds'][0]['missing_classes']==[2]
+        assert row['sample_folds'][0]['exclusion_counts']['tie']==3
+        assert row['sample_oof']['included']==15
+    else:
+        assert result['best']==result['recommended']==row['id']
+        assert row['cv_f1']==pytest.approx(.9) and row['cv_accuracy']==pytest.approx(15/18)
+        assert row['sample_folds'][0]['missing_classes']==[] and row['sample_folds'][0]['included']==6
+        assert row['sample_folds'][0]['failure_counts']=={'tie':3}
+        assert row['sample_oof']['included']==18 and row['sample_oof']['excluded']==0
+        assert row['sample_oof']['metrics']['confusion_unclassified']==[0,3]
+    assert row['pixel_rank']==1 and row['pixel_oof_f1']>0
+
+
+def test_fixed_cohort_still_rejects_folds_missing_a_structurally_eligible_class(tmp_path,monkeypatch):
+    from sklearn import cross_decomposition
+    config,data,folds,opts=synthetic(tmp_path)
+    mask=(data.X[:,2]==0)&(data.X[:,0]==2)&(data.X[:,3]%2==0)
+    data.y[mask]=1  # Conflicting saved truth removes every class-2 object in fold 1.
+    monkeypatch.setattr(cross_decomposition,'PLSRegression',RuleEstimator)
+    result=study.evaluate(config,data,folds,{**opts,'components':[1]},lambda **_:None,groups=physical_ids(config,data.origins))
+    row=result['candidates'][0]
+    assert result['best'] is None and row['error_code']=='sample_metric_undefined'
     assert row['sample_folds'][0]['missing_classes']==[2]
-    assert row['sample_folds'][0]['exclusion_counts']['tie']==3
     assert row['sample_oof']['included']==15
 
 
@@ -239,6 +266,12 @@ def test_three_fold_conversation_adopt_report_inherit_restart_and_no_holdout(app
     trained=base.service.run(adopted)
     view=base.service.sample_evaluations.view(trained['experiment_id'])
     assert view['definition']['mode']==mode and view['selection_warning'] is None
+    assert view['definition']['tie']=='count_as_error'
+    assert adopted.study_selection.scoring==FIXED_COHORT_SCORING
+    generated=base.service.sample_evaluations.update(trained['experiment_id'],0,mode,
+        minimum=adopted.sample_evaluation.minimum_valid,mapping=view['definition']['mapping'])
+    assert generated['report']['protocol']=='sample_vote_fixed_cohort_v2'
+    assert all(role['tie_policy']=='count_as_error' for role in generated['report']['roles'].values())
     # Source declarations inherited later do not require reading test predictions.
     before={p.name:p.read_bytes() for p in folder.iterdir() if p.is_file()}
     assert study.StudyService(base).result(owner,identifier)==result

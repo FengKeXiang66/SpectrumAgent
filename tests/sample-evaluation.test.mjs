@@ -34,6 +34,16 @@ test('report shows independent object counts, exclusions and pixel comparison; m
     assert.match(html,/实物数 n=4/);assert.match(html,/940000/);assert.match(html,/有效观测阈值 N=100/);
     assert.match(html,/实物 2，纳入 1，排除 1/);assert.match(html,/未计入实物指标的完整列表/);
     assert.match(html,/有效观测不足/);assert.match(html,/实物混淆矩阵/);assert.match(html,/不是概率/);
+    const tied={...rows[0],prediction:null,correct:false,reasons:['tie']};
+    const fixedRole={...role,included:1,tie_policy:'count_as_error',failure_counts:{tie:1},
+      rows:[tied,rows[1]],metrics:{...score,correct:0,accuracy:0,macro_f1:0,
+        confusion:[[0,0],[0,0]],confusion_unclassified:[1,0]}};
+    const fixedView={...view,definition:{...view.definition,tie:'count_as_error'},
+      report:{...view.report,protocol:'sample_vote_fixed_cohort_v2',roles:{train:fixedRole,test:fixedRole}}};
+    const fixedHtml=renderToStaticMarkup(createElement(SampleReport,{view:fixedView,classes:{1:'受精',2:'未受精'}}));
+    assert.match(fixedHtml,/平票保留并计识别失败/);assert.match(fixedHtml,/预测平票 1 个/);
+    assert.match(fixedHtml,/未分类（计失败）/);assert.match(fixedHtml,/无唯一类别/);
+    assert.doesNotMatch(fixedHtml,/平票、真值冲突、跨训练测试及观测不足均排除/);
     const mixed=renderToStaticMarkup(createElement(SampleReport,{view:{...view,report:{status:'not_applicable',reason:'一图多物，不适用',roles:{}}},classes:{}}));
     assert.match(mixed,/一图多物，不适用/);assert.doesNotMatch(mixed,/实物数 n=|Macro-F1|混淆矩阵/);
     const empty={revision:0,applicable:true,form_id:null,sources:[],definition:null,report:null};

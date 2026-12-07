@@ -11,14 +11,14 @@ const services: PathServices = { projects: annotations.projects, getProjectPaths
     return Array.isArray(result) ? result[0] ?? null : result;
   } };
 
-export default function ProjectPathsPanel({ summary = false }: { summary?: boolean }) {
+export default function ProjectPathsPanel({ summary = false, projectId = '' }: { summary?: boolean; projectId?: string }) {
   const [state, setState] = useState(emptyPathForm);
   const [form, setForm] = useState<ReturnType<typeof createPathForm> | null>(null);
   useEffect(() => {
-    const current = createPathForm(services, setState, summary ? '' : window.location.search);
+    const current = createPathForm(services, setState, '', projectId);
     setForm(current); void current.load();
     return () => current.dispose();
-  }, [summary]);
+  }, [summary, projectId]);
   return <ProjectPathsView state={state} summary={summary} onEdit={(field, value) => form?.edit(field, value)}
     onBrowse={field => { void form?.browse(field); }} onSave={() => { void form?.save(); }} onRetry={() => { void form?.load(); }} />;
 }

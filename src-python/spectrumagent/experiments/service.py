@@ -115,12 +115,20 @@ class ExperimentModel:
 class ExperimentService:
     def __init__(self, paths):
         self.paths = paths
-        self.root = paths.experiment_archive
         self.lock = Lock()
         from .archive import ExperimentArchive
         self.archive = ExperimentArchive(self)
         from .sample_evaluation import SampleEvaluations
         self.sample_evaluations = SampleEvaluations(self)
+
+    @property
+    def root(self):
+        return self.paths.experiment_archive
+
+    def archive_roots(self):
+        guard = storage.for_database(self.paths.database)
+        return tuple(dict.fromkeys([*(root / 'experiments' for root in guard.project_outputs.values()),
+                                    self.paths.credential_root / 'experiments']))
 
     def folder(self, identifier):
         try:
@@ -128,11 +136,14 @@ class ExperimentService:
                 raise ValueError()
         except (ValueError, AttributeError, TypeError):
             raise DataError("EXPERIMENT_NOT_FOUND", "实验编号无效") from None
-        folder = self.root / identifier
+        root = self.root
+        if projects._maintenance.get():
+            root = next((base for base in self.archive_roots() if (base / identifier).is_dir()), root)
+        folder = root / identifier
         if folder.exists():
             with connect_database(self.paths.database) as db:
                 projects.require(db, 'experiment', identifier)
-        if folder.resolve().parent != self.root.resolve():
+        if folder.resolve().parent != root.resolve():
             raise DataError('EXPERIMENT_NOT_FOUND', '实验目录越界')
         return folder
 

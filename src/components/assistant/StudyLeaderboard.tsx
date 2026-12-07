@@ -8,11 +8,12 @@ export const pct = (value?:number|null) => value==null?'—':(value*100).toFixed
 
 export function StudyProtocol({result}:{result:StudyResult}) {
   const sample=result.evaluation_target==='sample';
+  const fixed=result.scoring==='pooled_oof_sample_macro_f1_fixed_cohort_v2';
   const total=result.candidates.find(row=>row.sample_oof)?.sample_oof?.total;
   return <div aria-label="Study评价口径"><p><strong>evaluation_target: {sample?'sample · 实物':'pixel · 观测'}</strong> · {result.scoring??'fold_mean_macro_f1'}</p>
-    {sample?<><p><strong>本次训练实物 n={total??result.group_count}</strong>；每个候选另列实际纳入数。实物 pooled OOF Macro-F1 为主排序，观测 pooled OOF 排名只作对照；不混排两种评价单位。</p>
-      <p>实物定义 {result.sample_evaluation?.mode??'未记录'}；有效观测阈值 N={result.sample_evaluation?.minimum_valid??'未记录'}，作用于质量筛选／抽样后保存的观测，不等于全部前景像元。真值须唯一；合并所有视图保存的观测后投票，平票排除。</p>
-      <p>折间均值与标准差仅作辅助，不是 pooled OOF 的误差条。小样本下名次差异不代表显著优劣。真值冲突、平票、观测不足的排除可能使候选覆盖率不同，请一起核对纳入数。</p>
+    {sample?<><p><strong>本次训练实物 n={total??result.group_count}</strong>；{fixed?'所有候选使用相同评价总体，平票保留并计识别失败。':'每个候选另列实际纳入数。'}实物 pooled OOF Macro-F1 为主排序，观测 pooled OOF 排名只作对照；不混排两种评价单位。</p>
+      <p>实物定义 {result.sample_evaluation?.mode??'未记录'}；有效观测阈值 N={result.sample_evaluation?.minimum_valid??'未记录'}，作用于质量筛选／抽样后保存的观测，不等于全部前景像元。真值须唯一；合并所有视图保存的观测后投票，{fixed?'平票不猜类别，计入真值类别的漏判。':'平票排除。'}</p>
+      <p>折间均值与标准差仅作辅助，不是 pooled OOF 的误差条。小样本下名次差异不代表显著优劣。{fixed?'真值冲突和观测不足统一排除；平票不会缩小评价总体。':'真值冲突、平票、观测不足的排除可能使候选覆盖率不同，请一起核对纳入数。'}</p>
       <p>任一验证折排除后缺某类实物：sample_metric_undefined，候选不进入实物排名，不降级为观测评分。{result.ranking_status==='sample_metric_undefined'?'本次没有可采用的实物候选。':''}</p></>
       :<p>主排序为观测级 CV 折均值，折间标准差仅作波动参考；不能换算为实物级排名。缺少目标字段的历史记录按 pixel 展示。</p>}
   </div>;
@@ -22,16 +23,17 @@ export function StudyCandidateDetails({row,classes={}}:{row:StudyCandidate;class
   if(!row.sample_oof)return null;
   const result=row.sample_oof;
   const label=(id:number|null)=>id==null?'无唯一类别':classes[String(id)]??id;
-  return <details><summary>候选 {row.id} · 逐实物 OOF 与各折排除记录</summary>
+  return <details><summary>候选 {row.id} · 逐实物 OOF 与各折诊断记录</summary>
     <p>观测排名 {row.pixel_rank??'—'} → 实物排名 {row.sample_rank??'无效'}；{row.rank_change==null?'未进入实物排名':row.rank_change>0?`提升 ${row.rank_change} 名`:row.rank_change<0?`下降 ${-row.rank_change} 名`:'名次相同'}。</p>
     <p>观测 OOF F1 {pct(row.pixel_oof_f1)} · 实物 OOF F1 {pct(row.cv_f1)} · 纳入 {result.included} / {result.total}；训练折观测拟合 F1 {pct(row.train_f1)}。</p>
     <p>排除原因（可重叠）：{Object.entries(result.exclusion_counts).map(([key,n])=>`${sampleReasons[key]??key} ${n}`).join('；')||'无'}。</p>
+    {result.tie_policy==='count_as_error'&&<p>纳入评价的预测平票 {result.failure_counts?.tie??0} 个，均计识别失败；预测类别留空。</p>}
     <div className="experiment-table"><table><caption>保存的逐实物 OOF 预测（类别编号沿用训练配置）</caption><thead><tr><th>实物</th><th>图数</th><th>有效观测</th><th>真值</th><th>预测</th><th>投票计数</th><th>判对／排除原因</th></tr></thead><tbody>
       {result.rows.map(item=><tr key={item.sample_id}><th title={item.sample_id}>{item.display_id}</th><td>{item.image_count}</td><td>{item.valid}</td><td>{item.truth==null?Object.entries(item.truth_counts).map(([id,n])=>`${classes[id]??id}: ${n}`).join('；')||'无真值':label(item.truth)}</td><td>{label(item.prediction)}</td>
-        <td>{Object.entries(item.votes).map(([id,n])=>`${classes[id]??id}: ${n}`).join('；')}</td><td>{item.correct==null?item.reasons.map(key=>sampleReasons[key]??key).join('；'):item.correct?'是':'否'}</td></tr>)}
+        <td>{Object.entries(item.votes).map(([id,n])=>`${classes[id]??id}: ${n}`).join('；')}</td><td>{item.correct==null?item.reasons.map(key=>sampleReasons[key]??key).join('；'):item.correct?'是':`否${item.reasons.length?'（'+item.reasons.map(key=>sampleReasons[key]??key).join('；')+'）':''}`}</td></tr>)}
     </tbody></table></div>
     {row.sample_folds?.map(fold=><div key={fold.fold}><p>第 {fold.fold} 折：纳入 {fold.included} / {fold.total} · {fold.defined?'指标可定义':`sample_metric_undefined · 缺少类别 ${fold.missing_classes.map(label).join('、')}`} · F1 {pct(fold.metrics?.macro_f1)}。</p>
-      {fold.rows.filter(item=>item.status!=='included').map(item=><p key={item.sample_id}>{item.display_id}：{item.reasons.map(key=>sampleReasons[key]??key).join('；')}（有效观测 {item.valid}）</p>)}
+      {fold.rows.filter(item=>item.status!=='included'||item.reasons.length>0).map(item=><p key={item.sample_id}>{item.display_id}：{item.reasons.map(key=>sampleReasons[key]??key).join('；')}（有效观测 {item.valid}；{item.correct===false?'计识别失败':'未计入'}）</p>)}
     </div>)}
     {result.metrics&&<details><summary>OOF实物混淆矩阵与每类指标</summary><pre>{JSON.stringify(result.metrics,null,2)}</pre></details>}
   </details>;

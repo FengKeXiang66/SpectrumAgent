@@ -4,7 +4,7 @@ import { normalizePath } from '../datasets/paths.ts';
 export type LLMConfig = { base_url: string; model: string; temperature: string; max_tokens: string; timeout_ms: string; egress_enabled: boolean };
 export type LLMSettings = LLMConfig & { has_key: boolean };
 export type LLMVerify = { status: 'available' | 'unavailable' | 'disabled' | 'unconfigured' | 'unknown'; detail: string; latency_ms?: number | null };
-export type ProjectPaths = { source_path: string; output_root: string; data_root: string; output_enabled: boolean };
+export type ProjectPaths = { source_path: string; output_root: string; data_root: string; output_enabled: boolean; save_error?: string | null };
 export type PathValues = Pick<ProjectPaths, 'source_path' | 'output_root'>;
 export type SettingsRequest = { op: 'get_llm' } | { op: 'put_llm'; body: LLMConfig } | { op: 'put_key'; key: string }
   | { op: 'verify_llm' }

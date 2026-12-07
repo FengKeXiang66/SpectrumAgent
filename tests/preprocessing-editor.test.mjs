@@ -55,7 +55,7 @@ test('conversation exposes two form modes and serializes only a fixed read opera
     assert.match(recipe, /sg_derivative/); assert.match(recipe, /order/);
     function Probe() {
       const session = useSession({ enabled: true, generation: 1 });
-      return createElement(AssistantBar, { session, onHistory() {}, onViewer() {} });
+      return createElement(AssistantBar, { session: {...session, projectId:'test-project', canSend:true}, onHistory() {}, onViewer() {} });
     }
     const html = renderToStaticMarkup(createElement(Probe));
     assert.match(html, /分类预处理参数/); assert.match(html, /回归／高级配方参数/);

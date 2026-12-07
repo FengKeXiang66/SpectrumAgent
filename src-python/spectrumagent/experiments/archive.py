@@ -12,16 +12,20 @@ class ExperimentArchive:
         self.service = service
 
     def folders(self):
-        if not self.service.root.is_dir():
-            return
         from backend.database import connect_database
         from spectrumagent import projects
-        for folder in self.service.root.iterdir():
+        roots = self.service.archive_roots() if projects._maintenance.get() else (self.service.root,)
+        folders = [folder for root in roots if root.is_dir() for folder in root.iterdir()]
+        seen = set()
+        for folder in folders:
+            if folder.name in seen:
+                continue
             with connect_database(self.service.paths.database) as db:
                 if not projects.owned(db, 'experiment', folder.name):
                     continue
             try:
                 if folder.is_dir() and self.service.folder(folder.name).resolve() == folder.resolve():
+                    seen.add(folder.name)
                     yield folder
             except DataError:
                 continue

@@ -14,12 +14,26 @@ from spectrumagent.data import DataError
 class Name(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     name: str = Field(min_length=1, max_length=100)
+    output_root: str = Field(min_length=1, max_length=4096)
 
 
 class DeleteConfirmation(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     confirm_name: str = Field(min_length=1, max_length=100)
     confirmation_token: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+def queued_work(state, session_ids):
+    dialogue = getattr(getattr(state, 'agent_tools', None), 'experiment_dialogue', None)
+    if dialogue and any(dialogue.tasks.active(sid) or dialogue.study.has_active(sid)
+                        or dialogue.inference.service.has_active(sid) for sid in session_ids):
+        return True
+    tasks = getattr(getattr(state, 'agent_sessions', None), 'annotation_tasks', None)
+    if tasks:
+        with tasks.lock:
+            return any(t['owner_session_id'] in session_ids and t['task_status'] in {'queued','running'}
+                       for t in tasks.receipts.values())
+    return False
 
 
 def make_router(database):
@@ -32,7 +46,7 @@ def make_router(database):
 
     @router.post('', status_code=201)
     def create(body: Name):
-        return service.create(body.name)
+        return service.create(body.name, output_root=body.output_root)
 
     @router.get('/migration-preview')
     def preview():
@@ -49,17 +63,7 @@ def make_router(database):
     @router.post('/{project_id}/trash')
     def delete(project_id: str, body: DeleteConfirmation, request: Request):
         def busy(_project, session_ids):
-            state = request.app.state
-            dialogue = getattr(getattr(state, 'agent_tools', None), 'experiment_dialogue', None)
-            if dialogue and any(dialogue.tasks.active(sid) or dialogue.study.has_active(sid)
-                                or dialogue.inference.service.has_active(sid) for sid in session_ids):
-                return True
-            tasks = getattr(getattr(state, 'agent_sessions', None), 'annotation_tasks', None)
-            if tasks:
-                with tasks.lock:
-                    return any(t['owner_session_id'] in session_ids and t['task_status'] in {'queued','running'}
-                               for t in tasks.receipts.values())
-            return False
+            return queued_work(request.app.state, session_ids)
         return service.delete(project_id, body.confirm_name, body.confirmation_token, is_busy=busy)
 
     @router.post('/{project_id}/restore')
@@ -106,8 +110,11 @@ class ProjectMiddleware:
             if session:
                 identity = projects.session_project(self.database, session[1])
             # Management requests must not count themselves as resource jobs.
-            management = path.startswith('/api/v1/agent/projects')
-            with projects.bind(identity), projects.activity(self.database, identity, enabled=not management):
+            management = path.startswith(('/api/v1/agent/projects', '/api/v1/settings/projects/'))
+            if identity is None and not management and scope['method'] not in ('GET','HEAD','OPTIONS') and not path.startswith('/api/v1/settings/llm'):
+                with connect_database(self.database) as db:
+                    projects.require_project(db, identity)
+            with projects.bind(identity), projects.activity(self.database, identity, enabled=not management and identity is not None):
                 if not management:
                     with connect_database(self.database) as db:
                         for pattern, kind in PATHS:

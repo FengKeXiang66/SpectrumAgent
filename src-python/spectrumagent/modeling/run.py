@@ -206,7 +206,7 @@ class TrainingRuns:
             error = ModelingError("ARTIFACT_NOT_FOUND", "模型产物尚不存在")
             error.status_code = 404
             raise error
-        relative, base = PurePosixPath(row[0]), (self.paths.root / "models").resolve()
+        relative, base = PurePosixPath(row[0]), (self.paths.product_root / "models").resolve()
         path = base.joinpath(*relative.parts).resolve()
         if relative.is_absolute() or ".." in relative.parts or "\\" in row[0] or ":" in row[0] or not path.is_relative_to(base):
             raise ModelingError("INVALID_ARTIFACT", "模型产物引用非法")
@@ -288,7 +288,7 @@ class TrainingRuns:
                 [(str(uuid4()), identifier, fold["fold_index"], len(fold["train_idx"]), len(fold["test_idx"]),
                   _json(fold["train_groups"]), _json(fold["test_groups"])) for fold in folds])
         self._transition(identifier, "running", report=report)
-        folder = self.paths.root / "models" / identifier
+        folder = self.paths.product_root / "models" / identifier
         try:
             curve = []
             for lv in range(1, maximum+1):
@@ -471,7 +471,7 @@ class TrainingRuns:
             db.executemany("INSERT INTO training_fold VALUES (?,?,?,?,?,?,?)", [(str(uuid4()), identifier, f["fold_index"],
                            len(f["train_idx"]), len(f["test_idx"]), _json(f["train_groups"]), _json(f["test_groups"])) for f in inner])
         self._transition(identifier, "running", report=report)
-        folder = self.paths.root / "models" / identifier
+        folder = self.paths.product_root / "models" / identifier
         try:
             sweep, fold_states = select(data, train, inner, n_components=n_components, max_components=max_components)
             selected = sweep['selected_lv']

@@ -17,7 +17,8 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.schema import ExperimentConfig
 from spectrumagent.experiments.service import ExperimentModel
 from spectrumagent.experiments.results import ExperimentResults
-from spectrumagent.experiments.sample_evaluation import aggregate, origin_rows, source_ref, SampleEvaluations, report_html
+from spectrumagent.experiments.sample_evaluation import (FIXED_COHORT_SCORING, aggregate, origin_rows,
+    source_ref, SampleEvaluations, report_html, voting_definition)
 
 
 def part(role, source, truth, predictions):
@@ -54,6 +55,44 @@ def test_conflicting_truth_tie_insufficient_and_boundary_are_explicit(tmp_path):
     assert lookup['tie.hdr']['prediction'] is None  # never choose smallest label
     assert lookup['small.hdr']['correct'] is None
     assert result['metrics']['n']==1 and result['metrics']['macro_f1']==1
+
+
+def test_fixed_cohort_counts_ties_as_failures_without_inventing_a_class(tmp_path):
+    fixed=voting_definition(definition(minimum=2), {'scoring':FIXED_COHORT_SCORING})
+    sources=[str(tmp_path/f'{i}.hdr') for i in range(4)]
+    truth=[1,1,2,2]
+    perfect=[part('test',s,[y,y],[y,y]) for s,y in zip(sources,truth)]
+    tied=[part('test',s,[y,y],[1,2] if i%2 else [y,y]) for i,(s,y) in enumerate(zip(sources,truth))]
+    reference=aggregate(perfect,{1:'A',2:'B'},fixed)['roles']['test']
+    result=aggregate(tied,{1:'A',2:'B'},fixed)['roles']['test']
+    assert result['included']==reference['included']==4 and result['excluded']==0
+    assert {r['sample_id'] for r in result['rows']}=={r['sample_id'] for r in reference['rows']}
+    assert result['failure_counts']=={'tie':2} and result['exclusion_counts']=={}
+    assert all(r['status']=='included' for r in result['rows'])
+    failed=[r for r in result['rows'] if r['reasons']==['tie']]
+    assert len(failed)==2 and all(r['prediction'] is None and r['correct'] is False for r in failed)
+    score=result['metrics']
+    assert score['n']==4 and score['correct']==2 and score['accuracy']==.5
+    assert score['macro_precision']==1 and score['macro_recall']==.5
+    assert score['macro_f1']==pytest.approx(2/3)
+    assert score['confusion']==[[1,0],[0,1]] and score['confusion_unclassified']==[1,1]
+    assert [sum(row)+miss for row,miss in zip(score['confusion'],score['confusion_unclassified'])]==[2,2]
+    # The previous protocol remains readable with its original exclusion rule.
+    legacy=aggregate(tied,{1:'A',2:'B'},definition(minimum=2))['roles']['test']
+    assert legacy['included']==2 and legacy['metrics']['macro_f1']==1
+
+
+def test_fixed_cohort_all_ties_score_zero_and_structural_exclusions_stay_excluded(tmp_path):
+    fixed=voting_definition(definition(minimum=2), {'scoring':FIXED_COHORT_SCORING})
+    parts=[part('test',str(tmp_path/f'{y}.hdr'),[y,y],[1,2]) for y in (1,2)]
+    parts.extend([part('test',str(tmp_path/'conflict.hdr'),[1,2],[1,2]),
+                  part('test',str(tmp_path/'small.hdr'),[1],[1])])
+    result=aggregate(parts,{1:'A',2:'B'},fixed)['roles']['test']
+    assert result['included']==2 and result['excluded']==2
+    assert result['metrics']['n']==2 and result['metrics']['accuracy']==result['metrics']['macro_f1']==0
+    assert result['metrics']['confusion_unclassified']==[1,1]
+    assert result['exclusion_counts']=={'truth_conflict':1,'tie':1,'insufficient':1}
+    assert result['failure_counts']=={'tie':2}
 
 
 def test_multiview_truth_conflict_split_overlap_and_zero_observations(tmp_path):

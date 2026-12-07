@@ -26,7 +26,7 @@ export default function S01({ session }: { session: AssistantSession }) {
     }
     previousSession.current=sessionId;
   },[sessionId]);
-  const sessionButtonsDisabled = session.sessionControlsDisabled || session.sessionsLoading;
+  const sessionButtonsDisabled = session.sessionControlsDisabled || session.sessionsLoading || !session.projectId;
   function openTab(next:WorkTab) {
     setTab(next);
     setCollapsed(false);
@@ -72,7 +72,7 @@ export default function S01({ session }: { session: AssistantSession }) {
           })}
         </ul>
         {session.sessionsLoading&&<p className="agent-side-hint" role="status">正在加载会话…</p>}
-        {!session.sessions.length&&!session.sessionsLoading&&!session.sessionsError&&<p className="agent-side-hint">本项目还没有对话。可以直接在右侧发送消息。</p>}
+        {!session.sessions.length&&!session.sessionsLoading&&!session.sessionsError&&<p className="agent-side-hint">{session.projectId ? '本项目还没有对话。可以直接在右侧发送消息。' : '创建项目后即可开始对话。'}</p>}
       </div>
       {session.sessionsError&&<div className="agent-session-error"><p role="alert">{session.sessionsError}</p>
         {!session.sessions.length&&<button type="button" disabled={sessionButtonsDisabled}

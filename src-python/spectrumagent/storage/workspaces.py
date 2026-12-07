@@ -1,0 +1,223 @@
+"""Project directories and portable, credential-free conversation snapshots.
+
+The local SQLite index remains the application's transactional working index.
+Numerical products live directly in the chosen project directory; committed
+conversation and annotation state is also published there as readable JSON.
+"""
+from contextlib import closing
+import json
+import logging
+from pathlib import Path
+import sqlite3
+import shutil
+from threading import RLock
+from uuid import UUID, uuid4
+
+from spectrumagent.data import DataError
+
+_locks = tuple(RLock() for _ in range(16))
+
+
+def project_directory(output, project):
+    return Path(output).resolve() / str(UUID(str(project)))
+
+
+def product_root(paths):
+    # No guarded DB channel here: path resolution is also used inside DB writes.
+    from spectrumagent.storage.guard import _guards
+    from spectrumagent.projects import _identity
+    guard = _guards.get(Path(paths.root).resolve())
+    if guard is None or not guard.project_outputs:
+        return paths.root
+    project = _identity.get()
+    if project is None and paths.database.is_file():
+        with closing(sqlite3.connect(paths.database.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_project'").fetchone():
+                row = db.execute('SELECT project_id FROM desktop_project WHERE singleton=1').fetchone()
+                project = row[0] if row else None
+    return guard.project_outputs.get(project, paths.root)
+
+
+def atomic_json(path, value):
+    from spectrumagent.storage import guard as storage
+    storage.mkdir(path.parent, parents=True, exist_ok=True)
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2)
+    if path.is_file() and path.read_text(encoding='utf-8') == text:
+        return
+    temporary = path.with_name('.' + path.name + '.' + uuid4().hex + '.tmp')
+    try:
+        storage.resolve_write(temporary, kind='PROJECT_STATE').write_text(
+            text, encoding='utf-8')
+        storage.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            storage.unlink(temporary)
+
+
+def migrate_products(paths, project, old, target, *, legacy_output=None):
+    """Copy only this project's owned products; retain the old location as backup."""
+    from spectrumagent.storage import guard as storage
+    sources = []
+    if old is not None:
+        if old == target:
+            return
+        if not old.is_dir():
+            raise DataError('OUTPUT_ROOT_UNAVAILABLE', '原项目目录不可用，无法复制已有产物；请恢复目录连接后修改保存位置')
+        if old.is_relative_to(target) or target.is_relative_to(old):
+            raise DataError('INVALID_REQUEST', '新旧项目目录不能相互包含')
+        sources.append((old, target))
+    else:
+        with closing(sqlite3.connect(paths.database)) as db:
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            cubes = [r[0] for r in db.execute('SELECT id FROM dataset_registry WHERE project_id=?', (project,))] if 'dataset_registry' in tables else []
+            for cube in cubes:
+                for category in ('annotations', 'preprocessed', 'exports', 'cache/segmentations/v1'):
+                    sources.append((paths.root/category/cube, target/category/cube))
+                if legacy_output is not None:
+                    sources.append((Path(legacy_output)/project/cube, target/'preprocessed'/project/cube))
+            if 'project_resource' in tables:
+                for kind, identifier in db.execute('SELECT kind,resource_id FROM project_resource WHERE project_id=?', (project,)):
+                    if kind in ('experiment', 'study'):
+                        suffix = Path('studies')/identifier if kind == 'study' else Path(identifier)
+                        sources.append((paths.credential_root/'experiments'/suffix, target/'experiments'/suffix))
+            default = db.execute("SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1").fetchone()
+            if default and default[0] == project:
+                foreign = {r[0] for r in db.execute("SELECT resource_id FROM project_resource WHERE kind='experiment' AND project_id<>?", (project,))} if 'project_resource' in tables else set()
+                for folder in (paths.credential_root/'experiments').glob('*'):
+                    if folder.name != 'studies' and folder.is_dir() and folder.name not in foreign:
+                        sources.append((folder, target/'experiments'/folder.name))
+            if 'experiment_group_split' in tables:
+                for (raw,) in db.execute('SELECT document FROM experiment_group_split d JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?', (project,)):
+                    document = json.loads(raw)
+                    for key in ('id','saved_id'):
+                        if document.get(key):
+                            identifier = str(UUID(document[key]))
+                            sources.append((paths.root/'exports'/'split-plans'/(identifier+'.json'), target/'exports'/'split-plans'/(identifier+'.json')))
+            # Generated training inputs and replay products referenced by a
+            # project's durable drafts belong to that project too.
+            def referenced(value):
+                if isinstance(value, dict):
+                    for item in value.values():
+                        yield from referenced(item)
+                elif isinstance(value, list):
+                    for item in value:
+                        yield from referenced(item)
+                elif isinstance(value, str):
+                    try:
+                        suffix = Path(value).relative_to(paths.root/'exports')
+                        if len(suffix.parts) >= 2 and suffix.parts[0] in ('workspace-training','center-replays'):
+                            yield Path(*suffix.parts[:2])
+                    except ValueError:
+                        pass
+            if 'agent_session' in tables:
+                for table in tables:
+                    columns = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+                    owner = 'session_id' if 'session_id' in columns else None
+                    if owner:
+                        for row in db.execute(f'SELECT d.* FROM "{table}" d JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?', (project,)):
+                            for raw in row:
+                                if not isinstance(raw, str):
+                                    continue
+                                try:
+                                    for suffix in referenced(json.loads(raw)):
+                                        sources.append((paths.root/'exports'/suffix, target/'exports'/suffix))
+                                except (ValueError, TypeError):
+                                    continue
+            # Startup also preserves trashed projects. Use persisted ownership
+            # directly; public-resource access correctly rejects those projects.
+            if 'training_run' in tables:
+                for identifier, raw in db.execute('SELECT id,cube_ids FROM training_run'):
+                    members = json.loads(raw)
+                    if members and all(cube in cubes for cube in members):
+                        sources.append((paths.root/'models'/identifier, target/'models'/identifier))
+            if 'inference_run' in tables:
+                for (identifier,) in db.execute('''SELECT r.id FROM inference_run r JOIN dataset_registry d ON d.id=r.cube_id
+                    WHERE d.project_id=?''', (project,)):
+                    sources.append((paths.root/'inferences'/identifier, target/'inferences'/identifier))
+            sources.append((paths.root/'projects'/project/'projection.json', target/'projection.json'))
+    for source, destination in sources:
+        if not source.exists():
+            continue
+        files = source.rglob('*') if source.is_dir() else [source]
+        for item in files:
+            if item.is_symlink() or item.is_junction():
+                raise DataError('INVALID_REQUEST', '项目迁移不支持符号链接，请使用实际保存目录')
+            if not item.is_file():
+                continue
+            dest = destination/item.relative_to(source) if source.is_dir() else destination
+            storage.mkdir(dest.parent, parents=True, exist_ok=True)
+            if dest.exists():
+                from spectrumagent.preprocess.run import file_sha256
+                if file_sha256(item) != file_sha256(dest):
+                    raise DataError('PROJECT_PATH_NOT_EMPTY', '目标项目目录包含不同内容，请选择其他位置')
+                continue
+            temporary = dest.with_name('.' + dest.name + '.' + uuid4().hex + '.tmp')
+            try:
+                shutil.copyfile(item, storage.resolve_write(temporary, kind='PROJECT_MIGRATE'))
+                storage.replace(temporary, dest)
+            finally:
+                if temporary.exists():
+                    storage.unlink(temporary)
+
+
+def persist(database, *, projects=None, strict=True):
+    """Publish committed project metadata and complete per-chat execution context."""
+    from spectrumagent.storage.guard import for_database
+    guard = for_database(database)
+    if not guard.project_outputs:
+        return
+    with _locks[hash(str(database)) % len(_locks)], closing(sqlite3.connect(database)) as db:
+        db.row_factory = sqlite3.Row
+        tables = {row[0]: {col[1] for col in db.execute('PRAGMA table_info("' + row[0] + '")')}
+                  for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        if 'agent_session' not in tables:
+            return
+        db.execute('BEGIN')
+        for project, root in tuple(guard.project_outputs.items()):
+            if projects is not None and project not in projects:
+                continue
+            try:
+                _persist_project(db, project, root, tables)
+                guard.project_save_errors.pop(project, None)
+            except (OSError, ValueError, TypeError, sqlite3.Error, DataError):
+                guard.project_save_errors[project] = '上下文同步失败，本机记录已保留；请检查项目目录并重新保存位置'
+                if strict:
+                    raise
+                logging.getLogger(__name__).error('PROJECT_STATE_SYNC_FAILED')
+
+
+def _persist_project(db, project, root, tables):
+    info = db.execute('SELECT * FROM project WHERE id=?', (project,)).fetchone()
+    if info is None:
+        return
+    metadata = {}
+    for table, columns in tables.items():
+        if 'project_id' in columns and table != 'agent_session':
+            metadata[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE project_id=?', (project,))]
+        elif 'cube_id' in columns and 'dataset_registry' in tables:
+            metadata[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE cube_id IN (SELECT id FROM dataset_registry WHERE project_id=?)', (project,))]
+    atomic_json(root / 'project.json', {'schema_version': 1, 'project': dict(info), 'state': metadata,
+                'layout': {'shared_products': '.', 'conversations': 'conversations/<session_id>/context.json'}})
+    for session in db.execute('SELECT * FROM agent_session WHERE project_id=?', (project,)):
+        state = {}
+        for table, columns in tables.items():
+            owner = 'session_id' if 'session_id' in columns else 'owner_session_id' if 'owner_session_id' in columns else None
+            if owner:
+                state[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE "{owner}"=?', (session['id'],))]
+        atomic_json(root / 'conversations' / session['id'] / 'context.json',
+                    {'schema_version': 1, 'session': dict(session), 'state': state})
+
+
+def persist_committed(database):
+    from spectrumagent.storage.guard import _guards
+    root = Path(database).resolve().parent.parent
+    guard = _guards.get(root)
+    if guard is not None and guard.project_outputs:
+        try:
+            persist(database, strict=False)
+        except (OSError, ValueError, TypeError, sqlite3.Error, DataError):
+            # Do not turn a post-commit publication failure into a rollback of
+            # already committed artifact files. Retry on the next commit.
+            for project in guard.project_outputs:
+                guard.project_save_errors[project] = '上下文同步失败，本机记录已保留；请检查项目目录并重新保存位置'
+            logging.getLogger(__name__).error('PROJECT_STATE_SYNC_FAILED')

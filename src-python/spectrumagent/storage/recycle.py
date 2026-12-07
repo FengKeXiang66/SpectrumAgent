@@ -250,6 +250,8 @@ class RecycleStore:
         product = (parts[0] == 'preprocessed' and
                    ((not configured and len(parts) == 3 and parts[1] == cube)
                     or (configured and len(parts) == 4 and parts[1] in self.guard.output_projects
+                        and parts[2] == cube and str(UUID(parts[3])) == parts[3])
+                    or (len(parts) == 4 and parts[1] in self.guard.project_outputs
                         and parts[2] == cube and str(UUID(parts[3])) == parts[3])))
         valid = ((len(parts) >= 3 and parts[0] == 'annotations' and parts[1] == cube)
                  or (len(parts) == 4 and parts[:3] == ('cache','segmentations','v1') and parts[3] == cube
@@ -268,7 +270,7 @@ class RecycleStore:
             if base.resolve() != base.absolute() or target.resolve() != target.absolute():
                 raise failure('INVALID_DELETE_PATH','分割缓存归属路径包含链接或越界')
             return target
-        base = self.paths.artifact_root if parts[0] == 'preprocessed' else self.paths.root / parts[0]
+        base = self.paths.artifact_root if parts[0] == 'preprocessed' else self.paths.product_root / parts[0]
         target = base.joinpath(*parts[1:])
         if not target.resolve().is_relative_to(base.resolve()):
             raise failure('INVALID_DELETE_PATH', '产物目录越界')
@@ -279,7 +281,7 @@ class RecycleStore:
         for source in roots:
             parts = relative(source).parts
             folder = (base.joinpath(*parts) if base is not None else
-                      self.paths.artifact_root.joinpath(*parts[1:]) if parts[0] == 'preprocessed' else self.paths.root.joinpath(*parts))
+                      self.paths.artifact_root.joinpath(*parts[1:]) if parts[0] == 'preprocessed' else self.paths.product_root.joinpath(*parts))
             if not folder.is_dir() or folder.is_symlink():
                 raise failure('DELETE_INVENTORY_INCOMPLETE', '产物目录缺失或包含非法链接')
             for path in [folder, *sorted(folder.rglob('*'))]:
@@ -306,9 +308,9 @@ class RecycleStore:
         roots = set()
         for row in selected['annotation_version']:
             ref = relative(row['snapshot_ref'])
-            source = self.paths.snapshots.joinpath(*ref.parts).relative_to(self.paths.root).as_posix()
+            source = self.paths.snapshots.joinpath(*ref.parts).relative_to(self.paths.product_root).as_posix()
             self._owned(source, cube)
-            if not self.paths.root.joinpath(*relative(source).parts).is_dir():
+            if not self.paths.product_root.joinpath(*relative(source).parts).is_dir():
                 raise failure('DELETE_INVENTORY_INCOMPLETE', '已登记标注快照目录缺失，拒绝删除')
             roots.add(source)
         for source in [f'exports/{cube}', f'cache/segmentations/v1/{cube}',
@@ -578,7 +580,7 @@ class RecycleStore:
         projects = {r['id']: r['project_id'] for r in selected['dataset_registry']}
         for row in selected['annotation_version']:
             ref = relative(row['snapshot_ref'])
-            source = self.paths.snapshots.joinpath(*ref.parts).relative_to(self.paths.root).as_posix()
+            source = self.paths.snapshots.joinpath(*ref.parts).relative_to(self.paths.product_root).as_posix()
             if not self._owned(source, row['cube_id']).is_dir():
                 raise failure('DELETE_INVENTORY_INCOMPLETE', '已登记标注快照目录缺失，拒绝删除')
             roots.add(source)

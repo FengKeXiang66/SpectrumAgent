@@ -43,7 +43,7 @@ def prepare(control, data, folds, protocol, threshold, support):
 
 def path_for(service, relative):
     path = PurePosixPath(relative)
-    base = (service.runs.paths.root/'models').resolve()
+    base = (service.runs.paths.product_root/'models').resolve()
     target = base.joinpath(*path.parts).resolve()
     if path.is_absolute() or '..' in path.parts or '\\' in relative or ':' in relative or not target.is_relative_to(base):
         raise ModelingError('INVALID_CHECKPOINT_PATH', '检查点路径非法')
@@ -67,7 +67,7 @@ def save(control, unit, pack, indices=None, probabilities=None):
     control.check()
     service = control.service
     run_id = service.status(control.identifier)['run_id']
-    folder = service.runs.paths.root/'models'/run_id/'training-checkpoints'/control.identifier
+    folder = service.runs.paths.product_root/'models'/run_id/'training-checkpoints'/control.identifier
     storage.mkdir(folder, parents=True, exist_ok=True)
     stem = unit+'-'+str(uuid4())
     files, created = {}, []
@@ -79,7 +79,7 @@ def save(control, unit, pack, indices=None, probabilities=None):
         created.append(temp)
         storage.resolve_write(temp, kind='WRITE_BYTES').write_text(encode(pack), 'utf-8')
         storage.replace(temp, document); created.append(document)
-        files['model'] = {'path': document.relative_to(service.runs.paths.root/'models').as_posix(), 'sha256': service.file_hash(document)}
+        files['model'] = {'path': document.relative_to(service.runs.paths.product_root/'models').as_posix(), 'sha256': service.file_hash(document)}
         if probabilities is not None:
             data = control.data
             observations = {k: data[k][indices] for k in ('y', 'groups', 'cube_index', 'flat_index')}
@@ -89,7 +89,7 @@ def save(control, unit, pack, indices=None, probabilities=None):
             with storage.resolve_write(temp, kind='WRITE_BYTES').open('wb') as stream:
                 np.savez_compressed(stream, **observations)
             storage.replace(temp, arrays); created.append(arrays)
-            files['observations'] = {'path': arrays.relative_to(service.runs.paths.root/'models').as_posix(), 'sha256': service.file_hash(arrays)}
+            files['observations'] = {'path': arrays.relative_to(service.runs.paths.product_root/'models').as_posix(), 'sha256': service.file_hash(arrays)}
         verify(service, manifest, unit)
         with connect_database(service.database) as db:
             db.execute('INSERT INTO training_checkpoint VALUES (?,?,?)', (control.identifier, unit, encode(manifest)))

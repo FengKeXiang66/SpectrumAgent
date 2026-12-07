@@ -55,7 +55,7 @@ def test_delete_restore_preserves_resources_and_blocks_old_identifiers(divided, 
         assert rows[b]['recipe']['id'] in {r['id'] for r in app.state.preprocess_runner.recipes.list()}
 
 
-def test_delete_last_project_and_stale_review_are_rejected(divided):
+def test_delete_all_projects_is_allowed_but_stale_reviews_are_rejected(divided):
     app, service, a, b, _ = divided
     preview = service.deletion_preview(b)
     with pytest.raises(DataError) as failure:
@@ -68,9 +68,57 @@ def test_delete_last_project_and_stale_review_are_rejected(divided):
         service.delete(b, preview['name'], preview['confirmation_token'])
     assert failure.value.code == 'PROJECT_DELETE_REVIEW_CHANGED'
     remove(service, b)
+    assert remove(service, a) == {'project_id': a, 'deleted': True, 'current_project_id': None}
+    page = service.list()
+    assert page['projects'] == [] and page['current_project_id'] is None
+    assert {p['id'] for p in page['deleted_projects']} == {a, b}
+    with connect_database(app.state.experiments.paths.database) as db:
+        assert projects.current(db) is None
+        projects.initialize(db)
+        assert projects.current(db) is None
+    assert service.list()['projects'] == []
+    service.restore(a)
+    service.select(a)
+    assert service.list()['current_project_id'] == a
+
+
+def test_trashed_project_releases_its_name_without_merging_restored_resources(divided):
+    app, service, a, b, rows = divided
+    remove(service, b)
+    replacement = service.create(' 蛋项目 ')
+    assert replacement['id'] not in (a, b) and replacement['name'] == '蛋项目'
     with pytest.raises(DataError) as failure:
-        remove(service, a)
-    assert failure.value.code == 'LAST_PROJECT'
+        service.create('蛋项目')
+    assert failure.value.code == 'PROJECT_NAME_EXISTS'
+    service.select(replacement['id'])
+    with projects.bind(replacement['id']):
+        assert app.state.dataset_registry.catalog()['total'] == 0
+        assert app.state.agent_sessions.list()['sessions'] == []
+    assert service.restore(b) == {'id': b, 'name': '蛋项目'}
+    same_name = [p for p in service.list()['projects'] if p['name'] == '蛋项目']
+    assert {p['id'] for p in same_name} == {b, replacement['id']}
+    assert service.list()['current_project_id'] == replacement['id']
+    with projects.bind(b):
+        assert app.state.dataset_registry.catalog()['total'] == 2
+        assert app.state.agent_sessions.detail(rows[b]['sid'])['total_members'] == 2
+    with projects.bind(replacement['id']):
+        assert app.state.dataset_registry.catalog()['total'] == 0
+
+
+def test_concurrent_name_reuse_only_rejects_a_live_duplicate(divided):
+    _, service, _, _, _ = divided
+    original = service.create('Straße')
+    remove(service, original['id'])
+    def attempt(name):
+        try:
+            return service.create(name)['id']
+        except DataError as error:
+            return error.code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, ['STRASSE', 'straße']))
+    assert results.count('PROJECT_NAME_EXISTS') == 1
+    assert len([p for p in service.list()['projects'] if p['name'].casefold() == 'strasse']) == 1
+    assert original['id'] in {p['id'] for p in service.list()['deleted_projects']}
 
 
 @pytest.mark.parametrize('kind', ['request', 'experiment', 'desktop_training', 'memory_queue'])
@@ -115,7 +163,7 @@ def test_delete_http_checks_annotation_queue_and_returns_restorable_receipt(divi
         assert invalid.status_code == 400 and invalid.json()['error'] == 'INVALID_REQUEST'
 
 
-def test_two_concurrent_deletions_leave_one_live_project(divided):
+def test_two_concurrent_deletions_can_remove_all_projects(divided):
     _, service, a, b, _ = divided
     def attempt(identifier):
         try:
@@ -124,8 +172,10 @@ def test_two_concurrent_deletions_leave_one_live_project(divided):
             return error.code
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(attempt, [a, b]))
-    assert sorted(map(str, results)) == ['LAST_PROJECT', 'True']
-    assert len(service.list()['projects']) == 1
+    assert results == [True, True]
+    page = service.list()
+    assert page['projects'] == [] and page['current_project_id'] is None
+    assert {p['id'] for p in page['deleted_projects']} == {a, b}
 
 
 def test_native_request_activity_and_project_deletion_are_mutually_exclusive(divided):

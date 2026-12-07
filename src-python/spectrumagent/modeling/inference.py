@@ -94,7 +94,7 @@ class InferenceRuns:
                              (str(identifier),)).fetchone()
         if row is None:
             raise missing("ARTIFACT_NOT_FOUND", "含量图不存在")
-        base = self.paths.root.resolve()
+        base = self.paths.product_root.resolve()
         relative = PurePosixPath(row[0])
         path = base.joinpath(*relative.parts).resolve()
         if relative.is_absolute() or ".." in relative.parts or "\\" in row[0] or ":" in row[0] or not path.is_relative_to(base):
@@ -198,7 +198,7 @@ class InferenceRuns:
             db.execute("INSERT INTO inference_run (id,model_id,cube_id,preprocess_run_id,annotation_version_id,status,created_at) "
                        "VALUES (?,?,?,?,?,'pending',?)", (identifier, model_id, cube_id, preprocess_run_id, annotation_version_id, created))
             db.execute("UPDATE inference_run SET status='running' WHERE id=?", (identifier,))
-        folder = self.paths.root / "inferences" / identifier
+        folder = self.paths.product_root / "inferences" / identifier
         arrays = []
         try:
             storage.mkdir(folder, parents=True)
@@ -258,7 +258,7 @@ class InferenceRuns:
             with connect_database(self.database) as db:
                 for kind, path in artifacts:
                     db.execute("INSERT INTO inference_artifact (id,run_id,kind,relative_path,sha256,created_at) VALUES (?,?,?,?,?,?)",
-                               (str(uuid4()), identifier, kind, path.relative_to(self.paths.root).as_posix(), file_sha256(path), now()))
+                               (str(uuid4()), identifier, kind, path.relative_to(self.paths.product_root).as_posix(), file_sha256(path), now()))
                 db.execute("UPDATE inference_run SET status='succeeded',stats=?,finished_at=? WHERE id=?",
                            (encode(stats), now(), identifier))
         except Exception as error:

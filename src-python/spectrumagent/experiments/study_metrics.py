@@ -3,7 +3,7 @@ from collections import Counter
 import numpy as np
 
 from .evaluation_definition import definition_for
-from .sample_evaluation import aggregate, source_key, source_ref
+from .sample_evaluation import FIXED_COHORT_SCORING, aggregate, source_key, source_ref, voting_definition
 
 
 def physical_ids(config, origins):
@@ -16,9 +16,10 @@ def physical_ids(config, origins):
 
 
 class SampleScorer:
-    def __init__(self, config, data):
+    def __init__(self, config, data, *, fixed_cohort=True):
         self.config,self.data=config,data
-        self.definition=definition_for(config,training_only=True)
+        self.definition=voting_definition(definition_for(config,training_only=True),
+            {'scoring': FIXED_COHORT_SCORING} if fixed_cohort else None)
         self.groups=physical_ids(config,data.origins)
         members=config.train.members
         self.sources=[m.header_path for m in members]

@@ -9,7 +9,7 @@ export const emptyPathForm = (): PathFormState => ({ values: { source_path: '', 
 export type PathServices = Pick<SettingsApi, 'getProjectPaths' | 'putProjectPaths'> & {
   projects(): Promise<{ id: string; name: string }[]>; chooseDirectory(): Promise<string | null> };
 
-export function createPathForm(api: PathServices, changed: (state: PathFormState) => void, search = '') {
+export function createPathForm(api: PathServices, changed: (state: PathFormState) => void, search = '', projectId = '') {
   let state = emptyPathForm(), live = true;
   const update = (patch: Partial<PathFormState>) => { if (live) { state = { ...state, ...patch }; changed(state); } };
   return {
@@ -18,7 +18,7 @@ export function createPathForm(api: PathServices, changed: (state: PathFormState
       try {
         const projects = await api.projects();
         if (!live) return;
-        const project = projects.find(row => row.name === '默认项目') ?? projects[0];
+        const project = projectId ? projects.find(row => row.id === projectId) : projects.length === 1 ? projects[0] : undefined;
         if (!project) throw new Error('尚无可保存路径设置的项目。');
         const saved = await api.getProjectPaths(project.id);
         update({ projectId: project.id, projectName: project.name, values: { ...saved, ...pathPrefill(search) }, phase: 'ready' });
@@ -42,7 +42,7 @@ export function createPathForm(api: PathServices, changed: (state: PathFormState
       try {
         const values = await api.putProjectPaths(state.projectId, {
           source_path: normalizePath(state.values.source_path), output_root: normalizePath(state.values.output_root) });
-        update({ values, message: '已保存为该项目默认。输出根保存后重启生效。' });
+        update({ values, message: values.output_enabled ? '项目保存位置已永久保存，立即生效。已有产物已复制到新位置，原位置保留备份。' : '保存位置已登记，上下文同步尚未完成，请检查目录后重试。' });
       } catch (failure) { update({ error: describeError(failure) }); }
       finally { update({ phase: 'ready' }); }
     },

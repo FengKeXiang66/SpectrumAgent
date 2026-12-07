@@ -53,6 +53,9 @@ def test_evicted_undo_maps_are_reconstructed_exactly(tmp_path,monkeypatch):
     paths=AppPaths(tmp_path/'app');paths.create_directories()
     try:
         app=create_app(paths,EngineIdentity())
+        from spectrumagent.projects import Projects
+        project = Projects(paths.database).create('内存测试项目')
+        Projects(paths.database).select(project['id'])
         from spectral.io import envi
         source=tmp_path/'source';source.mkdir()
         envi.save_image(str(source/'cube.hdr'),np.random.default_rng(15).uniform(.1,.8,(12,12,8)).astype('float32'),ext='.dat')

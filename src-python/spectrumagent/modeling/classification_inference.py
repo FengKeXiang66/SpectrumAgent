@@ -215,7 +215,7 @@ class ClassificationInference:
             raise ModelingError("SOURCE_CHANGED", "排队后输入内容已变化")
         h, w, bands = dataset.shape
         identifier = str(uuid4())
-        folder = self.paths.root / "inferences" / identifier
+        folder = self.paths.product_root / "inferences" / identifier
         storage.mkdir(folder, parents=True)
         arrays = []
         try:
@@ -330,7 +330,7 @@ class ClassificationInference:
             if identity not in catalog:
                 raise ModelingError("TRUTH_CLASS_MISMATCH", "真值含冻结分类目录之外的类别")
             truth[labels == local] = catalog[identity]
-        folder = self.paths.root / "inferences" / identifier
+        folder = self.paths.product_root / "inferences" / identifier
         arrays = {}
         try:
             for name in ("argmax", "confidence"):
@@ -384,7 +384,7 @@ class ClassificationInference:
         from uuid import UUID
         if str(UUID(manifest["folder"])) != manifest["folder"]:
             raise ModelingError("INVALID_ARTIFACT", "推理目录身份非法")
-        folder = self.paths.root / "inferences" / manifest["folder"]
+        folder = self.paths.product_root / "inferences" / manifest["folder"]
         arrays = {}
         try:
             for name in ("labels", "confidence", "state"):

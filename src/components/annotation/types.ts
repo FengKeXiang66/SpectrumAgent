@@ -26,6 +26,7 @@ export type AnnotationRequest =
   | { op: 'regions'; id: string; geometry: Geometry; action: EditAction; label_id?: string | null }
   | { op: 'undo' | 'working' | 'validate' | 'current'; id: string }
   | ({ op: 'save'; id: string } & SaveOptions)
+  | { op: 'export'; id: string; format: 'csv' | 'npz' | 'mat' }
   | { op: 'projects' | 'catalog' }
   | { op: 'labels'; project_id: string }
   | { op: 'add_label'; body: LabelBody }
@@ -154,6 +155,7 @@ export type AnnotationApi = {
   regions(id: string, geometry: Geometry, action: EditAction, labelId?: string): Promise<Omit<Working, 'overlay'>>;
   undo(id: string): Promise<Working>; working(id: string): Promise<Working>; validate(id: string): Promise<Quality>;
   save(id: string, options?: SaveOptions): Promise<Saved>; current(id: string): Promise<CurrentAnnotation>;
+  export(id: string, format: 'csv' | 'npz' | 'mat'): Promise<{path:string;n_spectra:number;annotation_version_id:string}>;
   projects(): Promise<Project[]>;
   labels(projectId: string): Promise<LabelSchema[]>; addLabel(body: LabelBody): Promise<Label | Label[] | LabelSchemaRow>;
   catalog(): Promise<CatalogItem[]>;

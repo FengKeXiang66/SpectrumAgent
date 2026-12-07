@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from functools import wraps
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 from threading import RLock
 
 from backend.database import connect_database
@@ -25,6 +25,29 @@ def project_busy():
     error = DataError('PROJECT_BUSY', '项目仍有操作或任务在执行，请结束后重试')
     error.status_code = 409
     return error
+
+
+def has_active_work(db, identifier):
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ('agent_session_request', 'experiment_task'):
+        if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN agent_session s ON s.id=r.session_id
+            WHERE s.project_id=? AND r.status IN ('queued','running') LIMIT 1''', (identifier,)).fetchone():
+            return True
+    for table in ('preprocess_run', 'inference_run'):
+        if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN dataset_registry d ON d.id=r.cube_id
+            WHERE d.project_id=? AND r.status IN ('pending','running') LIMIT 1''', (identifier,)).fetchone():
+            return True
+    if 'training_run' in tables and db.execute('''SELECT 1 FROM training_run r, json_each(r.cube_ids) c
+        JOIN dataset_registry d ON d.id=c.value WHERE d.project_id=? AND r.status IN ('pending','running') LIMIT 1''', (identifier,)).fetchone():
+        return True
+    if 'training_job' in tables and db.execute('''SELECT 1 FROM training_job j, json_each(j.body,'$.cube_ids') c
+        JOIN dataset_registry d ON d.id=c.value WHERE d.project_id=? AND json_extract(j.snapshot,'$.status') IN ('queued','running') LIMIT 1''', (identifier,)).fetchone():
+        return True
+    if 'study_draft' in tables:
+        for (raw,) in db.execute('SELECT document FROM study_draft d JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?', (identifier,)):
+            if json.loads(raw).get('status') in ('queued', 'running'):
+                return True
+    return False
 
 
 @contextmanager
@@ -78,8 +101,7 @@ def current(db):
     # Maintenance/tests before the project migration still use the default.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_project'").fetchone():
         row = db.execute('SELECT project_id FROM desktop_project WHERE singleton=1').fetchone()
-        if row:
-            return row[0]
+        return row[0] if row else None
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='project'").fetchone():
         return None
     row = db.execute("SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1").fetchone()
@@ -87,6 +109,10 @@ def current(db):
 
 
 def require_project(db, identifier):
+    if identifier is None:
+        error = DataError('PROJECT_REQUIRED', '请先新建项目并选择保存位置')
+        error.status_code = 409
+        raise error
     if not db.execute('SELECT 1 FROM project WHERE id=?', (identifier,)).fetchone() or (
         not _maintenance.get() and db.execute("SELECT 1 FROM sqlite_master WHERE name='project_trash'").fetchone()
         and db.execute('SELECT 1 FROM project_trash WHERE project_id=?', (identifier,)).fetchone()
@@ -281,25 +307,47 @@ def checked(kind, argument='identifier'):
 def initialize(db):
     """Add metadata only. Never split existing datasets or rewrite artifacts."""
     from spectrumagent.annotation.labels import now
-    default = db.execute("SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1").fetchone()[0]
+    from spectrumagent.annotation.migrations import default_project_id, legacy_project
+    default = default_project_id(db)
+    if not default and not db.execute('SELECT 1 FROM project LIMIT 1').fetchone():
+        # Old versions kept numerical archives beside a disposable runtime DB.
+        # Existing archives are historical work; an empty archive seeds nothing.
+        from pathlib import Path
+        from backend.paths import AppPaths
+        database = db.execute('PRAGMA database_list').fetchone()[2]
+        archive = AppPaths(Path(database).parent.parent).credential_root / 'experiments'
+        for folder in archive.glob('*'):
+            try:
+                if str(UUID(folder.name)) != folder.name:
+                    continue
+            except ValueError:
+                continue
+            if (folder/'config.json').is_file() and (folder/'status.json').is_file():
+                default = legacy_project(db)
+                break
     columns = {row[1] for row in db.execute('PRAGMA table_info(agent_session)')}
     first_migration = not db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_project'").fetchone()
     if 'project_id' not in columns:
         db.execute('ALTER TABLE agent_session ADD COLUMN project_id TEXT REFERENCES project(id)')
-    db.execute('UPDATE agent_session SET project_id=? WHERE project_id IS NULL', (default,))
+    if db.execute('SELECT 1 FROM agent_session WHERE project_id IS NULL LIMIT 1').fetchone():
+        default = legacy_project(db)
+        db.execute('UPDATE agent_session SET project_id=? WHERE project_id IS NULL', (default,))
     from spectrumagent.agent.step_plan import initialize as initialize_plan
     initialize_plan(db)
     db.execute('CREATE INDEX IF NOT EXISTS session_project_list ON agent_session(project_id,updated_at,id)')
     db.execute('''CREATE TABLE IF NOT EXISTS desktop_project (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), project_id TEXT NOT NULL REFERENCES project(id))''')
-    db.execute('INSERT OR IGNORE INTO desktop_project VALUES(1,?)', (default,))
     db.execute('''CREATE TABLE IF NOT EXISTS project_trash (
         project_id TEXT PRIMARY KEY REFERENCES project(id), deleted_at TEXT NOT NULL)''')
     db.execute('''CREATE TABLE IF NOT EXISTS project_resource (
         kind TEXT NOT NULL CHECK(kind IN ('experiment','study')), resource_id TEXT NOT NULL,
         project_id TEXT NOT NULL REFERENCES project(id), PRIMARY KEY(kind,resource_id))''')
+    selected = db.execute('''SELECT p.id FROM project p WHERE NOT EXISTS
+        (SELECT 1 FROM project_trash t WHERE t.project_id=p.id) ORDER BY p.created_at,p.id LIMIT 1''').fetchone()
+    if selected:
+        db.execute('INSERT OR IGNORE INTO desktop_project VALUES(1,?)', (selected[0],))
     # Existing unassociated custom recipes belong to the legacy project.
-    if first_migration and db.execute("SELECT 1 FROM sqlite_master WHERE name='project_recipe'").fetchone():
+    if first_migration and default and db.execute("SELECT 1 FROM sqlite_master WHERE name='project_recipe'").fetchone():
         db.execute('INSERT OR IGNORE INTO project_recipe(project_id,recipe_id,selected_at) '
                    'SELECT ?,id,? FROM preprocess_recipe r WHERE builtin=0 AND NOT EXISTS '
                    '(SELECT 1 FROM project_recipe p WHERE p.recipe_id=r.id)', (default, now()))
@@ -341,28 +389,49 @@ class Projects:
                 (SELECT COUNT(*) FROM dataset_registry d WHERE d.project_id=p.id) AS dataset_count,
                 (SELECT COUNT(*) FROM agent_session s WHERE s.project_id=p.id) AS session_count
                 FROM project p LEFT JOIN project_trash t ON t.project_id=p.id ORDER BY p.created_at,p.id''')]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='spectral_table'").fetchone():
+                counts = dict(db.execute('SELECT project_id,COUNT(*) FROM spectral_table GROUP BY project_id'))
+                for row in rows:
+                    row['table_count'] = counts.get(row['id'],0)
             return {'current_project_id': current(db), 'projects': [r for r in rows if r['deleted_at'] is None],
                     'deleted_projects': [r for r in rows if r['deleted_at'] is not None]}
 
-    def create(self, name):
+    def create(self, name, *, output_root=None):
         from spectrumagent.annotation.labels import now
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100 or any(ord(c) < 32 for c in name):
             raise DataError('INVALID_PROJECT_NAME', '项目名称须为 1 至 100 个可见字符')
+        from backend.paths import AppPaths
+        from pathlib import Path
+        from spectrumagent.api.project_paths import initialize_settings, normalize_path, validate_output_root
+        from spectrumagent.storage.guard import bind_project_output
+        paths = AppPaths(Path(self.database).parent.parent)
+        if output_root is not None:
+            output_root = str(validate_output_root(paths, normalize_path(output_root)))
+            initialize_settings(paths)
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            if any(r[0].casefold() == name.strip().casefold() for r in db.execute('SELECT name FROM project')):
-                raise DataError('PROJECT_NAME_EXISTS', '项目名称已存在')
+            names_sql = 'SELECT name FROM project'
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='project_trash'").fetchone():
+                names_sql = '''SELECT p.name FROM project p
+                    WHERE NOT EXISTS(SELECT 1 FROM project_trash t WHERE t.project_id=p.id)'''
+            if any(r[0].casefold() == name.strip().casefold() for r in db.execute(names_sql)):
+                raise DataError('PROJECT_NAME_EXISTS', '已有同名可用项目，请选择其他名称或切换到该项目')
             identifier = str(uuid4())
             db.execute('INSERT INTO project(id,name,created_at) VALUES(?,?,?)', (identifier, name.strip(), now()))
             db.execute("INSERT INTO label_schema(id,project_id,name,tree_path,field_type,created_at) VALUES(?,?,'材料','材料','enum',?)",
                        (str(uuid4()), identifier, now()))
+            if output_root is not None:
+                bind_project_output(paths, identifier, output_root)
+                db.execute('INSERT INTO project_path_settings VALUES (?,?,?,?)', (identifier, '', output_root, now()))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_project'").fetchone():
+                db.execute('INSERT OR IGNORE INTO desktop_project VALUES(1,?)', (identifier,))
         return {'id': identifier, 'name': name.strip()}
 
     def select(self, identifier):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             require_project(db, identifier)
-            db.execute('UPDATE desktop_project SET project_id=? WHERE singleton=1', (identifier,))
+            db.execute('INSERT INTO desktop_project VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET project_id=excluded.project_id', (identifier,))
         return {'current_project_id': identifier}
 
     def _preview(self, db, identifier):
@@ -374,6 +443,9 @@ class Projects:
                            ('label_count', 'label'), ('recipe_count', 'project_recipe'),
                            ('experiment_count', 'project_resource')]:
             result[key] = db.execute(f'SELECT COUNT(*) FROM {table} WHERE project_id=?', (identifier,)).fetchone()[0]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='spectral_table'").fetchone():
+            result['table_count'] = db.execute('SELECT COUNT(*) FROM spectral_table WHERE project_id=?', (identifier,)).fetchone()[0]
+            result['table_run_count'] = db.execute('SELECT COUNT(*) FROM spectral_table_run WHERE project_id=?', (identifier,)).fetchone()[0]
         result['confirmation_token'] = sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
         return result
 
@@ -426,12 +498,13 @@ class Projects:
             remaining = db.execute('''SELECT id FROM project p WHERE id<>?
                 AND NOT EXISTS(SELECT 1 FROM project_trash t WHERE t.project_id=p.id)
                 ORDER BY created_at,id LIMIT 1''', (identifier,)).fetchone()
-            if not remaining:
-                fail('LAST_PROJECT', '至少保留一个可用项目，请先新建其他项目')
             db.execute('INSERT INTO project_trash(project_id,deleted_at) VALUES(?,?)', (identifier, now()))
-            db.execute('UPDATE desktop_project SET project_id=? WHERE singleton=1 AND project_id=?', (remaining[0], identifier))
-            selected = db.execute('SELECT project_id FROM desktop_project WHERE singleton=1').fetchone()[0]
-        return {'project_id': identifier, 'deleted': True, 'current_project_id': selected}
+            if remaining:
+                db.execute('UPDATE desktop_project SET project_id=? WHERE singleton=1 AND project_id=?', (remaining[0], identifier))
+            else:
+                db.execute('DELETE FROM desktop_project WHERE singleton=1 AND project_id=?', (identifier,))
+            selected = db.execute('SELECT project_id FROM desktop_project WHERE singleton=1').fetchone()
+        return {'project_id': identifier, 'deleted': True, 'current_project_id': selected[0] if selected else None}
 
     def restore(self, identifier):
         with connect_database(self.database) as db:

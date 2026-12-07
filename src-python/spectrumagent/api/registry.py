@@ -14,7 +14,7 @@ from pydantic import TypeAdapter
 
 from backend.database import connect_database
 from spectrumagent import projects
-from spectrumagent.annotation.migrations import default_project_id, migrate
+from spectrumagent.annotation.migrations import migrate
 from spectrumagent import projects
 from spectrumagent.agent.migrations import migrate as migrate_agent
 from spectrumagent.modeling.migrations import migrate as migrate_modeling
@@ -131,6 +131,8 @@ class DatasetRegistry:
         self.recycle = RecycleStore(self, AppPaths(self.storage_guard.root))
 
     def import_path(self, value: str, *, raw=False, data_path=None, confirm_new=False):
+        with connect_database(self.database) as db:
+            projects.require_project(db, projects.current(db))
         self.recycle.coordinator.check()
         root = absolute(value)
         if data_path is not None:
@@ -197,9 +199,10 @@ class DatasetRegistry:
         if db.execute('SELECT 1 FROM dataset_registry WHERE header_key=? AND raw=?', (key, int(raw))).fetchone():
             raise self._import_conflict('REIMPORT_ACTIVE_EXISTS', '该路径已有活跃记录，请重新查看并决策')
         identifier = str(uuid4())
+        project_id = projects.require_project(db, projects.current(db))
         try:
             db.execute('INSERT INTO dataset_registry (id,header_key,raw,payload,project_id) VALUES (?,?,?,?,?)',
-                       (identifier, key, int(raw), json.dumps(dataset.as_dict(), ensure_ascii=False), projects.current(db)))
+                       (identifier, key, int(raw), json.dumps(dataset.as_dict(), ensure_ascii=False), project_id))
         except sqlite3.IntegrityError as error:
             code = ('REIMPORT_ACTIVE_EXISTS' if 'UNIQUE constraint failed' in str(error)
                     or getattr(error, 'sqlite_errorname', '') in ('SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT_PRIMARYKEY')

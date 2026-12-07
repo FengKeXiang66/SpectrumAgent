@@ -12,7 +12,7 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
   if(report.status!=='ready')return <p role="status">{report.reason} 原观测指标继续保留。</p>;
   return <div aria-label="实物级报告">
     <p><strong>全实验实物数 n={report.total_objects}</strong>，不是像元数。协议 {report.protocol} · 修订 {view.revision}。</p>
-    <p>声明 {view.definition?.mode}；有效观测阈值 N={view.definition?.minimum_valid}；同实物全部图像的保存观测合并投票。平票、真值冲突、跨训练测试及观测不足均排除。</p>
+    <p>声明 {view.definition?.mode}；有效观测阈值 N={view.definition?.minimum_valid}；同实物全部图像的保存观测合并投票。{view.definition?.tie==='count_as_error'?'平票保留并计识别失败，不猜类别；真值冲突、跨训练测试及观测不足排除。':'平票、真值冲突、跨训练测试及观测不足均排除。'}</p>
     {(['train','test'] as const).map(role=>{
       const result=report.roles[role],pixel=report.pixel_metrics[role],score=result.metrics;
       return <section key={role}>
@@ -23,6 +23,7 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
           <tr><th>实物</th><td>{result.included}</td><td>{percent(score?.accuracy)}</td><td>{percent(score?.macro_f1)}</td></tr>
         </tbody></table></div>
         <p>排除原因（可重叠）：{Object.entries(result.exclusion_counts).map(([key,n])=>`${sampleReasons[key]??key} ${n}`).join('；')||'无'}。</p>
+        {result.tie_policy==='count_as_error'&&<p>纳入评价的预测平票 {result.failure_counts?.tie??0} 个，均计识别失败；预测类别留空。</p>}
         {([true,false] as const).map(included=><details key={String(included)} open={!included&&result.excluded>0}>
           <summary>{included?'纳入评价的逐实物结果':'未计入实物指标的完整列表'}</summary>
           <div className="experiment-table"><table><thead><tr><th>实物</th><th>图数</th><th>有效观测</th><th>真值</th><th>预测</th><th>判对</th><th>状态／原因</th></tr></thead><tbody>
@@ -34,8 +35,8 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
             </tr>)}
           </tbody></table></div>
         </details>)}
-        {score&&<details><summary>实物混淆矩阵与各类别指标</summary><div className="experiment-table"><table><caption>行是真值，列是预测；单位：实物</caption><thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{label(classes,id)}</th>)}</tr></thead><tbody>
-          {score.confusion.map((row,i)=><tr key={i}><th>{label(classes,score.confusion_labels[i])}</th>{row.map((n,j)=><td key={j}>{n}</td>)}</tr>)}
+        {score&&<details><summary>实物混淆矩阵与各类别指标</summary><div className="experiment-table"><table><caption>行是真值，列是预测；单位：实物</caption><thead><tr><th>真值 ↓ ／预测 →</th>{score.confusion_labels.map(id=><th key={id}>{label(classes,id)}</th>)}{score.confusion_unclassified&&<th>未分类（计失败）</th>}</tr></thead><tbody>
+          {score.confusion.map((row,i)=><tr key={i}><th>{label(classes,score.confusion_labels[i])}</th>{row.map((n,j)=><td key={j}>{n}</td>)}{score.confusion_unclassified&&<td>{score.confusion_unclassified[i]}</td>}</tr>)}
         </tbody></table><table><thead><tr><th>类别</th><th>实物数</th><th>Precision</th><th>Recall</th><th>F1</th></tr></thead><tbody>
           {score.per_class.map(row=><tr key={row.label}><th>{row.name}</th><td>{row.support}</td>{[row.precision,row.recall,row.f1].map((n,i)=><td key={i}>{percent(n??undefined)}</td>)}</tr>)}
         </tbody></table></div></details>}
@@ -111,7 +112,7 @@ export default function SampleEvaluationCard({initial,experimentId,sessionId,cla
             </td></tr>)}
           </tbody></table></div>}
         </>}
-        <p>同实物所有图的观测合并投票；真值必须唯一；平票排除。阈值针对保存的有效观测，不等于原图全部前景像元。</p>
+        <p>同实物所有图的观测合并投票；真值必须唯一；{view.definition?.tie==='count_as_error'?'平票保留并计识别失败，不猜类别。':'平票排除。'}阈值针对保存的有效观测，不等于原图全部前景像元。</p>
         <button disabled={!mode||!onAction} onClick={()=>void run(true)}>保存定义并生成实物报告</button>
       </fieldset>
     </details>}

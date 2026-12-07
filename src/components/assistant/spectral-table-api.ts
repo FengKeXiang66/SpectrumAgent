@@ -1,0 +1,14 @@
+import {invoke} from '@tauri-apps/api/core';
+
+export type TableStage = 'raw_dn'|'reflectance'|'preprocessed';
+export type SpectralTable = {id:string;name:string;n_samples:number;n_bands:number;has_target:boolean;sample_grouped:boolean;
+  stage:TableStage;wavelengths_nm:number[];history:unknown[];data_relative:string;created_at:string};
+export type TableRun = {id:string;kind:'model'|'prediction';table_id:string;name:string;task?:'classification'|'regression';model?:string;
+  n_train?:number;n_test?:number;n_samples?:number;output_relative:string;metrics?:Record<'train'|'test',Record<string,number|null>>};
+export type CsvPreview = {name:string;sha256:string;columns:string[];row_count:number;preview:string[][];
+  suggested_spectra:string[];suggested_target:string;suggested_sample:string};
+export type TableStep = {op:string;[key:string]:string|number|boolean};
+export const spectralTables = {
+  call:<T>(action:'list'|'inspect'|'import'|'preprocess'|'train'|'predict',body?:Record<string,unknown>) =>
+    invoke<T>('agent_forward',{request:{op:'spectral_tables',action,...(body?{body}:{})}}),
+};

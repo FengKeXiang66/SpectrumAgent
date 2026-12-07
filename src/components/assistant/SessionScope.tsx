@@ -1,8 +1,11 @@
 import type { AssistantSession } from './useSession';
+import {displayProjectName} from './project-names';
 
 export function currentProjectName(session: AssistantSession) {
-  return (session.active?.project_id === session.projectId && session.active?.project_name)
-    || session.projects.find(project => project.id === session.projectId)?.name || '项目读取中…';
+  if (!session.projectId && !session.loading) return '尚未创建项目';
+  const project = session.projects.find(project => project.id === session.projectId);
+  return (project && displayProjectName(project, session.projects))
+    || (session.active?.project_id === session.projectId && session.active?.project_name) || '项目读取中…';
 }
 
 export default function SessionScope({session, compact = false}: {session: AssistantSession; compact?: boolean}) {
@@ -12,7 +15,8 @@ export default function SessionScope({session, compact = false}: {session: Assis
   const count = session.loading || !session.projectId ? undefined : session.catalogPhase !== undefined
     ? session.catalogPhase === 'ready' ? session.records.length : undefined
     : detail?.project_id === session.projectId ? detail?.total_members : undefined;
-  const dataLabel = count !== undefined ? `项目数据：${count} 个数据集` : '项目数据：待核对';
+  const tableCount=session.projects.find(project=>project.id===session.projectId)?.table_count??0;
+  const dataLabel = (count !== undefined ? `项目数据：${count} 个数据集` : '项目数据：待核对')+(tableCount?` · ${tableCount} 个光谱表`:'');
   const interrupted = detail?.request?.status === 'interrupted';
   if (compact) return <span className="project-scope-compact" aria-label="当前会话范围">
     项目：{currentProjectName(session)} · {dataLabel}
@@ -22,8 +26,8 @@ export default function SessionScope({session, compact = false}: {session: Assis
     <label className="project-scope-label">当前项目
       <select aria-label="当前项目" value={session.projectId} disabled={disabled || !session.projects.length}
         onChange={event => void session.changeProject(event.target.value)}>
-        {!session.projects.length && <option value="">项目读取中…</option>}
-        {session.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+        {!session.projects.length && <option value="">{session.loading ? '项目读取中…' : '请先新建项目'}</option>}
+        {session.projects.map(project => <option key={project.id} value={project.id}>{displayProjectName(project, session.projects)}</option>)}
       </select>
     </label>
     <p className="project-data-count">{dataLabel}</p>

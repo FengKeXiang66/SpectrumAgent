@@ -126,5 +126,14 @@ test('sample ranking uses pooled OOF, shows both ranks and exclusions, and never
     assert.match(html,/egg-1/);assert.doesNotMatch(html,/do-not-mix-pixel|仅看达到 1-SE|1-SE 推荐/);
     const summary=renderToStaticMarkup(createElement(StudyHighlights,{result,enabled:true,send:()=>{}}));
     assert.match(summary,/实物 pooled OOF 最高分/);assert.doesNotMatch(summary,/CV Macro-F1.*±|1-SE 推荐/);
+    const tiedObject={...object,prediction:null,correct:false,reasons:['tie']};
+    const fixedCount={...count,included:41,excluded:0,exclusion_counts:{},tie_policy:'count_as_error',
+      failure_counts:{tie:1},rows:[tiedObject]};
+    const fixed={...result,scoring:'pooled_oof_sample_macro_f1_fixed_cohort_v2',
+      candidates:[{...candidate,sample_oof:fixedCount,sample_folds:[]}]};
+    const fixedHtml=renderToStaticMarkup(createElement(Leaderboard,{result:fixed,enabled:true,send:()=>{}}));
+    assert.match(fixedHtml,/所有候选使用相同评价总体/);assert.match(fixedHtml,/平票保留并计识别失败/);
+    assert.match(fixedHtml,/预测平票 1 个/);assert.match(fixedHtml,/无唯一类别/);
+    assert.doesNotMatch(fixedHtml,/平票排除|可能使候选覆盖率不同/);
   }finally{await server.close();}
 });

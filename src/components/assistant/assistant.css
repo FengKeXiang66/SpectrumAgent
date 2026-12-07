@@ -282,3 +282,13 @@
 .intake-label-form p { margin: 0; font-size: 12px; color: #52606d; }
 .intake-label-form button { justify-self: start; }
 .experiment-table th small { display: block; margin-top: 3px; color: #0a5670; }
+.spectral-tables { margin: 8px 16px; padding: 10px; border: 1px solid #c7d3dd; border-radius: 8px; }
+.spectral-tables summary { cursor: pointer; font-weight: 600; }
+.spectral-tables fieldset { display: grid; gap: 8px; margin: 12px 0; border: 1px solid #c7d3dd; border-radius: 6px; }
+.spectral-tables label { display: grid; gap: 4px; }
+.spectral-tables input,.spectral-tables select,.spectral-tables textarea { padding: 6px; max-width: 100%; box-sizing: border-box; }
+.spectral-tables input[type=checkbox] { justify-self: start; }
+.spectral-preview { max-height: 230px; overflow: auto; }
+.spectral-tables table { border-collapse: collapse; font-size: 12px; }
+.spectral-tables td,.spectral-tables th { border: 1px solid #d6dfe6; padding: 4px 8px; white-space: nowrap; }
+.spectral-tables [role=alert] { color: #ad2424; }

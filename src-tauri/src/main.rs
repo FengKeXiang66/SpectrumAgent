@@ -29,7 +29,6 @@ use tauri_plugin_opener::OpenerExt;
 struct Desktop {
     supervisor: SupervisorHandle,
     data_root: PathBuf,
-    permanent_root: PathBuf,
     log: ShellLog,
     closing: AtomicBool,
     exit_allowed: AtomicBool,
@@ -254,9 +253,12 @@ async fn open_exports_directory(
     state: tauri::State<'_, Desktop>,
     cube_id: String,
 ) -> Result<(), String> {
-    let directory = exports_directory(&state.data_root, &cube_id)?
-        .to_string_lossy()
-        .into_owned();
+    exports_directory(&state.data_root, &cube_id)?; // Validate the fixed dataset identity.
+    let response = annotations_forward(state, serde_json::json!({"op":"export_directory","id":cube_id})).await
+        .map_err(|_| "无法读取项目导出目录。".to_owned())?;
+    let directory = response.get("path").and_then(|value| value.as_str())
+        .filter(|value| std::path::Path::new(value).is_absolute())
+        .ok_or_else(|| "项目导出目录无效。".to_owned())?.to_owned();
     tauri::async_runtime::spawn_blocking(move || app.opener().open_path(directory, None::<&str>))
         .await
         .map_err(|_| "打开投影目录的工作线程失败。".to_owned())?
@@ -267,10 +269,14 @@ async fn open_exports_directory(
 async fn open_inference_report(
     app: tauri::AppHandle,
     state: tauri::State<'_, Desktop>,
+    session_id: String,
     model_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    let root = state.permanent_root.clone();
+    let response = agent_forward(state, serde_json::json!({"op":"inference_report_location","id":session_id,"model_id":model_id,"run_id":run_id})).await
+        .map_err(|_| "无法核验项目中的对比报告。".to_owned())?;
+    let root = response.get("archive_root").and_then(|value| value.as_str()).map(PathBuf::from)
+        .filter(|path| path.is_absolute()).ok_or_else(|| "项目归档目录无效。".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {
         let canonical_root = root.canonicalize().map_err(|_| "实验归档目录不可用。".to_owned())?;
         let report = spectrum_agent::agent::inference_report_path(&canonical_root,&model_id,&run_id)
@@ -601,7 +607,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let resource = app.path().resolve("resources/backend/app.exe", tauri::path::BaseDirectory::Resource)?;
             let selection = EngineSelection::resolve(None, || resource);
             let (handle, events) = EngineSupervisor::start_selected(selection, workspace.clone(), Arc::new(NativeWin32))?;
-            app.manage(Desktop { supervisor: handle.clone(), data_root: workspace, permanent_root: root.clone(),
+            app.manage(Desktop { supervisor: handle.clone(), data_root: workspace,
                 log: setup_log.clone(), closing: AtomicBool::new(false), exit_allowed: AtomicBool::new(false) });
             if early_window_enabled() {
                 let generation = handle.snapshot().map(|status| status.generation_id).unwrap_or(1);

@@ -121,6 +121,8 @@ pub enum AnnotationRequest {
         note: Option<String>,
     },
     Current { id: String },
+    Export { id: String, format: String },
+    ExportDirectory { id: String },
     Projects {},
     Labels {
         project_id: String,
@@ -237,6 +239,8 @@ impl AnnotationRequest {
             | Self::Working { id }
             | Self::Validate { id }
             | Self::Save { id, .. }
+            | Self::Export { id, .. }
+            | Self::ExportDirectory { id }
             | Self::Current { id } => Some(id),
             Self::Projects {} | Self::Labels { .. } | Self::AddLabel { .. } | Self::Catalog {}
             | Self::PatchLabel { .. } | Self::DeleteLabel { .. } | Self::MergeLabels { .. }
@@ -282,6 +286,7 @@ impl AnnotationRequest {
             },
             // TASK-04 R19: note <= 2000 Unicode characters, matching Pydantic.
             Self::Save { note, .. } => note.as_ref().is_none_or(|v| v.chars().count() <= 2000),
+            Self::Export { format, .. } => ["csv", "npz", "mat"].contains(&format.as_str()),
             Self::Labels { project_id } => {
                 uuid(project_id, "INVALID_PROJECT_ID")?;
                 true
@@ -436,6 +441,8 @@ impl AnnotationRequest {
             Self::Validate { .. } => ("annotations/validate".to_owned(), Method::POST, false),
             Self::Save { .. } => ("annotations/save".to_owned(), Method::POST, true),
             Self::Current { .. } => ("annotations".to_owned(), Method::GET, false),
+            Self::Export { .. } => ("annotations/export".to_owned(), Method::POST, true),
+            Self::ExportDirectory { .. } => ("annotations/export-directory".to_owned(), Method::GET, false),
             _ => return Err(invalid_request()),
         };
         url.set_path(&format!(

@@ -35,6 +35,9 @@ def worker(phase, folder):
     recipes = RecipeStore(paths.database)
     ledger = folder / 'references.json'
     if phase == 'save':
+        from spectrumagent.projects import Projects
+        project = Projects(paths.database).create('重启测试项目')
+        Projects(paths.database).select(project['id'])
         from spectral.io import envi
         source = folder / 'source'
         source.mkdir()

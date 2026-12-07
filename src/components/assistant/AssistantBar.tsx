@@ -28,6 +28,7 @@ import RegressionPlanCard from './RegressionPlanCard';
 import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
 import ProjectWelcome from './ProjectWelcome';
+import SpectralTablesPanel from './SpectralTablesPanel';
 
 function entryText(entry: ChatEntry): string {
   switch (entry.event) {
@@ -128,7 +129,8 @@ export default function AssistantBar({session,onHistory,onViewer}:{
     setPickerError('');
     const ticket = session.currentEpoch();
     try{
-      const selected=await open({title:directory?'选择数据目录':'选择数据文件',directory,multiple:false});
+      const selected=await open({title:directory?'选择数据目录':importing?'选择 ENVI 头文件（同目录保留对应数据文件）':'选择数据文件',directory,multiple:false,
+        ...(!directory&&importing?{filters:[{name:'ENVI 头文件',extensions:['hdr']}]}:{})});
       if (!session.isCurrentEpoch(ticket)) return;
       if(typeof selected==='string')editDraft(importing && !content.trim() ? '导入路径 "'+selected+'" 下的数据'
         : (content.trimEnd()+' "'+selected+'"').trimStart());
@@ -140,6 +142,11 @@ export default function AssistantBar({session,onHistory,onViewer}:{
       <button disabled={!enabled || state.busy || state.pending.blocked} onClick={() => void request({ check_id: state.pending!.check_id, decision: 'approve' })}>批准</button>
       <button disabled={!enabled || state.busy} onClick={() => void request({ check_id: state.pending!.check_id, decision: 'reject' })}>拒绝</button>
   </section>;
+  if (!session.projectId && !session.loading) return <section className="assistant-bar" aria-label="S01 助手">
+    <header className="assistant-heading"><h2>创建第一个项目</h2></header>
+    <div className="assistant-content"><p>请在左侧填写项目名称并选择保存位置，然后点击“创建项目并开始”。</p>
+      <p>创建后即可导入 ENVI 数据、进行标注，并在项目中保存导出文件和对话上下文。</p></div>
+  </section>;
   return <section className="assistant-bar" aria-label="S01 助手">
     <header className="assistant-heading"><div className="assistant-heading-context"><h2>编排助手</h2>
       <p>项目：<strong>{currentProjectName(session)}</strong><span aria-hidden="true"> / </span>
@@ -147,9 +154,10 @@ export default function AssistantBar({session,onHistory,onViewer}:{
     </div>
       <button disabled={!enabled||session.loading} onClick={onHistory}>本项目历史与模型</button>
     </header>
+    {session.projectId&&<SpectralTablesPanel key={session.projectId+':'+session.bootId} session={session}/>}
     <div className="assistant-content">
     {!state.entries.length && !session.loading && <ProjectWelcome session={session}
-      onImport={() => void pickPath(true, true)} onEdit={editDraft} onHistory={onHistory} />}
+      onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
     <div className="work-actions" aria-label="对话预处理配置">
       <button disabled={!session.canSend || !!state.pending} onClick={() => setEditorKind('classification')}>分类预处理参数</button>
       <button disabled={!session.canSend || !!state.pending} onClick={() => setEditorKind('recipe')}>回归／高级配方参数</button>

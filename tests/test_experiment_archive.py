@@ -34,6 +34,9 @@ def archived_app(tmp_path, monkeypatch):
     paths = AppPaths(tmp_path / 'boot-a')
     paths.create_directories()
     app = create_app(paths, EngineIdentity())
+    from spectrumagent.projects import Projects
+    project = Projects(paths.database).create('默认项目')
+    Projects(paths.database).select(project['id'])
     yield app
     for instance in guard._guards.values():
         instance.close()
