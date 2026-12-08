@@ -1,6 +1,7 @@
 """Real saved-image/services; scripted LLM only, never external provider acceptance."""
 import copy
 import json
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -267,3 +268,36 @@ def test_template_send_does_not_consume_existing_t04_confirmation(actions):
             assert [tuple(r) for r in db.execute('SELECT * FROM recipe_execution_confirmation')]==before
             assert [tuple(r) for r in db.execute('SELECT * FROM business_operation')]==operations
             assert db.execute('SELECT count(*) FROM preprocess_run').fetchone()[0]==0
+
+
+def test_prompt_file_link_cannot_escape_project(actions,tmp_path):
+    service=actions[5].state.operator_prompts
+    with connect_database(service.database) as db:
+        root=evidence.output_root(service.paths,projects.current(db))
+    parent=root/'conversations'/actions[1];parent.mkdir(parents=True,exist_ok=True)
+    outside=tmp_path/'outside';outside.mkdir()
+    link=parent/'operator-prompts'
+    if os.name=='nt':
+        import _winapi
+        _winapi.CreateJunction(str(outside),str(link))
+    else:
+        link.symlink_to(outside,target_is_directory=True)
+    denied('INVALID_EXPORT_REF',lambda:service.preview(actions[1],body(actions)))
+    assert list(outside.iterdir())==[]
+
+
+def test_prompt_path_reuses_r1_resolved_namespace_comparison(actions,monkeypatch):
+    service=actions[5].state.operator_prompts
+    identifier=str(uuid4())
+    # Deterministic alias unit coverage; the original R1 tests retain the real native race.
+    original=Path.resolve
+    def resolved(path,*args,**kwargs):
+        result=original(path,*args,**kwargs)
+        if os.name=='nt' and path.name==identifier+'.json':
+            return Path('\\\\?\\'+str(result))
+        return result
+    monkeypatch.setattr(Path,'resolve',resolved)
+    result=service._path(actions[1],identifier)
+    with connect_database(service.database) as db:
+        root=evidence.output_root(service.paths,projects.current(db))
+    assert result==root/'conversations'/actions[1]/'operator-prompts'/(identifier+'.json')

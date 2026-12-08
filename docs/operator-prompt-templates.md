@@ -34,6 +34,8 @@ HTTP 路径均在 `/api/v1/agent/sessions/{session_id}/operator-prompts`：GET �
 
 文件先原子写成功才返回预览/核验；失败没有可用新核验回执。发送前重读该记录，随后由既有 SessionHistory 持久受理/对话事件。断线/重启沿原请求账本查询或重放，不恢复丢失的模型回复，也不自动重做不确定请求。没有宣称文件与会话 SQLite 为跨介质单事务。指定项目位置不可用时直接报错；迁移后旧记录仍可读取，旧输出根绑定不能继续发送，需要新预览。
 
+模板文件路径直接复用 R1 的 `exports.common.safe_path`，先解析真实链接，再比较 DOS/UNC namespace 别名，不重新引入不同 anchor 的包含关系误判。针对模板入口验证真实 junction 越界拒绝及扩展前缀比较接线；原 R1 真实原生并发触发测试保持原样回归。
+
 ## 验证边界
 
 后端测试使用真实影像、保存标注、T04 条件和 HTTP/SSE、项目文件及会话账本；模型使用脚本/恶意工具调用桩，不代表真实外部模型服务验收。`scripts/test_operator_prompt_controls.py --browser <本机Chrome> --output <证据目录>` 使用真实 Chrome/React 控件、CDP 输入事件和目录生成的表单，IPC/模型传输为脚本桩。实际发送 JSON 在浏览器记录与后端调用各自核对；没有把 SSR 字符串检查称作完整控件验收。结果见本轮验收记录。

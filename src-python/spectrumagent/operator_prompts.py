@@ -15,6 +15,7 @@ from spectrumagent.actions import evidence, image
 from spectrumagent.contracts import fingerprint
 from spectrumagent.contracts.schema_v2 import OperationIdentity
 from spectrumagent.data import DataError
+from spectrumagent.exports.common import safe_path
 from spectrumagent.operator_catalog import catalog, describe, identity, parameter_model
 from spectrumagent.storage.workspaces import atomic_json
 
@@ -116,13 +117,11 @@ class OperatorPrompts:
         project, _ = self._scope(owner)
         root = evidence.output_root(self.paths, project)
         try:
-            folder = root/'conversations'/str(UUID(owner))/'operator-prompts'
-            path = (folder/(str(UUID(identifier))+'.json')).resolve()
+            relative = 'conversations/'+str(UUID(owner))+'/operator-prompts/'+str(UUID(identifier))+'.json'
         except ValueError:
             fail('模板引用不合法')
-        if not path.is_relative_to(root):
-            fail('模板位置越界', 'PROMPT_SCOPE_MISMATCH')
-        return path
+        # Reuse R1's resolved namespace/link containment, not another Windows anchor comparison.
+        return safe_path(root, relative)
 
     def _save(self, owner, record):
         try:
