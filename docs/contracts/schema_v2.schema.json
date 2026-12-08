@@ -1,0 +1,1974 @@
+{
+  "$defs": {
+    "ActionCard": {
+      "additionalProperties": false,
+      "properties": {
+        "card_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Expires At Ms",
+          "type": "integer"
+        },
+        "idempotency_key": {
+          "maxLength": 128,
+          "minLength": 8,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "intent_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Intent Sha256",
+          "type": "string"
+        },
+        "issued_at_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Issued At Ms",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "operator_action_card",
+          "title": "Kind",
+          "type": "string"
+        },
+        "project_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Project Id",
+          "type": "string"
+        },
+        "session_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "project_id",
+        "session_id",
+        "card_id",
+        "idempotency_key",
+        "intent_sha256",
+        "issued_at_ms",
+        "expires_at_ms"
+      ],
+      "title": "ActionCard",
+      "type": "object"
+    },
+    "AddToPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "card_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "maxLength": 128,
+          "minLength": 8,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/InputSnapshot"
+          },
+          "minItems": 1,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "insert_at": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Insert At",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "operator_add_to_plan",
+          "title": "Kind",
+          "type": "string"
+        },
+        "plan_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "plan_revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Plan Revision",
+          "type": "integer"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TransformStep"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "card_id",
+        "idempotency_key",
+        "plan_id",
+        "plan_revision",
+        "inputs",
+        "kind",
+        "steps",
+        "insert_at"
+      ],
+      "title": "AddToPlan",
+      "type": "object"
+    },
+    "Axis": {
+      "additionalProperties": false,
+      "properties": {
+        "axis_kind": {
+          "enum": [
+            "wavelength",
+            "component",
+            "feature",
+            "unknown"
+          ],
+          "title": "Axis Kind",
+          "type": "string"
+        },
+        "axis_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Axis Sha256"
+        },
+        "feature_count": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Feature Count",
+          "type": "integer"
+        },
+        "fingerprint_policy": {
+          "enum": [
+            "definition_only",
+            "implementation_bound"
+          ],
+          "title": "Fingerprint Policy",
+          "type": "string"
+        },
+        "implementation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperationIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "names": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Names"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Units"
+        },
+        "wavelength_unit": {
+          "anyOf": [
+            {
+              "enum": [
+                "nm",
+                "um",
+                "µm",
+                "μm"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Wavelength Unit"
+        },
+        "wavelengths": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Wavelengths"
+        }
+      },
+      "required": [
+        "axis_kind",
+        "feature_count",
+        "wavelengths",
+        "wavelength_unit",
+        "names",
+        "units",
+        "fingerprint_policy",
+        "implementation",
+        "axis_sha256"
+      ],
+      "title": "Axis",
+      "type": "object"
+    },
+    "B01": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "enum": [
+            "reference",
+            "scale",
+            "passthrough"
+          ],
+          "title": "Branch",
+          "type": "string"
+        },
+        "fit_state": {
+          "const": "not_required",
+          "title": "Fit State",
+          "type": "string"
+        },
+        "fitted_state_ref": {
+          "title": "Fitted State Ref",
+          "type": "null"
+        },
+        "fitted_state_sha256": {
+          "title": "Fitted State Sha256",
+          "type": "null"
+        },
+        "operation": {
+          "$ref": "#/$defs/OperationIdentity"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Params",
+          "type": "object"
+        }
+      },
+      "required": [
+        "operation",
+        "params",
+        "fit_state",
+        "fitted_state_sha256",
+        "fitted_state_ref",
+        "branch"
+      ],
+      "title": "B01",
+      "type": "object"
+    },
+    "ComparePlans": {
+      "additionalProperties": false,
+      "properties": {
+        "card_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "maxLength": 128,
+          "minLength": 8,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/InputSnapshot"
+          },
+          "minItems": 1,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "kind": {
+          "const": "operator_compare_plans",
+          "title": "Kind",
+          "type": "string"
+        },
+        "plan_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "plan_revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Plan Revision",
+          "type": "integer"
+        },
+        "seed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "split_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Split Id"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/PlanVariant"
+          },
+          "minItems": 2,
+          "title": "Variants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "card_id",
+        "idempotency_key",
+        "plan_id",
+        "plan_revision",
+        "inputs",
+        "kind",
+        "variants",
+        "split_id",
+        "seed"
+      ],
+      "title": "ComparePlans",
+      "type": "object"
+    },
+    "DataModelV2": {
+      "additionalProperties": false,
+      "properties": {
+        "axis": {
+          "$ref": "#/$defs/Axis"
+        },
+        "export": {
+          "$ref": "#/$defs/ExportRecord"
+        },
+        "fitting": {
+          "$ref": "#/$defs/FitInformation"
+        },
+        "identity": {
+          "$ref": "#/$defs/Identity"
+        },
+        "kind": {
+          "const": "data_model_v2",
+          "title": "Kind",
+          "type": "string"
+        },
+        "matrix": {
+          "$ref": "#/$defs/Matrix"
+        },
+        "missing": {
+          "$ref": "#/$defs/MissingStatistics"
+        },
+        "processing": {
+          "$ref": "#/$defs/Processing"
+        },
+        "rows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RowAlignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "shape_kind": {
+          "enum": [
+            "cube",
+            "spectral_table",
+            "feature_table"
+          ],
+          "title": "Shape Kind",
+          "type": "string"
+        },
+        "spatial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpatialCoordinates"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targets": {
+          "$ref": "#/$defs/Targets"
+        },
+        "values": {
+          "$ref": "#/$defs/ValueSemantics"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "identity",
+        "shape_kind",
+        "matrix",
+        "targets",
+        "rows",
+        "spatial",
+        "axis",
+        "values",
+        "processing",
+        "fitting",
+        "missing",
+        "export"
+      ],
+      "title": "DataModelV2",
+      "type": "object"
+    },
+    "ExecuteOnce": {
+      "additionalProperties": false,
+      "properties": {
+        "card_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Card Id",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "maxLength": 128,
+          "minLength": 8,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/InputSnapshot"
+          },
+          "minItems": 1,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "kind": {
+          "const": "operator_execute_once",
+          "title": "Kind",
+          "type": "string"
+        },
+        "plan_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "plan_revision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Plan Revision",
+          "type": "integer"
+        },
+        "variant": {
+          "$ref": "#/$defs/PlanVariant"
+        }
+      },
+      "required": [
+        "card_id",
+        "idempotency_key",
+        "plan_id",
+        "plan_revision",
+        "inputs",
+        "kind",
+        "variant"
+      ],
+      "title": "ExecuteOnce",
+      "type": "object"
+    },
+    "ExportRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "container": {
+          "enum": [
+            "csv",
+            "npz",
+            "mat",
+            "envi"
+          ],
+          "title": "Container",
+          "type": "string"
+        },
+        "created_at": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data_file": {
+          "minLength": 1,
+          "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$",
+          "title": "Data File",
+          "type": "string"
+        },
+        "export_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Export Id",
+          "type": "string"
+        },
+        "file_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "File Sha256"
+        },
+        "metadata_file": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Metadata File"
+        },
+        "scope": {
+          "enum": [
+            "table",
+            "full_cube"
+          ],
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "export_id",
+        "container",
+        "scope",
+        "data_file",
+        "metadata_file",
+        "file_sha256",
+        "created_at"
+      ],
+      "title": "ExportRecord",
+      "type": "object"
+    },
+    "FitInformation": {
+      "additionalProperties": false,
+      "properties": {
+        "fold_id": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fold Id"
+        },
+        "scope": {
+          "enum": [
+            "none",
+            "train",
+            "train_fold",
+            "exploratory",
+            "unknown"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "split_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Split Id"
+        },
+        "state_refs": {
+          "items": {
+            "minLength": 1,
+            "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$",
+            "type": "string"
+          },
+          "title": "State Refs",
+          "type": "array"
+        },
+        "training_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Training Fingerprint"
+        }
+      },
+      "required": [
+        "scope",
+        "split_id",
+        "fold_id",
+        "training_fingerprint",
+        "state_refs"
+      ],
+      "title": "FitInformation",
+      "type": "object"
+    },
+    "Identity": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "data_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Data Fingerprint"
+        },
+        "origin": {
+          "enum": [
+            "native_v2",
+            "legacy_readonly"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "project_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Project Id",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Snapshot Id"
+        }
+      },
+      "required": [
+        "project_id",
+        "artifact_id",
+        "snapshot_id",
+        "data_fingerprint",
+        "origin"
+      ],
+      "title": "Identity",
+      "type": "object"
+    },
+    "InputSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "data_fingerprint": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Data Fingerprint",
+          "type": "string"
+        },
+        "resource_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Snapshot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "resource_id",
+        "snapshot_id",
+        "data_fingerprint"
+      ],
+      "title": "InputSnapshot",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Matrix": {
+      "additionalProperties": false,
+      "properties": {
+        "array_name": {
+          "enum": [
+            "X",
+            "cube"
+          ],
+          "title": "Array Name",
+          "type": "string"
+        },
+        "precision": {
+          "enum": [
+            "preserve",
+            "float64",
+            "float32_lossy",
+            "unknown"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 2,
+          "title": "Shape",
+          "type": "array"
+        },
+        "source_dtype": {
+          "enum": [
+            "uint8",
+            "uint16",
+            "uint32",
+            "uint64",
+            "int8",
+            "int16",
+            "int32",
+            "int64",
+            "float16",
+            "float32",
+            "float64",
+            "unknown"
+          ],
+          "title": "Source Dtype",
+          "type": "string"
+        },
+        "storage_dtype": {
+          "enum": [
+            "uint8",
+            "uint16",
+            "uint32",
+            "uint64",
+            "int8",
+            "int16",
+            "int32",
+            "int64",
+            "float16",
+            "float32",
+            "float64",
+            "unknown"
+          ],
+          "title": "Storage Dtype",
+          "type": "string"
+        },
+        "value_origin": {
+          "enum": [
+            "source",
+            "computed",
+            "unknown"
+          ],
+          "title": "Value Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "array_name",
+        "shape",
+        "source_dtype",
+        "storage_dtype",
+        "value_origin",
+        "precision"
+      ],
+      "title": "Matrix",
+      "type": "object"
+    },
+    "MissingStatistics": {
+      "additionalProperties": false,
+      "properties": {
+        "all_missing_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "All Missing Columns"
+        },
+        "column_missing_counts": {
+          "anyOf": [
+            {
+              "items": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Column Missing Counts"
+        },
+        "infinity_count": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Infinity Count"
+        },
+        "max_row_missing": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Row Missing"
+        },
+        "policy": {
+          "const": "preserve",
+          "title": "Policy",
+          "type": "string"
+        },
+        "row_missing_counts": {
+          "anyOf": [
+            {
+              "items": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Row Missing Counts"
+        },
+        "row_missing_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Row Missing Ref"
+        },
+        "row_missing_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Row Missing Sha256"
+        },
+        "row_missing_storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "embedded",
+                "sidecar",
+                "summary_only"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Row Missing Storage"
+        },
+        "rows_with_missing": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rows With Missing"
+        },
+        "target_policy": {
+          "const": "no_implicit_fill_or_drop",
+          "title": "Target Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "row_missing_storage",
+        "row_missing_counts",
+        "rows_with_missing",
+        "max_row_missing",
+        "row_missing_ref",
+        "row_missing_sha256",
+        "column_missing_counts",
+        "all_missing_columns",
+        "infinity_count",
+        "policy",
+        "target_policy"
+      ],
+      "title": "MissingStatistics",
+      "type": "object"
+    },
+    "OperationIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "canonical_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Canonical Id",
+          "type": "string"
+        },
+        "implementation_version": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Implementation Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonical_id",
+        "adapter",
+        "implementation_version"
+      ],
+      "title": "OperationIdentity",
+      "type": "object"
+    },
+    "PlanVariant": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline": {
+          "title": "Baseline",
+          "type": "boolean"
+        },
+        "recipe_version_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Recipe Version Id"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TransformStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "variant_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Variant Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variant_id",
+        "baseline",
+        "recipe_version_id",
+        "steps"
+      ],
+      "title": "PlanVariant",
+      "type": "object"
+    },
+    "PredictionCompatibility": {
+      "additionalProperties": false,
+      "description": "Compatibility assertion, not prediction or artifact verification.",
+      "properties": {
+        "actual_axis": {
+          "$ref": "#/$defs/Axis"
+        },
+        "actual_transform_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Actual Transform Fingerprint"
+        },
+        "expected_axis": {
+          "$ref": "#/$defs/Axis"
+        },
+        "expected_transform_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Expected Transform Fingerprint"
+        },
+        "kind": {
+          "const": "prediction_compatibility",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "expected_axis",
+        "actual_axis",
+        "expected_transform_fingerprint",
+        "actual_transform_fingerprint"
+      ],
+      "title": "PredictionCompatibility",
+      "type": "object"
+    },
+    "PriorReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotency_key": {
+          "maxLength": 128,
+          "minLength": 8,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "intent_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Intent Sha256",
+          "type": "string"
+        },
+        "receipt_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Receipt Id",
+          "type": "string"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Task Id"
+        }
+      },
+      "required": [
+        "idempotency_key",
+        "intent_sha256",
+        "receipt_id",
+        "task_id"
+      ],
+      "title": "PriorReceipt",
+      "type": "object"
+    },
+    "Processing": {
+      "additionalProperties": false,
+      "properties": {
+        "b01": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/B01"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input_values": {
+          "$ref": "#/$defs/ValueSemantics"
+        },
+        "path": {
+          "enum": [
+            "image_run",
+            "table_run",
+            "none",
+            "unknown"
+          ],
+          "title": "Path",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "known",
+            "unknown"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TransformStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "transform_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Transform Fingerprint"
+        }
+      },
+      "required": [
+        "path",
+        "input_values",
+        "b01",
+        "steps",
+        "state",
+        "transform_fingerprint"
+      ],
+      "title": "Processing",
+      "type": "object"
+    },
+    "RegionIndexEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "region_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Region Id",
+          "type": "string"
+        },
+        "source_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "region_id"
+      ],
+      "title": "RegionIndexEntry",
+      "type": "object"
+    },
+    "RegionMap": {
+      "additionalProperties": false,
+      "description": "Output description only; does not read an array or replay regions.",
+      "properties": {
+        "array_ref": {
+          "minLength": 1,
+          "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$",
+          "title": "Array Ref",
+          "type": "string"
+        },
+        "kind": {
+          "const": "region_map",
+          "title": "Kind",
+          "type": "string"
+        },
+        "region_index": {
+          "items": {
+            "$ref": "#/$defs/RegionIndexEntry"
+          },
+          "title": "Region Index",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "array_ref",
+        "region_index"
+      ],
+      "title": "RegionMap",
+      "type": "object"
+    },
+    "RegionMapPolicy": {
+      "additionalProperties": false,
+      "description": "Declaration only; coverage/raster replay lives outside this package.",
+      "properties": {
+        "add": {
+          "const": "last_add_wins",
+          "title": "Add",
+          "type": "string"
+        },
+        "changes_label_map": {
+          "const": false,
+          "title": "Changes Label Map",
+          "type": "boolean"
+        },
+        "changes_raster_rule_version": {
+          "const": false,
+          "title": "Changes Raster Rule Version",
+          "type": "boolean"
+        },
+        "erase": {
+          "const": "clear",
+          "title": "Erase",
+          "type": "string"
+        },
+        "key": {
+          "const": "source_id+region_id",
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "const": "region_map_policy",
+          "title": "Kind",
+          "type": "string"
+        },
+        "order": {
+          "const": "document_regions",
+          "title": "Order",
+          "type": "string"
+        },
+        "uncertain": {
+          "const": "clear",
+          "title": "Uncertain",
+          "type": "string"
+        },
+        "unknown_value": {
+          "const": -1,
+          "title": "Unknown Value",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "order",
+        "add",
+        "erase",
+        "uncertain",
+        "key",
+        "unknown_value",
+        "changes_label_map",
+        "changes_raster_rule_version"
+      ],
+      "title": "RegionMapPolicy",
+      "type": "object"
+    },
+    "RowAlignment": {
+      "additionalProperties": false,
+      "properties": {
+        "group_ids": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Group Ids",
+          "type": "array"
+        },
+        "grouping_basis": {
+          "enum": [
+            "source",
+            "sample",
+            "unknown"
+          ],
+          "title": "Grouping Basis",
+          "type": "string"
+        },
+        "grouping_scope_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Grouping Scope Id"
+        },
+        "region_ids": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "const": -1,
+                "type": "integer"
+              }
+            ]
+          },
+          "title": "Region Ids",
+          "type": "array"
+        },
+        "row_ids": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Row Ids",
+          "type": "array"
+        },
+        "sample_ids": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Sample Ids",
+          "type": "array"
+        },
+        "sample_mapping_status": {
+          "enum": [
+            "user_confirmed",
+            "unknown"
+          ],
+          "title": "Sample Mapping Status",
+          "type": "string"
+        },
+        "source_ids": {
+          "items": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Source Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "row_ids",
+        "source_ids",
+        "region_ids",
+        "sample_ids",
+        "group_ids",
+        "grouping_scope_id",
+        "grouping_basis",
+        "sample_mapping_status"
+      ],
+      "title": "RowAlignment",
+      "type": "object"
+    },
+    "SpatialCoordinates": {
+      "additionalProperties": false,
+      "properties": {
+        "cols": {
+          "items": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Cols",
+          "type": "array"
+        },
+        "coordinate_base": {
+          "const": 0,
+          "title": "Coordinate Base",
+          "type": "integer"
+        },
+        "rows": {
+          "items": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "source_shapes": {
+          "additionalProperties": {
+            "items": {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "title": "Source Shapes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "coordinate_base",
+        "rows",
+        "cols",
+        "source_shapes"
+      ],
+      "title": "SpatialCoordinates",
+      "type": "object"
+    },
+    "SubmissionCheck": {
+      "additionalProperties": false,
+      "description": "Server-only validation fixture; these trusted fields are not a request.",
+      "properties": {
+        "action": {
+          "discriminator": {
+            "mapping": {
+              "operator_add_to_plan": "#/$defs/AddToPlan",
+              "operator_compare_plans": "#/$defs/ComparePlans",
+              "operator_execute_once": "#/$defs/ExecuteOnce"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AddToPlan"
+            },
+            {
+              "$ref": "#/$defs/ExecuteOnce"
+            },
+            {
+              "$ref": "#/$defs/ComparePlans"
+            }
+          ],
+          "title": "Action"
+        },
+        "card": {
+          "$ref": "#/$defs/ActionCard"
+        },
+        "current_intent_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Current Intent Sha256",
+          "type": "string"
+        },
+        "kind": {
+          "const": "operator_submission_check",
+          "title": "Kind",
+          "type": "string"
+        },
+        "now_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Now Ms",
+          "type": "integer"
+        },
+        "prior": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriorReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server_project_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Server Project Id",
+          "type": "string"
+        },
+        "server_session_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Server Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "action",
+        "card",
+        "server_project_id",
+        "server_session_id",
+        "current_intent_sha256",
+        "now_ms",
+        "prior"
+      ],
+      "title": "SubmissionCheck",
+      "type": "object"
+    },
+    "Targets": {
+      "additionalProperties": false,
+      "properties": {
+        "array_name": {
+          "anyOf": [
+            {
+              "const": "y",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Array Name"
+        },
+        "classes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Classes",
+          "type": "object"
+        },
+        "dtype": {
+          "enum": [
+            "integer",
+            "float64",
+            "utf8",
+            "none",
+            "unknown"
+          ],
+          "title": "Dtype",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "classification",
+            "regression",
+            "none",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "missing_count": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Missing Count"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "kind",
+        "array_name",
+        "dtype",
+        "unit",
+        "classes",
+        "missing_count"
+      ],
+      "title": "Targets",
+      "type": "object"
+    },
+    "TransformStep": {
+      "additionalProperties": false,
+      "properties": {
+        "fit_state": {
+          "enum": [
+            "not_required",
+            "unfitted",
+            "frozen",
+            "unknown"
+          ],
+          "title": "Fit State",
+          "type": "string"
+        },
+        "fitted_state_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fitted State Ref"
+        },
+        "fitted_state_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fitted State Sha256"
+        },
+        "operation": {
+          "$ref": "#/$defs/OperationIdentity"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Params",
+          "type": "object"
+        }
+      },
+      "required": [
+        "operation",
+        "params",
+        "fit_state",
+        "fitted_state_sha256",
+        "fitted_state_ref"
+      ],
+      "title": "TransformStep",
+      "type": "object"
+    },
+    "ValueSemantics": {
+      "additionalProperties": false,
+      "properties": {
+        "declaration_source": {
+          "enum": [
+            "user",
+            "processing",
+            "legacy_unknown"
+          ],
+          "title": "Declaration Source",
+          "type": "string"
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Offset"
+        },
+        "quantity": {
+          "enum": [
+            "dn",
+            "reflectance",
+            "absorbance",
+            "intensity",
+            "transformed",
+            "unknown"
+          ],
+          "title": "Quantity",
+          "type": "string"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scale"
+        },
+        "stage": {
+          "enum": [
+            "raw_dn",
+            "reflectance",
+            "absorbance",
+            "preprocessed",
+            "unknown"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Unit"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "stage",
+        "quantity",
+        "unit",
+        "scale",
+        "offset",
+        "declaration_source",
+        "warnings"
+      ],
+      "title": "ValueSemantics",
+      "type": "object"
+    }
+  },
+  "$id": "urn:spectrumagent:contracts:v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "discriminator": {
+    "mapping": {
+      "data_model_v2": "#/$defs/DataModelV2",
+      "operator_action_card": "#/$defs/ActionCard",
+      "operator_add_to_plan": "#/$defs/AddToPlan",
+      "operator_compare_plans": "#/$defs/ComparePlans",
+      "operator_execute_once": "#/$defs/ExecuteOnce",
+      "operator_submission_check": "#/$defs/SubmissionCheck",
+      "prediction_compatibility": "#/$defs/PredictionCompatibility",
+      "region_map": "#/$defs/RegionMap",
+      "region_map_policy": "#/$defs/RegionMapPolicy"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/DataModelV2"
+    },
+    {
+      "$ref": "#/$defs/AddToPlan"
+    },
+    {
+      "$ref": "#/$defs/ExecuteOnce"
+    },
+    {
+      "$ref": "#/$defs/ComparePlans"
+    },
+    {
+      "$ref": "#/$defs/ActionCard"
+    },
+    {
+      "$ref": "#/$defs/SubmissionCheck"
+    },
+    {
+      "$ref": "#/$defs/RegionMapPolicy"
+    },
+    {
+      "$ref": "#/$defs/RegionMap"
+    },
+    {
+      "$ref": "#/$defs/PredictionCompatibility"
+    }
+  ],
+  "title": "SpectrumAgent data and execution contracts v2"
+}
