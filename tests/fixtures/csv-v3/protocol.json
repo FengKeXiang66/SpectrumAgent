@@ -1,0 +1,12 @@
+{
+  "protocol_id": "closed-set-fixture",
+  "protocol_version": 1,
+  "task": "classification",
+  "evaluation": "cross_batch_closed_set",
+  "train_batches": [
+    "B1"
+  ],
+  "test_batches": [
+    "B2"
+  ]
+}

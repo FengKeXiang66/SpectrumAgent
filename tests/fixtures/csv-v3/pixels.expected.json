@@ -1,0 +1,82 @@
+{
+  "X": [
+    [
+      "1",
+      "10"
+    ],
+    [
+      "109",
+      "190"
+    ]
+  ],
+  "y": [
+    "0",
+    "1"
+  ],
+  "storage_dtype": "uint16",
+  "target_dtype": "integer",
+  "row_info": [
+    {
+      "row_id": "p-A",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": "source:image-A",
+      "row": 0,
+      "col": 0,
+      "y": "0"
+    },
+    {
+      "row_id": "p-B",
+      "source_id": "image-B",
+      "region_id": "r-B",
+      "sample_id": null,
+      "batch_id": "B2",
+      "group_id": "source:image-B",
+      "row": 2,
+      "col": 2,
+      "y": "1"
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": "specified_pixels",
+  "row_semantics": "pixel",
+  "support": [
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "2b7acf59db8d4fcaafbaac1f3635c58671bcf96c88e1efd769c42763fa5fd59f"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "22cea918de0c0f2c8b1abb1262ce863cb5a8e9e815eb615e53e01a14f8755b38"
+    }
+  ],
+  "csv_sha256": "7825ee874d369cdea3bfdb44c656049aaddfeb4e8545842946ec592f5912c9cb"
+}

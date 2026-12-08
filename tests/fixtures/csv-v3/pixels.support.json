@@ -1,0 +1,24 @@
+[
+  {
+    "row_id": "p-A",
+    "source_id": "image-A",
+    "region_id": "r-A",
+    "pixels": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "row_id": "p-B",
+    "source_id": "image-B",
+    "region_id": "r-B",
+    "pixels": [
+      [
+        2,
+        2
+      ]
+    ]
+  }
+]

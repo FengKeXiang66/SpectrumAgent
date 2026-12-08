@@ -1,0 +1,3 @@
+row_id,source_id,region_id,sample_id,batch_id,group_id,row,col,y,f000001,f000002
+median-A,image-A,r-A,sample-A,B1,sample:sample-A,,,,5.0,50.0
+median-B,image-B,r-B,sample-B,B2,sample:sample-B,,,,105.0,150.0

@@ -1,0 +1,24 @@
+[
+  {
+    "row_id": "eroded-A",
+    "source_id": "image-A",
+    "region_id": "r-A",
+    "pixels": [
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  {
+    "row_id": "eroded-B",
+    "source_id": "image-B",
+    "region_id": "r-B",
+    "pixels": [
+      [
+        1,
+        1
+      ]
+    ]
+  }
+]

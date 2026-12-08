@@ -1,0 +1,82 @@
+{
+  "X": [
+    [
+      "5",
+      "50"
+    ],
+    [
+      "105",
+      "150"
+    ]
+  ],
+  "y": [
+    "类,A",
+    "类\"B"
+  ],
+  "storage_dtype": "uint16",
+  "target_dtype": "utf8",
+  "row_info": [
+    {
+      "row_id": "c-A",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": "batch:B1",
+      "row": 1,
+      "col": 1,
+      "y": "类,A"
+    },
+    {
+      "row_id": "c-B",
+      "source_id": "image-B",
+      "region_id": "r-B",
+      "sample_id": null,
+      "batch_id": "B2",
+      "group_id": "batch:B2",
+      "row": 1,
+      "col": 1,
+      "y": "类\"B"
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": "region_center",
+  "row_semantics": "pixel",
+  "support": [
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "9b462936acd7cd90d91bc5e73ddaafda5c37a77aca35fdf8807caf4abe3f5993"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "fdbbf4b301d746cbb4e0fdc07b0e270b67710f1b9bab56ee329dacefcf968dd6"
+    }
+  ],
+  "csv_sha256": "10eea412b5478cfe34fd53b26c962f3453d071ef0cd3d2b251e923c769727882"
+}

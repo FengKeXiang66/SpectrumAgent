@@ -1,0 +1,3 @@
+row_id,source_id,region_id,sample_id,batch_id,group_id,row,col,y,f000001,f000002
+mean-A,image-A,r-A,,B1,,,,1.25,5.0,50.0
+mean-B,image-B,r-B,,,,,,,105.0,150.0

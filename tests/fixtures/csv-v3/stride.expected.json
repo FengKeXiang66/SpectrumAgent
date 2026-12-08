@@ -1,0 +1,128 @@
+{
+  "X": [
+    [
+      "1",
+      "10"
+    ],
+    [
+      "3",
+      "30"
+    ],
+    [
+      "7",
+      "70"
+    ],
+    [
+      "9",
+      "90"
+    ]
+  ],
+  "y": [
+    null,
+    null,
+    null,
+    null
+  ],
+  "storage_dtype": "uint16",
+  "target_dtype": "none",
+  "row_info": [
+    {
+      "row_id": "s-0-0",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": 0,
+      "col": 0,
+      "y": null
+    },
+    {
+      "row_id": "s-0-2",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": 0,
+      "col": 2,
+      "y": null
+    },
+    {
+      "row_id": "s-2-0",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": 2,
+      "col": 0,
+      "y": null
+    },
+    {
+      "row_id": "s-2-2",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": 2,
+      "col": 2,
+      "y": null
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": "stride",
+  "row_semantics": "pixel",
+  "support": [
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "2b7acf59db8d4fcaafbaac1f3635c58671bcf96c88e1efd769c42763fa5fd59f"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "9d603a71fa6e755bc54fd18c6c35afcfe6f8eada1022080b3fe81c8217041ae5"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "9555b7c641849ef30fb03ef2ff64232cea449a6e0eb755334bf03c722309f87e"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 1,
+      "support_sha256": "3c45ce6ddd50c491253870916d696e8f11a076fe4c222de564efa85c806690c7"
+    }
+  ],
+  "csv_sha256": "4c2f8b39d20b541d47d5601e40b65e54c134a9f25729bd79577e816d4ac9f320"
+}

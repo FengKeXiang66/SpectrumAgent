@@ -1,0 +1,54 @@
+{
+  "X": [
+    [
+      "-9223372036854775808",
+      "9223372036854775807"
+    ]
+  ],
+  "y": [
+    "-9223372036854775808"
+  ],
+  "storage_dtype": "int64",
+  "target_dtype": "integer",
+  "row_info": [
+    {
+      "row_id": "legacy-observation",
+      "source_id": "legacy-source",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": "-9223372036854775808"
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": null,
+  "row_semantics": "external_observation",
+  "support": [
+    null
+  ],
+  "csv_sha256": "d80c9b9925cbe56dd0738db327ff722d76c4cb292f0ca964ac3dd2d22d4e6355"
+}

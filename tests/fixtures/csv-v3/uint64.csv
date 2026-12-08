@@ -1,0 +1,3 @@
+row_id,source_id,region_id,sample_id,batch_id,group_id,row,col,y,f000001,f000002
+u-1,counter-A,,,B1,source:counter-A,,,0,9007199254740993,18446744073709551615
+u-2,counter-A,,,B1,source:counter-A,,,1,0,42

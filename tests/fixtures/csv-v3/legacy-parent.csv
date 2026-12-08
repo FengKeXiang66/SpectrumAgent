@@ -1,0 +1,2 @@
+row_id,source_id,region_id,sample_id,batch_id,group_id,row,col,y,f000001,f000002
+legacy-observation,legacy-source,,,,,,,-9223372036854775808,-9223372036854775808,9223372036854775807

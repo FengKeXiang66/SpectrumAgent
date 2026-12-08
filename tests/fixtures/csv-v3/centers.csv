@@ -1,0 +1,3 @@
+row_id,source_id,region_id,sample_id,batch_id,group_id,row,col,y,f000001,f000002
+c-A,image-A,r-A,,B1,batch:B1,1,1,"类,A",5,50
+c-B,image-B,r-B,,B2,batch:B2,1,1,"类""B",105,150

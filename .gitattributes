@@ -6,3 +6,5 @@
 src-tauri/Cargo.lock text eol=lf
 # Preserve the bundled NSIS template byte-for-byte.
 src-tauri/nsis/*.nsi -text -whitespace
+# Canonical CSV v3 fixture bytes and SHA256 must survive Windows checkouts.
+tests/fixtures/csv-v3/*.csv text eol=lf

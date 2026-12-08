@@ -1,0 +1,16 @@
+{
+  "kind": "acquisition",
+  "declaration_id": "batch-declaration-legacy-parent",
+  "revision": 1,
+  "declaration_source": "user",
+  "ordinary_without_complete_batches_confirmed": true,
+  "row_ids": [
+    "legacy-observation"
+  ],
+  "source_ids": [
+    "legacy-source"
+  ],
+  "batch_ids": [
+    null
+  ]
+}

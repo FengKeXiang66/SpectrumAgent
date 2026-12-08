@@ -1,0 +1,90 @@
+{
+  "X": [
+    [
+      "1.0",
+      "10.0"
+    ],
+    [
+      "2.0",
+      "20.0"
+    ],
+    [
+      "3.0",
+      "30.0"
+    ]
+  ],
+  "y": [
+    "NaN",
+    null,
+    "unknown"
+  ],
+  "storage_dtype": "float64",
+  "target_dtype": "utf8",
+  "row_info": [
+    {
+      "row_id": "label-1",
+      "source_id": "external-labels",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": "NaN"
+    },
+    {
+      "row_id": "label-2",
+      "source_id": "external-labels",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": null
+    },
+    {
+      "row_id": "label-3",
+      "source_id": "external-labels",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": "B2",
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": "unknown"
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": null,
+  "row_semantics": "external_observation",
+  "support": [
+    null,
+    null,
+    null
+  ],
+  "csv_sha256": "e98bec4a4af6db1cff0901d5fa85b50f1b919ea1294314d95a2666456024fd43"
+}

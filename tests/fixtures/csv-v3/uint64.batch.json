@@ -1,0 +1,19 @@
+{
+  "kind": "acquisition",
+  "declaration_id": "batch-declaration-uint64",
+  "revision": 1,
+  "declaration_source": "user",
+  "ordinary_without_complete_batches_confirmed": false,
+  "row_ids": [
+    "u-1",
+    "u-2"
+  ],
+  "source_ids": [
+    "counter-A",
+    "counter-A"
+  ],
+  "batch_ids": [
+    "B1",
+    "B1"
+  ]
+}

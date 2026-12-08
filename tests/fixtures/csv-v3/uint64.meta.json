@@ -1,0 +1,168 @@
+{
+  "kind": "data_model_v3",
+  "schema_version": 3,
+  "identity": {
+    "project_id": "fixture-project",
+    "artifact_id": "uint64",
+    "snapshot_id": "snapshot-uint64",
+    "data_fingerprint": "998dadc970e0ee5c7e645241cdb41d2443fd78d8ed244f496fc83f4a3d54a124",
+    "origin": "native_v3"
+  },
+  "creation": "external_csv",
+  "parents": [],
+  "protocol_ref": null,
+  "shape_kind": "feature_table",
+  "matrix": {
+    "array_name": "X",
+    "shape": [
+      2,
+      2
+    ],
+    "source_dtype": "uint64",
+    "storage_dtype": "uint64",
+    "value_origin": "source",
+    "precision": "preserve"
+  },
+  "targets": {
+    "kind": "classification",
+    "dtype": "integer",
+    "unit": null,
+    "classes": {
+      "0": "A",
+      "1": "B"
+    },
+    "missing_count": 0
+  },
+  "rows": {
+    "row_ids": [
+      "u-1",
+      "u-2"
+    ],
+    "source_ids": [
+      "counter-A",
+      "counter-A"
+    ],
+    "region_ids": [
+      null,
+      null
+    ],
+    "sample_ids": [
+      null,
+      null
+    ],
+    "batch_ids": [
+      "B1",
+      "B1"
+    ],
+    "group_ids": [
+      "source:counter-A",
+      "source:counter-A"
+    ],
+    "grouping_basis": "source",
+    "grouping_scope_id": "frozen-experiment-fixture",
+    "sample_mapping_status": "unknown"
+  },
+  "spatial": {
+    "coordinate_base": 0,
+    "rows": [
+      null,
+      null
+    ],
+    "cols": [
+      null,
+      null
+    ],
+    "source_shapes": {}
+  },
+  "axis": {
+    "axis_kind": "feature",
+    "feature_count": 2,
+    "wavelengths": null,
+    "wavelength_unit": null,
+    "names": [
+      "count-1",
+      "count-2"
+    ],
+    "units": [
+      "1",
+      "1"
+    ],
+    "fingerprint_policy": "definition_only",
+    "implementation": null,
+    "axis_sha256": "985619652f6ca047da4c3238443c71caf9428cb69d02dd6f64eb4e5e6e099c81"
+  },
+  "values": {
+    "stage": "raw_dn",
+    "quantity": "dn",
+    "unit": "count",
+    "scale": 1,
+    "offset": 0,
+    "declaration_source": "user",
+    "warnings": []
+  },
+  "processing": {
+    "path": "none",
+    "input_values": {
+      "stage": "raw_dn",
+      "quantity": "dn",
+      "unit": "count",
+      "scale": 1,
+      "offset": 0,
+      "declaration_source": "user",
+      "warnings": []
+    },
+    "b01": null,
+    "steps": [],
+    "state": "known",
+    "transform_fingerprint": "496faebb2383bff3c00ff4db59feca7ecaf661bcdde32cc236c31318cc167dab"
+  },
+  "fitting": {
+    "scope": "none",
+    "split_id": null,
+    "fold_id": null,
+    "training_fingerprint": null,
+    "state_refs": []
+  },
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "csv": {
+    "profile": "SA-CSV-3",
+    "feature_columns": [
+      "f000001",
+      "f000002"
+    ],
+    "sha256": "b79ec60bf8b7df0d5c2f6ae9fe6a2ab3ca0b52fb1d448d815a421dc06acbb224"
+  },
+  "batch_declaration": {
+    "kind": "acquisition",
+    "declaration_source": "user",
+    "declaration_id": "batch-declaration-uint64",
+    "revision": 1,
+    "evidence_sha256": "2e1107da62da6999b6be5cf92f2fd99120dea9e74eb5ca3413a51a4ba46fd9ae",
+    "ordinary_without_complete_batches_confirmed": false
+  },
+  "extraction": null,
+  "sources": [],
+  "region_map_policy": null,
+  "support": [
+    null,
+    null
+  ]
+}

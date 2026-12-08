@@ -1,0 +1,4 @@
+row_id,source_id,region_id,sample_id,batch_id,group_id,row,col,y,f000001,f000002,f000003,f000004
+nf-1,external-A,,,B1,,,,9007199254740993,NaN,Inf,1.0,-0.0
+nf-2,external-A,,,,,,,,NaN,-Inf,NaN,1e-300
+nf-3,external-B,,,B2,,,,-3,NaN,4.0,5.0,1.0000000000000002

@@ -1,0 +1,82 @@
+{
+  "X": [
+    [
+      "5.0",
+      "50.0"
+    ],
+    [
+      "105.0",
+      "150.0"
+    ]
+  ],
+  "y": [
+    "0",
+    "1"
+  ],
+  "storage_dtype": "float32",
+  "target_dtype": "integer",
+  "row_info": [
+    {
+      "row_id": "eroded-A",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": "batch:B1",
+      "row": null,
+      "col": null,
+      "y": "0"
+    },
+    {
+      "row_id": "eroded-B",
+      "source_id": "image-B",
+      "region_id": "r-B",
+      "sample_id": null,
+      "batch_id": "B2",
+      "group_id": "batch:B2",
+      "row": null,
+      "col": null,
+      "y": "1"
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": "eroded_mean",
+  "row_semantics": "region_aggregate",
+  "support": [
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 1,
+      "participating_pixels": 1,
+      "support_sha256": "9b462936acd7cd90d91bc5e73ddaafda5c37a77aca35fdf8807caf4abe3f5993"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 1,
+      "participating_pixels": 1,
+      "support_sha256": "fdbbf4b301d746cbb4e0fdc07b0e270b67710f1b9bab56ee329dacefcf968dd6"
+    }
+  ],
+  "csv_sha256": "7d072068221937e0f62c19ccb5fdfca0720219daf0aed88d5a9506bd2d31050f"
+}

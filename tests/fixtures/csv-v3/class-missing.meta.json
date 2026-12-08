@@ -1,0 +1,176 @@
+{
+  "kind": "data_model_v3",
+  "schema_version": 3,
+  "identity": {
+    "project_id": "fixture-project",
+    "artifact_id": "class-missing",
+    "snapshot_id": "snapshot-class-missing",
+    "data_fingerprint": "ef4881d546d07b76656b66bd779128082281ee780e7eba4f06d82fbc8fd8f898",
+    "origin": "native_v3"
+  },
+  "creation": "external_csv",
+  "parents": [],
+  "protocol_ref": null,
+  "shape_kind": "spectral_table",
+  "matrix": {
+    "array_name": "X",
+    "shape": [
+      3,
+      2
+    ],
+    "source_dtype": "float64",
+    "storage_dtype": "float64",
+    "value_origin": "source",
+    "precision": "preserve"
+  },
+  "targets": {
+    "kind": "classification",
+    "dtype": "utf8",
+    "unit": null,
+    "classes": {
+      "NaN": "known class called NaN",
+      "unknown": "known class called unknown"
+    },
+    "missing_count": 1
+  },
+  "rows": {
+    "row_ids": [
+      "label-1",
+      "label-2",
+      "label-3"
+    ],
+    "source_ids": [
+      "external-labels",
+      "external-labels",
+      "external-labels"
+    ],
+    "region_ids": [
+      null,
+      null,
+      null
+    ],
+    "sample_ids": [
+      null,
+      null,
+      null
+    ],
+    "batch_ids": [
+      "B1",
+      "B1",
+      "B2"
+    ],
+    "group_ids": [
+      null,
+      null,
+      null
+    ],
+    "grouping_basis": "unknown",
+    "grouping_scope_id": null,
+    "sample_mapping_status": "unknown"
+  },
+  "spatial": {
+    "coordinate_base": 0,
+    "rows": [
+      null,
+      null,
+      null
+    ],
+    "cols": [
+      null,
+      null,
+      null
+    ],
+    "source_shapes": {}
+  },
+  "axis": {
+    "axis_kind": "unknown",
+    "feature_count": 2,
+    "wavelengths": null,
+    "wavelength_unit": null,
+    "names": null,
+    "units": null,
+    "fingerprint_policy": "definition_only",
+    "implementation": null,
+    "axis_sha256": null
+  },
+  "values": {
+    "stage": "unknown",
+    "quantity": "unknown",
+    "unit": null,
+    "scale": null,
+    "offset": null,
+    "declaration_source": "user",
+    "warnings": [
+      "No physical value meaning asserted"
+    ]
+  },
+  "processing": {
+    "path": "unknown",
+    "input_values": {
+      "stage": "unknown",
+      "quantity": "unknown",
+      "unit": null,
+      "scale": null,
+      "offset": null,
+      "declaration_source": "user",
+      "warnings": [
+        "No physical value meaning asserted"
+      ]
+    },
+    "b01": null,
+    "steps": [],
+    "state": "unknown",
+    "transform_fingerprint": null
+  },
+  "fitting": {
+    "scope": "none",
+    "split_id": null,
+    "fold_id": null,
+    "training_fingerprint": null,
+    "state_refs": []
+  },
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "csv": {
+    "profile": "SA-CSV-3",
+    "feature_columns": [
+      "f000001",
+      "f000002"
+    ],
+    "sha256": "e98bec4a4af6db1cff0901d5fa85b50f1b919ea1294314d95a2666456024fd43"
+  },
+  "batch_declaration": {
+    "kind": "acquisition",
+    "declaration_source": "user",
+    "declaration_id": "batch-declaration-class-missing",
+    "revision": 1,
+    "evidence_sha256": "94e78cedbdc92c54dda474f7457f05c74ee633177c3e2ca35883e551006dd0c2",
+    "ordinary_without_complete_batches_confirmed": false
+  },
+  "extraction": null,
+  "sources": [],
+  "region_map_policy": null,
+  "support": [
+    null,
+    null,
+    null
+  ]
+}

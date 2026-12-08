@@ -1,0 +1,102 @@
+{
+  "X": [
+    [
+      "NaN",
+      "Inf",
+      "1.0",
+      "-0.0"
+    ],
+    [
+      "NaN",
+      "-Inf",
+      "NaN",
+      "1e-300"
+    ],
+    [
+      "NaN",
+      "4.0",
+      "5.0",
+      "1.0000000000000002"
+    ]
+  ],
+  "y": [
+    "9007199254740993",
+    null,
+    "-3"
+  ],
+  "storage_dtype": "float64",
+  "target_dtype": "integer",
+  "row_info": [
+    {
+      "row_id": "nf-1",
+      "source_id": "external-A",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": "9007199254740993"
+    },
+    {
+      "row_id": "nf-2",
+      "source_id": "external-A",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": null
+    },
+    {
+      "row_id": "nf-3",
+      "source_id": "external-B",
+      "region_id": null,
+      "sample_id": null,
+      "batch_id": "B2",
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": "-3"
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002",
+    "f000003",
+    "f000004"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      1,
+      2,
+      1
+    ],
+    "rows_with_missing": 3,
+    "max_row_missing": 2,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      3,
+      0,
+      1,
+      0
+    ],
+    "all_missing_columns": [
+      0
+    ],
+    "infinity_count": 2,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": null,
+  "row_semantics": "external_observation",
+  "support": [
+    null,
+    null,
+    null
+  ],
+  "csv_sha256": "f3aa71cddc820f449ee29d26fb2b638c1bf58b0c794e4a941ee02bbb00b70993"
+}

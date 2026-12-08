@@ -1,0 +1,116 @@
+{
+  "profile": "SA-CSV-3",
+  "cases": [
+    {
+      "name": "pixels",
+      "csv": "pixels.csv",
+      "metadata": "pixels.meta.json",
+      "expected": "pixels.expected.json"
+    },
+    {
+      "name": "centers",
+      "csv": "centers.csv",
+      "metadata": "centers.meta.json",
+      "expected": "centers.expected.json"
+    },
+    {
+      "name": "stride",
+      "csv": "stride.csv",
+      "metadata": "stride.meta.json",
+      "expected": "stride.expected.json"
+    },
+    {
+      "name": "means",
+      "csv": "means.csv",
+      "metadata": "means.meta.json",
+      "expected": "means.expected.json"
+    },
+    {
+      "name": "medians",
+      "csv": "medians.csv",
+      "metadata": "medians.meta.json",
+      "expected": "medians.expected.json"
+    },
+    {
+      "name": "eroded",
+      "csv": "eroded.csv",
+      "metadata": "eroded.meta.json",
+      "expected": "eroded.expected.json"
+    },
+    {
+      "name": "nonfinite",
+      "csv": "nonfinite.csv",
+      "metadata": "nonfinite.meta.json",
+      "expected": "nonfinite.expected.json"
+    },
+    {
+      "name": "uint64",
+      "csv": "uint64.csv",
+      "metadata": "uint64.meta.json",
+      "expected": "uint64.expected.json"
+    },
+    {
+      "name": "components",
+      "csv": "components.csv",
+      "metadata": "components.meta.json",
+      "expected": "components.expected.json"
+    },
+    {
+      "name": "legacy-parent",
+      "csv": "legacy-parent.csv",
+      "metadata": "legacy-parent.meta.json",
+      "expected": "legacy-parent.expected.json"
+    },
+    {
+      "name": "class-missing",
+      "csv": "class-missing.csv",
+      "metadata": "class-missing.meta.json",
+      "expected": "class-missing.expected.json"
+    }
+  ],
+  "source_cube_A": [
+    [
+      [
+        1,
+        10
+      ],
+      [
+        2,
+        20
+      ],
+      [
+        3,
+        30
+      ]
+    ],
+    [
+      [
+        4,
+        40
+      ],
+      [
+        5,
+        50
+      ],
+      [
+        6,
+        60
+      ]
+    ],
+    [
+      [
+        7,
+        70
+      ],
+      [
+        8,
+        80
+      ],
+      [
+        9,
+        90
+      ]
+    ]
+  ],
+  "source_cube_B_rule": "each feature = source_cube_A + 100; full 3x3 regions; synthetic declarations, no real ENVI files"
+}

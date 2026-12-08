@@ -1,0 +1,82 @@
+{
+  "X": [
+    [
+      "5.0",
+      "50.0"
+    ],
+    [
+      "105.0",
+      "150.0"
+    ]
+  ],
+  "y": [
+    "1.25",
+    null
+  ],
+  "storage_dtype": "float64",
+  "target_dtype": "float64",
+  "row_info": [
+    {
+      "row_id": "mean-A",
+      "source_id": "image-A",
+      "region_id": "r-A",
+      "sample_id": null,
+      "batch_id": "B1",
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": "1.25"
+    },
+    {
+      "row_id": "mean-B",
+      "source_id": "image-B",
+      "region_id": "r-B",
+      "sample_id": null,
+      "batch_id": null,
+      "group_id": null,
+      "row": null,
+      "col": null,
+      "y": null
+    }
+  ],
+  "feature_columns": [
+    "f000001",
+    "f000002"
+  ],
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "method": "region_mean",
+  "row_semantics": "region_aggregate",
+  "support": [
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 9,
+      "support_sha256": "b3488952d13cf8ecc13d83e15980d035bf0f8f5ca51abfa46e1ca536ba6bac27"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 9,
+      "support_sha256": "a85ff192c7555fef0dc8a28a9fa90e0aeb12e581a8c20d38b9aac50775ff94a2"
+    }
+  ],
+  "csv_sha256": "ff387d6ede7c194a3af030131076de47f7c561a39baa90e320fe1ab1c0d4b944"
+}

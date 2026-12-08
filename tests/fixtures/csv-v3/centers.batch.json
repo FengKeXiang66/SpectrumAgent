@@ -1,0 +1,19 @@
+{
+  "kind": "acquisition",
+  "declaration_id": "batch-declaration-centers",
+  "revision": 1,
+  "declaration_source": "user",
+  "ordinary_without_complete_batches_confirmed": false,
+  "row_ids": [
+    "c-A",
+    "c-B"
+  ],
+  "source_ids": [
+    "image-A",
+    "image-B"
+  ],
+  "batch_ids": [
+    "B1",
+    "B2"
+  ]
+}

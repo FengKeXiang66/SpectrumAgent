@@ -1,0 +1,221 @@
+{
+  "kind": "data_model_v3",
+  "schema_version": 3,
+  "identity": {
+    "project_id": "fixture-project",
+    "artifact_id": "means",
+    "snapshot_id": "snapshot-means",
+    "data_fingerprint": "7c0ed53564d31988ead959223960e5c0cb2f7ebb14be373068fa0046ac78c774",
+    "origin": "native_v3"
+  },
+  "creation": "extraction",
+  "parents": [],
+  "protocol_ref": null,
+  "shape_kind": "spectral_table",
+  "matrix": {
+    "array_name": "X",
+    "shape": [
+      2,
+      2
+    ],
+    "source_dtype": "uint16",
+    "storage_dtype": "float64",
+    "value_origin": "computed",
+    "precision": "float64"
+  },
+  "targets": {
+    "kind": "regression",
+    "dtype": "float64",
+    "unit": "mg/g",
+    "classes": {},
+    "missing_count": 1
+  },
+  "rows": {
+    "row_ids": [
+      "mean-A",
+      "mean-B"
+    ],
+    "source_ids": [
+      "image-A",
+      "image-B"
+    ],
+    "region_ids": [
+      "r-A",
+      "r-B"
+    ],
+    "sample_ids": [
+      null,
+      null
+    ],
+    "batch_ids": [
+      "B1",
+      null
+    ],
+    "group_ids": [
+      null,
+      null
+    ],
+    "grouping_basis": "unknown",
+    "grouping_scope_id": null,
+    "sample_mapping_status": "unknown"
+  },
+  "spatial": {
+    "coordinate_base": 0,
+    "rows": [
+      null,
+      null
+    ],
+    "cols": [
+      null,
+      null
+    ],
+    "source_shapes": {
+      "image-A": [
+        3,
+        3
+      ],
+      "image-B": [
+        3,
+        3
+      ]
+    }
+  },
+  "axis": {
+    "axis_kind": "wavelength",
+    "feature_count": 2,
+    "wavelengths": [
+      1000,
+      1010
+    ],
+    "wavelength_unit": "nm",
+    "names": null,
+    "units": null,
+    "fingerprint_policy": "definition_only",
+    "implementation": null,
+    "axis_sha256": "8915a2218760067214bca1912928e5f12458152190262374d158e4e1e39dc341"
+  },
+  "values": {
+    "stage": "raw_dn",
+    "quantity": "dn",
+    "unit": "count",
+    "scale": 1,
+    "offset": 0,
+    "declaration_source": "user",
+    "warnings": []
+  },
+  "processing": {
+    "path": "none",
+    "input_values": {
+      "stage": "raw_dn",
+      "quantity": "dn",
+      "unit": "count",
+      "scale": 1,
+      "offset": 0,
+      "declaration_source": "user",
+      "warnings": []
+    },
+    "b01": null,
+    "steps": [],
+    "state": "known",
+    "transform_fingerprint": "496faebb2383bff3c00ff4db59feca7ecaf661bcdde32cc236c31318cc167dab"
+  },
+  "fitting": {
+    "scope": "none",
+    "split_id": null,
+    "fold_id": null,
+    "training_fingerprint": null,
+    "state_refs": []
+  },
+  "missing": {
+    "row_missing_storage": "embedded",
+    "row_missing_counts": [
+      0,
+      0
+    ],
+    "rows_with_missing": 0,
+    "max_row_missing": 0,
+    "row_missing_ref": null,
+    "row_missing_sha256": null,
+    "column_missing_counts": [
+      0,
+      0
+    ],
+    "all_missing_columns": [],
+    "infinity_count": 0,
+    "policy": "preserve",
+    "target_policy": "no_implicit_fill_or_drop"
+  },
+  "csv": {
+    "profile": "SA-CSV-3",
+    "feature_columns": [
+      "f000001",
+      "f000002"
+    ],
+    "sha256": "ff387d6ede7c194a3af030131076de47f7c561a39baa90e320fe1ab1c0d4b944"
+  },
+  "batch_declaration": {
+    "kind": "acquisition",
+    "declaration_source": "user",
+    "declaration_id": "batch-declaration-means",
+    "revision": 1,
+    "evidence_sha256": "3e22c2f50756fc725e10c0ccd91898e2f95d7af3e6e6bcb113ea6485dcbebedb",
+    "ordinary_without_complete_batches_confirmed": true
+  },
+  "extraction": {
+    "method": "region_mean",
+    "params": {
+      "accumulation_dtype": "float64",
+      "nonfinite_policy": "propagate"
+    },
+    "row_semantics": "region_aggregate",
+    "definition_version": 1,
+    "implementation": null
+  },
+  "sources": [
+    {
+      "source_id": "image-A",
+      "source_parts": {
+        "synthetic_cube": "0341533ef755631891d9c9dd10d4fc18e59067e36f97d697d2df40a914af0ab9"
+      },
+      "annotation_version_id": "annotation-image-A",
+      "annotation_sha256": "c79a6160033359359ce5c00e4898f1ca57ca1df49765da076147476e22eb6033",
+      "raster_rule_version": 1,
+      "feature_count": 2
+    },
+    {
+      "source_id": "image-B",
+      "source_parts": {
+        "synthetic_cube": "d460835f3721652a1b9b10d201c17731d5ee9eb2b727cbc43158330f66f85a3b"
+      },
+      "annotation_version_id": "annotation-image-B",
+      "annotation_sha256": "b6b161a76487113a8e718cac2fa7ff0ff45c25f16d9e6bf00bcbc786c90f6a89",
+      "raster_rule_version": 1,
+      "feature_count": 2
+    }
+  ],
+  "region_map_policy": {
+    "kind": "region_map_policy",
+    "order": "document_regions",
+    "add": "last_add_wins",
+    "erase": "clear",
+    "uncertain": "clear",
+    "key": "source_id+region_id",
+    "unknown_value": -1,
+    "changes_label_map": false,
+    "changes_raster_rule_version": false
+  },
+  "support": [
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 9,
+      "support_sha256": "b3488952d13cf8ecc13d83e15980d035bf0f8f5ca51abfa46e1ca536ba6bac27"
+    },
+    {
+      "original_pixels": 9,
+      "filtered_pixels": 9,
+      "participating_pixels": 9,
+      "support_sha256": "a85ff192c7555fef0dc8a28a9fa90e0aeb12e581a8c20d38b9aac50775ff94a2"
+    }
+  ]
+}

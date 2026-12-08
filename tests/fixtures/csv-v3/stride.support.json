@@ -1,0 +1,46 @@
+[
+  {
+    "row_id": "s-0-0",
+    "source_id": "image-A",
+    "region_id": "r-A",
+    "pixels": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "row_id": "s-0-2",
+    "source_id": "image-A",
+    "region_id": "r-A",
+    "pixels": [
+      [
+        0,
+        2
+      ]
+    ]
+  },
+  {
+    "row_id": "s-2-0",
+    "source_id": "image-A",
+    "region_id": "r-A",
+    "pixels": [
+      [
+        2,
+        0
+      ]
+    ]
+  },
+  {
+    "row_id": "s-2-2",
+    "source_id": "image-A",
+    "region_id": "r-A",
+    "pixels": [
+      [
+        2,
+        2
+      ]
+    ]
+  }
+]

@@ -1,0 +1,25 @@
+{
+  "kind": "acquisition",
+  "declaration_id": "batch-declaration-stride",
+  "revision": 1,
+  "declaration_source": "user",
+  "ordinary_without_complete_batches_confirmed": true,
+  "row_ids": [
+    "s-0-0",
+    "s-0-2",
+    "s-2-0",
+    "s-2-2"
+  ],
+  "source_ids": [
+    "image-A",
+    "image-A",
+    "image-A",
+    "image-A"
+  ],
+  "batch_ids": [
+    null,
+    null,
+    null,
+    null
+  ]
+}
