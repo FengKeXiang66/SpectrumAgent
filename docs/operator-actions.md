@@ -73,3 +73,8 @@ accepted、running 和 needs_reconciliation 均阻止项目位置迁移/移除�
 响应模型及 TypeScript DTO 见 `actions/schema.py`、`src/components/preprocess/operator-action-types.ts`；完整类型在生成的 OpenAPI。动作校验错误不回显原参数。ACTION_RESULT_MISMATCH 表示业务已结束但内容证据不匹配，保留 needs_reconciliation；RECIPE_EXECUTION_READ_ONLY 保护动作执行副本，旧配方编辑协议保持不变。
 
 T04 不增加提示词、动作卡片 UI、算子面板、算法、导入、训练划分或预测入口。T05/T06 可以消费这些接口，但仍须处理未支持组合、过期/失效与不确定状态。
+
+
+## T05 后续接线
+
+T05 只生成/核验/讨论固定单步意图，发送走零工具模型通道，不签卡片、不创建任务或消费确认。具体方案/修订和数值执行仍由本协议签发/受理，未扩展动作适配。详见 [模板实施说明](operator-prompt-templates.md)。

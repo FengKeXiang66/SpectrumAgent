@@ -1,0 +1,2043 @@
+{
+  "task": "T05",
+  "date": "2026-12-08",
+  "base": "4251b7332160717da4ea513fe021d4286b460c54",
+  "branch": "codex/t05-operator-prompt-templates",
+  "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+  "implementation": {
+    "commit": "fa227b95358184d55b5cd0688f12df66e19f3eef",
+    "base": "4251b7332160717da4ea513fe021d4286b460c54",
+    "tree": "7fa23db549deca5faa3e7e58642028c67142cd3a",
+    "files": [
+      "docs/project-scope-inventory.md",
+      "docs/operator-prompt-templates.md",
+      "scripts/audit_project_resources.py",
+      "scripts/test_operator_prompt_controls.py",
+      "src-python/spectrumagent/api/agent.py",
+      "src-python/spectrumagent/api/openapi.json",
+      "src-python/spectrumagent/app.py",
+      "src-python/spectrumagent/operator_prompts.py",
+      "src-tauri/src/agent.rs",
+      "src/components/assistant/AssistantBar.tsx",
+      "src/components/assistant/api.ts",
+      "src/components/assistant/useSession.ts",
+      "src/components/assistant/OperatorPromptTemplate.tsx",
+      "src/components/assistant/operator-prompt-types.ts",
+      "tests/fixtures/operator-prompt-ui.html",
+      "tests/fixtures/operator-prompt-ui.tsx",
+      "tests/operator-prompts.test.mjs",
+      "tests/test_operator_prompts.py"
+    ],
+    "tested_normalized_sha256": {
+      "docs/project-scope-inventory.md": "51b405f146245c7a2cd387e6f409d2099601c85020b3ce0a3447198cdfaceaf7",
+      "docs/operator-prompt-templates.md": "c3ed9f4b535f6035806dc2725f292eca0ab7f2c4ba5e1ba718bce3062e947e44",
+      "scripts/audit_project_resources.py": "f038e71eadb0fe44b6933369960f75f57144b861a580297ce583649b636e396a",
+      "scripts/test_operator_prompt_controls.py": "21b424a1e5835758d5eba60ebd2194c3ca732cb1e3137a83f37739668afd8dd9",
+      "src-python/spectrumagent/api/agent.py": "42dc1cb5d3f4c304ff422d929cd95e36f6272b65626d03973580df9a069a33fd",
+      "src-python/spectrumagent/api/openapi.json": "716930138c8f110cd71d82c96827cce8db4f35f9387a190dfaef40e2a489ffcb",
+      "src-python/spectrumagent/app.py": "a0497e14b39c5f32edc35795713a4a9e1606041817a1d32f222b421230ac5183",
+      "src-python/spectrumagent/operator_prompts.py": "d0c1beaa4789f6c3ab38b230e3642f7953506ba4c3872f53f36994c6354d6f88",
+      "src-tauri/src/agent.rs": "3f390d4c05bc734e321d10aa40fc8463f13cefe75ef5e3f0f763201ed00fb6ec",
+      "src/components/assistant/AssistantBar.tsx": "2627f5a51aeec08d4bff07bb94c98259c69e4aabc8317f4297e434e674281ef4",
+      "src/components/assistant/api.ts": "69a439dfb572007457e219e6e49f4bd93dd5ed25d4a2d9d6dc371930ab8cb3fb",
+      "src/components/assistant/useSession.ts": "04c17b457d1414fb279758de04e3b80293eb0e1d9637002150dec26c96a0d5e1",
+      "src/components/assistant/OperatorPromptTemplate.tsx": "bf94704e3490a6320447b56595041d0a76707f8c87c23c1a5a9af2f3b51cd823",
+      "src/components/assistant/operator-prompt-types.ts": "6d6153885c033d7fc18fb66d1978c7b339c7a3a2234d24f927e61e66a98a1acd",
+      "tests/fixtures/operator-prompt-ui.html": "e101d8476ec00e2d3aee7c9123715a3ef47b6206a4a25d40e4a3ca978e801002",
+      "tests/fixtures/operator-prompt-ui.tsx": "8792f78fdd1872fa4de94f33b1ddb0705f6b93197ce379b3b2666e7b05a8341c",
+      "tests/operator-prompts.test.mjs": "dd7b732717a92f1bb7f668c350878316f73bf0f20bfa0adc9a8d3b8b4a588c9f",
+      "tests/test_operator_prompts.py": "3938940a7fdd3d8672ccd45ce92df961088255ad1bebbcf9712cb6cabad2cdfb"
+    },
+    "clean": true,
+    "initial_implementation_commit": "39f3a0706ba045ab6ea5c9846a3d4702d6171faa"
+  },
+  "environment": {
+    "platform": "Windows-11-10.0.26100-SP0",
+    "python": "3.12.13 (main, May 10 2026, 19:35:37) [MSC v.1944 64 bit (AMD64)]",
+    "executable": "E:\\SpectrumAgent\\.venv\\Scripts\\python.exe",
+    "packages": {
+      "pytest": "9.1.1",
+      "numpy": "2.5.4",
+      "scipy": "1.18.1",
+      "scikit-learn": "1.9.1",
+      "pydantic": "2.14.1",
+      "fastapi": "0.143.3",
+      "websockets": "17.2"
+    },
+    "tools": {
+      "node": {
+        "command": [
+          "node",
+          "--version"
+        ],
+        "actual": "v24.19.0"
+      },
+      "npm": {
+        "command": [
+          "npm.cmd",
+          "--version"
+        ],
+        "actual": "11.17.0"
+      },
+      "cargo": {
+        "command": [
+          "cargo",
+          "--version"
+        ],
+        "actual": "cargo 1.99.1 (5f94df478 2026-08-27)"
+      },
+      "rustc": {
+        "command": [
+          "rustc",
+          "--version"
+        ],
+        "actual": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+      }
+    }
+  },
+  "read_documents": [
+    "docs/acceptance/t03-20261208.md",
+    "docs/acceptance/t04-20261208.md",
+    "docs/acceptance/t04-r1-20261208.md",
+    "docs/operator-catalog.md",
+    "docs/operator-actions.md",
+    "docs/contracts/ui-actions.md"
+  ],
+  "instructions": {
+    "project_or_parent_agents_found": false,
+    "global_agents": "C:/Users/Administrator/.codex/AGENTS.md; empty",
+    "delegation": false
+  },
+  "backend": {
+    "totals": {
+      "passed": 840,
+      "failed": 4,
+      "skipped": 1
+    },
+    "modules": 57,
+    "results": [
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_reasoning.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-00"
+        ],
+        "returncode": 0,
+        "seconds": 10.32,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_agent_reasoning.log",
+        "sha256": "86afcaa408df84abbd2b424b888d105b8965ee8c852b111d03ea743059de4844",
+        "summary": [
+          "3 passed, 1 warning in 8.95s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_router.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-01"
+        ],
+        "returncode": 0,
+        "seconds": 19.2,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_agent_router.log",
+        "sha256": "b6e6f8ec0978d6861a211b018738b9da51d8174934c20f920e53c4e3f999133c",
+        "summary": [
+          "13 passed, 1 warning in 17.46s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_tool_kits.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-02"
+        ],
+        "returncode": 0,
+        "seconds": 8.21,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_agent_tool_kits.log",
+        "sha256": "e26dd451bcccfcbb5f9fc006ef94df3d841e41554bdd2cc487b45ecfab2d72de",
+        "summary": [
+          "5 passed, 1 warning in 6.95s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_annotation_clicks.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-03"
+        ],
+        "returncode": 0,
+        "seconds": 12.83,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_annotation_clicks.log",
+        "sha256": "bd9a1f2b41bbe69ec59b880367b1d5eb7f8eeff223b38154df331b1ead08604a",
+        "summary": [
+          "1 passed, 1 warning in 11.70s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_annotation_memory.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-04"
+        ],
+        "returncode": 0,
+        "seconds": 16.82,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_annotation_memory.log",
+        "sha256": "426820e86bc61cb658caa5f86511109e78ca28e06ab7a986a1b1a5053eadebd7",
+        "summary": [
+          "2 passed in 15.65s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_atomic_status.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-05"
+        ],
+        "returncode": 0,
+        "seconds": 3.96,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_atomic_status.log",
+        "sha256": "e8e1de460caf0abd4566aba5a9f1677492fc2e120549e479210e294607b19995",
+        "summary": [
+          "1 passed, 1 warning in 2.98s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_catalog_reads.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-06"
+        ],
+        "returncode": 0,
+        "seconds": 2.84,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_catalog_reads.log",
+        "sha256": "435a769459955777427836662a5001f65eaf005b393d7233b9a6a2bfe9292bd1",
+        "summary": [
+          "1 passed, 1 warning in 1.89s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_center_replay.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-07"
+        ],
+        "returncode": 0,
+        "seconds": 6.11,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_center_replay.log",
+        "sha256": "b044365870780410039517be80fa56f3ccdce7eeb6ef32e387ec62094e6586f7",
+        "summary": [
+          "2 passed, 1 warning in 5.00s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_chat_labels.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-08"
+        ],
+        "returncode": 0,
+        "seconds": 33.76,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_chat_labels.log",
+        "sha256": "1125f9ec9a19bd1c134b22d358cc835da3fb95bea66a58ae93ddd97133d63500",
+        "summary": [
+          "19 passed, 1 warning in 31.84s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_contract_v2.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-09"
+        ],
+        "returncode": 0,
+        "seconds": 1.38,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_contract_v2.log",
+        "sha256": "9a88998612b571417a6d5b5b685b650f5defb1c4e28af29e1e66fb8f7bcb4dad",
+        "summary": [
+          "116 passed in 0.59s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_current_workflow.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-10"
+        ],
+        "returncode": 0,
+        "seconds": 24.32,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_current_workflow.log",
+        "sha256": "3780a538b8761f81f859cfdac89cb2f66cf55f3ede49f091b5ddb11d9b7cc258",
+        "summary": [
+          "1 passed, 40 warnings in 23.10s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_data_intake.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-11"
+        ],
+        "returncode": 0,
+        "seconds": 39.51,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_data_intake.log",
+        "sha256": "aafe68293b6a12a3ab9d610d5ef9b7e9e1a151733f5e864ecc6837f7264911b7",
+        "summary": [
+          "19 passed, 1 warning in 37.34s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_engine_startup.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-12"
+        ],
+        "returncode": 0,
+        "seconds": 3.58,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_engine_startup.log",
+        "sha256": "3c657cf5f314e479b74e3c23654bebe7e23d632793502124dcd175c230f91b73",
+        "summary": [
+          "1 passed in 2.71s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_evaluation_definition.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-13"
+        ],
+        "returncode": 0,
+        "seconds": 6.1,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_evaluation_definition.log",
+        "sha256": "4c55e52694e2a96cf1796c16a7adc350941bc394e35eec88e0c87ffbeef6ea62",
+        "summary": [
+          "3 passed, 1 warning in 4.89s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_archive.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-14"
+        ],
+        "returncode": 0,
+        "seconds": 17.91,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_archive.log",
+        "sha256": "e824b2a7468753c02df7c96ab50944db744b7e686b385dfd2f096975a48bc85b",
+        "summary": [
+          "3 passed, 1 warning in 16.47s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_conversation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-15"
+        ],
+        "returncode": 0,
+        "seconds": 44.56,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_conversation.log",
+        "sha256": "6fd61db23201b043d241783a401513b3fd36f576f66c77582dd8d805834a8c9e",
+        "summary": [
+          "19 passed, 1 warning in 42.46s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_delivery.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-16"
+        ],
+        "returncode": 0,
+        "seconds": 3.9,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_delivery.log",
+        "sha256": "5f7d8926ac1545e3b5586a7aa2ea35521d9bf940d96cfa740bd091c4ed9035c8",
+        "summary": [
+          "4 passed, 1 warning in 2.84s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_inference.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-17"
+        ],
+        "returncode": 0,
+        "seconds": 66.51,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_inference.log",
+        "sha256": "3c77b9e631db59d50794630a42c5cd0288c30c8d29606149b91557be7565c113",
+        "summary": [
+          "21 passed, 1 warning in 64.29s (0:01:04)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_pairing.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-18"
+        ],
+        "returncode": 0,
+        "seconds": 15.23,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_pairing.log",
+        "sha256": "2826bce53c517a09d59322b83c8c5c185fe8c6605126c1f25874d5b30212f16d",
+        "summary": [
+          "17 passed, 1 warning in 13.85s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_results.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-19"
+        ],
+        "returncode": 0,
+        "seconds": 13.67,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_results.log",
+        "sha256": "ccac43c5d48d542525848c5bf99a819676ec55f8ca2f5d0ecd14244a5c05888d",
+        "summary": [
+          "3 passed, 1 warning in 12.31s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_study.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-20"
+        ],
+        "returncode": 0,
+        "seconds": 55.88,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_study.log",
+        "sha256": "2544a490e57a8eda88737ff6fb5df51fd9e949793c2c7e4b68c8351a2c41d00c",
+        "summary": [
+          "31 passed, 1 warning in 54.17s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_tasks.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-21"
+        ],
+        "returncode": 0,
+        "seconds": 10.0,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiment_tasks.log",
+        "sha256": "89c4a44b916e99d498311554f4f41857f3b556f4ec40f6be1a861f049d47755b",
+        "summary": [
+          "4 passed, 1 warning in 8.57s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiments.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-22"
+        ],
+        "returncode": 0,
+        "seconds": 22.28,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_experiments.log",
+        "sha256": "0e3a0fddb21e4883e788c276daa4e27821d38f468c096843a5405c92db47317d",
+        "summary": [
+          "39 passed, 1 skipped, 1 warning in 21.01s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_export_paths.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-23"
+        ],
+        "returncode": 0,
+        "seconds": 8.08,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_export_paths.log",
+        "sha256": "e810401e5df092d73fc6af9773543fb84e96800face38434efdbd32bb57398c2",
+        "summary": [
+          "15 passed, 1 warning in 6.78s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_export_v2.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-24"
+        ],
+        "returncode": 0,
+        "seconds": 46.45,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_export_v2.log",
+        "sha256": "23a4bacb8e10d928aae14ff4372d90cb4d971b4d57c04a32cd7adc2f159c1ee1",
+        "summary": [
+          "44 passed, 1 warning in 44.32s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_file_handle_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-25"
+        ],
+        "returncode": 0,
+        "seconds": 11.54,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_file_handle_lifecycle.log",
+        "sha256": "46d1a1dd0a120fb6961825b87f7d493e6e9c51711d63dc3e294b57796e6b93fc",
+        "summary": [
+          "3 passed, 1 warning in 10.26s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_first_project.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-26"
+        ],
+        "returncode": 0,
+        "seconds": 7.55,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_first_project.log",
+        "sha256": "14749ebe06f66dd3610843904efb25941f427563be87c084b017229b91db094c",
+        "summary": [
+          "4 passed, 1 warning in 6.31s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_group_split.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-27"
+        ],
+        "returncode": 1,
+        "seconds": 10.37,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_group_split.log",
+        "sha256": "15a0d7cdfdf198b8a28c3178127c33cdfacd2b3118b24cc687beee37475948f2",
+        "summary": [
+          "2 failed, 2 passed, 1 warning in 9.14s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_inference_draft_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-28"
+        ],
+        "returncode": 0,
+        "seconds": 33.71,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_inference_draft_lifecycle.log",
+        "sha256": "4cfafd8ab581aa6f4a05c75ac57c7b8e7c4fb022f0fe721c5fe8de07a3d98589",
+        "summary": [
+          "6 passed, 1 warning in 32.19s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_inference_report.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-29"
+        ],
+        "returncode": 0,
+        "seconds": 4.54,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_inference_report.log",
+        "sha256": "bc541768358e1468928dfd758ab2c46afddb1e410f0cc556be2870f30648c5ff",
+        "summary": [
+          "2 passed, 1 warning in 3.38s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_logging_guard.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-30"
+        ],
+        "returncode": 0,
+        "seconds": 3.05,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_logging_guard.log",
+        "sha256": "1aebdcc1c35d5f0dfdc7d1cdd158defe9e1ab50faa60f74b920f5bb2b77014d9",
+        "summary": [
+          "2 passed, 1 warning in 2.04s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_manual_labels.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-31"
+        ],
+        "returncode": 0,
+        "seconds": 12.77,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_manual_labels.log",
+        "sha256": "4e6e1208655ec3478763e8caf64eb15f789015e11b9323fb182b43593c23f90a",
+        "summary": [
+          "4 passed, 1 warning in 11.38s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_operator_actions.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-32"
+        ],
+        "returncode": 0,
+        "seconds": 174.69,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_operator_actions.log",
+        "sha256": "9905180758931a675d3d29e3dea8603bed286707c12f2f878c31f46f035c3c9f",
+        "summary": [
+          "65 passed, 1 warning in 172.31s (0:02:52)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_operator_catalog.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-33"
+        ],
+        "returncode": 0,
+        "seconds": 14.58,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_operator_catalog.log",
+        "sha256": "3f19a54e6032d9172153a26339e39ff9ff17b182347e6eabc92f4b139f40000f",
+        "summary": [
+          "68 passed, 1 warning in 13.07s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_operator_prompts.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-34"
+        ],
+        "returncode": 0,
+        "seconds": 104.49,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_operator_prompts.log",
+        "sha256": "79a916744b546b5f4e536a0034b4c7c74a3f3831c6622aa6a0ee5bcfff55fac5",
+        "summary": [
+          "60 passed, 1 warning in 102.07s (0:01:42)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_preprocessed_table_export.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-35"
+        ],
+        "returncode": 0,
+        "seconds": 76.98,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_preprocessed_table_export.log",
+        "sha256": "38c55a46f459a75a427cfb43d184ea6a69e98475c1818d613efa38931593feac",
+        "summary": [
+          "45 passed, 1 warning in 74.76s (0:01:14)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_preprocessing_editor.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-36"
+        ],
+        "returncode": 0,
+        "seconds": 37.35,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_preprocessing_editor.log",
+        "sha256": "f23bde148e24e48106582c3ea8a9cda9225499f206be3bac94095f39d45cb98d",
+        "summary": [
+          "6 passed, 1 warning in 35.80s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-37"
+        ],
+        "returncode": 0,
+        "seconds": 15.59,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_project_lifecycle.log",
+        "sha256": "a8c5c07584a19d1dee8b1a4db29bb6bb818a92c39bb769943de679da99de77e0",
+        "summary": [
+          "11 passed, 1 warning in 13.97s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_scopes.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-38"
+        ],
+        "returncode": 0,
+        "seconds": 24.02,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_project_scopes.log",
+        "sha256": "2be588de2354ac43cbbca08435c9a975fe2448122e2c3970465b436e8cbaf0fb",
+        "summary": [
+          "13 passed, 1 warning in 22.31s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_storage.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-39"
+        ],
+        "returncode": 0,
+        "seconds": 21.12,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_project_storage.log",
+        "sha256": "6a6a17f2ea2338dd9860232f220cc6680a8aec4ad808810c3812bb3f8917edc1",
+        "summary": [
+          "9 passed, 1 warning in 19.27s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_new_inference.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-40"
+        ],
+        "returncode": 0,
+        "seconds": 64.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_regression_new_inference.log",
+        "sha256": "a8778467c71ca565a2b7d458f25cd9c642e11cd46323f624716c4de3c5ed592c",
+        "summary": [
+          "4 passed, 1 warning in 63.54s (0:01:03)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_pipeline.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-41"
+        ],
+        "returncode": 0,
+        "seconds": 34.24,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_regression_pipeline.log",
+        "sha256": "b3c2b28945f9e2753be590af632af26dbddb28387538cf0c3f9b4f380ec138fa",
+        "summary": [
+          "23 passed, 1 warning in 33.01s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_plan.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-42"
+        ],
+        "returncode": 0,
+        "seconds": 96.84,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_regression_plan.log",
+        "sha256": "9ca9ddca2d47b8e3f911c17711b04e6315339d996f0bb9afd8c9cd844e3b2704",
+        "summary": [
+          "6 passed, 1 warning in 95.26s (0:01:35)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_router_settings.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-43"
+        ],
+        "returncode": 1,
+        "seconds": 8.25,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_router_settings.log",
+        "sha256": "9425b3bdea623b7a52956fd803535ccbb795284d6c86e11b88852acc09489dc7",
+        "summary": [
+          "1 failed, 3 passed, 1 warning in 6.93s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_sam_annotation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-44"
+        ],
+        "returncode": 0,
+        "seconds": 19.2,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_sam_annotation.log",
+        "sha256": "309dc80cda97d018b9dae6ac0211c0dfc87c7519f414475d2b86dfadc6c16169",
+        "summary": [
+          "9 passed, 1 warning in 17.63s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_sample_evaluation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-45"
+        ],
+        "returncode": 0,
+        "seconds": 24.75,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_sample_evaluation.log",
+        "sha256": "26385b0e35addf5503afa6b7802a1354197b73779fba4d1bb618625f5d3e54e3",
+        "summary": [
+          "13 passed, 1 warning in 23.32s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_session_management.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-46"
+        ],
+        "returncode": 0,
+        "seconds": 11.91,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_session_management.log",
+        "sha256": "b3f1694c4af2e32cdc03c0264fe2fe132598bd2d91c1eb28232b5b836416cb80",
+        "summary": [
+          "5 passed, 1 warning in 10.38s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_single_loop_agent.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-47"
+        ],
+        "returncode": 1,
+        "seconds": 58.55,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_single_loop_agent.log",
+        "sha256": "5219893f7bc05d8dbb3c9a2669e54e62be8d8b35cc0c99788c8e0e9df64bb105",
+        "summary": [
+          "1 failed, 17 passed, 1 warning in 56.62s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_source_identity_scope.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-48"
+        ],
+        "returncode": 0,
+        "seconds": 1.21,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_source_identity_scope.log",
+        "sha256": "ff02d0f92f9dacdd851346ebd30539bf989058194bab8bac479e873169ef1257",
+        "summary": [
+          "2 passed in 0.39s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_spectral_tables.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-49"
+        ],
+        "returncode": 0,
+        "seconds": 21.05,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_spectral_tables.log",
+        "sha256": "acfb8b49653de221b5a763b19cb39d2f2b19670519b1ea0f11cc65d40f228193",
+        "summary": [
+          "12 passed, 1 warning in 19.44s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_project_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-50"
+        ],
+        "returncode": 0,
+        "seconds": 27.65,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_study_project_lifecycle.log",
+        "sha256": "faa74b3bd7548a252a09e59d241b0c21f14fbcb9603a2645882279632338b93a",
+        "summary": [
+          "8 passed, 1 warning in 26.06s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_sample_scoring.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-51"
+        ],
+        "returncode": 0,
+        "seconds": 20.21,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_study_sample_scoring.log",
+        "sha256": "a9c3eb21bff0517bc31cb5003bacb87dcf42fa717d0189da392dd49c3c5ac94a",
+        "summary": [
+          "15 passed, 1 warning in 18.72s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_structured.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-52"
+        ],
+        "returncode": 0,
+        "seconds": 9.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_study_structured.log",
+        "sha256": "ab89d353169106d9eb74d0d4a74d526e59a8d5c5959665de10fac3610ba20595",
+        "summary": [
+          "3 passed, 1 warning in 8.67s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_ui_actions.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-53"
+        ],
+        "returncode": 0,
+        "seconds": 34.03,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_ui_actions.log",
+        "sha256": "cb172b97330594debcb4d5616b935835f343e4b4c26881166562cb6fb86e4b55",
+        "summary": [
+          "20 passed, 1 warning in 31.85s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_windows_replace.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-54"
+        ],
+        "returncode": 0,
+        "seconds": 3.56,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_windows_replace.log",
+        "sha256": "1e31b6eab086962190bb9d5b6e26edd48ef8e9cfad63cad2e391f02cbfe8fbc3",
+        "summary": [
+          "7 passed, 1 warning in 2.51s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_workspace_persistence.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-55"
+        ],
+        "returncode": 0,
+        "seconds": 14.97,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_workspace_persistence.log",
+        "sha256": "a783dd3b606cea7efae0f9722c5edb698af9eff3f62360810a33d7e92b9c119a",
+        "summary": [
+          "1 passed in 14.08s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_workspace_training.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t5f-56"
+        ],
+        "returncode": 0,
+        "seconds": 42.88,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\python-test_workspace_training.log",
+        "sha256": "81bfd4931a86cdc1e27a0dce3c9f4046e7ea52bd147ec16dbfd1f36263859746",
+        "summary": [
+          "5 passed, 1 warning in 41.49s"
+        ]
+      }
+    ],
+    "failed_tests": [
+      "tests/test_group_split.py::test_preview_adjust_holdout_confirm_restart_and_stale",
+      "tests/test_group_split.py::test_saved_split_to_baseline_http",
+      "tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared",
+      "tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools"
+    ],
+    "regression": {
+      "tests/test_contract_v2.py": "116 passed in 0.59s",
+      "tests/test_current_workflow.py": "1 passed, 40 warnings in 23.10s",
+      "tests/test_export_paths.py": "15 passed, 1 warning in 6.78s",
+      "tests/test_export_v2.py": "44 passed, 1 warning in 44.32s",
+      "tests/test_operator_actions.py": "65 passed, 1 warning in 172.31s (0:02:52)",
+      "tests/test_operator_catalog.py": "68 passed, 1 warning in 13.07s",
+      "tests/test_operator_prompts.py": "60 passed, 1 warning in 102.07s (0:01:42)",
+      "tests/test_preprocessed_table_export.py": "45 passed, 1 warning in 74.76s (0:01:14)",
+      "tests/test_project_lifecycle.py": "11 passed, 1 warning in 13.97s",
+      "tests/test_project_scopes.py": "13 passed, 1 warning in 22.31s",
+      "tests/test_project_storage.py": "9 passed, 1 warning in 19.27s",
+      "tests/test_session_management.py": "5 passed, 1 warning in 10.38s",
+      "tests/test_study_project_lifecycle.py": "8 passed, 1 warning in 26.06s"
+    },
+    "source_hashes": {
+      "docs/project-scope-inventory.md": "51b405f146245c7a2cd387e6f409d2099601c85020b3ce0a3447198cdfaceaf7",
+      "docs/operator-prompt-templates.md": "c3ed9f4b535f6035806dc2725f292eca0ab7f2c4ba5e1ba718bce3062e947e44",
+      "scripts/audit_project_resources.py": "f038e71eadb0fe44b6933369960f75f57144b861a580297ce583649b636e396a",
+      "scripts/test_operator_prompt_controls.py": "21b424a1e5835758d5eba60ebd2194c3ca732cb1e3137a83f37739668afd8dd9",
+      "src-python/spectrumagent/api/agent.py": "42dc1cb5d3f4c304ff422d929cd95e36f6272b65626d03973580df9a069a33fd",
+      "src-python/spectrumagent/api/openapi.json": "716930138c8f110cd71d82c96827cce8db4f35f9387a190dfaef40e2a489ffcb",
+      "src-python/spectrumagent/app.py": "a0497e14b39c5f32edc35795713a4a9e1606041817a1d32f222b421230ac5183",
+      "src-python/spectrumagent/operator_prompts.py": "d0c1beaa4789f6c3ab38b230e3642f7953506ba4c3872f53f36994c6354d6f88",
+      "src-tauri/src/agent.rs": "3f390d4c05bc734e321d10aa40fc8463f13cefe75ef5e3f0f763201ed00fb6ec",
+      "src/components/assistant/AssistantBar.tsx": "2627f5a51aeec08d4bff07bb94c98259c69e4aabc8317f4297e434e674281ef4",
+      "src/components/assistant/api.ts": "69a439dfb572007457e219e6e49f4bd93dd5ed25d4a2d9d6dc371930ab8cb3fb",
+      "src/components/assistant/useSession.ts": "04c17b457d1414fb279758de04e3b80293eb0e1d9637002150dec26c96a0d5e1",
+      "src/components/assistant/OperatorPromptTemplate.tsx": "bf94704e3490a6320447b56595041d0a76707f8c87c23c1a5a9af2f3b51cd823",
+      "src/components/assistant/operator-prompt-types.ts": "6d6153885c033d7fc18fb66d1978c7b339c7a3a2234d24f927e61e66a98a1acd",
+      "tests/fixtures/operator-prompt-ui.html": "e101d8476ec00e2d3aee7c9123715a3ef47b6206a4a25d40e4a3ca978e801002",
+      "tests/fixtures/operator-prompt-ui.tsx": "8792f78fdd1872fa4de94f33b1ddb0705f6b93197ce379b3b2666e7b05a8341c",
+      "tests/operator-prompts.test.mjs": "dd7b732717a92f1bb7f668c350878316f73bf0f20bfa0adc9a8d3b8b4a588c9f",
+      "tests/test_operator_prompts.py": "3938940a7fdd3d8672ccd45ce92df961088255ad1bebbcf9712cb6cabad2cdfb"
+    },
+    "per_module_process": true,
+    "no_source_changes_during_final_batch": true,
+    "new_unresolved_failures": []
+  },
+  "known_failures": {
+    "csv": {
+      "ids": [
+        "tests/test_group_split.py::test_preview_adjust_holdout_confirm_restart_and_stale",
+        "tests/test_group_split.py::test_saved_split_to_baseline_http",
+        "tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools"
+      ],
+      "actual_reply": "这是 CSV 光谱表，请在上方“CSV 光谱表”入口读取预览，确认光谱列、标签／目标值列和数据阶段。可以仅预处理，也可直接分类或回归建模，无需图像标注。",
+      "classification": "same prior routing branch; reverified on final source; not fixed"
+    },
+    "restricted_dpapi": {
+      "id": "tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared",
+      "actual": "CryptProtectData / WinError 2",
+      "normal_user_control": [
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_router_settings.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5dp"
+          ],
+          "returncode": 0,
+          "seconds": 8.83,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\dpapi-dpapi.log",
+          "sha256": "c56960f3e90bc50bb700e580d05a3b595a8700653375c2436d38cc919c85b540",
+          "summary": [
+            "4 passed, 1 warning in 7.45s"
+          ]
+        }
+      ]
+    },
+    "existing_skip": "test_experiments frozen release comparison requires SPECTRUM_FROZEN_RELEASE; unset"
+  },
+  "frontend": {
+    "results": [
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+        "command": [
+          "node",
+          "--test",
+          "--test-concurrency=1",
+          "tests\\annotation-clicks.test.mjs",
+          "tests\\annotation-export-ui.test.mjs",
+          "tests\\assistant-catalog.test.mjs",
+          "tests\\chat-labels.test.mjs",
+          "tests\\data-model-contract.test.mjs",
+          "tests\\export-v2.test.mjs",
+          "tests\\first-project.test.mjs",
+          "tests\\inference-draft-lifecycle.test.mjs",
+          "tests\\operator-catalog.test.mjs",
+          "tests\\operator-prompts.test.mjs",
+          "tests\\preprocessed-export-ui.test.mjs",
+          "tests\\preprocessing-editor.test.mjs",
+          "tests\\project-guidance.test.mjs",
+          "tests\\project-management.test.mjs",
+          "tests\\project-scopes.test.mjs",
+          "tests\\regression-inference.test.mjs",
+          "tests\\regression-plan.test.mjs",
+          "tests\\sam-annotation.test.mjs",
+          "tests\\sample-evaluation.test.mjs",
+          "tests\\spectral-tables.test.mjs",
+          "tests\\study_ranking.test.mjs",
+          "tests\\ui-actions.test.mjs"
+        ],
+        "returncode": 0,
+        "seconds": 11.45,
+        "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\node-all.log",
+        "sha256": "589c9a9b4ed6c5684f30d0480ee4ebeeedadc29d7baead662bf7d6bb060cb14b",
+        "summary": [
+          "ℹ duration_ms 11370.9141"
+        ]
+      }
+    ],
+    "passed": 69,
+    "build": {
+      "build_command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "build_cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+      "build_log": "E:\\SpectrumAgent\\.runtime\\t05-build-final.log",
+      "build_sha256": "fb4548e1a4848255d88e5add53bdd689ef361fd1f811d9329e83a24a78118d51",
+      "build_returncode": 0
+    }
+  },
+  "rust": {
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "--manifest-path",
+      "src-tauri/Cargo.toml"
+    ],
+    "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+    "log": "E:\\SpectrumAgent\\.runtime\\t05-rust1.log",
+    "sha256": "8c76ad89ad4f18dfe92ab978047e28f3acfee395710710b93f1ee9ffcb6436d4",
+    "source_sha256": "3f390d4c05bc734e321d10aa40fc8463f13cefe75ef5e3f0f763201ed00fb6ec",
+    "library": 104,
+    "binary": 11,
+    "doc": 1
+  },
+  "checks": [
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "scripts/audit_project_resources.py",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 2.28,
+      "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\checks-audit.log",
+      "sha256": "4bf2efa2a45c4a6b25d5fe67cf3c83b14dff20af057827fd37db58a482fd558a",
+      "summary": [
+        "资源清单：581 条 SQL；已核对"
+      ]
+    },
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pip",
+        "check"
+      ],
+      "returncode": 0,
+      "seconds": 0.85,
+      "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\checks-pip.log",
+      "sha256": "672aec65a45bed50e70229c70934a7eebf0462595c459b83023027645d57cccf",
+      "summary": [
+        "No broken requirements found."
+      ]
+    },
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "scripts/update_operator_surfaces.py",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.12,
+      "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\checks-catalog.log",
+      "sha256": "504ec964701ef2ab940a48afb6d85c297c45fd49dfbe2b97e8eb9b4336a6c9f5",
+      "summary": [
+        "Operator surface projection matches shared catalog."
+      ]
+    },
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 0.08,
+      "log": "E:\\SpectrumAgent\\.runtime\\t05-final-checks\\checks-diff.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "summary": []
+    }
+  ],
+  "browser": {
+    "command": [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "scripts/test_operator_prompt_controls.py",
+      "--browser",
+      "C:/Program Files/Google/Chrome/Application/chrome.exe",
+      "--output",
+      "E:/SpectrumAgent/.runtime/t05-controls-final"
+    ],
+    "results": {
+      "passed": 6,
+      "checks": [
+        "unpublished_adapters_disabled_same_name_math_shown",
+        "schema_defaults_and_illegal_parameter_error",
+        "preview_edit_revoke_reverify_diff_and_exact_send",
+        "ambiguity_and_conflict_never_reuse_verification",
+        "workspace_input_change_revokes_preview",
+        "session_project_change_and_delayed_response_cannot_misroute_old_text"
+      ],
+      "browser": "Chrome/156.0.8078.49",
+      "transport": "scripted; real React/Chrome controls; CDP input/select change events",
+      "external_model_service": false,
+      "numerical_execution": false,
+      "calls": [
+        {
+          "action": "options",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "cube": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "action": "preview",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "body": {
+            "cube_id": "33333333-3333-4333-8333-333333333333",
+            "annotation_version_id": "44444444-4444-4444-8444-444444444444",
+            "adapter": "preprocess.image_run",
+            "op": "snv",
+            "version": 1,
+            "params": {
+              "zero_std": "invalid"
+            },
+            "purpose": "add_to_plan"
+          }
+        },
+        {
+          "action": "preview",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "body": {
+            "cube_id": "33333333-3333-4333-8333-333333333333",
+            "annotation_version_id": "44444444-4444-4444-8444-444444444444",
+            "adapter": "preprocess.image_run",
+            "op": "snv",
+            "version": 1,
+            "params": {
+              "zero_std": "zeros"
+            },
+            "purpose": "add_to_plan"
+          }
+        },
+        {
+          "action": "verify",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "prompt": "55555555-5555-4555-8555-555555555555",
+          "text": "{\n  \"template_version\": \"operator-prompt/1\",\n  \"project_id\": \"11111111-1111-4111-8111-111111111111\",\n  \"session_id\": \"22222222-2222-4222-8222-222222222222\",\n  \"input\": {\n    \"cube_id\": \"33333333-3333-4333-8333-333333333333\",\n    \"annotation_version_id\": \"44444444-4444-4444-8444-444444444444\"\n  },\n  \"operation\": {\n    \"canonical_id\": \"spectral.snv\",\n    \"adapter\": \"preprocess.image_run.snv\",\n    \"implementation_version\": \"1\"\n  },\n  \"params\": {\n    \"zero_std\": \"zeros\"\n  },\n  \"purpose\": \"add_to_plan\",\n  \"execution_scope\": \"one_saved_image;no_training;baseline_plus_step_if_compare\"\n}"
+        },
+        {
+          "action": "verify",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "prompt": "55555555-5555-4555-8555-555555555555",
+          "text": "{\n  \"template_version\": \"operator-prompt/1\",\n  \"project_id\": \"11111111-1111-4111-8111-111111111111\",\n  \"session_id\": \"22222222-2222-4222-8222-222222222222\",\n  \"input\": {\n    \"cube_id\": \"33333333-3333-4333-8333-333333333333\",\n    \"annotation_version_id\": \"44444444-4444-4444-8444-444444444444\"\n  },\n  \"operation\": {\n    \"canonical_id\": \"spectral.snv\",\n    \"adapter\": \"preprocess.image_run.snv\",\n    \"implementation_version\": \"1\"\n  },\n  \"params\": {\n    \"zero_std\": \"error\"\n  },\n  \"purpose\": \"add_to_plan\",\n  \"execution_scope\": \"one_saved_image;no_training;baseline_plus_step_if_compare\"\n}"
+        },
+        {
+          "action": "send",
+          "project": "11111111-1111-4111-8111-111111111111",
+          "sid": "22222222-2222-4222-8222-222222222222",
+          "body": {
+            "content": "{\n  \"template_version\": \"operator-prompt/1\",\n  \"project_id\": \"11111111-1111-4111-8111-111111111111\",\n  \"session_id\": \"22222222-2222-4222-8222-222222222222\",\n  \"input\": {\n    \"cube_id\": \"33333333-3333-4333-8333-333333333333\",\n    \"annotation_version_id\": \"44444444-4444-4444-8444-444444444444\"\n  },\n  \"operation\": {\n    \"canonical_id\": \"spectral.snv\",\n    \"adapter\": \"preprocess.image_run.snv\",\n    \"implementation_version\": \"1\"\n  },\n  \"params\": {\n    \"zero_std\": \"error\"\n  },\n  \"purpose\": \"add_to_plan\",\n  \"execution_scope\": \"one_saved_image;no_training;baseline_plus_step_if_compare\"\n}",
+            "operator_prompt": {
+              "prompt_id": "55555555-5555-4555-8555-555555555555",
+              "verification_id": "66666666-6666-4666-8666-666666666666"
+            }
+          }
+        },
+        {
+          "action": "verify",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "prompt": "55555555-5555-4555-8555-555555555555",
+          "text": "SNV，但使用另一个参数"
+        },
+        {
+          "action": "verify",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "prompt": "55555555-5555-4555-8555-555555555555",
+          "text": "{\"template_version\": \"operator-prompt/1\", \"project_id\": \"11111111-1111-4111-8111-111111111111\", \"session_id\": \"22222222-2222-4222-8222-222222222222\", \"input\": {\"cube_id\": \"33333333-3333-4333-8333-333333333333\", \"annotation_version_id\": \"44444444-4444-4444-8444-444444444444\"}, \"operation\": {\"canonical_id\": \"spectral.snv\", \"adapter\": \"preprocess.image_run.snv\", \"implementation_version\": \"1\"}, \"params\": {\"zero_std\": \"zeros\"}, \"purpose\": \"add_to_plan\", \"execution_scope\": \"one_saved_image;no_training;baseline_plus_step_if_compare\", \"handler\": \"run\"}"
+        },
+        {
+          "action": "verify",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "prompt": "55555555-5555-4555-8555-555555555555",
+          "text": "{\n  \"template_version\": \"operator-prompt/1\",\n  \"project_id\": \"11111111-1111-4111-8111-111111111111\",\n  \"session_id\": \"22222222-2222-4222-8222-222222222222\",\n  \"input\": {\n    \"cube_id\": \"33333333-3333-4333-8333-333333333333\",\n    \"annotation_version_id\": \"44444444-4444-4444-8444-444444444444\"\n  },\n  \"operation\": {\n    \"canonical_id\": \"spectral.snv\",\n    \"adapter\": \"preprocess.image_run.snv\",\n    \"implementation_version\": \"1\"\n  },\n  \"params\": {\n    \"zero_std\": \"zeros\"\n  },\n  \"purpose\": \"add_to_plan\",\n  \"execution_scope\": \"one_saved_image;no_training;baseline_plus_step_if_compare\"\n}"
+        },
+        {
+          "action": "options",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "cube": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "action": "preview",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "body": {
+            "cube_id": "33333333-3333-4333-8333-333333333333",
+            "annotation_version_id": "44444444-4444-4444-8444-444444444444",
+            "adapter": "preprocess.image_run",
+            "op": "snv",
+            "version": 1,
+            "params": {
+              "zero_std": "zeros"
+            },
+            "purpose": "add_to_plan"
+          }
+        },
+        {
+          "action": "options",
+          "id": "88888888-8888-4888-8888-888888888888",
+          "cube": "77777777-7777-4777-8777-777777777777"
+        }
+      ]
+    },
+    "result_path": "E:\\SpectrumAgent\\.runtime\\t05-controls-final\\results.json",
+    "result_sha256": "d9404583b3e2e35ee6652915ee540d84f733d35673499827136e3b28e74420be",
+    "source_sha256": {
+      "scripts/test_operator_prompt_controls.py": "21b424a1e5835758d5eba60ebd2194c3ca732cb1e3137a83f37739668afd8dd9",
+      "tests/fixtures/operator-prompt-ui.tsx": "8792f78fdd1872fa4de94f33b1ddb0705f6b93197ce379b3b2666e7b05a8341c",
+      "src/components/assistant/OperatorPromptTemplate.tsx": "bf94704e3490a6320447b56595041d0a76707f8c87c23c1a5a9af2f3b51cd823"
+    }
+  },
+  "contracts": {
+    "openapi_matches": true,
+    "changes": {
+      "base": "4251b7332160717da4ea513fe021d4286b460c54",
+      "new_paths": [
+        "/api/v1/agent/sessions/{session_id}/operator-prompts",
+        "/api/v1/agent/sessions/{session_id}/operator-prompts/{prompt_id}",
+        "/api/v1/agent/sessions/{session_id}/operator-prompts/{prompt_id}/verify"
+      ],
+      "changed_schemas": [
+        "ContentMessage"
+      ],
+      "new_schemas": [
+        "PromptPreview",
+        "PromptReference",
+        "PromptVerification"
+      ],
+      "original14": {
+        "docs/project-scopes.md": "bd556d20bc079a6b2a4008d79fff3a100e4d7f8b5c9ee670f4690d65d4eb97e4",
+        "docs/testing.md": "d9cbd27ce6cb2431bfd9e5b4c6d24ec4d9051d29ebc7743437e11b941b8cad23",
+        "src-python/spectrumagent/api/openapi.json": "7172f08bbdf198164ebfc5f9f1d0b686aa4a4c5666cb9ff5986ffd20569e1bc6",
+        "src-python/spectrumagent/api/projects.py": "e30b98a1f7829365bc24cb64a24f9fa31a88072ccce9ff53d2405de395c7e7bf",
+        "src-python/spectrumagent/app.py": "21b52dd7161293575f5b09683c66350830275d0b4881f86fe6a599bdb5f18512",
+        "src-python/spectrumagent/projects.py": "9e4a43eb356a588d72983ee140844c400d7767e31e5af0f6c8afd50abf0c1d72",
+        "src-tauri/src/agent.rs": "6100116f54877e0331e0ccf9b51f13f3f5d8f1251d26bc0495497f23f497eb67",
+        "src/components/assistant/ProjectManager.tsx": "4e66c5863f6388812e4af8e34dfe86c58f13a8c465a2071fffd00ee3539626a9",
+        "src/components/assistant/api.ts": "f5d98eec17c72ce795d0318f54c7fa8ef190ce8320428b1fc8f145ad5b33eb5f",
+        "src/components/assistant/useSession.ts": "3c8ee94259b7b09b4daebd285b00f7a4419c947ddaaf5649965d745976aecccb",
+        "tests/project-management.test.mjs": "ba7258924fe997fc84982e47756840284a853c4bfe4fad1e1a2e27bc874c5513",
+        "tests/test_first_project.py": "31a18afe76b55d9301a129d3bb5fe9292d62a4f623a6ebfc6d5cbf9dcc4824df",
+        "tests/test_project_lifecycle.py": "196fbd5e066aebb7c7cac6962d31687f27701c96aaec2ec99ea6b203330b2ed1",
+        "tests/test_project_storage.py": "6d26a4f3e9e8e52085f422382bc5b10419ad672f3baf66ae120575d773ca1439"
+      },
+      "other_worktrees_unchanged": true
+    },
+    "unchanged_core_blob_sha256": {
+      "src-python/spectrumagent/operator_catalog.py": "18b332805d5c24e4cf96411bbc30046ab751fd28ac443021b315a38442bc9c55",
+      "src-python/spectrumagent/operator_conditions.py": "fbd839f084ed5ee08b2480ef5637fed4b1d77b145fa6d2ea40c696aaff0b1e6c",
+      "src-python/spectrumagent/actions/service.py": "1b0defeda806a7d695d6bf58878e1a1a7279250592125bbfaab2448d8fa3976b",
+      "src-python/spectrumagent/exports/common.py": "92adc715f8cd2baaa438e927220db8c0a18df4fc75f02f27a7b7e82f066924b4",
+      "tests/fixtures/operator-identities-c15869d.json": "4228447eba451618917521a4302d043621715bc8f1f5401e4e7476585fbac5b0"
+    }
+  },
+  "coverage": {
+    "template_version": "operator-prompt/1",
+    "published_ops": [
+      "continuum",
+      "crop",
+      "ica",
+      "mnf",
+      "pca",
+      "resample",
+      "sg_derivative",
+      "sg_smooth",
+      "snv",
+      "standardize"
+    ],
+    "published_variant_rows": 13,
+    "reduced_access_ops": [
+      "snv",
+      "sg_smooth",
+      "sg_derivative",
+      "standardize"
+    ],
+    "reduced_access_variant_rows": 7,
+    "plan": "10 ops / 13 rows, only after full schema/actual single-image plan conditions pass; no plan mutation",
+    "execute_or_compare": "SNV, SG smooth, SG derivative, crop, resample, PCA only when T04 actual conditions pass; no tasks created",
+    "not_published": [
+      "reflectance automatic B01",
+      "msc/emsc outside UI/Agent publication intersection"
+    ],
+    "unsupported_adapters": [
+      "preprocess.matrix",
+      "modeling.regression",
+      "modeling.classification",
+      "experiments.pipeline",
+      "spectral_tables.preprocess",
+      "spectral_tables.modeling"
+    ],
+    "unresolved_execute": [
+      "standardize runtime checks",
+      "mnf runtime checks",
+      "ica runtime checks",
+      "continuum runtime checks"
+    ],
+    "semantics": "whole closed JSON parsed; exact identities, full params, fixed scope/input and schema/semantics/conditions consistency; diffs and final intent shown",
+    "unverified": [
+      "arbitrary natural language / duplicate or unknown fields / ambiguous instructions",
+      "all AI output or edits until manually parsed and verified"
+    ],
+    "send": "exact verified text; current scope/content/schema/publication rechecked; zero-tool single model turn, no T04 card/task/confirmation consumption"
+  },
+  "evidence_storage": "chosen-project/conversations/<session_uuid>/operator-prompts/<server_uuid>.json; atomic file before response; SessionHistory references/requests; no cross-media transaction guarantee",
+  "development": {
+    "initial_specialized_log": "E:\\SpectrumAgent\\.runtime\\t05-p0.log",
+    "initial_specialized_result": "49 passed / 5 failed; fixture omissions corrected without weakening assertions",
+    "intermediate_specialized": [
+      "54 passed",
+      "58 passed"
+    ],
+    "path_targeted": "2 passed / 58 deselected, not a full module result",
+    "interrupted_candidate": {
+      "product": {
+        "commit": "39f3a0706ba045ab6ea5c9846a3d4702d6171faa",
+        "base": "4251b7332160717da4ea513fe021d4286b460c54",
+        "tree": "40bc1af93b8a5fde50baaf70fb12b47d197673cd",
+        "files": [
+          "docs/project-scope-inventory.md",
+          "docs/operator-prompt-templates.md",
+          "scripts/audit_project_resources.py",
+          "scripts/test_operator_prompt_controls.py",
+          "src-python/spectrumagent/api/agent.py",
+          "src-python/spectrumagent/api/openapi.json",
+          "src-python/spectrumagent/app.py",
+          "src-python/spectrumagent/operator_prompts.py",
+          "src-tauri/src/agent.rs",
+          "src/components/assistant/AssistantBar.tsx",
+          "src/components/assistant/api.ts",
+          "src/components/assistant/useSession.ts",
+          "src/components/assistant/OperatorPromptTemplate.tsx",
+          "src/components/assistant/operator-prompt-types.ts",
+          "tests/fixtures/operator-prompt-ui.html",
+          "tests/fixtures/operator-prompt-ui.tsx",
+          "tests/operator-prompts.test.mjs",
+          "tests/test_operator_prompts.py"
+        ],
+        "tested_normalized_sha256": {
+          "docs/project-scope-inventory.md": "51b405f146245c7a2cd387e6f409d2099601c85020b3ce0a3447198cdfaceaf7",
+          "docs/operator-prompt-templates.md": "9e6bd181e237331699ef61cf141faac44be5627cd3129469a2c7c2a17ce54ba3",
+          "scripts/audit_project_resources.py": "f038e71eadb0fe44b6933369960f75f57144b861a580297ce583649b636e396a",
+          "scripts/test_operator_prompt_controls.py": "21b424a1e5835758d5eba60ebd2194c3ca732cb1e3137a83f37739668afd8dd9",
+          "src-python/spectrumagent/api/agent.py": "42dc1cb5d3f4c304ff422d929cd95e36f6272b65626d03973580df9a069a33fd",
+          "src-python/spectrumagent/api/openapi.json": "716930138c8f110cd71d82c96827cce8db4f35f9387a190dfaef40e2a489ffcb",
+          "src-python/spectrumagent/app.py": "a0497e14b39c5f32edc35795713a4a9e1606041817a1d32f222b421230ac5183",
+          "src-python/spectrumagent/operator_prompts.py": "4110e0474b2a6bd6f2d91457bede5cb5fa18c5f5ceb17f4134477ee117eeedab",
+          "src-tauri/src/agent.rs": "3f390d4c05bc734e321d10aa40fc8463f13cefe75ef5e3f0f763201ed00fb6ec",
+          "src/components/assistant/AssistantBar.tsx": "2627f5a51aeec08d4bff07bb94c98259c69e4aabc8317f4297e434e674281ef4",
+          "src/components/assistant/api.ts": "69a439dfb572007457e219e6e49f4bd93dd5ed25d4a2d9d6dc371930ab8cb3fb",
+          "src/components/assistant/useSession.ts": "04c17b457d1414fb279758de04e3b80293eb0e1d9637002150dec26c96a0d5e1",
+          "src/components/assistant/OperatorPromptTemplate.tsx": "bf94704e3490a6320447b56595041d0a76707f8c87c23c1a5a9af2f3b51cd823",
+          "src/components/assistant/operator-prompt-types.ts": "6d6153885c033d7fc18fb66d1978c7b339c7a3a2234d24f927e61e66a98a1acd",
+          "tests/fixtures/operator-prompt-ui.html": "e101d8476ec00e2d3aee7c9123715a3ef47b6206a4a25d40e4a3ca978e801002",
+          "tests/fixtures/operator-prompt-ui.tsx": "8792f78fdd1872fa4de94f33b1ddb0705f6b93197ce379b3b2666e7b05a8341c",
+          "tests/operator-prompts.test.mjs": "dd7b732717a92f1bb7f668c350878316f73bf0f20bfa0adc9a8d3b8b4a588c9f",
+          "tests/test_operator_prompts.py": "ba7fb8666ef04e628ceff74730e496616544ccdffa5276cb55a13ea2b42c980b"
+        },
+        "clean": true
+      },
+      "results": [
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_agent_reasoning.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-00"
+          ],
+          "returncode": 0,
+          "seconds": 11.33,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_agent_reasoning.log",
+          "sha256": "76051f95361c1012227c85ec33870136e92003f1c0c3f2d8b6953125cd110ae7",
+          "summary": [
+            "3 passed, 1 warning in 9.85s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_agent_router.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-01"
+          ],
+          "returncode": 0,
+          "seconds": 19.04,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_agent_router.log",
+          "sha256": "2b397b6cea0f71f020c111ac72d5f60a1f59a5b128ff24abe5b703d612e50bfb",
+          "summary": [
+            "13 passed, 1 warning in 17.31s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_agent_tool_kits.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-02"
+          ],
+          "returncode": 0,
+          "seconds": 8.13,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_agent_tool_kits.log",
+          "sha256": "993686fc89f562b7c38f459d304bdf78f27ee27fbf52c27b6108713df3e5cef0",
+          "summary": [
+            "5 passed, 1 warning in 6.91s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_annotation_clicks.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-03"
+          ],
+          "returncode": 0,
+          "seconds": 13.72,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_annotation_clicks.log",
+          "sha256": "bffc2b0d34548ea05bc0b78e41370f6b5fde498a78e2a307f76983640282fc9b",
+          "summary": [
+            "1 passed, 1 warning in 12.42s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_annotation_memory.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-04"
+          ],
+          "returncode": 0,
+          "seconds": 16.31,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_annotation_memory.log",
+          "sha256": "2df8284f863f508f3b5c9d15c5bb267388a919741b2c6e840e7449cd1af69a92",
+          "summary": [
+            "2 passed in 15.16s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_atomic_status.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-05"
+          ],
+          "returncode": 0,
+          "seconds": 4.35,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_atomic_status.log",
+          "sha256": "1311338fa778eced37b40f3e8a281e9a06a9663c19a42b6207789cc0f9957e4b",
+          "summary": [
+            "1 passed, 1 warning in 3.36s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_catalog_reads.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-06"
+          ],
+          "returncode": 0,
+          "seconds": 2.86,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_catalog_reads.log",
+          "sha256": "a358d35062dfa8cec32ca92807b99227d37fbb2932304402fd070647ef65549a",
+          "summary": [
+            "1 passed, 1 warning in 1.88s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_center_replay.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-07"
+          ],
+          "returncode": 0,
+          "seconds": 6.32,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_center_replay.log",
+          "sha256": "3b9a1ee578ec97956220b4df65747a9855bb3ad308618b1618aae3b45d736aa8",
+          "summary": [
+            "2 passed, 1 warning in 5.14s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_chat_labels.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-08"
+          ],
+          "returncode": 0,
+          "seconds": 31.6,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_chat_labels.log",
+          "sha256": "6921f0ac9a776c4c804040a291aa34fba10b2a63b8173fdc69f46ea40106e5d9",
+          "summary": [
+            "19 passed, 1 warning in 29.51s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_contract_v2.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-09"
+          ],
+          "returncode": 0,
+          "seconds": 1.57,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_contract_v2.log",
+          "sha256": "a49c11c751c6bf3ed05bd822915fe9fdfb175c7b7b233a0e3d341a47fdec87ed",
+          "summary": [
+            "116 passed in 0.67s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_current_workflow.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-10"
+          ],
+          "returncode": 0,
+          "seconds": 24.49,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_current_workflow.log",
+          "sha256": "35593ba27615734a080c075962072a83af2060c462ee13e3fdfdb6f3a0e270a4",
+          "summary": [
+            "1 passed, 1 warning in 23.25s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_data_intake.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-11"
+          ],
+          "returncode": 0,
+          "seconds": 42.57,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_data_intake.log",
+          "sha256": "63c9c5aeb49486d1c4d36c903ae3e2de9e08381a71d532b9b2d4035772cab20e",
+          "summary": [
+            "19 passed, 1 warning in 40.58s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_engine_startup.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-12"
+          ],
+          "returncode": 0,
+          "seconds": 3.81,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_engine_startup.log",
+          "sha256": "ace75fbd8d69910453f3281319712570eabb6720ae36a3825c356b8317a9b42e",
+          "summary": [
+            "1 passed in 3.01s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_evaluation_definition.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-13"
+          ],
+          "returncode": 0,
+          "seconds": 6.31,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_evaluation_definition.log",
+          "sha256": "863107570551f1e1fa46eb224ce147982c99d1e81bcbe494c4ae9c39028e19ed",
+          "summary": [
+            "3 passed, 1 warning in 5.11s"
+          ]
+        },
+        {
+          "cwd": "E:\\SpectrumAgent\\.runtime\\t05-worktree",
+          "command": [
+            "E:/SpectrumAgent/.venv/Scripts/python.exe",
+            "-m",
+            "pytest",
+            "-q",
+            "tests\\test_experiment_archive.py",
+            "--tb=short",
+            "--basetemp=E:/SpectrumAgent/.tmp-t5b-14"
+          ],
+          "returncode": 0,
+          "seconds": 17.95,
+          "log": "E:\\SpectrumAgent\\.runtime\\t05-checks\\python-test_experiment_archive.log",
+          "sha256": "e824b2a7468753c02df7c96ab50944db744b7e686b385dfd2f096975a48bc85b",
+          "summary": [
+            "3 passed, 1 warning in 16.47s"
+          ]
+        }
+      ],
+      "source_manifest": {
+        "docs/project-scope-inventory.md": "51b405f146245c7a2cd387e6f409d2099601c85020b3ce0a3447198cdfaceaf7",
+        "docs/operator-prompt-templates.md": "9e6bd181e237331699ef61cf141faac44be5627cd3129469a2c7c2a17ce54ba3",
+        "scripts/audit_project_resources.py": "f038e71eadb0fe44b6933369960f75f57144b861a580297ce583649b636e396a",
+        "scripts/test_operator_prompt_controls.py": "21b424a1e5835758d5eba60ebd2194c3ca732cb1e3137a83f37739668afd8dd9",
+        "src-python/spectrumagent/api/agent.py": "42dc1cb5d3f4c304ff422d929cd95e36f6272b65626d03973580df9a069a33fd",
+        "src-python/spectrumagent/api/openapi.json": "716930138c8f110cd71d82c96827cce8db4f35f9387a190dfaef40e2a489ffcb",
+        "src-python/spectrumagent/app.py": "a0497e14b39c5f32edc35795713a4a9e1606041817a1d32f222b421230ac5183",
+        "src-python/spectrumagent/operator_prompts.py": "4110e0474b2a6bd6f2d91457bede5cb5fa18c5f5ceb17f4134477ee117eeedab",
+        "src-tauri/src/agent.rs": "3f390d4c05bc734e321d10aa40fc8463f13cefe75ef5e3f0f763201ed00fb6ec",
+        "src/components/assistant/AssistantBar.tsx": "2627f5a51aeec08d4bff07bb94c98259c69e4aabc8317f4297e434e674281ef4",
+        "src/components/assistant/api.ts": "69a439dfb572007457e219e6e49f4bd93dd5ed25d4a2d9d6dc371930ab8cb3fb",
+        "src/components/assistant/useSession.ts": "04c17b457d1414fb279758de04e3b80293eb0e1d9637002150dec26c96a0d5e1",
+        "src/components/assistant/OperatorPromptTemplate.tsx": "bf94704e3490a6320447b56595041d0a76707f8c87c23c1a5a9af2f3b51cd823",
+        "src/components/assistant/operator-prompt-types.ts": "6d6153885c033d7fc18fb66d1978c7b339c7a3a2234d24f927e61e66a98a1acd",
+        "tests/fixtures/operator-prompt-ui.html": "e101d8476ec00e2d3aee7c9123715a3ef47b6206a4a25d40e4a3ca978e801002",
+        "tests/fixtures/operator-prompt-ui.tsx": "8792f78fdd1872fa4de94f33b1ddb0705f6b93197ce379b3b2666e7b05a8341c",
+        "tests/operator-prompts.test.mjs": "dd7b732717a92f1bb7f668c350878316f73bf0f20bfa0adc9a8d3b8b4a588c9f",
+        "tests/test_operator_prompts.py": "ba7fb8666ef04e628ceff74730e496616544ccdffa5276cb55a13ea2b42c980b"
+      },
+      "reason": "source-hash guard stopped after 15 modules when path reuse hardening was introduced; not final acceptance, final module could overlap edits; no total claimed"
+    },
+    "initial_browser": "old ChromeDriver 147 incompatible with Chrome 156; switched to installed Chrome CDP without dependency download; then test-selector quote corrected; original evidence directories retained",
+    "initial_build": "TS display-name field mismatch fixed with existing displayName helper",
+    "initial_rust_filter": "0 tests selected; not counted; full cargo later 104/11/1 passed"
+  },
+  "preservation": {
+    "original14": {
+      "docs/project-scopes.md": "bd556d20bc079a6b2a4008d79fff3a100e4d7f8b5c9ee670f4690d65d4eb97e4",
+      "docs/testing.md": "d9cbd27ce6cb2431bfd9e5b4c6d24ec4d9051d29ebc7743437e11b941b8cad23",
+      "src-python/spectrumagent/api/openapi.json": "7172f08bbdf198164ebfc5f9f1d0b686aa4a4c5666cb9ff5986ffd20569e1bc6",
+      "src-python/spectrumagent/api/projects.py": "e30b98a1f7829365bc24cb64a24f9fa31a88072ccce9ff53d2405de395c7e7bf",
+      "src-python/spectrumagent/app.py": "21b52dd7161293575f5b09683c66350830275d0b4881f86fe6a599bdb5f18512",
+      "src-python/spectrumagent/projects.py": "9e4a43eb356a588d72983ee140844c400d7767e31e5af0f6c8afd50abf0c1d72",
+      "src-tauri/src/agent.rs": "6100116f54877e0331e0ccf9b51f13f3f5d8f1251d26bc0495497f23f497eb67",
+      "src/components/assistant/ProjectManager.tsx": "4e66c5863f6388812e4af8e34dfe86c58f13a8c465a2071fffd00ee3539626a9",
+      "src/components/assistant/api.ts": "f5d98eec17c72ce795d0318f54c7fa8ef190ce8320428b1fc8f145ad5b33eb5f",
+      "src/components/assistant/useSession.ts": "3c8ee94259b7b09b4daebd285b00f7a4419c947ddaaf5649965d745976aecccb",
+      "tests/project-management.test.mjs": "ba7258924fe997fc84982e47756840284a853c4bfe4fad1e1a2e27bc874c5513",
+      "tests/test_first_project.py": "31a18afe76b55d9301a129d3bb5fe9292d62a4f623a6ebfc6d5cbf9dcc4824df",
+      "tests/test_project_lifecycle.py": "196fbd5e066aebb7c7cac6962d31687f27701c96aaec2ec99ea6b203330b2ed1",
+      "tests/test_project_storage.py": "6d26a4f3e9e8e52085f422382bc5b10419ad672f3baf66ae120575d773ca1439"
+    },
+    "original_index_empty": true,
+    "other_checkouts_unchanged": true,
+    "old_T04_and_R1_evidence_unchanged": true,
+    "push": false,
+    "publish": false
+  },
+  "limitations": [
+    "deterministic closed JSON only; no arbitrary natural-language semantic equivalence claim",
+    "scripted model / transport; no real external model service acceptance",
+    "no T06 panel or execution buttons; concrete plan/revision/confirmation still requires T04",
+    "single-backend snapshot lock/content-check scope; no external-writer or multi-process ABA expansion",
+    "no real desktop WebView/GPU/installer/frozen-release/SMB/arbitrary-long-path acceptance",
+    "known three CSV routing failures and restricted DPAPI remain"
+  ]
+}

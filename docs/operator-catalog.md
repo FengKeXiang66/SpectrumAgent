@@ -76,3 +76,8 @@ MSC/EMSC 的关闭依据是 ReportReplay 的显式拒绝分支；即使 report.p
 所有查询仍经过现有认证和项目中间件。输入事实是调用方明确提供的、只用于说明适用性的元数据，**不是可信执行凭据**；资源作用域、授权、快照、实际数组、运行时秩/零分母/收敛状态由原服务端再检查。未提供事实及无法静态判定的数值条件留在 pending，不能据 `available=true` 跳过实际执行校验。
 
 生成/核验前端投影：`python scripts/update_operator_surfaces.py [--check]`。测试及本轮实测结果见 `docs/acceptance/t03-20261208.md` 和配套 JSON；不以旧验收数字代替本次复跑。
+
+
+## T05 后续接线
+
+T05 提示词模板复用本目录的三层身份、参数 schema、默认值和数学说明；仅 UI/Agent 发布交集与 T04 实际动作条件通过时可核验，不能以目录查询作为授权。详见 [模板实施说明](operator-prompt-templates.md)。
