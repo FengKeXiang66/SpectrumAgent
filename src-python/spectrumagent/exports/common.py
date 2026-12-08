@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -33,6 +33,21 @@ def digest(path):
     return value.hexdigest()
 
 
+def _containment_path(path):
+    """Compare resolved DOS/UNC aliases; leave other device namespaces distinct."""
+    if isinstance(path, PureWindowsPath):
+        drive = path.drive
+        if drive.upper().startswith('\\\\?\\UNC\\'):
+            drive = '\\\\' + drive[8:]
+        elif (len(drive) == 6 and drive.startswith('\\\\?\\')
+              and drive[4].isascii() and drive[4].isalpha() and drive[5] == ':'):
+            drive = drive[4:]
+        else:
+            return path
+        return PureWindowsPath(drive + path.root, *path.parts[1:])
+    return path
+
+
 def safe_path(root, relative):
     part = PurePosixPath(relative)
     if (not relative or part.is_absolute() or '..' in part.parts or '\\' in relative
@@ -40,9 +55,14 @@ def safe_path(root, relative):
         raise DataError('INVALID_EXPORT_REF', '导出引用必须为项目内相对路径')
     root = Path(root).resolve()
     target = root.joinpath(*part.parts).resolve()
-    if not target.is_relative_to(root):
+    # Windows non-strict realpath may retain \\?\ when a concurrent mkdir
+    # changes ERROR_PATH_NOT_FOUND to ERROR_FILE_NOT_FOUND during resolution.
+    # Resolve links first, then compare equivalent DOS/UNC namespace spellings.
+    checked_root, checked_target = _containment_path(root), _containment_path(target)
+    if not checked_target.is_relative_to(checked_root):
         raise DataError('INVALID_EXPORT_REF', '导出引用越出项目目录')
-    return target
+    # Preserve the root's namespace for guarded I/O, including explicit prefixes.
+    return root.joinpath(*checked_target.relative_to(checked_root).parts)
 
 
 def write_json(path, value):
