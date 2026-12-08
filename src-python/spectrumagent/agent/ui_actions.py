@@ -172,6 +172,10 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind == 'intake_create_labels':
+        names = action['names']
+        suffix = f" 等 {len(names)} 个" if len(names) > 10 else ''
+        return '创建标签：' + '、'.join(names[:10]) + suffix
     index = action.get('candidate_id')
     if kind == 'study_adopt':
         return '采用最高分方案新建正式训练' if index is None else f'采用候选 {index}'

@@ -31,7 +31,7 @@ export type AnnotationRequest =
   | { op: 'labels'; project_id: string }
   | { op: 'add_label'; body: LabelBody }
   | { op: 'patch_label'; label_id: string; body: LabelPatch }
-  | { op: 'delete_label'; label_id: string; confirm: boolean }
+  | { op: 'delete_label'; label_id: string; confirm: boolean; only_unused?: true }
   | { op: 'merge_labels'; body: MergeLabels }
   | { op: 'import_tree_preview'; body: ImportTreeScope }
   | { op: 'import_tree_apply'; body: ImportTreeApply }
@@ -160,7 +160,7 @@ export type AnnotationApi = {
   labels(projectId: string): Promise<LabelSchema[]>; addLabel(body: LabelBody): Promise<Label | Label[] | LabelSchemaRow>;
   catalog(): Promise<CatalogItem[]>;
   patchLabel(labelId: string, body: LabelPatch): Promise<Label>;
-  deleteLabel(labelId: string): Promise<{ deleted: string }>;
+  deleteLabel(labelId: string, onlyUnused?: boolean): Promise<{ deleted: string }>;
   mergeLabels(body: MergeLabels): Promise<{ target: Label; references: Record<string, number> }>;
   importTreePreview(body: ImportTreeScope): Promise<ImportTreeCandidate[]>;
   importTreeApply(body: ImportTreeApply): Promise<AppliedTree>;

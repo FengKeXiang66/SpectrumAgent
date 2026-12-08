@@ -9,6 +9,7 @@ from spectrumagent.data import DataError
 NEGATION = r'不要|不需要|不用|无需|暂不|先不|不能|禁止|别(?=再|对|给|用|做|生成|准备|执行|分割|开始)|勿|取消|停止|不(?:对|给|生成|准备|执行|分割)'
 QUERY = r'查看|查询|列出|检查|核对|解释|介绍'
 QUESTION = r'怎么|如何|是否|是不是|能否|能不能|为什么|什么|怎样|多久|哪里|哪种|多少|有没有|举例|例如|假如|如果|吗|[？?]'
+EXCLUSION = re.compile(r'(?<![删清移去消剔扣])除(?:了|[^，,。；;\n]*?外)|排除|不包括|不包含|不含')
 ACTION_TEXT = {'prepare': '超像素分割', 'save': '保存标注', 'diffuse': '扩散', 'sam': 'SAM 视觉分割'}
 
 
@@ -149,6 +150,9 @@ class AnnotationAuthorization:
             state.pop('annotation_pending_target', None)
         ops = operations(content)
         pending = self.pending_target(sid, state)
+        if not ops and not re.search(r'标注|分割|超像素|SAM|画布|选区', clean, re.I) and re.search(
+                r'(?:创建|新建|新增|添加|删除|清除|移除|修改|编辑|更新|合并|查询|查看|列出)[^，,。；;\n]*标签', clean):
+            return
         if not ops and re.search(r'预处理|配方|建模|训练|模型|推理',clean):
             return  # A later processing request does not amend an annotation target.
         # A range/label answer is task selection, not permission to prepare/save.
@@ -173,7 +177,7 @@ class AnnotationAuthorization:
         # “全部使用默认参数” describes parameters, not a member selection.
         all_targets = bool(re.search(r'(?:所有|全部)(?:(?:已)?导入的?|的|已登记的?)?(?:数据(?:集)?|样品|图片|图像)|(?:数据(?:集)?|样品|图片|图像)(?:中的?)?(?:所有|全部)', selector_text))
         excluded = [c for c in re.split(r'[，,。；;\n]', unquoted(content)) if re.search(NEGATION, c)]
-        if re.search(r'除了?|排除|不包括|不包含|不含', selector_text) or all_targets and any(
+        if EXCLUSION.search(selector_text) or all_targets and any(
                 re.search(r'(?<![a-zA-Z0-9_-])D\d+(?![a-zA-Z0-9_-])', c, re.I)
                 or any(cube in c or names.get(cube) and names[cube] in c for cube in all_ids) for c in excluded):
             raise DataError('TASK_TARGET_REQUIRED', '当前范围包含排除条件，请明确列出要处理的数据，避免扩大范围')

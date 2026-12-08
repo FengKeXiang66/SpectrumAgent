@@ -117,6 +117,7 @@ class ExperimentTasks:
                 if (self.dialogue.confirmation(owner, db) != target or
                         confirmation is not None and confirmation != target):
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
+                self.dialogue.study.discard_preview(db, owner)
                 self.dialogue.clear_confirmation(db, owner, 'experiment')
                 self._save(db, row)
             self.rows[task_id] = row

@@ -79,7 +79,7 @@ def test_labels_are_managed_without_import_and_deletion_survives_restart(workspa
         assert app.state.dataset_registry.catalog()['total'] == 0
         assert client.delete(f'/api/v1/labels/{identifier}').status_code == 409
         assert len(LabelStore(workspace.database).tree(project)[0]['labels']) == 1
-        assert client.request('DELETE', f'/api/v1/labels/{identifier}', json={'confirm': True}).status_code == 200
+        assert client.request('DELETE', f'/api/v1/labels/{identifier}', json={'confirm': True, 'only_unused': True}).status_code == 200
     restarted = create_app(workspace, EngineIdentity())
     assert LabelStore(workspace.database).tree(project)[0]['labels'] == []
     assert restarted.state.dataset_registry.catalog()['total'] == 0
@@ -118,6 +118,9 @@ def test_delete_clears_working_annotations_but_preserves_saved_json_and_classes(
         route = f'/api/v1/labels/{removed["id"]}'
         rejected = client.delete(route)
         assert rejected.status_code == 409 and rejected.json()['error'] == 'LABEL_DELETE_CONFIRM_REQUIRED'
+        assert np.array_equal(sessions.read_version(saved['id'])['label_map'], before)
+        used = client.request('DELETE', route, json={'confirm': True, 'only_unused': True})
+        assert used.status_code == 409 and used.json()['error'] == 'LABEL_IN_USE'
         assert np.array_equal(sessions.read_version(saved['id'])['label_map'], before)
         deleted = client.request('DELETE', route, json={'confirm': True})
         assert deleted.status_code == 200, deleted.text

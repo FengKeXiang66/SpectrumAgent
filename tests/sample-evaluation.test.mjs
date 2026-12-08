@@ -46,8 +46,15 @@ test('report shows independent object counts, exclusions and pixel comparison; m
     assert.doesNotMatch(fixedHtml,/平票、真值冲突、跨训练测试及观测不足均排除/);
     const mixed=renderToStaticMarkup(createElement(SampleReport,{view:{...view,report:{status:'not_applicable',reason:'一图多物，不适用',roles:{}}},classes:{}}));
     assert.match(mixed,/一图多物，不适用/);assert.doesNotMatch(mixed,/实物数 n=|Macro-F1|混淆矩阵/);
+    const {sampleEvaluationRevisions}=await server.ssrLoadModule('/src/components/assistant/ExperimentResults.tsx');
+    const update=(id,revision,status='ok',tool='experiments.sample_evaluation_update')=>(
+      {event:'step',data:{status,tool,result_summary:{experiment_id:id,revision}}});
+    const revisions=sampleEvaluationRevisions([update('id',3),update('id',1),update('id',8,'error'),
+      update('other',4,'ok','experiments.sample_evaluation_form'),update('read',9,'ok','experiments.sample_evaluation_get')]);
+    assert.deepEqual([...revisions], [['id',3],['other',4]]);
     const empty={revision:0,applicable:true,form_id:null,sources:[],definition:null,report:null};
-    const form=renderToStaticMarkup(createElement(Card,{initial:empty,experimentId:'id',sessionId:'sid',classes:{},enabled:true}));
+    const form=renderToStaticMarkup(createElement(Card,{initial:empty,experimentId:'id',sessionId:'sid',classes:{},enabled:true,openForm:true}));
+    assert.match(form,/<details open=""><summary>声明或调整实物定义/);
     assert.match(form,/<option value="" selected="">请选择，不自动推断/);
     assert.doesNotMatch(form,/<option value="IMAGE" selected/);
     const npz=renderToStaticMarkup(createElement(Card,{initial:{...empty,applicable:false},experimentId:'id',sessionId:'sid',classes:{},enabled:true}));

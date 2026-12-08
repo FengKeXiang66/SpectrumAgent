@@ -136,10 +136,14 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(render('imported'), /配置预处理与训练/);
       assert.doesNotMatch(render('imported'), />进入预处理</);
       const labelForm = renderToStaticMarkup(createElement(DataIntakeCard, {
-        card: { ...card, stage: 'labels', label_form_open: true }, active: true, enabled: true, send() {}, edit() {},
+        card: { ...card, stage: 'labels', label_form_open: true, label_draft: ['PA/PE', 'PET'] }, active: true, enabled: true, send() {}, edit() {},
       }));
       assert.match(labelForm, /aria-label="批量创建标签"/);
-      assert.match(labelForm, /<textarea/);
+      assert.match(labelForm, /aria-label="标签名称 1"[^>]*value="PA\/PE"/);
+      assert.match(labelForm, /aria-label="标签名称 2"[^>]*value="PET"/);
+      assert.match(labelForm, /按 \/ 拆分为 2 项/);
+      assert.match(labelForm, /删除输入项 1|\+ 添加/);
+      assert.doesNotMatch(labelForm, /<textarea/);
       assert.match(labelForm, /创建并保存标签/);
       assert.doesNotMatch(labelForm, /进入人工标注/);
       for (const stage of ['choose_mode', 'need_images', 'need_annotations']) {

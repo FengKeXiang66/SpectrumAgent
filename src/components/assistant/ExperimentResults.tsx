@@ -1,5 +1,6 @@
 import type { SendAction } from './ui-actions';
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
+import type { ChatEntry } from './sse';
 import { agent, type ExperimentResult } from './api';
 import { InferenceHistory } from './InferenceTaskCard';
 import type { OpenInferenceView } from './InferenceResultsView';
@@ -13,7 +14,7 @@ const scoreNotes:Record<string,string>={
 };
 const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
-type ResultProps = Reference & {sessionId:string;enabled:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
+type ResultProps = Reference & {sessionId:string;enabled:boolean;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
 function Plot({sessionId,taskId,experimentId,name,enabled}:ResultProps & {name:string}) {
   const [image,setImage]=useState(''),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
@@ -57,7 +58,21 @@ function WavelengthImportance({result,...reference}:ResultProps & {result:Experi
   </section>;
 }
 
-export default function ExperimentResults({sessionId,taskId,experimentId,enabled,onInfer,onAction,onInferenceView}:ResultProps) {
+export const SampleEvaluationRevisions = createContext<ReadonlyMap<string,number>>(new Map());
+
+export function sampleEvaluationRevisions(entries: readonly ChatEntry[]) {
+  const revisions = new Map<string,number>();
+  for (const entry of entries) {
+    if (entry.event !== 'step' || entry.data.status !== 'ok' ||
+        !['experiments.sample_evaluation_update','experiments.sample_evaluation_form'].includes(entry.data.tool)) continue;
+    const {experiment_id,revision} = entry.data.result_summary;
+    if (typeof experiment_id === 'string' && typeof revision === 'number')
+      revisions.set(experiment_id, Math.max(revision, revisions.get(experiment_id) ?? 0));
+  }
+  return revisions;
+}
+
+export default function ExperimentResults({sessionId,taskId,experimentId,enabled,openSampleForm,onInfer,onAction,onInferenceView}:ResultProps) {
   const [result,setResult]=useState<ExperimentResult|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [role,setRole]=useState<'train'|'test'>('test'),[stage,setStage]=useState<'input'|'processed'>('input');
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
@@ -67,6 +82,19 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       .catch(()=>{if(active)setError('结果读取失败或产物校验未通过，未显示未经核验的数据。');});
     return()=>{active=false;};
   },[sessionId,taskId,experimentId,enabled,retry]);
+  const revisions = useContext(SampleEvaluationRevisions);
+  const loadedId = result?.experiment_id;
+  const savedRevision = result?.sample_evaluation?.revision;
+  const incomingRevision = loadedId ? revisions.get(loadedId) : undefined;
+  useEffect(() => {
+    if (!enabled || !loadedId || incomingRevision === undefined || incomingRevision <= (savedRevision ?? -1)) return;
+    let active = true;
+    void agent.archivedExperimentResult(sessionId, loadedId).then(next => {
+      if (!active || !next.sample_evaluation || next.sample_evaluation.revision < incomingRevision) return;
+      setResult(current => current?.experiment_id === next.experiment_id ? {...current,sample_evaluation:next.sample_evaluation} : current);
+    }).catch(() => { if (active) setMessage('实物评价已保存，但暂时无法刷新结果。'); });
+    return () => { active = false; };
+  }, [enabled, sessionId, loadedId, savedRevision, incomingRevision]);
   async function save(kind:'report'|'bundle') {
     if(!result||saving)return;
     setSaving(true);setMessage('');
@@ -119,7 +147,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     </tbody></table></div>
     <p>颜色按全矩阵最大计数缩放。</p>
     {result.sample_evaluation&&<SampleEvaluationCard key={`${sessionId}:${result.experiment_id}`} initial={result.sample_evaluation}
-      experimentId={result.experiment_id} sessionId={sessionId} classes={result.classes} enabled={enabled} onAction={onAction}/>}
+      experimentId={result.experiment_id} sessionId={sessionId} classes={result.classes} enabled={enabled} openForm={openSampleForm} onAction={onAction}/>}
     <h4>各类别代表性曲线</h4>
     <div role="group" aria-label="光谱处理阶段"><button aria-pressed={stage==='input'} onClick={()=>setStage('input')}>输入光谱</button><button aria-pressed={stage==='processed'} onClick={()=>setStage('processed')}>处理后曲线</button></div>
     <p>横轴：{stage==='processed'&&result.processed_axis==='component'?'PCA主成分序号':'波长（nm）'}。按每个观测等权求均值，阴影为总体标准差（ddof=0）。</p>

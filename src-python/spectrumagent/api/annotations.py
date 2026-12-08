@@ -167,6 +167,7 @@ class DeletedLabel(Input):
 
 class DeleteLabelRequest(Input):
     confirm: StrictBool = False
+    only_unused: StrictBool = False
 
 
 class MergedLabels(Input):
@@ -475,7 +476,7 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
 
     @router.delete("/labels/{label_id}", response_model=DeletedLabel)
     def delete_label(label_id: UUID, request: DeleteLabelRequest = DeleteLabelRequest()):
-        return store.delete(str(label_id), confirm=request.confirm)
+        return store.delete(str(label_id), confirm=request.confirm, only_unused=request.only_unused)
 
     @router.post("/labels/merge", response_model=MergedLabels)
     def merge_labels(request: MergeLabelsRequest):

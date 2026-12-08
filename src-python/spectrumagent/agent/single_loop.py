@@ -55,9 +55,9 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
-RESULTS_PROMPT = """通过 history_list 核对真实实验编号，再按需用 history_select 打开、history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
-解读现有结果用 explain_result，PLS-DA 回归系数或 VIP 用 topic=coefficients。
-实物报告通过 sample_evaluation_get 打开表单，不先调用 history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
+RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
+解读现有结果用 experiments.explain_result，PLS-DA 回归系数或 VIP 用 topic=coefficients。
+实物报告通过 experiments.sample_evaluation_get 打开表单，不先调用 experiments.history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 experiments.sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
 
 
 SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
@@ -179,8 +179,30 @@ def register_tools(registry, dialogue):
                       dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment' else dialogue.result(owner))
             importance = (result or {}).get('wavelength_importance')
             if importance and importance['method'] == 'plsda_vip':
-                return {'answer': '该 PLS-DA 归档保存了各类别回归系数和 VIP。系数描述预处理后波段对该类别响应的贡献方向，VIP 汇总波段的重要性。请在实验结果卡查看波长重要性图。',
-                        'archived_experiment_id': result['experiment_id'], 'status': 'succeeded'}
+                config = result['config']
+                processing = ' → '.join(step['op'] for step in config['preprocessing']) or '无'
+                lines = [f"归档实验 {result['experiment_id'][:8]} · PLS-DA 回归系数与 VIP",
+                         f"预处理 {processing} · 潜变量 {config['model']['n_components']}",
+                         f"VIP ≥ 1.0 的波段 {importance['above_one_count']} / {importance['band_count']}。",
+                         'Top-10 VIP 波长与分值']
+                lines.extend(f"{row['wavelength_nm']:g} nm · VIP {row['vip']:.6g}"
+                             for row in importance['top_wavelengths'][:10])
+                details = {}
+                detail_name = 'wavelength_importance.json'
+                if detail_name in result.get('artifacts', {}):
+                    artifact = dialogue.service.artifact(result['experiment_id'], detail_name)
+                    details = json.loads(artifact.read_text(encoding='utf-8'))
+                weights = []
+                for group in details.get('coefficients_by_class', []):
+                    peak = max(zip(details['wavelengths_nm'], group['coefficients']), key=lambda item: abs(item[1]), default=None)
+                    if peak:
+                        wave, coefficient = peak
+                        weights.append(f"{group['name']} {wave:g} nm（{coefficient:.6g}）")
+                if weights:
+                    lines.append('各类绝对值最大的回归系数波段 · ' + '、'.join(weights))
+                lines.append('系数使用拟合尺度，VIP 汇总波段贡献。完整曲线见实验结果卡。')
+                return {'answer': '\n'.join(lines), 'archived_experiment_id': result['experiment_id'],
+                        'status': 'succeeded'}
             return {'answer': '请先选择有 PLS-DA 波长重要性结果的已完成实验。'}
         return {'answer': explain_result(dialogue, owner, '', experiment_id=args.experiment_id)}
 
@@ -267,9 +289,9 @@ class SingleLoop:
             if self.study:
                 context['study_draft'] = self.study
             prompt = EXPERIMENT_PROMPT.replace(
-                '先读draft_get获得真实revision。',
+                '先读experiments.draft_get获得真实revision。',
                 '系统上下文 experiment_draft.revision、preprocessing、model、classes 和 test_usage 是当前草稿状态。'
-                '已有活跃草稿时直接用 draft_update、workspace_split 或 study_prepare，无需先调用 draft_get。'
+                '已有活跃草稿时直接用 experiments.draft_update、experiments.workspace_split 或 experiments.study_prepare，无需先调用 experiments.draft_get。'
                 '有 focused_experiment_id 且没有草稿时，这些操作会以该归档为起点，保留原归档。'
                 '用户明确用新数据新建实验时，draft_update 传 reset=true。')
             prompts.extend([prompt, _json(context)])
@@ -359,8 +381,12 @@ class SingleLoop:
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare',
                     'experiments.workspace_training_prepare'}:
             view = self.dialogue.presented(self.owner, turn, check=check)
+            if 'auto_delta_nm' in summary:
+                view['auto_delta_nm'] = summary['auto_delta_nm']
             card = self.dialogue.draft_presentation(self.owner, view, check)
-            notes = '\n\n'.join(filter(None, [summary.get('unapplied_notes'), note]))
+            if summary.get('study_preview_invalidated'):
+                card['study_preview_invalidated'] = True
+            notes = '\n\n'.join(filter(None, [summary.get('draft_notice'), summary.get('unapplied_notes'), note]))
             answer = f"当前实验方案（修订 {view['revision']}）：\n{view['plan']}\n\n{view['question']}"
             if notes:
                 card['draft_notes'] = self.redact(notes)
@@ -375,7 +401,8 @@ class SingleLoop:
                 card['foreground_probe'] = True
             return 'experiments.inference_presentation', card, view['plan'] + '\n\n' + view['question'], True
         if name in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
-            return None, {}, '实物评价已在结果卡中打开，请核对实物定义及评价结果。', False
+            from .sample_evaluation import report_reply
+            return None, {}, report_reply(summary, saved=name == 'experiments.sample_evaluation_update'), False
         if name == 'experiments.history_select':
             result = self.dialogue.result(self.owner)
             return None, {}, result_answer(result), result['status'] != 'succeeded'

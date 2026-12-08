@@ -114,7 +114,12 @@ class ScopedToolRegistry:
         from .authorization import AnnotationAuthorization
         recipe_only=(state.get('recipe_editing') or '配方' in content) and not re.search(r'标注|分割|超像素|扩散',content)
         if not recipe_only:
-            AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state)
+            try:
+                AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state)
+            except DataError as error:
+                if error.code == 'TASK_TARGET_REQUIRED':
+                    raise DataError(error.code, error.payload.detail, annotation_target_required=True) from error
+                raise
         from .preprocess_authorization import capture
         capture(self.service.database,self.session_id,content,state,self.request_id)
 

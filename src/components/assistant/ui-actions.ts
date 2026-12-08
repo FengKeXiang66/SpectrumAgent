@@ -1,3 +1,4 @@
+import { labelListText } from './label-names.ts';
 /** Desktop card actions have a separate wire format. */
 export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | 'intake_adjust_annotations'
   | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel';
@@ -37,6 +38,7 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'intake_create_labels': return labelListText(action.names);
     case 'intake_select_mode': return action.mode === 'unlabeled' ? '按未标注直接导入' : '按已有标注导入';
     case 'study_adopt': return action.candidate_id == null ? '采用最高分方案新建正式训练' : '采用候选 ' + action.candidate_id;
     case 'study_switch_target': return action.evaluation_target === 'sample' ? '改为实物评分' : '改为观测评分';
@@ -47,7 +49,7 @@ export function actionLabel(action: UiAction): string {
     default: return {
       intake_check_same_dir:'检查同目录标注',intake_use_paired:'使用已配对标注',intake_adjust_annotations:'调整标注路径',
       intake_view_issues:'查看导入异常',intake_enter_annotation:'进入人工标注',intake_start_training:'配置预处理与训练',
-      intake_cancel:'取消数据导入',intake_create_labels:'创建标签',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
+      intake_cancel:'取消数据导入',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',

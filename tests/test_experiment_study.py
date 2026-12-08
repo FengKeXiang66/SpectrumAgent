@@ -757,6 +757,8 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     assert any(kind=='step' for kind,_ in adopted), adopted
     summary = next(event['result_summary'] for kind,event in adopted if kind=='step')
     assert summary['draft_ready'] is True and summary['study_folds'] == 2
+    assert '或直接确认当前训练方案' in summary['draft_todo']
+    assert '须明确测试集' not in summary['draft_todo']
     assert summary['study_label'] == '2 折 · 按原图分组 · 含 SG1/SG2'
     record = base._read(owner)
     assert record['document']['axis'] == dict(kind='grid', start_nm=1105.,stop_nm=1120.,step_nm=5.)

@@ -41,7 +41,8 @@ export const requests = {
   patchLabel: (labelId: string, body: LabelPatch): AnnotationRequest => ({ op: 'patch_label', label_id: labelId, body: {
     ...(body.name !== undefined ? { name: body.name } : {}), ...(body.color_hex !== undefined ? { color_hex: body.color_hex } : {}),
     ...(body.shortcut_key !== undefined ? { shortcut_key: body.shortcut_key } : {}), ...(body.tree_path !== undefined ? { tree_path: body.tree_path } : {}) } }),
-  deleteLabel: (labelId: string): AnnotationRequest => ({ op: 'delete_label', label_id: labelId, confirm: true }),
+  deleteLabel: (labelId: string, onlyUnused = false): AnnotationRequest => ({ op: 'delete_label', label_id: labelId, confirm: true,
+    ...(onlyUnused ? { only_unused: true } : {}) }),
   mergeLabels: (body: MergeLabels): AnnotationRequest => ({ op: 'merge_labels', body: { source_id: body.source_id, target_id: body.target_id } }),
   importTreePreview: (body: ImportTreeScope): AnnotationRequest => ({ op: 'import_tree_preview', body: treeScope(body) }),
   importTreeApply: (body: ImportTreeApply): AnnotationRequest => ({ op: 'import_tree_apply', body: { ...treeScope(body), candidates: body.candidates.map(c => ({
@@ -85,7 +86,7 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
     export: (id, format) => forward({op:'export',id,format}),
     projects: () => forward(requests.projects()), labels: id => forward(requests.labels(id)),
     addLabel: body => forward(requests.addLabel(body)), catalog: () => forward(requests.catalog()),
-    patchLabel: (id, body) => forward(requests.patchLabel(id, body)), deleteLabel: id => forward(requests.deleteLabel(id)),
+    patchLabel: (id, body) => forward(requests.patchLabel(id, body)), deleteLabel: (id, onlyUnused) => forward(requests.deleteLabel(id, onlyUnused)),
     mergeLabels: body => forward(requests.mergeLabels(body)), importTreePreview: body => forward(requests.importTreePreview(body)),
     importTreeApply: body => forward(requests.importTreeApply(body)), assignSamples: body => forward(requests.assignSamples(body)),
     sampleLabels: id => forward(requests.sampleLabels(id)),

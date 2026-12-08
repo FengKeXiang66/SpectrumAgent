@@ -1655,7 +1655,8 @@
               "schema": {
                 "$ref": "#/components/schemas/DeleteLabelRequest",
                 "default": {
-                  "confirm": false
+                  "confirm": false,
+                  "only_unused": false
                 }
               }
             }
@@ -11934,6 +11935,11 @@
           "confirm": {
             "type": "boolean",
             "title": "Confirm",
+            "default": false
+          },
+          "only_unused": {
+            "type": "boolean",
+            "title": "Only Unused",
             "default": false
           }
         },

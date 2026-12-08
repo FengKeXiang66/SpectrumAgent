@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import AssistantBar from '../components/assistant/AssistantBar';
 import type { AssistantSession } from '../components/assistant/useSession';
 import { displayName as datasetDisplayName } from '../components/datasets/types';
@@ -7,6 +7,8 @@ import SessionScope from '../components/assistant/SessionScope';
 import ProjectManager from '../components/assistant/ProjectManager';
 import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
+
+import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
 const tabs = {context:'上下文', history:'历史与模型', viewer:'查看器'} as const;
 type WorkTab = keyof typeof tabs;
@@ -36,7 +38,8 @@ export default function S01({ session }: { session: AssistantSession }) {
     setViewer({owner:sessionId,target});
     openTab('viewer');
   }
-  return <section className="assistant-s01" data-drawer={collapsed?'closed':tab==='context'?'compact':'expanded'} aria-label="S01 全屏助手">
+  const sampleRevisions = useMemo(() => sampleEvaluationRevisions(state.entries), [state.entries]);
+  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section className="assistant-s01" data-drawer={collapsed?'closed':tab==='context'?'compact':'expanded'} aria-label="S01 全屏助手">
     <aside className="assistant-s01-left" aria-label="会话">
       <ProjectManager session={session} />
       <SessionScope session={session} />
@@ -120,5 +123,5 @@ export default function S01({ session }: { session: AssistantSession }) {
         </>}
         </div>
       </aside>}
-  </section>;
+  </section></SampleEvaluationRevisions.Provider>;
 }

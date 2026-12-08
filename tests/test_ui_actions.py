@@ -221,3 +221,12 @@ def test_polite_confirmation_still_requires_complete_explicit_command(pattern, t
     assert not pattern.fullmatch('还没准备好，' + text)
     assert not pattern.fullmatch(text + '，先不要执行')
     assert all(not pattern.fullmatch(prefix) for prefix in ('OK', '好的', '可以', 'OK 但把窗口改 9'))
+
+
+def test_label_action_names_are_echoed_and_limited():
+    from spectrumagent.agent.ui_actions import label
+
+    action = {'kind': 'intake_create_labels', 'names': ['PE', 'PA/PE', 'PET']}
+    assert label(action) == '创建标签：PE、PA/PE、PET'
+    names = [str(i) for i in range(11)]
+    assert label({**action, 'names': names}) == '创建标签：' + '、'.join(names[:10]) + ' 等 11 个'

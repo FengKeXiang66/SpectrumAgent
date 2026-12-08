@@ -1,7 +1,9 @@
 import type { IntakeCardAction, SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
-import { parseLabelNames } from './label-names.ts';
+import { parseLabelNames, replaceLabelRows, slashLabelParts, splitLabelInput } from './label-names.ts';
+import { annotations } from '../annotation/api';
+import { describeAnnotationError, type Label } from '../annotation/types';
 
 export type DataIntake = {
   id: string; stage: 'choose_mode' | 'need_images' | 'need_annotations' | 'review' | 'imported' | 'cancelled' | 'labels';
@@ -16,20 +18,55 @@ export type DataIntake = {
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
-export default function DataIntakeCard({ card, active, enabled, send, edit, projectName }: {
+export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId }: {
   card: DataIntake; active: boolean; enabled: boolean;
-  projectName?: string;
+  projectName?: string; projectId?: string;
   send: SendAction; edit(text: string): void;
 }) {
   const [error, setError] = useState('');
   const [picking, setPicking] = useState(false);
-  const [labelNames, setLabelNames] = useState((card.label_draft ?? []).join('\n'));
+  const [labelNames, setLabelNames] = useState(() => card.label_draft?.length ? card.label_draft : ['']);
+  const [projectLabels, setProjectLabels] = useState<Label[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const labelInputs = useRef<(HTMLInputElement | null)[]>([]);
+  const nextFocus = useRef<number | null>(null);
   const [labelForm, setLabelForm] = useState(card.label_form_open ?? false);
   const live = useRef(true);
   const current = useRef({ active, enabled });
   current.current = { active, enabled };
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const canAct = active && enabled && !picking;
+  const canAct = active && enabled && !picking && !deleting;
+  useEffect(() => {
+    if (!active || !labelForm || !projectId) return;
+    let current = true;
+    void annotations.labels(projectId).then(schemas => {
+      if (current) setProjectLabels(schemas.flatMap(schema => schema.labels));
+    }).catch(failure => { if (current) setError(describeAnnotationError(failure)); });
+    return () => { current = false; };
+  }, [active, labelForm, projectId]);
+  useEffect(() => {
+    if (nextFocus.current !== null) {
+      labelInputs.current[nextFocus.current]?.focus();
+      nextFocus.current = null;
+    }
+  }, [labelNames]);
+  const editLabelRows = (index: number, remove: number, values: string[], focus: number) => {
+    nextFocus.current = focus;
+    setLabelNames(rows => replaceLabelRows(rows, index, remove, values));
+  };
+  async function deleteUnusedLabel(id: string) {
+    if (!canAct || !projectId) return;
+    setDeleting(true);
+    setError('');
+    try {
+      await annotations.deleteLabel(id, true);
+      if (live.current) setProjectLabels(labels => labels.filter(label => label.id !== id));
+    } catch (failure) {
+      if (live.current) setError(describeAnnotationError(failure));
+    } finally {
+      if (live.current) setDeleting(false);
+    }
+  }
   const remaining = Math.max(0, card.imported_count - card.ready_count);
   const act = (kind: IntakeCardAction) => send({kind, intake_id: card.id});
   const choose = async (directory: boolean) => {
@@ -118,15 +155,50 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       {active && labelForm && ['imported', 'labels', 'review', 'need_annotations', 'need_images', 'choose_mode'].includes(card.stage) && <form className="intake-label-form" aria-label="批量创建标签" onSubmit={event => {
         event.preventDefault();
         if (!canAct) return;
-        try { const names = parseLabelNames(labelNames); setError(''); void send({kind:'intake_create_labels', intake_id:card.id, names}); }
+        try { const names = parseLabelNames(labelNames.join('\n')); setError(''); void send({kind:'intake_create_labels', intake_id:card.id, names}); }
         catch (failure) { setError(failure instanceof Error ? failure.message : '标签名称不合法。'); }
       }}>
-        <label htmlFor={`intake-labels-${card.id}`}>标签名称</label>
-        <textarea id={`intake-labels-${card.id}`} rows={3} disabled={!canAct} value={labelNames}
-          placeholder="例如：PE、PET、PP" onChange={event => setLabelNames(event.target.value)}
-          aria-describedby={`intake-label-help-${card.id}`} />
-        <p id={`intake-label-help-${card.id}`}>多个名称用顿号、逗号、分号或换行分隔。同名标签不区分大小写并复用已有标签。</p>
-        <button type="submit" disabled={!canAct || !labelNames.trim()}>创建并保存标签</button>
+        <div className="intake-label-rows">
+          {labelNames.map((name, index) => {
+            const parts = slashLabelParts(name);
+            return <div key={index} className="intake-label-row">
+              <input aria-label={'标签名称 ' + (index + 1)} placeholder={index === 0 ? '例如 PE' : '标签名称'}
+                disabled={!canAct} value={name} ref={input => { labelInputs.current[index] = input; }}
+                onChange={event => {
+                  const value = event.target.value;
+                  setLabelNames(rows => replaceLabelRows(rows, index, 1, [value]));
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    editLabelRows(index + 1, 0, [''], index + 1);
+                  }
+                }}
+                onPaste={event => {
+                  const pasted = event.clipboardData.getData('text');
+                  if (!/[、,，;；\r\n]/.test(pasted)) return;
+                  const values = splitLabelInput(pasted);
+                  if (!values.length) return;
+                  event.preventDefault();
+                  editLabelRows(index, name.trim() ? 0 : 1, values, index + values.length - 1);
+                }}/>
+              <button type="button" aria-label={'删除输入项 ' + (index + 1)} disabled={!canAct}
+                onClick={() => editLabelRows(index, 1, [], Math.max(0, index - 1))}>×</button>
+              {parts.length > 1 && <button type="button" disabled={!canAct}
+                onClick={() => editLabelRows(index, 1, parts, index)}>按 / 拆分为 {parts.length} 项</button>}
+            </div>;
+          })}
+        </div>
+        <button type="button" disabled={!canAct} onClick={() => editLabelRows(labelNames.length, 0, [''], labelNames.length)}>+ 添加</button>
+        <p>可粘贴用顿号、逗号、分号或换行分隔的名称。斜杠会保留，可按需拆分。项目内同名标签会复用。</p>
+        {!!projectLabels.length && <ul aria-label="当前项目已有标签" className="intake-existing-labels">
+          {projectLabels.map(label => <li key={label.id}>
+            <span>{label.name}</span>
+            <button type="button" disabled={!canAct} aria-label={'删除空标签 ' + label.name}
+              onClick={() => void deleteUnusedLabel(label.id)}>删除空标签</button>
+          </li>)}
+        </ul>}
+        <button type="submit" disabled={!canAct || !labelNames.some(name => name.trim())}>创建并保存标签</button>
       </form>}
     {active && !['imported', 'cancelled'].includes(card.stage) && <div className="work-actions">
       <button disabled={!canAct} onClick={() => act('intake_cancel')}>取消本次导入</button>

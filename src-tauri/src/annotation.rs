@@ -138,7 +138,7 @@ pub enum AnnotationRequest {
     },
     Catalog {},
     PatchLabel { label_id: String, body: Value },
-    DeleteLabel { label_id: String, #[serde(default)] confirm: bool },
+    DeleteLabel { label_id: String, #[serde(default)] confirm: bool, #[serde(default)] only_unused: bool },
     MergeLabels { body: Value },
     ImportTreePreview { body: Value },
     ImportTreeApply { body: Value },
@@ -413,9 +413,14 @@ impl AnnotationRequest {
                 url.set_path(&format!("/api/v1/labels/{label_id}"));
                 return Ok((url, Method::PATCH, Some(body.clone())));
             }
-            Self::DeleteLabel { label_id, confirm } => {
+            Self::DeleteLabel { label_id, confirm, only_unused } => {
                 url.set_path(&format!("/api/v1/labels/{label_id}"));
-                return Ok((url, Method::DELETE, Some(serde_json::json!({"confirm":confirm}))));
+                let body = if *only_unused {
+                    serde_json::json!({"confirm":confirm,"only_unused":true})
+                } else {
+                    serde_json::json!({"confirm":confirm})
+                };
+                return Ok((url, Method::DELETE, Some(body)));
             }
             Self::MergeLabels { body } => {
                 url.set_path("/api/v1/labels/merge");
@@ -1225,6 +1230,7 @@ mod tests {
             (json!({"op":"patch_label","label_id":ID,"body":{"name":"新名","shortcut_key":null}}), format!("/api/v1/labels/{ID}"), Method::PATCH, Some(json!({"name":"新名","shortcut_key":null}))),
             (json!({"op":"delete_label","label_id":ID}), format!("/api/v1/labels/{ID}"), Method::DELETE, Some(json!({"confirm":false}))),
             (json!({"op":"delete_label","label_id":ID,"confirm":true}), format!("/api/v1/labels/{ID}"), Method::DELETE, Some(json!({"confirm":true}))),
+            (json!({"op":"delete_label","label_id":ID,"confirm":true,"only_unused":true}), format!("/api/v1/labels/{ID}"), Method::DELETE, Some(json!({"confirm":true,"only_unused":true}))),
             (json!({"op":"merge_labels","body":{"source_id":ID,"target_id":other}}), "/api/v1/labels/merge".into(), Method::POST, Some(json!({"source_id":ID,"target_id":other}))),
             (json!({"op":"import_tree_preview","body":{"project_id":ID,"root":root,"depth":1}}), "/api/v1/labels/import-tree/preview".into(), Method::POST, Some(json!({"project_id":ID,"root":root,"depth":1}))),
             (json!({"op":"import_tree_apply","body":{"project_id":ID,"root":root,"candidates":[candidate]}}), "/api/v1/labels/import-tree/apply".into(), Method::POST, Some(json!({"project_id":ID,"root":root,"candidates":[candidate]}))),
