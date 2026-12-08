@@ -94,3 +94,6 @@ SAM 候选新增八邻域连通区域数、最大区域占比和全图覆盖率�
 修复后再次完整执行 `python -u -m pytest -q --basetemp=.tmp-pf --tb=short`，最终为 **302 通过、1 跳过、1 失败**（597.12 秒）。唯一失败仍是上述受限上下文的 DPAPI 用例；原有跳过项需要显式配置本地冻结安装版数据路径。完整回归包括 SAM 全部 9 项、对话标签全部 19 项和启动检查。不能将正常用户上下文的 8 项与本轮数字相加，或将该完整命令称为全绿。
 
 原始日志保存在仓库 `.temp/sam-python-final.log`、`.temp/sam-node-verified.log`、`.temp/sam-rust-regression.log` 和 `.temp/sam-build.log`（均不进入 Git）。GPU 性能、冻结后端与 EXE 安装包尚未在本轮验证。
+## T02 / PR 2 验收记录
+
+预处理样本表 CSV/NPZ/MAT 的实施、逐项验证、已知基线失败及环境限制见 [T02 验收记录](acceptance/t02-20261208.md) 和同目录机器可读结果。T02 从 be2c769 的独立检出开发；原工作区 T01 差异不作为受测源码。

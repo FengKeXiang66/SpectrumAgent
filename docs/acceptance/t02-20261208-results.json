@@ -1,0 +1,3494 @@
+{
+  "date": "2026-12-08",
+  "timezone": "Asia/Shanghai",
+  "scope": "T02 / PR 2 only",
+  "baseline": "be2c769fbceb40bedc98d07f2f40c124fcce7618",
+  "branch": "codex/t02-preprocessed-sample-export",
+  "checkout": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+  "requirements_source": {
+    "thread_id": "01a25349-d4b0-7931-8645-66a3de87581f",
+    "turn_id": "01a253a7-5e29-7291-b670-8f5646db6e6e",
+    "section": "四、T02"
+  },
+  "environment": {
+    "os": "Windows-11-10.0.26100-SP0",
+    "python": "3.12.13",
+    "pytest": "9.1.1",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1",
+    "pydantic": "2.14.1",
+    "fastapi": "0.143.3",
+    "node": "24.19.0",
+    "npm_actual": "11.17.0",
+    "npm_declared": "10.8.2",
+    "cargo": "1.99.1"
+  },
+  "common_environment": {
+    "PYTHONPATH": "E:\\SpectrumAgent\\.runtime\\t02-worktree\\src-python;E:\\SpectrumAgent\\.runtime\\t02-worktree",
+    "PYTHONUTF8": "1",
+    "SPECTRUMAGENT_TEST_PYTHON": "E:/SpectrumAgent/.venv/Scripts/python.exe",
+    "CARGO_TARGET_DIR": "E:/SpectrumAgent/src-tauri/target"
+  },
+  "product_proof": {
+    "commit": "acc12f0bd74a5806410b5bfeb6b38bc5f4f9c758",
+    "tree": "e6eecf751d8830c321a6f74428ba2e31065c4dd0",
+    "tested_files_normalized_sha256": {
+      "docs/contracts/export-v2.md": "7d9d406f604ca23f3be14babf41d4f97d995d9a0b606cd513fcf841135a7347c",
+      "docs/project-scope-inventory.md": "dffc48a72c0779199778f3799219a4571272cd60907fa515d498b56356282ea1",
+      "scripts/audit_project_resources.py": "54d1f59df4d7caf02ba041107b9f63f63c6f6189de00b9cb658e8a2c4c923462",
+      "src-python/spectrumagent/agent/tools/operations.py": "980f9a0a3a67cf24f560f6a9dba67df330901b5174cb2584902ed1ca84e5e194",
+      "src-python/spectrumagent/api/openapi.json": "f891018a8c47ec9a3261ea6eb1ef84e3a982d7b8c53b71105ca753ad4e0940ba",
+      "src-python/spectrumagent/api/preprocess.py": "6274692a58fc1e6ea12dfd16b4aa1dd211455f006bb743db2ccbc79be54b9f30",
+      "src-python/spectrumagent/app.py": "143a07c6ee57755ef3d5004fe60b64bab3dab9206603efb25505aa0e02833e03",
+      "src-python/spectrumagent/exports/metadata.py": "ac3c84c5963978582aed3f78fb4180a29863ea5c7356f8d9c89f80025d7cd0ef",
+      "src-python/spectrumagent/exports/service.py": "1592fa82f7acfc1a083a418f8e5b4124b1bb7593747c639e7f1e7472abe9bed3",
+      "src-python/spectrumagent/exports/writers.py": "a5820420081aa1c8d05065c43d2af664c9043c9b9f2d3530eda7e8afd865b42d",
+      "src-python/spectrumagent/exports/run_table.py": "02babb4db249058be2925054945413f8addacb01726480dfeb43a6a43d75881d",
+      "src-python/spectrumagent/preprocess/export.py": "47bb953e31a7cec3bf585150225f3b65aa7a8da698922fd6ab8d17b791c8bd1e",
+      "src-python/spectrumagent/preprocess/run.py": "83a5e9537fbb54caad079d942436e30a8113ad31ae11627e40b714c0033a4edb",
+      "src-tauri/src/preprocess.rs": "eb4719c2fc761e74d0a639d210820443b8567a4b01942f145a702d82f9196fb5",
+      "src/components/assistant/ResultCard.tsx": "008a43e00890b72015eaa644d5bc55680ae97fc3426e0de035a044f9b0eb3003",
+      "src/components/preprocess/api.ts": "551c0f33dc69f67d9027a9b631d19399f0926dc3a7ed8c6c7e5024195040284f",
+      "src/components/preprocess/types.ts": "9f844d7246b364b25daf31e0323eb8e5d25523bdac2480fd9aed8c875ba69d98",
+      "tests/preprocessed-export-ui.test.mjs": "b7cccdfab58a626e9c803fcbbacd265ca37e71276ade2ce459c799529e6c8f46",
+      "tests/test_preprocessed_table_export.py": "dfbf9af9a9329383beb856fe195a509988ae54270199193ad2e574d5d2a49d86"
+    },
+    "all_match": true
+  },
+  "preservation": {
+    "original_branch": "codex/t00-baseline",
+    "original_head": "be2c769fbceb40bedc98d07f2f40c124fcce7618",
+    "original_index_empty": true,
+    "original_untracked_files": [],
+    "expected_files": {
+      "docs/project-scopes.md": "bd556d20bc079a6b2a4008d79fff3a100e4d7f8b5c9ee670f4690d65d4eb97e4",
+      "docs/testing.md": "d9cbd27ce6cb2431bfd9e5b4c6d24ec4d9051d29ebc7743437e11b941b8cad23",
+      "src-python/spectrumagent/api/openapi.json": "7172f08bbdf198164ebfc5f9f1d0b686aa4a4c5666cb9ff5986ffd20569e1bc6",
+      "src-python/spectrumagent/api/projects.py": "e30b98a1f7829365bc24cb64a24f9fa31a88072ccce9ff53d2405de395c7e7bf",
+      "src-python/spectrumagent/app.py": "21b52dd7161293575f5b09683c66350830275d0b4881f86fe6a599bdb5f18512",
+      "src-python/spectrumagent/projects.py": "9e4a43eb356a588d72983ee140844c400d7767e31e5af0f6c8afd50abf0c1d72",
+      "src-tauri/src/agent.rs": "6100116f54877e0331e0ccf9b51f13f3f5d8f1251d26bc0495497f23f497eb67",
+      "src/components/assistant/ProjectManager.tsx": "4e66c5863f6388812e4af8e34dfe86c58f13a8c465a2071fffd00ee3539626a9",
+      "src/components/assistant/api.ts": "f5d98eec17c72ce795d0318f54c7fa8ef190ce8320428b1fc8f145ad5b33eb5f",
+      "src/components/assistant/useSession.ts": "3c8ee94259b7b09b4daebd285b00f7a4419c947ddaaf5649965d745976aecccb",
+      "tests/project-management.test.mjs": "ba7258924fe997fc84982e47756840284a853c4bfe4fad1e1a2e27bc874c5513",
+      "tests/test_first_project.py": "31a18afe76b55d9301a129d3bb5fe9292d62a4f623a6ebfc6d5cbf9dcc4824df",
+      "tests/test_project_lifecycle.py": "196fbd5e066aebb7c7cac6962d31687f27701c96aaec2ec99ea6b203330b2ed1",
+      "tests/test_project_storage.py": "6d26a4f3e9e8e52085f422382bc5b10419ad672f3baf66ae120575d773ca1439"
+    },
+    "actual_files": [
+      "docs/project-scopes.md",
+      "docs/testing.md",
+      "src-python/spectrumagent/api/openapi.json",
+      "src-python/spectrumagent/api/projects.py",
+      "src-python/spectrumagent/app.py",
+      "src-python/spectrumagent/projects.py",
+      "src-tauri/src/agent.rs",
+      "src/components/assistant/ProjectManager.tsx",
+      "src/components/assistant/api.ts",
+      "src/components/assistant/useSession.ts",
+      "tests/project-management.test.mjs",
+      "tests/test_first_project.py",
+      "tests/test_project_lifecycle.py",
+      "tests/test_project_storage.py"
+    ],
+    "all_14_bytes_unchanged": true,
+    "exactly_14_T01_files": true
+  },
+  "first_full_backend": {
+    "modules": 53,
+    "counts": {
+      "passed": 622,
+      "failed": 9,
+      "skipped": 1
+    },
+    "results": [
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_reasoning.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-00"
+        ],
+        "returncode": 0,
+        "seconds": 8.52,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_agent_reasoning.log",
+        "sha256": "2ef763cb6f562f72706a957a42ca259366feee1c80846d3eea3ce22d2f96c030",
+        "summary": [
+          "3 passed, 1 warning in 7.36s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 7.36s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_router.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-01"
+        ],
+        "returncode": 0,
+        "seconds": 16.69,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_agent_router.log",
+        "sha256": "0a2310577bad365e2e75aa29ecd98e86bcae040db491030f713ae23238a2572b",
+        "summary": [
+          "13 passed, 1 warning in 15.17s"
+        ],
+        "counts": {
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "13 passed, 1 warning in 15.17s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_tool_kits.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-02"
+        ],
+        "returncode": 0,
+        "seconds": 7.63,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_agent_tool_kits.log",
+        "sha256": "5832abd76ddfaf744fc2edc68d6dd0695cf853c9bd2e1e75b221e728e1ebfe08",
+        "summary": [
+          "5 passed, 1 warning in 6.42s"
+        ],
+        "counts": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "5 passed, 1 warning in 6.42s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_annotation_clicks.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-03"
+        ],
+        "returncode": 0,
+        "seconds": 11.79,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_annotation_clicks.log",
+        "sha256": "951dc72416ede9e2418b093d4f32a6799324f533983ca3ece6cf2c035408f29f",
+        "summary": [
+          "1 passed, 1 warning in 10.71s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 1 warning in 10.71s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_annotation_memory.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-04"
+        ],
+        "returncode": 0,
+        "seconds": 15.71,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_annotation_memory.log",
+        "sha256": "c338e21b37c9d26dc04e2bad1e3e38f800087fcc8d652aff05e941461645f05e",
+        "summary": [
+          "2 passed in 14.61s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "..                                                                       [100%]",
+          "2 passed in 14.61s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_atomic_status.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-05"
+        ],
+        "returncode": 0,
+        "seconds": 3.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_atomic_status.log",
+        "sha256": "3dc24a77e567f92019210630cf085487533552f2297b349312bc5d73bdabc205",
+        "summary": [
+          "1 passed, 1 warning in 2.95s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 1 warning in 2.95s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_catalog_reads.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-06"
+        ],
+        "returncode": 0,
+        "seconds": 2.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_catalog_reads.log",
+        "sha256": "43ea37f3ef70ca962352d3ea203b6f6abfe5153e34e8bc2d36e27c868b981d41",
+        "summary": [
+          "1 passed, 1 warning in 1.92s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 1 warning in 1.92s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_center_replay.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-07"
+        ],
+        "returncode": 0,
+        "seconds": 6.16,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_center_replay.log",
+        "sha256": "b044365870780410039517be80fa56f3ccdce7eeb6ef32e387ec62094e6586f7",
+        "summary": [
+          "2 passed, 1 warning in 5.00s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "2 passed, 1 warning in 5.00s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_chat_labels.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-08"
+        ],
+        "returncode": 0,
+        "seconds": 28.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_chat_labels.log",
+        "sha256": "fdba860f4f9579b4a29e59ef974512ae4c5ab2676a853d25d7dc00a716f73861",
+        "summary": [
+          "19 passed, 1 warning in 26.92s"
+        ],
+        "counts": {
+          "passed": 19,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "19 passed, 1 warning in 26.92s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_contract_v2.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-09"
+        ],
+        "returncode": 0,
+        "seconds": 1.59,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_contract_v2.log",
+        "sha256": "305f5c816b1aa81ca461f119d1214f9ca1a7a3c5bdc8bf2b969cee71e91bc4a1",
+        "summary": [
+          "116 passed in 0.74s"
+        ],
+        "counts": {
+          "passed": 116,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "............................................                             [100%]",
+          "116 passed in 0.74s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_current_workflow.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-10"
+        ],
+        "returncode": 0,
+        "seconds": 21.36,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_current_workflow.log",
+        "sha256": "5e985399681d162bdaae2d0371ed8558d1657c5caf708d58f92438d1070b1b23",
+        "summary": [
+          "1 passed, 40 warnings in 20.20s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 40 warnings in 20.20s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_data_intake.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-11"
+        ],
+        "returncode": 0,
+        "seconds": 35.86,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_data_intake.log",
+        "sha256": "f0d301a465a3b44c693522f18baa84cac833665781bab7f8d2a5c6025f221a3d",
+        "summary": [
+          "19 passed, 1 warning in 34.04s"
+        ],
+        "counts": {
+          "passed": 19,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "19 passed, 1 warning in 34.04s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_engine_startup.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-12"
+        ],
+        "returncode": 0,
+        "seconds": 3.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_engine_startup.log",
+        "sha256": "4748576c37f543814a81e2e21b776cb52ad64cdb1e81cae7566ca7ce5dab7691",
+        "summary": [
+          "1 passed in 2.99s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          ".                                                                        [100%]",
+          "1 passed in 2.99s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_evaluation_definition.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-13"
+        ],
+        "returncode": 0,
+        "seconds": 5.97,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_evaluation_definition.log",
+        "sha256": "dcae5cf2970c974697248365b53b95ae6882e07096fdb616da068f2e3d17c4da",
+        "summary": [
+          "3 passed, 1 warning in 4.83s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 4.83s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_archive.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-14"
+        ],
+        "returncode": 0,
+        "seconds": 14.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_archive.log",
+        "sha256": "fdedf71960aad373498909dbca131702156c5d2b33c92f27d03987cff65216d6",
+        "summary": [
+          "3 passed, 1 warning in 13.60s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 13.60s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_conversation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-15"
+        ],
+        "returncode": 0,
+        "seconds": 39.27,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_conversation.log",
+        "sha256": "7b469b38ae26fea1e6b9bf371edaae5495d98aa268574eea87aa7f0f16c46653",
+        "summary": [
+          "19 passed, 1 warning in 37.37s"
+        ],
+        "counts": {
+          "passed": 19,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "19 passed, 1 warning in 37.37s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_delivery.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-16"
+        ],
+        "returncode": 0,
+        "seconds": 3.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_delivery.log",
+        "sha256": "9cf19e6f60c89d7f8ac35a5e34ef1d6a1628dad59a0f22afdba2c9282320c945",
+        "summary": [
+          "4 passed, 1 warning in 2.91s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 2.91s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_inference.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-17"
+        ],
+        "returncode": 0,
+        "seconds": 61.79,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_inference.log",
+        "sha256": "addbfaee0df44da75aa00d081cc484b04d15de8138051de4a5c70f1f26287f46",
+        "summary": [
+          "21 passed, 1 warning in 59.71s"
+        ],
+        "counts": {
+          "passed": 21,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "21 passed, 1 warning in 59.71s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_pairing.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-18"
+        ],
+        "returncode": 0,
+        "seconds": 13.24,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_pairing.log",
+        "sha256": "35d37c542247ec29dbf0576fc0b7ab2325e7da5977093091f05545c8c6467ecd",
+        "summary": [
+          "17 passed, 1 warning in 11.94s"
+        ],
+        "counts": {
+          "passed": 17,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "17 passed, 1 warning in 11.94s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_results.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-19"
+        ],
+        "returncode": 0,
+        "seconds": 12.28,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_results.log",
+        "sha256": "4cc139f032cb8addd569d21f6f1ece60ce14f7bb6f4ef949c2cad4fa8cd02473",
+        "summary": [
+          "3 passed, 1 warning in 11.01s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 11.01s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_study.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-20"
+        ],
+        "returncode": 0,
+        "seconds": 49.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_study.log",
+        "sha256": "cb66e89c63bfb2d197315877b42da78b047f097d57f99e699fc7718b07cef91b",
+        "summary": [
+          "31 passed, 1 warning in 48.38s"
+        ],
+        "counts": {
+          "passed": 31,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "31 passed, 1 warning in 48.38s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_tasks.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-21"
+        ],
+        "returncode": 0,
+        "seconds": 9.57,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_tasks.log",
+        "sha256": "882a322b2ea2c04d1b0bd29c2a252340a55369645517ac874588e6ddfc2a22e8",
+        "summary": [
+          "4 passed, 1 warning in 8.21s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 8.21s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiments.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-22"
+        ],
+        "returncode": 0,
+        "seconds": 20.4,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiments.log",
+        "sha256": "11f017bbb7932e915b03244a70f81ec990bd8885271d77d1f368c3bc2e272462",
+        "summary": [
+          "39 passed, 1 skipped, 1 warning in 19.16s"
+        ],
+        "counts": {
+          "passed": 39,
+          "failed": 0,
+          "skipped": 1
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "39 passed, 1 skipped, 1 warning in 19.16s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_export_v2.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-23"
+        ],
+        "returncode": 0,
+        "seconds": 44.5,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_export_v2.log",
+        "sha256": "143a0a06128205bf9ec3024e6fc90cea64bab4faafe9d79fc0794946822ee564",
+        "summary": [
+          "44 passed, 1 warning in 42.38s"
+        ],
+        "counts": {
+          "passed": 44,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "44 passed, 1 warning in 42.38s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_file_handle_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-24"
+        ],
+        "returncode": 0,
+        "seconds": 11.52,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_file_handle_lifecycle.log",
+        "sha256": "30a154072515c6a15691ba9736dfe90d51b0982653ba07429143ab7978b6d4c1",
+        "summary": [
+          "3 passed, 1 warning in 10.23s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 10.23s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_first_project.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-25"
+        ],
+        "returncode": 0,
+        "seconds": 7.35,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_first_project.log",
+        "sha256": "dffdc948f50d7a1d6f37623e0811e25f8e20690f6e136df75af8fb93d3de17f8",
+        "summary": [
+          "4 passed, 1 warning in 5.97s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 5.97s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_group_split.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-26"
+        ],
+        "returncode": 1,
+        "seconds": 10.4,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_group_split.log",
+        "sha256": "c74f369e4cdd855a82b558e8803b381a918ae43bb14f3b3e1e5f37d963708616",
+        "summary": [
+          "2 failed, 2 passed, 1 warning in 9.03s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 2,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_group_split.py::test_preview_adjust_holdout_confirm_restart_and_stale",
+          "tests/test_group_split.py::test_saved_split_to_baseline_http - assert ..."
+        ],
+        "last_lines": [
+          "FAILED tests/test_group_split.py::test_saved_split_to_baseline_http - assert ...",
+          "2 failed, 2 passed, 1 warning in 9.03s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_inference_draft_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-27"
+        ],
+        "returncode": 0,
+        "seconds": 31.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_inference_draft_lifecycle.log",
+        "sha256": "4c5991d9f01b2714ebea8f690fd5ef31163d005198ababc51753d40abc636e68",
+        "summary": [
+          "6 passed, 1 warning in 30.34s"
+        ],
+        "counts": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "6 passed, 1 warning in 30.34s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_inference_report.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-28"
+        ],
+        "returncode": 0,
+        "seconds": 4.3,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_inference_report.log",
+        "sha256": "7bb343e2dbfcb2306b6970691595ea8be2ac1c3b5a6d4198da0cd1d86940a306",
+        "summary": [
+          "2 passed, 1 warning in 3.21s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "2 passed, 1 warning in 3.21s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_logging_guard.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-29"
+        ],
+        "returncode": 0,
+        "seconds": 2.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_logging_guard.log",
+        "sha256": "c22d088c48586d80a1eeb7f369fff02904ca21c501edab69c8ae3b50684c45f3",
+        "summary": [
+          "2 passed, 1 warning in 2.00s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "2 passed, 1 warning in 2.00s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_manual_labels.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-30"
+        ],
+        "returncode": 0,
+        "seconds": 12.19,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_manual_labels.log",
+        "sha256": "9c60b992bf4fce52872469b9573f65d25bc21cd7ad0e6a30ef1d79c56655de5e",
+        "summary": [
+          "4 passed, 1 warning in 10.89s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 10.89s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_preprocessed_table_export.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-31"
+        ],
+        "returncode": 1,
+        "seconds": 63.21,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_preprocessed_table_export.log",
+        "sha256": "10d12b655e301b3fe259dcfb70a67a238764c7988998746e322368c44f35534f",
+        "summary": [
+          "5 failed, 35 passed, 1 warning in 61.01s (0:01:01)"
+        ],
+        "counts": {
+          "passed": 35,
+          "failed": 5,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_preprocessed_table_export.py::test_real_other_store_save_aba_blocks_table_publication",
+          "tests/test_preprocessed_table_export.py::test_save_during_run_cannot_establish_export_evidence",
+          "tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[csv]",
+          "tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[npz]",
+          "tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[mat]"
+        ],
+        "last_lines": [
+          "FAILED tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[mat]",
+          "5 failed, 35 passed, 1 warning in 61.01s (0:01:01)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_preprocessing_editor.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-32"
+        ],
+        "returncode": 0,
+        "seconds": 35.81,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_preprocessing_editor.log",
+        "sha256": "623685f9674ae1aafd4a7dc3ce2af9cbfc87b81c8afc5a83afa3dd311208b88c",
+        "summary": [
+          "6 passed, 1 warning in 34.28s"
+        ],
+        "counts": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "6 passed, 1 warning in 34.28s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-33"
+        ],
+        "returncode": 0,
+        "seconds": 13.43,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_project_lifecycle.log",
+        "sha256": "99086c7a4b71c28acedde8437f77cc8c7abd5e4dd1fb51f97300c602c98f6109",
+        "summary": [
+          "11 passed, 1 warning in 11.93s"
+        ],
+        "counts": {
+          "passed": 11,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "11 passed, 1 warning in 11.93s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_scopes.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-34"
+        ],
+        "returncode": 0,
+        "seconds": 20.01,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_project_scopes.log",
+        "sha256": "61349827548b66918fb2ee2acfb8501aa0b02debb1a61c75ca15d77d05fa23e7",
+        "summary": [
+          "13 passed, 1 warning in 18.43s"
+        ],
+        "counts": {
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "13 passed, 1 warning in 18.43s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_storage.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-35"
+        ],
+        "returncode": 0,
+        "seconds": 17.43,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_project_storage.log",
+        "sha256": "9d4517a307e13c33abef9036ce8b0ceb6d3234fcf23d9a2a545ed433945e69d5",
+        "summary": [
+          "9 passed, 1 warning in 15.84s"
+        ],
+        "counts": {
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "9 passed, 1 warning in 15.84s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_new_inference.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-36"
+        ],
+        "returncode": 0,
+        "seconds": 63.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_regression_new_inference.log",
+        "sha256": "07214c3673abaecfaa80f8d72aeefabded6e605244c39f3aa5010dafcb0d087c",
+        "summary": [
+          "4 passed, 1 warning in 62.30s (0:01:02)"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 62.30s (0:01:02)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_pipeline.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-37"
+        ],
+        "returncode": 0,
+        "seconds": 30.21,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_regression_pipeline.log",
+        "sha256": "8b2efaff4d5a386f85c54ab0158d919eb6d435fdb72a79e5b29531e398f891d3",
+        "summary": [
+          "23 passed, 1 warning in 28.98s"
+        ],
+        "counts": {
+          "passed": 23,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "23 passed, 1 warning in 28.98s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_plan.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-38"
+        ],
+        "returncode": 0,
+        "seconds": 84.74,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_regression_plan.log",
+        "sha256": "cbdbccc7b6353c9cc31f53a4565f4842d1cd2a0df23526e3208296c72394a43f",
+        "summary": [
+          "6 passed, 1 warning in 83.34s (0:01:23)"
+        ],
+        "counts": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "6 passed, 1 warning in 83.34s (0:01:23)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_router_settings.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-39"
+        ],
+        "returncode": 1,
+        "seconds": 7.33,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_router_settings.log",
+        "sha256": "296a2b43f8dfe5814954d30cae9f442b0315cec848d955e3d2637241cb113ce8",
+        "summary": [
+          "1 failed, 3 passed, 1 warning in 6.09s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 1,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared"
+        ],
+        "last_lines": [
+          "FAILED tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared",
+          "1 failed, 3 passed, 1 warning in 6.09s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_sam_annotation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-40"
+        ],
+        "returncode": 0,
+        "seconds": 17.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_sam_annotation.log",
+        "sha256": "3ba587dc307572b8028708b95a3ab8ff8d5f52a7496ee9a9b5e839a34aff0d37",
+        "summary": [
+          "9 passed, 1 warning in 16.27s"
+        ],
+        "counts": {
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "9 passed, 1 warning in 16.27s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_sample_evaluation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-41"
+        ],
+        "returncode": 0,
+        "seconds": 23.63,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_sample_evaluation.log",
+        "sha256": "32eaabcad9546bf83820af16dc76fc6445f61bbe5b80e730324af4417663bbf7",
+        "summary": [
+          "13 passed, 1 warning in 22.17s"
+        ],
+        "counts": {
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "13 passed, 1 warning in 22.17s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_session_management.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-42"
+        ],
+        "returncode": 0,
+        "seconds": 12.54,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_session_management.log",
+        "sha256": "beade628951799faefa0b4f3323ab6819399cf047b892fbbbfe06101f86d98d5",
+        "summary": [
+          "5 passed, 1 warning in 11.05s"
+        ],
+        "counts": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "5 passed, 1 warning in 11.05s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_single_loop_agent.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-43"
+        ],
+        "returncode": 1,
+        "seconds": 60.75,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_single_loop_agent.log",
+        "sha256": "7b83641c0054c7d2468a6b513255a4c5a142306755f087e129e535fd569717f9",
+        "summary": [
+          "1 failed, 17 passed, 1 warning in 58.87s"
+        ],
+        "counts": {
+          "passed": 17,
+          "failed": 1,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools"
+        ],
+        "last_lines": [
+          "FAILED tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools",
+          "1 failed, 17 passed, 1 warning in 58.87s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_source_identity_scope.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-44"
+        ],
+        "returncode": 0,
+        "seconds": 1.25,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_source_identity_scope.log",
+        "sha256": "4ddeca5ddb107a1b49cedc8a42a2f347dd84c56ee95694c729056f3826364b20",
+        "summary": [
+          "2 passed in 0.42s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "..                                                                       [100%]",
+          "2 passed in 0.42s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_spectral_tables.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-45"
+        ],
+        "returncode": 0,
+        "seconds": 17.99,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_spectral_tables.log",
+        "sha256": "c9e29375921127840edae97d5ced2d26eac25ba236ce38ac728401821aefb8ac",
+        "summary": [
+          "12 passed, 1 warning in 16.45s"
+        ],
+        "counts": {
+          "passed": 12,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "12 passed, 1 warning in 16.45s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_project_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-46"
+        ],
+        "returncode": 0,
+        "seconds": 23.86,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_study_project_lifecycle.log",
+        "sha256": "5bad8e515beaaca61e5d01cebe3ec4b80c1c81506080f70bd7070bd220f49753",
+        "summary": [
+          "8 passed, 1 warning in 22.31s"
+        ],
+        "counts": {
+          "passed": 8,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "8 passed, 1 warning in 22.31s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_sample_scoring.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-47"
+        ],
+        "returncode": 0,
+        "seconds": 17.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_study_sample_scoring.log",
+        "sha256": "43effc1c424b72d65bd4adeb7594baa80f8aea0f6c0b864afb125a82af85a7ec",
+        "summary": [
+          "15 passed, 1 warning in 16.50s"
+        ],
+        "counts": {
+          "passed": 15,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "15 passed, 1 warning in 16.50s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_structured.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-48"
+        ],
+        "returncode": 0,
+        "seconds": 9.27,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_study_structured.log",
+        "sha256": "f501ceba8b2d876c554d4a3f34565810b9656cae6de074757ea6d68cb26d9984",
+        "summary": [
+          "3 passed, 1 warning in 8.01s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 8.01s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_ui_actions.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-49"
+        ],
+        "returncode": 0,
+        "seconds": 30.11,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_ui_actions.log",
+        "sha256": "2221455a35c4807f42a8b323beb6dd0fc636ec32e345be0931357d4f8e5e528d",
+        "summary": [
+          "20 passed, 1 warning in 28.11s"
+        ],
+        "counts": {
+          "passed": 20,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "20 passed, 1 warning in 28.11s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_windows_replace.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-50"
+        ],
+        "returncode": 0,
+        "seconds": 3.88,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_windows_replace.log",
+        "sha256": "f393ca48116e269bbabf0fc88020782ceb4da35d44482f092ef9668cb6b82cb8",
+        "summary": [
+          "7 passed, 1 warning in 2.83s"
+        ],
+        "counts": {
+          "passed": 7,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "7 passed, 1 warning in 2.83s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_workspace_persistence.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-51"
+        ],
+        "returncode": 0,
+        "seconds": 15.56,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_workspace_persistence.log",
+        "sha256": "cba9b790ce80f75a0f018fb3913d8f83d96ab3fe000db46cca761f6f38342544",
+        "summary": [
+          "1 passed in 14.62s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          ".                                                                        [100%]",
+          "1 passed in 14.62s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_workspace_training.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-52"
+        ],
+        "returncode": 0,
+        "seconds": 39.8,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_workspace_training.log",
+        "sha256": "c0d5bd1aa2a1e3084b5628218eb1dd20b5875d942693af576492117e13b4258c",
+        "summary": [
+          "5 passed, 1 warning in 38.41s"
+        ],
+        "counts": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "5 passed, 1 warning in 38.41s"
+        ]
+      }
+    ]
+  },
+  "final_backend": {
+    "modules": 53,
+    "counts": {
+      "passed": 632,
+      "failed": 4,
+      "skipped": 1
+    },
+    "aggregation": "Latest result for each module; replaces initial T02 fixture failures and rechecks ReportReplay consumers. Not one all-green pytest invocation; DPAPI normal-user result is separate.",
+    "results": [
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_reasoning.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-00"
+        ],
+        "returncode": 0,
+        "seconds": 8.52,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_agent_reasoning.log",
+        "sha256": "2ef763cb6f562f72706a957a42ca259366feee1c80846d3eea3ce22d2f96c030",
+        "summary": [
+          "3 passed, 1 warning in 7.36s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 7.36s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_router.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-01"
+        ],
+        "returncode": 0,
+        "seconds": 16.69,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_agent_router.log",
+        "sha256": "0a2310577bad365e2e75aa29ecd98e86bcae040db491030f713ae23238a2572b",
+        "summary": [
+          "13 passed, 1 warning in 15.17s"
+        ],
+        "counts": {
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "13 passed, 1 warning in 15.17s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_agent_tool_kits.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-02"
+        ],
+        "returncode": 0,
+        "seconds": 7.63,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_agent_tool_kits.log",
+        "sha256": "5832abd76ddfaf744fc2edc68d6dd0695cf853c9bd2e1e75b221e728e1ebfe08",
+        "summary": [
+          "5 passed, 1 warning in 6.42s"
+        ],
+        "counts": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "5 passed, 1 warning in 6.42s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_annotation_clicks.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-03"
+        ],
+        "returncode": 0,
+        "seconds": 11.79,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_annotation_clicks.log",
+        "sha256": "951dc72416ede9e2418b093d4f32a6799324f533983ca3ece6cf2c035408f29f",
+        "summary": [
+          "1 passed, 1 warning in 10.71s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 1 warning in 10.71s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_annotation_memory.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-04"
+        ],
+        "returncode": 0,
+        "seconds": 15.71,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_annotation_memory.log",
+        "sha256": "c338e21b37c9d26dc04e2bad1e3e38f800087fcc8d652aff05e941461645f05e",
+        "summary": [
+          "2 passed in 14.61s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "..                                                                       [100%]",
+          "2 passed in 14.61s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_atomic_status.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-05"
+        ],
+        "returncode": 0,
+        "seconds": 3.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_atomic_status.log",
+        "sha256": "3dc24a77e567f92019210630cf085487533552f2297b349312bc5d73bdabc205",
+        "summary": [
+          "1 passed, 1 warning in 2.95s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 1 warning in 2.95s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_catalog_reads.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-06"
+        ],
+        "returncode": 0,
+        "seconds": 2.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_catalog_reads.log",
+        "sha256": "43ea37f3ef70ca962352d3ea203b6f6abfe5153e34e8bc2d36e27c868b981d41",
+        "summary": [
+          "1 passed, 1 warning in 1.92s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 1 warning in 1.92s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_center_replay.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-07"
+        ],
+        "returncode": 0,
+        "seconds": 6.16,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_center_replay.log",
+        "sha256": "b044365870780410039517be80fa56f3ccdce7eeb6ef32e387ec62094e6586f7",
+        "summary": [
+          "2 passed, 1 warning in 5.00s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "2 passed, 1 warning in 5.00s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_chat_labels.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-08"
+        ],
+        "returncode": 0,
+        "seconds": 28.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_chat_labels.log",
+        "sha256": "fdba860f4f9579b4a29e59ef974512ae4c5ab2676a853d25d7dc00a716f73861",
+        "summary": [
+          "19 passed, 1 warning in 26.92s"
+        ],
+        "counts": {
+          "passed": 19,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "19 passed, 1 warning in 26.92s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_contract_v2.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-09"
+        ],
+        "returncode": 0,
+        "seconds": 1.59,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_contract_v2.log",
+        "sha256": "305f5c816b1aa81ca461f119d1214f9ca1a7a3c5bdc8bf2b969cee71e91bc4a1",
+        "summary": [
+          "116 passed in 0.74s"
+        ],
+        "counts": {
+          "passed": 116,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "............................................                             [100%]",
+          "116 passed in 0.74s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_current_workflow.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-10"
+        ],
+        "returncode": 0,
+        "seconds": 21.36,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_current_workflow.log",
+        "sha256": "5e985399681d162bdaae2d0371ed8558d1657c5caf708d58f92438d1070b1b23",
+        "summary": [
+          "1 passed, 40 warnings in 20.20s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "1 passed, 40 warnings in 20.20s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_data_intake.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-11"
+        ],
+        "returncode": 0,
+        "seconds": 35.86,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_data_intake.log",
+        "sha256": "f0d301a465a3b44c693522f18baa84cac833665781bab7f8d2a5c6025f221a3d",
+        "summary": [
+          "19 passed, 1 warning in 34.04s"
+        ],
+        "counts": {
+          "passed": 19,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "19 passed, 1 warning in 34.04s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_engine_startup.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-12"
+        ],
+        "returncode": 0,
+        "seconds": 3.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_engine_startup.log",
+        "sha256": "4748576c37f543814a81e2e21b776cb52ad64cdb1e81cae7566ca7ce5dab7691",
+        "summary": [
+          "1 passed in 2.99s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          ".                                                                        [100%]",
+          "1 passed in 2.99s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_evaluation_definition.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-13"
+        ],
+        "returncode": 0,
+        "seconds": 5.97,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_evaluation_definition.log",
+        "sha256": "dcae5cf2970c974697248365b53b95ae6882e07096fdb616da068f2e3d17c4da",
+        "summary": [
+          "3 passed, 1 warning in 4.83s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 4.83s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_archive.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-14"
+        ],
+        "returncode": 0,
+        "seconds": 14.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_archive.log",
+        "sha256": "fdedf71960aad373498909dbca131702156c5d2b33c92f27d03987cff65216d6",
+        "summary": [
+          "3 passed, 1 warning in 13.60s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 13.60s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_conversation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-15"
+        ],
+        "returncode": 0,
+        "seconds": 39.27,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_conversation.log",
+        "sha256": "7b469b38ae26fea1e6b9bf371edaae5495d98aa268574eea87aa7f0f16c46653",
+        "summary": [
+          "19 passed, 1 warning in 37.37s"
+        ],
+        "counts": {
+          "passed": 19,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "19 passed, 1 warning in 37.37s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_delivery.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-16"
+        ],
+        "returncode": 0,
+        "seconds": 3.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_delivery.log",
+        "sha256": "9cf19e6f60c89d7f8ac35a5e34ef1d6a1628dad59a0f22afdba2c9282320c945",
+        "summary": [
+          "4 passed, 1 warning in 2.91s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 2.91s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_inference.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-17"
+        ],
+        "returncode": 0,
+        "seconds": 61.79,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_inference.log",
+        "sha256": "addbfaee0df44da75aa00d081cc484b04d15de8138051de4a5c70f1f26287f46",
+        "summary": [
+          "21 passed, 1 warning in 59.71s"
+        ],
+        "counts": {
+          "passed": 21,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "21 passed, 1 warning in 59.71s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_pairing.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-18"
+        ],
+        "returncode": 0,
+        "seconds": 13.24,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_pairing.log",
+        "sha256": "35d37c542247ec29dbf0576fc0b7ab2325e7da5977093091f05545c8c6467ecd",
+        "summary": [
+          "17 passed, 1 warning in 11.94s"
+        ],
+        "counts": {
+          "passed": 17,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "17 passed, 1 warning in 11.94s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_results.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-19"
+        ],
+        "returncode": 0,
+        "seconds": 12.28,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_results.log",
+        "sha256": "4cc139f032cb8addd569d21f6f1ece60ce14f7bb6f4ef949c2cad4fa8cd02473",
+        "summary": [
+          "3 passed, 1 warning in 11.01s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 11.01s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_study.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-20"
+        ],
+        "returncode": 0,
+        "seconds": 49.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_study.log",
+        "sha256": "cb66e89c63bfb2d197315877b42da78b047f097d57f99e699fc7718b07cef91b",
+        "summary": [
+          "31 passed, 1 warning in 48.38s"
+        ],
+        "counts": {
+          "passed": 31,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "31 passed, 1 warning in 48.38s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiment_tasks.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-21"
+        ],
+        "returncode": 0,
+        "seconds": 9.57,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiment_tasks.log",
+        "sha256": "882a322b2ea2c04d1b0bd29c2a252340a55369645517ac874588e6ddfc2a22e8",
+        "summary": [
+          "4 passed, 1 warning in 8.21s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 8.21s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_experiments.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-22"
+        ],
+        "returncode": 0,
+        "seconds": 20.4,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_experiments.log",
+        "sha256": "11f017bbb7932e915b03244a70f81ec990bd8885271d77d1f368c3bc2e272462",
+        "summary": [
+          "39 passed, 1 skipped, 1 warning in 19.16s"
+        ],
+        "counts": {
+          "passed": 39,
+          "failed": 0,
+          "skipped": 1
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "39 passed, 1 skipped, 1 warning in 19.16s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "tests/test_export_v2.py",
+          "-q",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-v2-release"
+        ],
+        "returncode": 0,
+        "execution_context": "restricted",
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-v2-release.log",
+        "sha256": "95492a21c36b85993886070593ad4df718856b2c60d637df16754c9f9c9bb3c3",
+        "counts": {
+          "passed": 44,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "44 passed, 1 warning in 48.45s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_file_handle_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-24"
+        ],
+        "returncode": 0,
+        "seconds": 11.52,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_file_handle_lifecycle.log",
+        "sha256": "30a154072515c6a15691ba9736dfe90d51b0982653ba07429143ab7978b6d4c1",
+        "summary": [
+          "3 passed, 1 warning in 10.23s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 10.23s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_first_project.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-25"
+        ],
+        "returncode": 0,
+        "seconds": 7.35,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_first_project.log",
+        "sha256": "dffdc948f50d7a1d6f37623e0811e25f8e20690f6e136df75af8fb93d3de17f8",
+        "summary": [
+          "4 passed, 1 warning in 5.97s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 5.97s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_group_split.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-26"
+        ],
+        "returncode": 1,
+        "seconds": 10.4,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_group_split.log",
+        "sha256": "c74f369e4cdd855a82b558e8803b381a918ae43bb14f3b3e1e5f37d963708616",
+        "summary": [
+          "2 failed, 2 passed, 1 warning in 9.03s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 2,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_group_split.py::test_preview_adjust_holdout_confirm_restart_and_stale",
+          "tests/test_group_split.py::test_saved_split_to_baseline_http - assert ..."
+        ],
+        "last_lines": [
+          "FAILED tests/test_group_split.py::test_saved_split_to_baseline_http - assert ...",
+          "2 failed, 2 passed, 1 warning in 9.03s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_inference_draft_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-27"
+        ],
+        "returncode": 0,
+        "seconds": 31.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_inference_draft_lifecycle.log",
+        "sha256": "4c5991d9f01b2714ebea8f690fd5ef31163d005198ababc51753d40abc636e68",
+        "summary": [
+          "6 passed, 1 warning in 30.34s"
+        ],
+        "counts": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "6 passed, 1 warning in 30.34s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_inference_report.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-28"
+        ],
+        "returncode": 0,
+        "seconds": 4.3,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_inference_report.log",
+        "sha256": "7bb343e2dbfcb2306b6970691595ea8be2ac1c3b5a6d4198da0cd1d86940a306",
+        "summary": [
+          "2 passed, 1 warning in 3.21s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "2 passed, 1 warning in 3.21s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_logging_guard.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-29"
+        ],
+        "returncode": 0,
+        "seconds": 2.95,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_logging_guard.log",
+        "sha256": "c22d088c48586d80a1eeb7f369fff02904ca21c501edab69c8ae3b50684c45f3",
+        "summary": [
+          "2 passed, 1 warning in 2.00s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "2 passed, 1 warning in 2.00s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_manual_labels.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-30"
+        ],
+        "returncode": 0,
+        "seconds": 12.19,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_manual_labels.log",
+        "sha256": "9c60b992bf4fce52872469b9573f65d25bc21cd7ad0e6a30ef1d79c56655de5e",
+        "summary": [
+          "4 passed, 1 warning in 10.89s"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 10.89s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "tests/test_preprocessed_table_export.py",
+          "-q",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-accepted45"
+        ],
+        "returncode": 0,
+        "execution_context": "restricted",
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-accepted45.log",
+        "sha256": "b30c1008068a86ce8b9dfb4a1c12673ce84fea5fa24797d0612b0a0836cdf7b7",
+        "counts": {
+          "passed": 45,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "45 passed, 1 warning in 65.76s (0:01:05)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_preprocessing_editor.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-32"
+        ],
+        "returncode": 0,
+        "seconds": 35.81,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_preprocessing_editor.log",
+        "sha256": "623685f9674ae1aafd4a7dc3ce2af9cbfc87b81c8afc5a83afa3dd311208b88c",
+        "summary": [
+          "6 passed, 1 warning in 34.28s"
+        ],
+        "counts": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "6 passed, 1 warning in 34.28s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-33"
+        ],
+        "returncode": 0,
+        "seconds": 13.43,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_project_lifecycle.log",
+        "sha256": "99086c7a4b71c28acedde8437f77cc8c7abd5e4dd1fb51f97300c602c98f6109",
+        "summary": [
+          "11 passed, 1 warning in 11.93s"
+        ],
+        "counts": {
+          "passed": 11,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "11 passed, 1 warning in 11.93s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_scopes.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-34"
+        ],
+        "returncode": 0,
+        "seconds": 20.01,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_project_scopes.log",
+        "sha256": "61349827548b66918fb2ee2acfb8501aa0b02debb1a61c75ca15d77d05fa23e7",
+        "summary": [
+          "13 passed, 1 warning in 18.43s"
+        ],
+        "counts": {
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "13 passed, 1 warning in 18.43s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_project_storage.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-35"
+        ],
+        "returncode": 0,
+        "seconds": 17.43,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_project_storage.log",
+        "sha256": "9d4517a307e13c33abef9036ce8b0ceb6d3234fcf23d9a2a545ed433945e69d5",
+        "summary": [
+          "9 passed, 1 warning in 15.84s"
+        ],
+        "counts": {
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "9 passed, 1 warning in 15.84s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_new_inference.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-36"
+        ],
+        "returncode": 0,
+        "seconds": 63.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_regression_new_inference.log",
+        "sha256": "07214c3673abaecfaa80f8d72aeefabded6e605244c39f3aa5010dafcb0d087c",
+        "summary": [
+          "4 passed, 1 warning in 62.30s (0:01:02)"
+        ],
+        "counts": {
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "4 passed, 1 warning in 62.30s (0:01:02)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_pipeline.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-37"
+        ],
+        "returncode": 0,
+        "seconds": 30.21,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_regression_pipeline.log",
+        "sha256": "8b2efaff4d5a386f85c54ab0158d919eb6d435fdb72a79e5b29531e398f891d3",
+        "summary": [
+          "23 passed, 1 warning in 28.98s"
+        ],
+        "counts": {
+          "passed": 23,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "23 passed, 1 warning in 28.98s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_regression_plan.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-38"
+        ],
+        "returncode": 0,
+        "seconds": 84.74,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_regression_plan.log",
+        "sha256": "cbdbccc7b6353c9cc31f53a4565f4842d1cd2a0df23526e3208296c72394a43f",
+        "summary": [
+          "6 passed, 1 warning in 83.34s (0:01:23)"
+        ],
+        "counts": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "6 passed, 1 warning in 83.34s (0:01:23)"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_router_settings.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-39"
+        ],
+        "returncode": 1,
+        "seconds": 7.33,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_router_settings.log",
+        "sha256": "296a2b43f8dfe5814954d30cae9f442b0315cec848d955e3d2637241cb113ce8",
+        "summary": [
+          "1 failed, 3 passed, 1 warning in 6.09s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 1,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared"
+        ],
+        "last_lines": [
+          "FAILED tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared",
+          "1 failed, 3 passed, 1 warning in 6.09s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_sam_annotation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-40"
+        ],
+        "returncode": 0,
+        "seconds": 17.73,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_sam_annotation.log",
+        "sha256": "3ba587dc307572b8028708b95a3ab8ff8d5f52a7496ee9a9b5e839a34aff0d37",
+        "summary": [
+          "9 passed, 1 warning in 16.27s"
+        ],
+        "counts": {
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "9 passed, 1 warning in 16.27s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_sample_evaluation.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-41"
+        ],
+        "returncode": 0,
+        "seconds": 23.63,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_sample_evaluation.log",
+        "sha256": "32eaabcad9546bf83820af16dc76fc6445f61bbe5b80e730324af4417663bbf7",
+        "summary": [
+          "13 passed, 1 warning in 22.17s"
+        ],
+        "counts": {
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "13 passed, 1 warning in 22.17s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_session_management.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-42"
+        ],
+        "returncode": 0,
+        "seconds": 12.54,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_session_management.log",
+        "sha256": "beade628951799faefa0b4f3323ab6819399cf047b892fbbbfe06101f86d98d5",
+        "summary": [
+          "5 passed, 1 warning in 11.05s"
+        ],
+        "counts": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "5 passed, 1 warning in 11.05s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_single_loop_agent.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-43"
+        ],
+        "returncode": 1,
+        "seconds": 60.75,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_single_loop_agent.log",
+        "sha256": "7b83641c0054c7d2468a6b513255a4c5a142306755f087e129e535fd569717f9",
+        "summary": [
+          "1 failed, 17 passed, 1 warning in 58.87s"
+        ],
+        "counts": {
+          "passed": 17,
+          "failed": 1,
+          "skipped": 0
+        },
+        "failures": [
+          "tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools"
+        ],
+        "last_lines": [
+          "FAILED tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools",
+          "1 failed, 17 passed, 1 warning in 58.87s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_source_identity_scope.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-44"
+        ],
+        "returncode": 0,
+        "seconds": 1.25,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_source_identity_scope.log",
+        "sha256": "4ddeca5ddb107a1b49cedc8a42a2f347dd84c56ee95694c729056f3826364b20",
+        "summary": [
+          "2 passed in 0.42s"
+        ],
+        "counts": {
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "..                                                                       [100%]",
+          "2 passed in 0.42s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_spectral_tables.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-45"
+        ],
+        "returncode": 0,
+        "seconds": 17.99,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_spectral_tables.log",
+        "sha256": "c9e29375921127840edae97d5ced2d26eac25ba236ce38ac728401821aefb8ac",
+        "summary": [
+          "12 passed, 1 warning in 16.45s"
+        ],
+        "counts": {
+          "passed": 12,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "12 passed, 1 warning in 16.45s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_project_lifecycle.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-46"
+        ],
+        "returncode": 0,
+        "seconds": 23.86,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_study_project_lifecycle.log",
+        "sha256": "5bad8e515beaaca61e5d01cebe3ec4b80c1c81506080f70bd7070bd220f49753",
+        "summary": [
+          "8 passed, 1 warning in 22.31s"
+        ],
+        "counts": {
+          "passed": 8,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "8 passed, 1 warning in 22.31s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_sample_scoring.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-47"
+        ],
+        "returncode": 0,
+        "seconds": 17.92,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_study_sample_scoring.log",
+        "sha256": "43effc1c424b72d65bd4adeb7594baa80f8aea0f6c0b864afb125a82af85a7ec",
+        "summary": [
+          "15 passed, 1 warning in 16.50s"
+        ],
+        "counts": {
+          "passed": 15,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "15 passed, 1 warning in 16.50s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_study_structured.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-48"
+        ],
+        "returncode": 0,
+        "seconds": 9.27,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_study_structured.log",
+        "sha256": "f501ceba8b2d876c554d4a3f34565810b9656cae6de074757ea6d68cb26d9984",
+        "summary": [
+          "3 passed, 1 warning in 8.01s"
+        ],
+        "counts": {
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "3 passed, 1 warning in 8.01s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_ui_actions.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-49"
+        ],
+        "returncode": 0,
+        "seconds": 30.11,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_ui_actions.log",
+        "sha256": "2221455a35c4807f42a8b323beb6dd0fc636ec32e345be0931357d4f8e5e528d",
+        "summary": [
+          "20 passed, 1 warning in 28.11s"
+        ],
+        "counts": {
+          "passed": 20,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "20 passed, 1 warning in 28.11s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_windows_replace.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-50"
+        ],
+        "returncode": 0,
+        "seconds": 3.88,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_windows_replace.log",
+        "sha256": "f393ca48116e269bbabf0fc88020782ceb4da35d44482f092ef9668cb6b82cb8",
+        "summary": [
+          "7 passed, 1 warning in 2.83s"
+        ],
+        "counts": {
+          "passed": 7,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "7 passed, 1 warning in 2.83s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_workspace_persistence.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-51"
+        ],
+        "returncode": 0,
+        "seconds": 15.56,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_workspace_persistence.log",
+        "sha256": "cba9b790ce80f75a0f018fb3913d8f83d96ab3fe000db46cca761f6f38342544",
+        "summary": [
+          "1 passed in 14.62s"
+        ],
+        "counts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          ".                                                                        [100%]",
+          "1 passed in 14.62s"
+        ]
+      },
+      {
+        "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+        "command": [
+          "E:/SpectrumAgent/.venv/Scripts/python.exe",
+          "-m",
+          "pytest",
+          "-q",
+          "tests\\test_workspace_training.py",
+          "--tb=short",
+          "--basetemp=E:/SpectrumAgent/.tmp-t02-all-52"
+        ],
+        "returncode": 0,
+        "seconds": 39.8,
+        "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\test_workspace_training.log",
+        "sha256": "c0d5bd1aa2a1e3084b5628218eb1dd20b5875d942693af576492117e13b4258c",
+        "summary": [
+          "5 passed, 1 warning in 38.41s"
+        ],
+        "counts": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "failures": [],
+        "last_lines": [
+          "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+          "5 passed, 1 warning in 38.41s"
+        ]
+      }
+    ]
+  },
+  "existing_52_modules": {
+    "counts": {
+      "passed": 587,
+      "failed": 4,
+      "skipped": 1
+    }
+  },
+  "normal_user_dpapi": {
+    "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+    "command": [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "-m",
+      "pytest",
+      "tests/test_router_settings.py",
+      "-q",
+      "--tb=short",
+      "--basetemp=E:/SpectrumAgent/.tmp-t02-settings-user"
+    ],
+    "returncode": 0,
+    "execution_context": "normal Windows user; temporary fictional credentials only",
+    "log": "E:\\SpectrumAgent\\.runtime\\t02-settings-user.log",
+    "sha256": "32b2e1220aacbab217388217ec13b4c27d4e05843b263fe3af07cb318baab9a5",
+    "counts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "failures": [],
+    "last_lines": [
+      "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+      "4 passed, 1 warning in 6.62s"
+    ]
+  },
+  "earlier_table_iterations": [
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table2.log",
+      "sha256": "daa8e601eff91f82259c92a0cc79dbd561c1ab121b4ce208b1b5158ff554d729",
+      "counts": {
+        "passed": 20,
+        "failed": 2,
+        "skipped": 0
+      },
+      "failures": [
+        "tests/test_preprocessed_table_export.py::test_three_formats_equal_frozen_envi_pixels_without_fit[chain3]",
+        "tests/test_preprocessed_table_export.py::test_final_recheck_refuses_publication[root]"
+      ],
+      "last_lines": [
+        "FAILED tests/test_preprocessed_table_export.py::test_final_recheck_refuses_publication[root]",
+        "2 failed, 20 passed, 1 warning in 35.07s"
+      ]
+    },
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table3.log",
+      "sha256": "ca6eae501cff34205f5867e570014d3187a1c5700c2cc6b278f2cb422efcc1d6",
+      "counts": {
+        "passed": 22,
+        "failed": 0,
+        "skipped": 0
+      },
+      "failures": [],
+      "last_lines": [
+        "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+        "22 passed, 1 warning in 36.76s"
+      ]
+    },
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table4.log",
+      "sha256": "cf8526e10c1122a1db6b73f2f4820768b1422da9cbd86d22651e6f0f37dd8ad1",
+      "counts": {
+        "passed": 35,
+        "failed": 5,
+        "skipped": 0
+      },
+      "failures": [
+        "tests/test_preprocessed_table_export.py::test_real_other_store_save_aba_blocks_table_publication",
+        "tests/test_preprocessed_table_export.py::test_save_during_run_cannot_establish_export_evidence",
+        "tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[csv]",
+        "tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[npz]",
+        "tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[mat]"
+      ],
+      "last_lines": [
+        "FAILED tests/test_preprocessed_table_export.py::test_infinity_statistics_are_from_lossy_storage[mat]",
+        "5 failed, 35 passed, 1 warning in 61.18s (0:01:01)"
+      ]
+    },
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table5.log",
+      "sha256": "836c9b38768ea345a199a4184a62f944525ea0b834da7878bf3b409954db97d5",
+      "counts": {
+        "passed": 40,
+        "failed": 0,
+        "skipped": 0
+      },
+      "failures": [],
+      "last_lines": [
+        "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+        "40 passed, 1 warning in 64.14s (0:01:04)"
+      ]
+    },
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table-final.log",
+      "sha256": "b10212fa1f4a48a2327c0a1b5c4773c9fc0a24374a34576d03912951ad650c30",
+      "counts": {
+        "passed": 41,
+        "failed": 0,
+        "skipped": 0
+      },
+      "failures": [],
+      "last_lines": [
+        "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+        "41 passed, 1 warning in 66.01s (0:01:06)"
+      ]
+    },
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table-release.log",
+      "sha256": "1ebf4bd49ab1752a76ace2ea524261b7d21f154499e2c59c715db2a34eda447e",
+      "counts": {
+        "passed": 44,
+        "failed": 1,
+        "skipped": 0
+      },
+      "failures": [
+        "tests/test_preprocessed_table_export.py::test_nonreplayable_operator_keeps_distinct_error[emsc]"
+      ],
+      "last_lines": [
+        "FAILED tests/test_preprocessed_table_export.py::test_nonreplayable_operator_keeps_distinct_error[emsc]",
+        "1 failed, 44 passed, 1 warning in 76.66s (0:01:16)"
+      ]
+    },
+    {
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-table-final45.log",
+      "sha256": "10de5e3ed9ece7ed1112c0252bc3902a48b1e0c747ec4ace064f302afa48fd24",
+      "counts": {
+        "passed": 45,
+        "failed": 0,
+        "skipped": 0
+      },
+      "failures": [],
+      "last_lines": [
+        "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+        "45 passed, 1 warning in 69.02s (0:01:09)"
+      ]
+    }
+  ],
+  "first_table_iteration_without_log": {
+    "command": [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "-m",
+      "pytest",
+      "tests/test_preprocessed_table_export.py",
+      "-q",
+      "--tb=short",
+      "--basetemp=E:/SpectrumAgent/.tmp-t02-table1"
+    ],
+    "counts": {
+      "passed": 10,
+      "failed": 12,
+      "skipped": 0
+    },
+    "evidence": "Tool output in current conversation; no standalone log hash claimed"
+  },
+  "node": [
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+      "command": [
+        "node",
+        "--test",
+        "--test-concurrency=1",
+        "tests\\annotation-clicks.test.mjs",
+        "tests\\annotation-export-ui.test.mjs",
+        "tests\\assistant-catalog.test.mjs",
+        "tests\\chat-labels.test.mjs",
+        "tests\\data-model-contract.test.mjs",
+        "tests\\export-v2.test.mjs",
+        "tests\\first-project.test.mjs",
+        "tests\\inference-draft-lifecycle.test.mjs",
+        "tests\\preprocessed-export-ui.test.mjs",
+        "tests\\preprocessing-editor.test.mjs",
+        "tests\\project-guidance.test.mjs",
+        "tests\\project-management.test.mjs",
+        "tests\\project-scopes.test.mjs",
+        "tests\\regression-inference.test.mjs",
+        "tests\\regression-plan.test.mjs",
+        "tests\\sam-annotation.test.mjs",
+        "tests\\sample-evaluation.test.mjs",
+        "tests\\spectral-tables.test.mjs",
+        "tests\\study_ranking.test.mjs",
+        "tests\\ui-actions.test.mjs"
+      ],
+      "returncode": 0,
+      "seconds": 10.62,
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\node.log",
+      "sha256": "9aff7ec4dae8698dad4a80522dbd5b3e0dcbe513bf825377e264161008454caf",
+      "summary": [
+        "ℹ duration_ms 10552.2021"
+      ],
+      "counts": {
+        "tests": 65,
+        "pass": 65,
+        "fail": 0,
+        "skipped": 0
+      }
+    }
+  ],
+  "checks": [
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "scripts/audit_project_resources.py",
+        "--check"
+      ],
+      "returncode": 0,
+      "seconds": 1.98,
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\audit.log",
+      "sha256": "e912ee02627ea05830d3ba9092933b34d8c5ada8f55720fe23e31d534068fe84",
+      "summary": [
+        "资源清单：483 条 SQL；已核对"
+      ]
+    },
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pip",
+        "check"
+      ],
+      "returncode": 0,
+      "seconds": 0.7,
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\pip.log",
+      "sha256": "672aec65a45bed50e70229c70934a7eebf0462595c459b83023027645d57cccf",
+      "summary": [
+        "No broken requirements found."
+      ]
+    },
+    {
+      "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+      "command": [
+        "cmd",
+        "/c",
+        "npm",
+        "run",
+        "build"
+      ],
+      "returncode": 0,
+      "seconds": 5.26,
+      "log": "E:\\SpectrumAgent\\.runtime\\t02-checks\\build.log",
+      "sha256": "a17d8cdb285f1014a1315dcb3f6f2c606316697c6e0367cee843677703a88472",
+      "summary": [
+        "✓ built in 182ms"
+      ]
+    }
+  ],
+  "rust": {
+    "cwd": "E:\\SpectrumAgent\\.runtime\\t02-worktree",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "--manifest-path",
+      "src-tauri/Cargo.toml"
+    ],
+    "returncode": 0,
+    "log": "E:\\SpectrumAgent\\.runtime\\t02-rust1.log",
+    "sha256": "335bcc70c6e0a216ae817fa737619d6e27fcf658dba3c5026482a8dffafc7cb1",
+    "passed": {
+      "library": 103,
+      "main": 11,
+      "doctest": 1
+    }
+  },
+  "known_baseline_failures": [
+    "tests/test_group_split.py::test_preview_adjust_holdout_confirm_restart_and_stale",
+    "tests/test_group_split.py::test_saved_split_to_baseline_http",
+    "tests/test_single_loop_agent.py::test_external_pairing_and_group_split_preview_through_model_tools",
+    "tests/test_router_settings.py::test_main_credential_is_encrypted_restored_and_cleared"
+  ],
+  "limitations": [
+    "Single backend process annotation/save ABA protection; no external or multiprocess ABA guarantee",
+    "Old runs lacking annotation_input reject table export; no backfill or historical snapshot creation",
+    "MAT Level-5 only; explicit 512 MiB estimate; no MAT v7.3 import/export work",
+    "No real desktop-window, GPU, frozen-backend or installer acceptance",
+    "Existing frozen release comparison remains skipped without SPECTRUM_FROZEN_RELEASE; no new skip markers",
+    "No T01, operator catalogue/panel, import, sample mapping, grouping, prediction, history changes",
+    "No push or publication"
+  ]
+}
