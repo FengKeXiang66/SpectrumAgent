@@ -86,7 +86,10 @@ def test_archive_focus_can_be_edited_in_a_new_session(single_app, tmp_path):
     selected = Model(enable('results'), tool('experiments.history_select', {'experiment_id': archived}))
     assert card(send(single_app, sid, '打开这个归档实验', selected), 'experiments.history_select')
     assert not (base._read(sid) or {}).get('document')
-    stale = Model(enable('experiment'), tool('experiments.draft_update', {'expected_revision': 9, 'model': {'n_components': 1}}))
+    bad_revision = tool('experiments.draft_update', {'expected_revision': 9, 'model': {'n_components': 1}})
+    stale = Model(enable('experiment'), bad_revision, tool('experiments.draft_update', {
+        'expected_revision': 10, 'model': {'n_components': 1},
+    }))
     events = send(single_app, sid, '改成 1 个潜变量再训', stale)
     assert events[-1][1]['code'] == 'EXPERIMENT_DRAFT_CONFLICT' and not base._read(sid)['document']
 
@@ -123,7 +126,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
         return enable('experiment')
 
     def active(messages, tools):
-        assert names(tools) == single_loop.KITS['experiment'] | {'tools.enable_kit'}
+        assert names(tools) == single_loop.KITS['experiment'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert next(m['content'] for m in reversed(messages) if m['role'] == 'user').endswith('训练 S1，测试 S2')
         assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
@@ -263,7 +266,7 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
         context = next(json.loads(message['content']) for message in messages
                        if message['role'] == 'system' and message['content'].startswith('{"experiment_draft":'))
         assert context['experiment_draft'] == metadata
-        assert '无需先调用 draft_get' in system_messages(messages)
+        assert '无需先调用 experiments.draft_get' in system_messages(messages)
         assert '先读draft_get获得真实revision' not in system_messages(messages)
         return tool('experiments.draft_get', {})
 
@@ -304,10 +307,12 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
     events = send(single_app, sid, '打开这个实验的实物级评价表单 '+identifier, first)
     form = card(events, 'experiments.sample_evaluation_get')
     assert form and form['applicable'], events
+    opened = events[-1][1]['content']
+    assert f'已打开实验 {identifier[:8]}' in opened and '尚未声明' in opened
 
     def update(messages, tools):
         assert 'sample_evaluation_form' in str(messages)
-        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit'}
+        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
         assert 'draft_update' not in system_messages(messages)
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         return tool('experiments.sample_evaluation_update', {'experiment_id': identifier,
@@ -315,7 +320,12 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
 
     second = Model(update)
     events = send(single_app, sid, '一图一物，有效观测阈值100', second)
-    assert card(events, 'experiments.sample_evaluation_update')['mode'] == 'IMAGE'
+    saved = card(events, 'experiments.sample_evaluation_update')
+    assert saved['mode'] == 'IMAGE'
+    answer = events[-1][1]['content']
+    assert all(text in answer for text in (identifier[:8], '已保存为修订 1', 'IMAGE', 'N=100',
+                                          f"训练纳入 {saved['train_included']}，排除 {saved['train_excluded']}",
+                                          f"测试纳入 {saved['test_included']}，排除 {saved['test_excluded']}"))
     assert len(second.requests) == 1
 
 
@@ -406,7 +416,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
         return enable('results')
 
     def explain(messages, tools):
-        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit'}
+        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
         return tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'coefficients'})
 
     model = Model(cold, explain)
@@ -455,3 +465,123 @@ def test_skip_confirmation_prompt_refuses_without_tools(single_app):
     assert len(model.requests) == 1
     assert not any(event == 'step' for event, _ in events)
     assert single_app.state.agent_tools.experiment_dialogue.tasks.latest(sid) is None
+
+
+
+def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_path):
+    import httpx
+    from spectrumagent.agent.llm import LLMSettings, OpenAICompatibleClient, write_settings
+
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    config, _ = patch_for(tmp_path)
+    saved = base.service.run(ExperimentConfig.model_validate(config))
+    experiment_id = saved['experiment_id']
+    importance = saved['wavelength_importance']
+    write_settings(base.database, LLMSettings(base_url='https://model.example/v1', model='fixture'))
+    wire = 'sa_experiments__explain_result'
+    enable_wire = 'sa_tools__enable_kit'
+    requests = []
+    calls = [(enable_wire, {'kit': 'results'}), (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
+             (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}), (enable_wire, {'kit': 'results'}),
+             (wire, {'topic': 'coefficients', 'experiment_id': experiment_id[:8]}),
+             (wire, {'topic': 'coefficients', 'experiment_id': experiment_id})]
+
+    def provider(request):
+        payload = json.loads(request.content)
+        index = len(requests)
+        requests.append(payload)
+        name, arguments = calls[index]
+        message = {'tool_calls': [{'id': f'call_{index}', 'type': 'function',
+                                  'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
+        return httpx.Response(200, json={'choices': [{'message': message, 'finish_reason': 'tool_calls'}]})
+
+    model = OpenAICompatibleClient(base.database, transport=httpx.MockTransport(provider), session_id=sid)
+    first = send(single_app, sid, '请解读归档实验的 VIP', model)
+    assert card(first, 'experiments.explain_result')['archived_experiment_id'] == experiment_id
+    events = send(single_app, sid, '再看一下回归系数和 VIP', model)
+    unoffered = next(row for event, row in events if event == 'step' and row['status'] == 'rejected')
+    assert unoffered['tool'] == 'experiments.explain_result'
+    assert unoffered['result_summary']['error'] == 'TOOL_KIT_NOT_ENABLED'
+    assert 'kit=results' in unoffered['result_summary']['detail']
+    assert wire not in names(requests[2]['tools'])
+    assert any(call['function']['name'] == wire for message in requests[2]['messages']
+               for call in message.get('tool_calls', []))
+    assert {'sa_datasets__describe', 'sa_workspace__current'} <= names(requests[4]['tools'])
+    assert any('仅重试一次' in (message.get('content') or '') for message in requests[5]['messages'])
+    assert len(requests) == 6
+    answer = events[-1][1]['content']
+    assert experiment_id[:8] in answer and '潜变量 2' in answer
+    assert f"{importance['above_one_count']} / {importance['band_count']}" in answer
+    top = importance['top_wavelengths'][0]
+    assert f"{top['wavelength_nm']:g} nm · VIP {top['vip']:.6g}" in answer
+    detail = json.loads(base.service.artifact(experiment_id, 'wavelength_importance.json').read_text(encoding='utf-8'))
+    group = detail['coefficients_by_class'][0]
+    peak = int(np.argmax(np.abs(group['coefficients'])))
+    assert f"{group['name']} {detail['wavelengths_nm'][peak]:g} nm" in answer
+
+
+@pytest.mark.parametrize('prefix', ['删除','清除','移除'])
+def test_label_management_never_opens_annotation_selection(single_app, prefix):
+    sid = owner(single_app)
+    model = Model(say('请明确要处理的标签。'))
+    machine = machine_for(single_app, sid, model)
+    [last] = list(machine.message(content=prefix + '这个标签，我要重新添加标签'))[-1:]
+    assert last[0] == 'done' and 'annotation_target_cube_ids' not in last[1]
+    assert not machine.store.context(sid).get('annotation_pending_target')
+    [last] = list(machine.message(content='除了 D3 全部标注'))[-1:]
+    assert last[0] == 'error' and last[1]['code'] == 'TASK_TARGET_REQUIRED'
+    assert last[1]['annotation_target_cube_ids'] == []
+
+
+@pytest.mark.parametrize('flow', ['experiment', 'inference'])
+def test_draft_tool_recovers_stale_revision_in_the_same_turn(single_app, tmp_path, flow):
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    if flow == 'experiment':
+        revision = base._read(sid)['revision']
+        patch = {'additional_metrics': ['balanced_accuracy']}
+        name = 'experiments.draft_update'
+    else:
+        base.inference.capture(sid, '配置推理')
+        revision = base.inference.read(sid)['revision']
+        patch = {'input': {'kind': 'npz', 'spectra_key': 'X'}}
+        name = 'experiments.inference_update'
+    model = Model(tool(name, {'expected_revision': revision + 2, **patch}),
+                  tool(name, {'expected_revision': revision, **patch}))
+    events = send(single_app, sid, '把当前草稿按我指定的参数修改', model)
+    conflict = next(row['result_summary'] for event, row in events if event == 'step' and row['status'] == 'error')
+    assert conflict == {'error': f'{flow.upper()}_DRAFT_CONFLICT', 'latest_revision': revision}
+    assert '最新 expected_revision' in system_messages(model.requests[1][0])
+    assert events[-1][0] == 'clarify', events
+
+
+def test_sampling_update_invalidates_study_and_submission_releases_kit(single_app, tmp_path):
+    from test_experiment_study import until
+    from backend.database import connect_database
+
+    sid, base, _ = imported(single_app, tmp_path, count=6)
+    spec = {'folds': 2, 'profiles': ['raw'], 'normalizations': ['none'], 'components_min': 1, 'components_max': 1}
+    _, review = base.study.prepare_structured(sid, str(uuid4()), spec, structured=True)
+    revision = base._read(sid)['revision']
+    model = Model(tool('experiments.draft_update', {'expected_revision': revision,
+                       'train': {'kind': 'roi_images', 'sampling_stride': 2}}))
+    events = send(single_app, sid, '步长改成 2 再寻优', model)
+    assert '原寻优方案已失效' in events[-1][1]['question']
+    assert card(events, 'experiments.draft_presentation')['study_preview_invalidated']
+    assert base._read(sid)['document']['train']['sampling_stride'] == 2
+    assert not base.study.draft_summary(sid) and not base.confirmation(sid)
+    with connect_database(base.database) as db:
+        assert base.study._draft(sid, db) is None
+    assert '请先审阅' in send(single_app, sid, '确认探索性寻优', Model())[-1][1]['question']
+    base.study.prepare_structured(sid, str(uuid4()), spec)
+    assert '已取消待确认' in send(single_app, sid, '取消寻优', Model())[-1][1]['content']
+    assert base.study.draft_summary(sid) is None
+    base.study.prepare_structured(sid, str(uuid4()), spec)
+    events = send(single_app, sid, '确认探索性寻优', Model())
+    identifier = card(events, 'experiments.study')['study_id']
+    assert base.study.draft_summary(sid) is None
+    ordinary = Model(say('收到。'))
+    send(single_app, sid, '解释一下什么是光谱。', ordinary)
+    assert names(ordinary.requests[0][1]) == CORE_TOOLS
+    assert until(base.study, sid, identifier)['status'] == 'succeeded'
+    assert review['study_preview_id'] != identifier

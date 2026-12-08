@@ -11,7 +11,7 @@ from uuid import uuid4
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer
-from .llm import LLMClient, _json, redact_reasoning
+from .llm import LLMClient, OpenAICompatibleClient, _json, redact_reasoning
 from .skill import _write, active_skill
 from . import context as memory
 from .execution import RequestCancelled, numerical_confirmation
@@ -532,15 +532,16 @@ class StateMachine:
                 message['content'] = PATHS.sub('本地输入源', text)
         return messages
 
-    def _chat(self, messages, tools):
+    def _chat(self, messages, tools, *, available_names=()):
+        options = {"available_names": available_names} if available_names and isinstance(self.llm, OpenAICompatibleClient) else {}
         control = getattr(self, 'control', None)
         if control is not None:
             control.begin('model')
             cancellable = getattr(self.llm, 'chat_cancellable', None)
-            result = cancellable(messages, tools, control) if callable(cancellable) else self.llm.chat(messages, tools)
+            result = cancellable(messages, tools, control, **options) if callable(cancellable) else self.llm.chat(messages, tools, **options)
             control.check()
             return result
-        return self.llm.chat(messages, tools)
+        return self.llm.chat(messages, tools, **options)
 
     def _execute(self, round_, call, pending=None):
         if getattr(self, 'control', None) is not None:

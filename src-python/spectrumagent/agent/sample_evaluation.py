@@ -39,7 +39,8 @@ def summary(service, identifier):
                status='succeeded', revision=view['revision'],
                evaluation_status=report.get('status', 'unconfigured'), mode=(view['definition'] or {}).get('mode'),
                total_objects=report.get('total_objects'), source_count=len(view['sources']))
-    out.update(applicable=view['applicable'], unavailable_reason=view['unavailable_reason'])
+    out.update(applicable=view['applicable'], unavailable_reason=view['unavailable_reason'],
+               minimum_valid=(view['definition'] or {}).get('minimum_valid'))
     for role, row in report.get('roles', {}).items():
         out.update({role+'_'+key: row[key] for key in ('total', 'included', 'excluded')})
         for key in ('accuracy', 'macro_f1'):
@@ -48,6 +49,23 @@ def summary(service, identifier):
     out['sources_truncated'] = len(view['sources']) > 20
     for i, source in enumerate(view['sources'][:20], 1): out[f'image_{i}_source_ref'] = source['source_ref']
     return out
+
+
+def report_reply(result, *, saved=False):
+    identifier = result['experiment_id'][:8]
+    revision = result['revision']
+    mode = result['mode']
+    if not saved:
+        state = f"当前修订 {revision}，模式 {mode}" if mode else f"当前修订 {revision}，尚未声明实物定义"
+        return f"已打开实验 {identifier} 的实物评价表单。{state}。"
+    counts = []
+    for role, title in (('train', '训练'), ('test', '测试')):
+        if role + '_included' in result:
+            counts.append(f"{title}纳入 {result[role+'_included']}，排除 {result[role+'_excluded']}")
+        else:
+            counts.append(f"{title}纳入与排除数未计算")
+    return (f"实验 {identifier} 的实物评价已保存为修订 {revision}。模式 {mode}，"
+            f"有效观测阈值 N={result['minimum_valid']}。" + "；".join(counts) + "。")
 
 
 def recent_form(store, owner):
@@ -107,7 +125,7 @@ def generate(machine, payload=None, *, command=None):
                        command.minimum_valid, mapping, command.form_id)
         result = summary(service, command.experiment_id)
         result['form_id'] = command.form_id
-        answer = '实物评价定义和派生报告已保存。原训练、像素指标与Study排序保留；请核对逐实物结果和未计入列表。'
+        answer = report_reply(result, saved=True)
         status, outcome = 'ok', 'replied'
     except (DataError, ValidationError, ValueError, OSError, KeyError, TypeError) as error:
         detail = error.payload.detail if isinstance(error, DataError) else str(error) if isinstance(error, ValueError) and not isinstance(error, ValidationError) else '请核对声明、分组表及必填项'

@@ -86,6 +86,8 @@ def prerequisite_hints(document, topic, *, proposal=None):
             missing = [key for key in fields if not steps or any(s.get(key) is None for s in steps)]
             if missing:
                 hints.append('待明确 SG 参数：'+'、'.join(missing))
+                if 'delta_nm' in missing:
+                    hints.append('目标波长轴等间隔且已确定时，波长步长可自动填入')
         else:
             if train.get('kind') != 'roi_images':
                 hints.append('从 HDR 核验裁剪范围需要 ROI 原图输入')
@@ -554,6 +556,62 @@ class ExperimentDialogue:
                 result[ref] = '不可读'
         return result
 
+    def _axis_wavelengths(self, document, axis):
+        kind = axis['kind']
+        if kind == 'grid':
+            intervals = (axis['stop_nm'] - axis['start_nm']) / axis['step_nm']
+            if not 1 <= intervals <= 9999 or not np.isclose(intervals, round(intervals), rtol=0, atol=1e-8):
+                raise DraftIssue('波长网格须递增、端点对齐，且为2至10000个波段')
+            return axis['start_nm'] + np.arange(round(intervals) + 1) * axis['step_nm']
+        if kind == 'saved_native':
+            unit = (document.get('train') or {}).get('wavelength_unit')
+            if not unit:
+                raise DraftIssue('部分 HDR 缺少波长单位，请确认原图波长使用 nm 还是 μm')
+            if axis['declared_unit'] and unit != axis['declared_unit']:
+                raise DraftIssue('原图波长单位与 HDR 声明冲突')
+            return np.asarray(axis['wavelengths']) * (1000 if unit == 'um' else 1)
+        if kind == 'archived_axis':
+            return np.asarray(axis['wavelengths_nm'])
+        spec = document.get(axis['role'], {})
+        if spec.get('kind') != 'npz' or not spec.get('paths') or not spec.get('wavelengths_key'):
+            raise DraftIssue('从NPZ读取波长轴需要先明确该角色的数据源与波长字段')
+        waves = None
+        for path in spec['paths']:
+            for file in self._archives(Path(path)):
+                with np.load(file, allow_pickle=False) as archive:
+                    current = archive[spec['wavelengths_key']]
+                    if current.ndim != 1 or not np.issubdtype(current.dtype, np.number) or not np.isfinite(current).all():
+                        raise ValueError('NPZ波长轴须为有限的一维数值')
+                    if waves is not None and not np.array_equal(current, waves):
+                        raise ValueError('所选输入源的波长轴不一致')
+                    waves = current.copy()
+        return waves.astype(float)
+
+    def _fill_sg_delta(self, document, record):
+        missing = [step for step in document.get('preprocessing', []) or []
+                   if step['op'] == 'savgol' and step.get('delta_nm') is None]
+        axis = document.get('axis')
+        if not missing or not axis:
+            return None
+        try:
+            axis_inputs = document
+            if axis['kind'] == 'archive':
+                role = axis['role']
+                spec = document.get(role) or {}
+                paths = [str(self._source(record, ref)) for ref in spec.get('source_refs', [])]
+                axis_inputs = {role: {**spec, 'paths': paths}}
+            delta = np.diff(self._axis_wavelengths(axis_inputs, axis))
+        except (OSError, KeyError, ValueError, TypeError, AttributeError, DataError):
+            return None
+        if not delta.size or not np.isfinite(delta).all() or delta[0] <= 0:
+            return None
+        if not np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10):
+            return None
+        spacing = float(delta[0])
+        for step in missing:
+            step['delta_nm'] = spacing
+        return spacing
+
     def _config(self, record, *, training_only=False, train_manifest_rows=None, normalize_evaluation=True):
         from spectrumagent import projects
         with connect_database(self.database) as db:
@@ -647,44 +705,15 @@ class ExperimentDialogue:
             if len({item['label'] for item in entries}) != len(entries):
                 raise DraftIssue('类别编号重复')
             document['classes'] = {item['label']: item['name'] for item in entries}
-        if axis and axis['kind'] == 'grid':
-            intervals = (axis['stop_nm'] - axis['start_nm']) / axis['step_nm']
-            if not 1 <= intervals <= 9999 or not np.isclose(intervals, round(intervals), rtol=0, atol=1e-8):
-                raise DraftIssue('波长网格须递增、端点对齐，且为2至10000个波段')
-            document['wavelengths_nm'] = (axis['start_nm'] + np.arange(round(intervals) + 1) * axis['step_nm']).tolist()
-        elif axis and axis['kind'] == 'saved_native':
-            if axis.get('train_only') and not training_only:
+        if axis:
+            if axis['kind'] == 'saved_native' and axis.get('train_only') and not training_only:
                 raise DraftIssue('训练与测试原图波长轴不同，请设置共同目标波长网格、映射窗口和最近波长容差。')
-            unit = document['train'].get('wavelength_unit')
-            if unit:
-                if axis['declared_unit'] and unit != axis['declared_unit']:
-                    raise DraftIssue('原图波长单位与 HDR 声明冲突')
-                waves = np.asarray(axis['wavelengths']) * (1000 if unit == 'um' else 1)
-                document['wavelengths_nm'] = waves.tolist()
-                for role in ('train', 'test'):
-                    if role not in roles:
-                        continue
+            waves = self._axis_wavelengths(document, axis)
+            document['wavelengths_nm'] = waves.tolist()
+            if axis['kind'] == 'saved_native':
+                for role in roles:
                     document[role].setdefault('mapping_window_nm', float(np.diff(waves).min()))
                     document[role].setdefault('nearest_tolerance_nm', 0.)
-            else:
-                raise DraftIssue('部分 HDR 缺少波长单位，请确认原图波长使用 nm 还是 μm')
-        elif axis and axis['kind'] == 'archived_axis':
-            document['wavelengths_nm'] = axis['wavelengths_nm']
-        elif axis:
-            spec = document.get(axis['role'], {})
-            if spec.get('kind') != 'npz' or not spec.get('paths') or not spec.get('wavelengths_key'):
-                raise DraftIssue('从NPZ读取波长轴需要先明确该角色的数据源与波长字段')
-            waves = None
-            for path in spec['paths']:
-                for file in self._archives(Path(path)):
-                    with np.load(file, allow_pickle=False) as archive:
-                        current = archive[spec['wavelengths_key']]
-                        if current.ndim != 1 or not np.issubdtype(current.dtype, np.number) or not np.isfinite(current).all():
-                            raise ValueError('NPZ波长轴须为有限的一维数值')
-                        if waves is not None and not np.array_equal(current, waves):
-                            raise ValueError('所选输入源的波长轴不一致')
-                        waves = current.copy()
-            document['wavelengths_nm'] = waves.astype(float).tolist()
         # Required scientific choices remain missing; solver tolerances retain the numerical contract defaults.
         for role in roles:
             if document.get(role, {}).get('kind') == 'npz':
@@ -840,8 +869,10 @@ class ExperimentDialogue:
                     previous_document_json=None, base_experiment_id=model_id)
 
     def _save_resumed_training(self, db, session_id, previous, record):
-        if self._read(session_id, db) != previous:
-            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。')
+        current = self._read(session_id, db)
+        if current != previous:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。',
+                            latest_revision=current['revision'] if current else 0)
         self.clear_confirmation(db, session_id, 'inference')
         db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
         if previous and record['revision'] == previous['revision']:
@@ -1000,6 +1031,8 @@ class ExperimentDialogue:
                 todo += '\n其余待补项见完整配置。'
         previous = record['previous_document_json']
         changes = draft_changes(json.loads(previous) if previous else None, document)
+        if (delta := view.get('auto_delta_nm')) is not None:
+            changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
         result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes,
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
@@ -1043,7 +1076,8 @@ class ExperimentDialogue:
                     grouping = {'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
                     sg = '' if grid_hint(config.wavelengths_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
                     result.update(study_folds=folds, study_label=f'{folds} 折 · {grouping}{sg}')
-                    todo = '波长已对齐。可先在训练集内比较预处理和潜变量；正式训练测试前须明确测试集。'
+                    todo = ('波长已对齐。可先在训练集内比较预处理和潜变量，或直接确认当前训练方案。'
+                            if view['can_run'] else '波长已对齐。可先在训练集内比较预处理和潜变量。正式训练测试前须明确测试集。')
                 elif support:
                     todo = '波长已对齐。至少一个类别的训练分组不足两组。可调整方案，或先运行当前基线。'
             except (OSError, ValueError, KeyError, DataError):
@@ -1132,7 +1166,8 @@ class ExperimentDialogue:
     @staticmethod
     def _check_update_revision(record, revision):
         if record is None or revision != record['revision']:
-            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿已更新，请读取最新修订后合并')
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿已更新，请读取最新修订后合并',
+                            latest_revision=record['revision'] if record else 0)
         if record['run_status'] == 'running':
             raise DataError('EXPERIMENT_BUSY', '本次实验正在运行，不能修改其配置')
 
@@ -1208,6 +1243,11 @@ class ExperimentDialogue:
                 document.pop('preprocessing', None)
             unapplied.append(dict(topic='savgol', requested='修改包含 SG 的预处理链',
                                   reason='当前原生波长轴非等距，本次预处理修改未应用。'))
+        auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch else None
+        sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
+                               for key in ('sampling_stride', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
+                                           'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
+        invalidated_study = False
         if check:
             check()
         with connect_database(self.database) as db:
@@ -1215,7 +1255,8 @@ class ExperimentDialogue:
             current = self._read(session_id, db)
             self._check_update_revision(current, revision)
             if any(current[key] != original[key] for key in ('run_status', 'experiment_id', 'active')):
-                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿状态已变化，请重新查看当前方案')
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿状态已变化，请重新查看当前方案',
+                                latest_revision=current['revision'])
             if record is not original:
                 self._save_resumed_training(db, session_id, original, record)
                 revision = record['revision']
@@ -1227,8 +1268,15 @@ class ExperimentDialogue:
                            (json.dumps(document, ensure_ascii=False, allow_nan=False),
                             json.dumps(record['document'], ensure_ascii=False) if record['document'] else None,
                             None if reset else current['base_experiment_id'], session_id))
+                invalidated_study = self.study.discard_preview(db, session_id)
                 self.clear_confirmation(db, session_id)
         view = self.view(session_id)
+        if auto_delta is not None:
+            view['auto_delta_nm'] = auto_delta
+        if invalidated_study:
+            view['study_preview_invalidated'] = True
+        if invalidated_study and sampling_changed:
+            view['draft_notice'] = '训练草稿采样设置已更新，原寻优方案已失效，可重新发起寻优。'
         if unapplied:
             lines = ['本轮未生效请求']
             for item in unapplied:

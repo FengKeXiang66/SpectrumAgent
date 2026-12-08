@@ -29,7 +29,8 @@ READ_TOOLS.update(unified.READS)
 RECOVERABLE = {"DRAFT_REVISION_CONFLICT", "SUPERPIXELS_REQUIRED", "LABEL_NOT_FOUND", "LABEL_REMOVED", "GESTURE_NOT_FOUND",
                "GESTURE_EXPIRED", "GESTURE_NOT_CURRENT", "CANDIDATE_STALE", "SEGMENTATION_STALE", "CANDIDATE_NOT_FOUND", "ANNOTATION_VERSION_REQUIRED"}
 SOURCE_ERRORS = {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}
-RECOVERABLE.update(SOURCE_ERRORS)
+REVISION_CONFLICTS = {'EXPERIMENT_DRAFT_CONFLICT', 'INFERENCE_DRAFT_CONFLICT'}
+RECOVERABLE.update(SOURCE_ERRORS | REVISION_CONFLICTS)
 
 
 def _authorized(state, cube_id=None):
@@ -166,7 +167,7 @@ def tool_kits(name):
 def request_tools(tools, active_kits):
     """Select tools from the already scope-filtered live catalogue."""
     focused = active_kits & unified.KITS.keys() and not active_kits & unified.WORKSPACE_ADDITIONS.keys()
-    core = {ENABLE_KIT} if focused else CORE_TOOLS
+    core = {ENABLE_KIT, 'datasets.describe', 'workspace.current'} if focused else CORE_TOOLS
     return [tool for tool in tools if (name := tool['function']['name']) in core
             or tool_kits(name) & active_kits]
 
@@ -478,6 +479,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if error:
                     raise error
         correction, correction_used = None, False
+        retried_revisions = set()
         explanation = ''
         while True:
             visible = current_workspace()
@@ -505,7 +507,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if correction:
                         messages.append({'role': 'system', 'content': correction})
                     messages = single.messages(messages, content, enabled_kits)
-                reply = machine._chat(messages, offered_tools)
+                reply = machine._chat(messages, offered_tools, available_names=available_names)
                 correction = None
                 validate_tool_response(reply)
                 model_note = (reply.content or '').strip()
@@ -581,10 +583,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if single and any(name.startswith('experiments.') and error.code == 'TOOL_NOT_FOUND'
                                   for name, _, error, _ in rejected):
                     raise DataError('EXPERIMENT_TOOL_PROTOCOL', '该实验工具不可用，请使用已展开的工具。')
-                invalid_write = next((error for name, _, error, _ in rejected
-                                      if single and name in unified.WRITES
-                                      and error.code in {'TOOL_ARGS_INVALID', 'STUDY_PREPARE_INVALID'}), None)
-                if invalid_write:
+                retryable_parameter = next((error for name, _, error, _ in rejected
+                                      if single and (error.code == 'TOOL_ARGS_INVALID' and name in unified.READS | unified.WRITES
+                                          or error.code == 'STUDY_PREPARE_INVALID' and name in unified.WRITES)), None)
+                if retryable_parameter:
                     calls = []
                 needs_plan = not OPEN_ACCESS and len([call for call in calls if call["name"] not in READ_TOOLS]) >= 2 and not _authorized(state)
                 if needs_plan and hasattr(machine.tools, 'authorizes_modeling_plan'):
@@ -602,18 +604,18 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         # This message was assembled above from the closed kit names.
                         summary['detail'] = error.payload.detail
                     yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
-                if invalid_write and invalid_write.code == 'TOOL_ARGS_INVALID':
+                if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
                     if correction_used:
-                        detail = invalid_write.payload.detail.rstrip('。')
-                        raise DataError(invalid_write.code, detail + '。已保存的草稿保持不变。',
-                                        **invalid_write.payload.context) from invalid_write
+                        detail = retryable_parameter.payload.detail.rstrip('。')
+                        raise DataError(retryable_parameter.code, detail + '。已保存的草稿保持不变。',
+                                        **retryable_parameter.payload.context) from retryable_parameter
                     correction_used = True
-                    detail = parameter_answer(invalid_write) if invalid_write.payload.context.get('fields') else invalid_write.payload.detail
+                    detail = parameter_answer(retryable_parameter) if retryable_parameter.payload.context.get('fields') else retryable_parameter.payload.detail
                     correction = '上一组工具参数未通过校验，未执行。仅重试一次，请按字段修正：' + detail
                     calls = None
                     continue
-                if invalid_write and invalid_write.code == 'STUDY_PREPARE_INVALID':
-                    yield from study_rejected(invalid_write.payload.detail)
+                if retryable_parameter and retryable_parameter.code == 'STUDY_PREPARE_INVALID':
+                    yield from study_rejected(retryable_parameter.payload.detail)
                     return
                 invalid = next((error for _, _, error, _ in rejected if error.code in PARAMETER_ERRORS), None)
                 if single and rejected and unified.WRITES.intersection(names):
@@ -739,6 +741,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     state.pop("save_requested", None)
                 store.save_context(session_id, state)
                 yield machine._step_event(step)
+                if error and error.code in REVISION_CONFLICTS:
+                    if call['name'] in retried_revisions:
+                        raise error
+                    retried_revisions.add(call['name'])
+                    revision = result.get('latest_revision')
+                    if revision is not None:
+                        correction = (f"{call['name']} 未应用。最新 expected_revision 为 {revision}。"
+                                      "仅重试一次，仍只提交用户要求的修改。")
+                    break
                 if error and error.code in SOURCE_ERRORS and call['name'] in READ_TOOLS:
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if single and call['name'].startswith('experiments.'):
@@ -800,7 +811,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         except (sqlite3.Error, DataError):
             error = DataError("AGENT_STORAGE", "编排留痕存储失败")
         yield "error", {"code": error.code, "detail": error.payload.detail,
-                        **({'annotation_target_cube_ids':[]} if error.code=='TASK_TARGET_REQUIRED' else {}),
+                        **({'annotation_target_cube_ids':[]} if error.payload.context.get('annotation_target_required') else {}),
                         "task_result": evaluate_task({**state, "last_error": error.code},
                                                      {"run_status": None, "last_status": last_status})}
     finally:

@@ -123,6 +123,11 @@ def safe_error(error):
         return {**result, 'detail': SAMPLE_EVALUATION_ERRORS[error.code]}
     if error.code in REGRESSION_PLAN_ERRORS:
         return {**result, 'detail': REGRESSION_PLAN_ERRORS[error.code]}
+    if error.code in {'EXPERIMENT_DRAFT_CONFLICT', 'INFERENCE_DRAFT_CONFLICT'}:
+        revision = error.payload.context.get('latest_revision')
+        if type(revision) is int and revision >= 0:
+            result['latest_revision'] = revision
+        return result
     if error.code == 'RECIPE_DRAFT_REVISION_CONFLICT':
         result['detail'] = '草稿已更新，请读取最新修订并合并；后续操作未执行'
         revision = error.payload.context.get('latest_revision')

@@ -603,10 +603,31 @@ class StudyService:
     def _draft_spec(draft):
         return draft['spec'] if 'spec' in draft else legacy_spec(draft.get('text', ''))
 
+    def _active_preview(self, owner, db):
+        draft = self._draft(owner, db)
+        current = self.dialogue._read(owner, db)
+        if (draft and current and current['revision'] == draft['revision']
+                and self.dialogue.confirmation(owner, db) == ('study', draft['revision'], draft['id'])):
+            return draft
+        return None
+
+    def discard_preview(self, db, owner):
+        deleted = db.execute('DELETE FROM study_draft WHERE session_id=?', (owner,)).rowcount
+        self.dialogue.clear_confirmation(db, owner, 'study')
+        return bool(deleted)
+
+    def cancel_preview(self, owner):
+        with connect_database(self.dialogue.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            projects.require(db, 'session', owner)
+            if self._active_preview(owner, db):
+                return self.discard_preview(db, owner)
+        return False
+
     def draft_summary(self, owner):
         with connect_database(self.dialogue.database) as db:
             projects.require(db, 'session', owner)
-            draft = self._draft(owner, db)
+            draft = self._active_preview(owner, db)
         if draft is None:
             return None
         opts = draft['options']
@@ -621,7 +642,7 @@ class StudyService:
         if edit:
             with connect_database(self.dialogue.database) as db:
                 projects.require(db, 'session', owner)
-                previous = self._draft(owner, db)
+                previous = self._active_preview(owner, db)
             if previous:
                 inherited_kinds = previous['options'].get('model_kinds')
         spec = legacy_spec(text, inherited_kinds)
@@ -637,7 +658,7 @@ class StudyService:
             raise DataError('STUDY_CONFIRMATION_REQUIRED', '缺少当前会话回合，无法生成寻优确认方案。')
         with connect_database(self.dialogue.database) as db:
             projects.require(db, 'session', owner)
-            previous = self._draft(owner, db)
+            previous = self._active_preview(owner, db)
             original = self.dialogue._read(owner, db)
         changing = spec.edit
         patch = spec.model_dump(mode='json', exclude={'edit'}, exclude_none=True)
@@ -704,7 +725,7 @@ class StudyService:
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
-            if self._draft(owner, db) != previous:
+            if self._active_preview(owner, db) != previous:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '寻优方案已更新，请查看最新方案再修改。')
             if resumed:
                 self.dialogue._save_resumed_training(db, owner, original, record)
@@ -789,7 +810,8 @@ class StudyService:
                     write_json(folder/'plan.json',draft)
                     state['plan_sha256'] = sha256(folder/'plan.json')
                     write_json(folder/'status.json',state)
-                    self.dialogue.clear_confirmation(db,owner,'study')
+                    self.discard_preview(db, owner)
+                    db.execute('UPDATE experiment_dialogue SET active=0 WHERE session_id=?', (owner,))
                 event = Event()
                 self.active[identifier] = (owner,event)
                 try:
@@ -968,4 +990,5 @@ class StudyService:
                        "experiment_id=NULL,base_experiment_id=?,previous_document_json=? WHERE session_id=?",
                        (json.dumps(document,ensure_ascii=False),json.dumps(snapshot['sources'],ensure_ascii=False),
                         snapshot['base_experiment_id'],json.dumps(plan['snapshot']['document'],ensure_ascii=False),owner))
-            self.dialogue.clear_confirmation(db,owner)
+            self.discard_preview(db, owner)
+            self.dialogue.clear_confirmation(db, owner)

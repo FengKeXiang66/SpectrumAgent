@@ -269,7 +269,7 @@ def validate_tool_response(result):
         raise LLMError("LLM_TOOL_PROTOCOL", "http_error", "模型未返回有效的原生工具调用，请检查模型的工具调用兼容性")
 
 
-def _workflow_wire(messages, tools):
+def _workflow_wire(messages, tools, available_names=()):
     """Use portable function names at the provider boundary, retain domain names locally."""
     if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit'}
                or tool['function']['name'].startswith('experiments.') for tool in tools or []):
@@ -277,7 +277,8 @@ def _workflow_wire(messages, tools):
     def wire_name(name):
         return "sa_" + name.replace(".", "__")
 
-    mapping = {tool["function"]["name"]: wire_name(tool["function"]["name"]) for tool in tools}
+    names = set(available_names) | {tool["function"]["name"] for tool in tools}
+    mapping = {name: wire_name(name) for name in names}
     if len(set(mapping.values())) != len(mapping):
         raise LLMError("LLM_TOOL_PROTOCOL", "http_error")
     wire_tools = [{**tool, "function": {**tool["function"], "name": mapping[tool["function"]["name"]]}} for tool in tools]
@@ -342,10 +343,10 @@ class OpenAICompatibleClient(LLMClient):
         # supplies a bounded value so an unconfigured timeout cannot hang the UI.
         self.default_timeout = default_timeout
 
-    def chat_cancellable(self, messages, tools, control):
-        return self.chat(messages, tools, control=control)
+    def chat_cancellable(self, messages, tools, control, *, available_names=()):
+        return self.chat(messages, tools, control=control, available_names=available_names)
 
-    def chat(self, messages, tools, *, stream=False, control=None) -> ChatResult:
+    def chat(self, messages, tools, *, stream=False, control=None, available_names=()) -> ChatResult:
         started = perf_counter_ns()
         audit_id = str(uuid4())
         self.last_audit_id = audit_id
@@ -372,7 +373,7 @@ class OpenAICompatibleClient(LLMClient):
             if not address or not actual_model:
                 raise LLMError("LLM_NOT_CONFIGURED", "http_error")
             endpoint = address.rstrip("/") + "/chat/completions"
-            wire_messages, wire_tools, reverse_names = _workflow_wire(messages, tools)
+            wire_messages, wire_tools, reverse_names = _workflow_wire(messages, tools, available_names)
             payload = {"model": actual_model, "messages": wire_messages, "stream": stream}
             if wire_tools:
                 payload["tools"] = wire_tools

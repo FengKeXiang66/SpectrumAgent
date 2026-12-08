@@ -452,7 +452,8 @@ class InferenceDialogue:
         with self.lock:
             row = self.read(owner)
             if not row or args.expected_revision != row['revision']:
-                raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请读取最新修订')
+                raise DataError('INFERENCE_DRAFT_CONFLICT','推理草稿已更新，请读取最新修订',
+                                latest_revision=row['revision'] if row else 0)
             if (row['run_id'] or not row['active']) and not args.reset:
                 raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
             if row['run_id'] and self.service.status(row['document']['model_id'],row['run_id'])['status'] in {'queued','running'}:

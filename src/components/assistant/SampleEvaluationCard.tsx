@@ -47,9 +47,9 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
   </div>;
 }
 
-export default function SampleEvaluationCard({initial,experimentId,sessionId,classes,enabled,onAction}:{
+export default function SampleEvaluationCard({initial,experimentId,sessionId,classes,enabled,openForm,onAction}:{
   initial:SampleView;experimentId:string;sessionId:string;classes:Record<string,string>;enabled:boolean;
-  onAction?:SendAction;
+  openForm?:boolean; onAction?:SendAction;
 }) {
   const [view,setView]=useState(initial),[mode,setMode]=useState<SampleMode|''>(initial.definition?.mode??'');
   const [minimum,setMinimum]=useState(initial.definition?.minimum_valid??100);
@@ -59,6 +59,9 @@ export default function SampleEvaluationCard({initial,experimentId,sessionId,cla
   useEffect(()=>()=>{ticket.current++;},[sessionId,experimentId]);
   const accept=(next:SampleView)=>{setView(next);setMode(next.definition?.mode??'');setMinimum(next.definition?.minimum_valid??100);
     setMapping(Object.fromEntries((next.definition?.mapping??[]).map(row=>[row.source_ref,row.sample_id])));setCsv('');};
+  useEffect(() => {
+    if (initial.revision > view.revision) accept(initial);
+  }, [initial, view.revision]);
   const read=async()=>{
     const next=await agent.archivedExperimentResult(sessionId,experimentId);
     if(!next.sample_evaluation)throw new Error('后端尚不支持实物评价。');
@@ -94,7 +97,7 @@ export default function SampleEvaluationCard({initial,experimentId,sessionId,cla
     <h4>实物评价（报告阶段）</h4>
     {view.selection_warning&&<p role="alert">{view.selection_warning}</p>}
     <SampleReport view={view} classes={classes}/>
-    {!view.applicable?<p>{view.unavailable_reason??'当前报告要求有原图来源。NPZ 的 groups 可能表示批次，不能自动解释为实物编号，本阶段不支持从该字段派生实物报告。'}</p>:<details>
+    {!view.applicable?<p>{view.unavailable_reason??'当前报告要求有原图来源。NPZ 的 groups 可能表示批次，不能自动解释为实物编号，本阶段不支持从该字段派生实物报告。'}</p>:<details open={openForm || undefined}>
       <summary>声明或调整实物定义</summary>
       {view.study_selection&&<p>本实验采用过 Study 方案。覆盖实物定义或阈值可能与选优口径不一致；本操作只更新派生报告，不能换算旧候选排名，需要按新定义重新寻优。</p>}
       <fieldset disabled={disabled}>

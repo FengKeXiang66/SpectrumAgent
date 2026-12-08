@@ -209,8 +209,13 @@ export default function AssistantBar({session,onHistory,onViewer}:{
       const retainedStudy = logs.find(entry=>entry.event==='step' && entry.data.status==='ok'
         && entry.data.tool==='experiments.study_preview_retained');
       const retainedStudyId = retainedStudy?.event==='step' ? retainedStudy.data.result_summary.retained_study_preview_id : undefined;
-      const latestStudyPreview = state.entries.reduce((last,entry,index)=>entry.event==='step'&&entry.data.status==='ok'
-        && entry.data.tool==='experiments.study_preview' ? index : last,-1);
+      const latestStudyPreview = state.entries.reduce((last,entry,index)=>{
+        if(entry.event!=='step'||entry.data.status!=='ok')return last;
+        if(entry.data.tool==='experiments.study_preview')return index;
+        if(entry.data.result_summary.study_preview_invalidated===true||
+           ['experiments.study','experiments.study_preview_cancelled','experiments.run'].includes(entry.data.tool))return -1;
+        return last;
+      },-1);
       let studyPreview: Scalars|undefined;
       let studyIndex = -1;
       let pairedPreview: string|undefined;
@@ -277,7 +282,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
                       {study.study_sampling&&<p>{String(study.study_sampling)}</p>}
                       <details className="draft-details"><summary>查看寻优配置与评价口径</summary>
                         <p>{readableText(actualText,choices,records)}</p></details>
-                      {(current||retained)&&<div className="work-actions"><button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
+                      {studyIndex===latestStudyPreview&&(current||retained)&&<div className="work-actions"><button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
                         onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button></div>}
@@ -289,7 +294,8 @@ export default function AssistantBar({session,onHistory,onViewer}:{
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
               </div>
-              {entry.event === 'done' && entry.data.data_intake && <DataIntakeCard card={entry.data.data_intake}
+              {entry.event === 'done' && entry.data.data_intake && <DataIntakeCard key={entry.data.data_intake.id} card={entry.data.data_intake}
+                projectId={session.active?.project_id === session.projectId ? session.projectId : undefined}
                 projectName={session.active?.project_id === session.projectId ? currentProjectName(session) : undefined}
                 active={index === latestIntake} enabled={enabled && !state.busy && !session.loading}
                 send={sendAction} edit={editDraft} />}
@@ -308,8 +314,11 @@ export default function AssistantBar({session,onHistory,onViewer}:{
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.result_summary.status==='succeeded'&&
               typeof entry.data.result_summary.archived_experiment_id==='string'&&session.active&&
+              (!['experiments.sample_evaluation_update','experiments.sample_evaluation_form'].includes(entry.data.tool) ||
+                !state.entries.slice(0,index).some(previous=>previous.event==='step'&&previous.data.status==='ok'&&
+                  previous.data.result_summary.archived_experiment_id===entry.data.result_summary.archived_experiment_id))&&
               <li key={`archived-experiment:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onInferenceView={showInference}/>
+                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onInferenceView={showInference}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.study_id===entry.data.result_summary.study_id)&&

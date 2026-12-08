@@ -320,12 +320,18 @@ class LabelStore:
                          for region in document['regions'])
         return count
 
-    def delete(self, label_id, *, confirm=False):
+    def delete(self, label_id, *, confirm=False, only_unused=False):
         with self.lock, connect_database(self.database, timeout=10) as db:
             db.execute("BEGIN IMMEDIATE")
             label = self.require_label(db, label_id)
             if confirm is not True:
                 error = DataError("LABEL_DELETE_CONFIRM_REQUIRED", "删除标签会清除该标签在所有图片当前工作态中的标注和样品关联；已保存 JSON 及类别信息保留。请确认后删除。")
+                error.status_code = 409
+                raise error
+            if only_unused and (self._draft_references(db, label['code'], label['project_id'])
+                                or db.execute('SELECT 1 FROM annotation WHERE label_id=? AND pixel_count>0 LIMIT 1', (label_id,)).fetchone()
+                                or db.execute('SELECT 1 FROM sample_label WHERE label_id=? LIMIT 1', (label_id,)).fetchone()):
+                error = DataError('LABEL_IN_USE', '该标签已用于标注或样品关联，无法从数据接入卡删除。')
                 error.status_code = 409
                 raise error
             # No restore path: only immutable class metadata for saved results survives.

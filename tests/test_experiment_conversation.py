@@ -550,3 +550,39 @@ def test_raw_image_refs_include_implicit_binary_and_explicit_null_saturation(tmp
     hashes = json.loads(record['review_sources_json'])
     assert len(hashes) == 6 and any(value.endswith('.img') for value in hashes)
     assert '中心像元' in view['plan'] and str(tmp_path) not in view['plan']
+
+
+
+@pytest.mark.parametrize('case', ['grid', 'archive', 'irregular', 'explicit_mismatch'])
+def test_savgol_delta_follows_the_confirmed_grid_only_when_omitted(application, tmp_path, case):
+    base = application.state.agent_tools.experiment_dialogue
+    owner = AgentStore(base.database).create_session()['id']
+    body, patch = patch_for(tmp_path)
+    paths = [body[role]['paths'][0] for role in ('train', 'test')]
+    base.capture(owner, f'训练 "{paths[0]}" 测试 "{paths[1]}"')
+    if case == 'irregular':
+        with np.load(paths[0]) as source:
+            arrays = {key: source[key] for key in source.files}
+        arrays['wavelengths_nm'][1] += .5
+        np.savez(paths[0], **arrays)
+    elif case in {'grid', 'explicit_mismatch'}:
+        patch['axis'] = {'kind': 'grid', 'start_nm': 1100, 'stop_nm': 1140, 'step_nm': 5}
+    base.update(owner, DraftUpdate.model_validate(patch))
+    sg = {'op': 'savgol', 'window': 5, 'polyorder': 2, 'derivative': 1}
+    if case == 'explicit_mismatch':
+        sg['delta_nm'] = 4
+    model = ScriptedModel(tool('experiments.draft_update', {
+        'expected_revision': 1, 'preprocessing_edit': {'action': 'insert', 'index': 1, 'step': sg}}))
+    events = list(machine_for(application, owner, model).message(content='在最前面加一个 SG 一阶导'))
+    card = next(payload['result_summary'] for kind, payload in events
+                if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
+    step = base._read(owner)['document']['preprocessing'][0]
+    if case in {'grid', 'archive'}:
+        assert step['delta_nm'] == 5
+        assert '按当前等间隔波长轴自动填入波长步长 5 nm' in card['draft_changes']
+    elif case == 'irregular':
+        assert step.get('delta_nm') is None
+        assert '波长步长' in events[-1][1]['question'] and not card['draft_ready']
+    else:
+        assert step['delta_nm'] == 4
+        assert 'SG的delta_nm须匹配等间隔波长轴' in events[-1][1]['question']
