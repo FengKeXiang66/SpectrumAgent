@@ -21,6 +21,13 @@ from spectrumagent.preprocess.capabilities import capabilities
 MAX_ARTIFACT_BYTES = 8*1024*1024  # 11.4/R13 IPC response-size guard, bytes.
 
 
+class ExportRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    precision: Literal['float64', 'float32_lossy'] = 'float64'
+    missing_storage: Literal['summary_only', 'sidecar'] = 'summary_only'
+    format: Literal['envi', 'csv', 'npz', 'mat'] = 'envi'
+
+
 def _export_chunks(target):
     with target.open("rb") as stream:
         yield from iter(lambda: stream.read(1024*1024), b"")
@@ -266,8 +273,8 @@ def make_router(runner, comparison):
                             filename=target.name)
 
     @router.post("/preprocess/runs/{run_id}/exports")
-    def create_export(run_id: UUID):
-        return store_call(export_run, runner, str(run_id))
+    def create_export(run_id: UUID, request: ExportRequest | None = None):
+        return store_call(export_run, runner, str(run_id), **(request or ExportRequest()).model_dump())
 
     @router.get("/preprocess/runs/{run_id}/exports/{filename}")
     def download_export(run_id: UUID, filename: str):

@@ -124,6 +124,18 @@ pub enum PreprocessRequest {
     },
     Export {
         run_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        precision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing_storage: Option<String>,
+    },
+    GetExport {
+        export_id: String,
+    },
+    DownloadExportInstance {
+        export_id: String,
+        filename: String,
+        destination: String,
     },
     DownloadExport {
         run_id: String,
@@ -285,7 +297,25 @@ impl PreprocessRequest {
                 }
                 Ok(())
             }
-            Self::GetArtifact { run_id, .. } | Self::Export { run_id } => {
+            Self::GetExport { export_id } => uuid(export_id, "INVALID_EXPORT_ID"),
+            Self::DownloadExportInstance { export_id, filename, destination } => {
+                uuid(export_id, "INVALID_EXPORT_ID")?;
+                if !matches!(filename.as_str(), "data.csv" | "data.npz" | "data.mat" | "processed_cube.img"
+                    | "processed_cube.hdr" | "meta.json" | "manifest.json" | "region_map.npz"
+                    | "row_missing.npz" | "fitted_states.json") || !std::path::Path::new(destination).is_absolute() {
+                    return Err(ForwardError::new("INVALID_EXPORT_DESTINATION", "导出文件或保存位置无效"));
+                }
+                Ok(())
+            }
+            Self::Export { run_id, precision, missing_storage } => {
+                uuid(run_id, "INVALID_RUN_ID")?;
+                if precision.as_ref().is_some_and(|p| !matches!(p.as_str(), "float64" | "float32_lossy"))
+                    || missing_storage.as_ref().is_some_and(|p| !matches!(p.as_str(), "summary_only" | "sidecar")) {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
+            Self::GetArtifact { run_id, .. } => {
                 uuid(run_id, "INVALID_RUN_ID")
             }
             Self::CreateRun { dataset_id, .. }
@@ -457,11 +487,16 @@ impl PreprocessRequest {
                 Method::POST,
                 Some(body.clone()),
             ),
-            Self::Export { run_id } => (
-                format!("/api/v1/preprocess/runs/{run_id}/exports"),
-                Method::POST,
-                None,
-            ),
+            Self::Export { run_id, precision, missing_storage } => {
+                let mut body = serde_json::Map::new();
+                if let Some(p) = precision { body.insert("precision".into(), json!(p)); }
+                if let Some(m) = missing_storage { body.insert("missing_storage".into(), json!(m)); }
+                (format!("/api/v1/preprocess/runs/{run_id}/exports"), Method::POST,
+                 if body.is_empty() { None } else { Some(Value::Object(body)) })
+            },
+            Self::GetExport { export_id } => (format!("/api/v1/exports/{export_id}"), Method::GET, None),
+            Self::DownloadExportInstance { export_id, filename, .. } => (
+                format!("/api/v1/exports/{export_id}/files/{filename}"), Method::GET, None),
             Self::DownloadExport {
                 run_id, filename, ..
             } => (
@@ -574,7 +609,8 @@ pub fn forward(identity: &Handshake, request: &PreprocessRequest) -> Result<Valu
             "数据响应与本代引擎身份不匹配",
         ));
     }
-    if let PreprocessRequest::DownloadExport { destination, .. } = request {
+    if let PreprocessRequest::DownloadExport { destination, .. }
+        | PreprocessRequest::DownloadExportInstance { destination, .. } = request {
         if response.status().is_success() {
             if header("Content-Type") != Some("application/octet-stream") {
                 return Err(ForwardError::new(
@@ -1581,6 +1617,51 @@ mod tests {
         assert!(parse_request(json!({"op":"add_version","id":ID,"body":{}})).is_err());
         assert!(parse_request(json!({"op":"current_state","path":"/health"})).is_err());
         assert!(parse_request(json!({"op":"run_current","dataset_id":"../health","recipe_id":OTHER})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn instance_export_routes_and_options_are_closed() -> TestResult {
+        for (input, path, method, expected_body) in [
+            (json!({"op":"get_export","export_id":ID}), format!("/api/v1/exports/{ID}"), Method::GET, None),
+            (json!({"op":"download_export_instance","export_id":ID,"filename":"meta.json","destination":"C:\\out\\meta.json"}),
+             format!("/api/v1/exports/{ID}/files/meta.json"), Method::GET, None),
+            (json!({"op":"export","run_id":ID,"precision":"float32_lossy","missing_storage":"sidecar"}),
+             format!("/api/v1/preprocess/runs/{ID}/exports"), Method::POST,
+             Some(json!({"precision":"float32_lossy","missing_storage":"sidecar"}))),
+        ] {
+            let (url, actual, body) = parse_request(input)?.destination(4321)?;
+            assert_eq!(url.path(), path);
+            assert_eq!(url.host_str(), Some("127.0.0.1"));
+            assert_eq!(actual, method); assert_eq!(body, expected_body);
+        }
+        for input in [
+            json!({"op":"get_export","export_id":"../health"}),
+            json!({"op":"get_export","export_id":ID,"url":"http://example.com"}),
+            json!({"op":"export","run_id":ID,"precision":"float32"}),
+            json!({"op":"export","run_id":ID,"missing_storage":"embedded"}),
+            json!({"op":"download_export_instance","export_id":ID,"filename":"../data.npz","destination":"C:\\out\\x"}),
+            json!({"op":"download_export_instance","export_id":ID,"filename":"export_manifest.json","destination":"C:\\out\\x"}),
+        ] { assert!(parse_request(input).is_err()); }
+        Ok(())
+    }
+
+    #[test]
+    fn instance_download_streams_large_files_and_never_overwrites() -> TestResult {
+        let folder = std::env::temp_dir().join(format!("sa-instance-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        std::fs::create_dir(&folder)?;
+        let target = folder.join("data.npz");
+        let bytes = vec![23; (MAX_RESPONSE_BYTES + 19) as usize];
+        let input = json!({"op":"download_export_instance","export_id":ID,"filename":"data.npz","destination":target.to_string_lossy()});
+        let (result, incoming) = exchange(input.clone(), "200 OK",
+            &(IDENTITY.to_owned()+"Content-Type: application/octet-stream\r\n"), bytes.clone(), Some(bytes.len() as u64))?;
+        assert_eq!(result?["bytes"], json!(bytes.len()));
+        assert!(incoming.starts_with(&format!("GET /api/v1/exports/{ID}/files/data.npz ")));
+        assert_eq!(std::fs::read(&target)?, bytes);
+        let (repeated, _) = exchange(input, "200 OK", &(IDENTITY.to_owned()+"Content-Type: application/octet-stream\r\n"), Vec::new(), Some(0))?;
+        assert_eq!(repeated.err().ok_or("overwrite must fail")?.error, "EXPORT_DESTINATION_EXISTS");
+        std::fs::remove_file(target)?; std::fs::remove_dir(folder)?;
         Ok(())
     }
 

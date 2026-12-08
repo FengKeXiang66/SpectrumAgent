@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, type ReactNode } from 'react';
 import { preprocessing } from '../preprocess/api';
+import { exportFilenames, type ExportFilename } from '../preprocess/export-types';
 import type { BinaryArtifact } from '../preprocess/types';
 import type { Preview } from '../datasets/types';
 import { applyLut, makeLut, type LutParameters } from '../annotation/display/display';
@@ -73,22 +74,33 @@ function RunReport({ runId }: {runId:string}) {
   }}/>;
 }
 
-function ExportFiles({runId}:{runId:string}) {
+function ExportFiles({runId,exportId}:{runId:string;exportId:string}) {
   const [message,setMessage]=useState(''),[busy,setBusy]=useState(false);
-  async function saveFile(filename:'processed_cube.img'|'processed_cube.hdr'|'export_manifest.json') {
+  const legacy = ['processed_cube.img','processed_cube.hdr','export_manifest.json'] as const;
+  const [files,setFiles]=useState<readonly (ExportFilename|'export_manifest.json')[]>(exportId?[]:legacy);
+  useEffect(()=>{
+    let active=true;
+    setFiles(exportId?[]:legacy);
+    if(exportId)void preprocessing.getExport(exportId).then(value=>{
+      if(active)setFiles(exportFilenames(value));
+    }).catch(error=>{if(active)setMessage(error instanceof Error?error.message:'导出实例清单读取失败');});
+    return()=>{active=false;};
+  },[exportId,runId]);
+  async function saveFile(filename:ExportFilename|'export_manifest.json') {
     setBusy(true);setMessage('');
     try {
       const {save}=await import('@tauri-apps/plugin-dialog');
       const path=await save({defaultPath:filename,title:'保存预处理导出文件'});
       if(!path)return;
-      if(!preprocessing.downloadExport)throw new Error('当前客户端尚未支持导出下载');
-      const result=await preprocessing.downloadExport(runId,filename,path);
+      const result=exportId
+        ?await preprocessing.downloadExportInstance(exportId,filename as ExportFilename,path)
+        :await preprocessing.downloadExport(runId,filename as typeof legacy[number],path);
       setMessage(result.saved?`已保存 ${filename}，${result.bytes} 字节。`:'文件未保存');
     } catch(error){setMessage(error instanceof Error?error.message:'导出下载失败，服务器产物保留。');}
     finally{setBusy(false);}
   }
   return <section aria-label="导出下载"><p>ENVI 图像与头文件需保存在同一目录。</p>
-    {(['processed_cube.img','processed_cube.hdr','export_manifest.json'] as const).map(name=><button key={name} disabled={busy} onClick={()=>void saveFile(name)}>保存 {name}</button>)}
+    {files.map(name=><button key={name} disabled={busy} onClick={()=>void saveFile(name)}>保存 {name}</button>)}
     {message&&<p role="status">{message}</p>}</section>;
 }
 
@@ -130,7 +142,7 @@ export default function ResultCard({ summary }: {summary:Scalars}) {
   } else if(kind==='diagnostics') {
     content=<SmokePanel/>;
   } else if(kind==='exports') {
-    content=<ExportFiles runId={runId}/>;
+    content=<ExportFiles runId={runId} exportId={String(summary.export_id??'')}/>;
   } else if(kind==='annotation_review') {
     content=<AnnotationReview cubeId={cubeId}/>;
   } else {

@@ -121,7 +121,13 @@ pub enum AnnotationRequest {
         note: Option<String>,
     },
     Current { id: String },
-    Export { id: String, format: String },
+    Export {
+        id: String, format: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        annotation_version_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        precision: Option<String>,
+    },
     ExportDirectory { id: String },
     Projects {},
     Labels {
@@ -286,7 +292,11 @@ impl AnnotationRequest {
             },
             // TASK-04 R19: note <= 2000 Unicode characters, matching Pydantic.
             Self::Save { note, .. } => note.as_ref().is_none_or(|v| v.chars().count() <= 2000),
-            Self::Export { format, .. } => ["csv", "npz", "mat"].contains(&format.as_str()),
+            Self::Export { format, annotation_version_id, precision, .. } => {
+                if let Some(version) = annotation_version_id { uuid(version, "INVALID_VERSION_ID")?; }
+                ["csv", "npz", "mat"].contains(&format.as_str())
+                    && precision.as_ref().is_none_or(|p| matches!(p.as_str(), "preserve" | "float32_lossy"))
+            },
             Self::Labels { project_id } => {
                 uuid(project_id, "INVALID_PROJECT_ID")?;
                 true
@@ -1259,5 +1269,24 @@ mod tests {
             json!({"op":"sample_labels","project_id":null}),
             json!({"op":"patch_label","label_id":ID,"body":{"name":"x".repeat(MAX_LABEL_BODY_BYTES)}}),
         ] { assert!(parse_request(value).is_err()); }
+    }
+
+    #[test]
+    fn v2_export_preserves_optional_source_and_precision_with_a_fixed_route() -> Result<(), ForwardError> {
+        let value = json!({"op":"export","id":ID,"format":"npz","annotation_version_id":ID,"precision":"preserve"});
+        let request: AnnotationRequest = serde_json::from_value(value).map_err(|_| invalid_request())?;
+        request.validate()?;
+        let (url,method,body) = request.destination(4321)?;
+        assert_eq!(url.path(),format!("/api/v1/datasets/{ID}/annotations/export"));
+        assert_eq!(method,Method::POST);
+        assert_eq!(body,Some(json!({"format":"npz","annotation_version_id":ID,"precision":"preserve"})));
+        for bad in [
+            json!({"op":"export","id":ID,"format":"npz","annotation_version_id":"../health"}),
+            json!({"op":"export","id":ID,"format":"npz","precision":"float64"}),
+        ] {
+            let parsed: AnnotationRequest=serde_json::from_value(bad).map_err(|_| invalid_request())?;
+            assert!(parsed.validate().is_err());
+        }
+        Ok(())
     }
 }

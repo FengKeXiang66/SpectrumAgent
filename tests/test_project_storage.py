@@ -68,20 +68,36 @@ def test_project_directories_chats_and_exports_survive_restart(workspace, tmp_pa
     assert second['state']['agent_round'][0]['user_message'] == '另一段上下文'
     for fmt in ('csv','npz','mat'):
         result = export_annotation(app.state.annotation_sessions, cube_id, fmt)
-        assert Path(result['path']).is_relative_to(root)
+        folder = root/'exports'/'instances'/result['export_id']
+        assert Path(result['path']).parent == folder
         assert result['n_spectra'] == 4
+        metadata = json.loads((folder/'meta.json').read_text('utf-8'))
+        assert metadata['schema_version'] == 2
+        assert metadata['identity']['artifact_id'] == result['export_id']
+        assert metadata['matrix']['shape'] == [4, cube.shape[2]]
         if fmt == 'npz':
             with np.load(result['path'], allow_pickle=False) as arrays:
                 np.testing.assert_array_equal(arrays['X'], cube[mask])
                 np.testing.assert_array_equal(arrays['y'], np.zeros(4, dtype=np.int32))
         elif fmt == 'csv':
             with open(result['path'], encoding='utf-8-sig', newline='') as stream:
-                rows = list(csv.reader(stream))
-            assert len(rows) == 5
-            assert rows[1][:3] == ['1','2','0']
+                reader = csv.DictReader(stream)
+                rows = list(reader)
+            assert reader.fieldnames == ['row_id','source_id','region_id','sample_id','group_id',
+                                         'row','col','y',*[f'x_{i+1}' for i in range(cube.shape[2])]]
+            assert len(rows) == 4
+            assert rows[0]['row_id'] == 'px-000001-000002'
+            assert all(row['source_id'] == cube_id and row['region_id'] == 'r-0001' for row in rows)
+            assert all(row['sample_id'] == row['group_id'] == '' for row in rows)
+            np.testing.assert_array_equal([[int(row['row']),int(row['col'])] for row in rows], np.argwhere(mask))
+            assert [row['y'] for row in rows] == ['0']*4
+            np.testing.assert_array_equal([[float(row[f'x_{i+1}']) for i in range(cube.shape[2])] for row in rows], cube[mask])
         else:
             from scipy.io import loadmat
-            np.testing.assert_array_equal(loadmat(result['path'])['spectra'], cube[mask])
+            arrays = loadmat(result['path'])
+            np.testing.assert_array_equal(arrays['X'], cube[mask])
+            assert arrays['X'].dtype == cube.dtype
+            np.testing.assert_array_equal(arrays['y'], np.zeros((4,1), dtype=np.int32))
     for instance in guard._guards.values():
         instance.close()
     monkeypatch.setattr(guard, '_guards', {})

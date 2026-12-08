@@ -26,7 +26,7 @@ export type AnnotationRequest =
   | { op: 'regions'; id: string; geometry: Geometry; action: EditAction; label_id?: string | null }
   | { op: 'undo' | 'working' | 'validate' | 'current'; id: string }
   | ({ op: 'save'; id: string } & SaveOptions)
-  | { op: 'export'; id: string; format: 'csv' | 'npz' | 'mat' }
+  | { op: 'export'; id: string; format: 'csv' | 'npz' | 'mat'; annotation_version_id?:string; precision?:'preserve'|'float32_lossy' }
   | { op: 'projects' | 'catalog' }
   | { op: 'labels'; project_id: string }
   | { op: 'add_label'; body: LabelBody }

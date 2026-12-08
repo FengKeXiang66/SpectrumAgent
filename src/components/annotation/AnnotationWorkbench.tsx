@@ -457,6 +457,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       const result = await api.save(id, { ...(note ? { note } : {}) });
       if (alive.current) { setQuality(result.quality); setExportResult(result.export); setExportStale(false); }
     }, '当前标注已保存并聚合样本谱。', true);
+    if (saved) setHasSaved(true);
     const after = postSave.current;
     postSave.current = null;
     after?.(saved);
@@ -466,7 +467,6 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const [dataExportPath, setDataExportPath] = useState('');
   useEffect(() => {setDataExportPath('');}, [id]);
   const exportData = async () => {
-    if (!await save()) return;
     await execute(async () => {
       const result = await api.export(id, exportFormat);
       if (alive.current) setDataExportPath(result.path);
@@ -665,8 +665,9 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           <label>数据格式<select value={exportFormat} disabled={busy} onChange={e => setExportFormat(e.target.value as 'csv'|'npz'|'mat')}>
             <option value="csv">CSV</option><option value="npz">NPZ</option><option value="mat">MAT</option>
           </select></label>
-          <button disabled={busy || !ready || !hasLabels} onClick={() => void exportData()}>保存标注并导出</button>
-          <p>导出已确认像素的原始 DN 光谱、类别和行列坐标。波长与类别映射保存在导出文件或同目录说明 JSON 中。</p>
+          <button disabled={busy || !hasSaved} onClick={() => void exportData()}>导出已保存标注</button>
+          <p>请先保存标注。导出当前已保存的已确认像素原值、区域归属、类别和 0 基行列坐标。数值含义未声明；权威说明为同目录 meta.json。</p>
+          {hasSaved && exportStale && <p className="annotation-hint">将导出上次保存的快照；未保存的修改不会包含在导出中，如需包含请先保存并聚合。</p>}
           {dataExportPath && <label>导出文件<textarea readOnly rows={3} value={dataExportPath} onFocus={e => e.currentTarget.select()}/></label>}
           <details style={{ fontSize: 13 }}>
             <summary>保存与校验</summary>

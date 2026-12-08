@@ -2210,7 +2210,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ExportRequest"
+                "$ref": "#/components/schemas/spectrumagent__api__annotations__make_router___locals___ExportRequest"
               }
             }
           }
@@ -3284,6 +3284,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/spectrumagent__api__preprocess__ExportRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3652,6 +3669,91 @@
               "type": "string",
               "format": "uuid",
               "title": "Recipe Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{export_id}": {
+      "get": {
+        "summary": "Details",
+        "operationId": "details_api_v1_exports__export_id__get",
+        "parameters": [
+          {
+            "name": "export_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Export Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{export_id}/files/{filename}": {
+      "get": {
+        "summary": "Download",
+        "operationId": "download_api_v1_exports__export_id__files__filename__get",
+        "parameters": [
+          {
+            "name": "export_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Export Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Filename"
             }
           }
         ],
@@ -11471,25 +11573,6 @@
         ],
         "title": "ExperimentSelection"
       },
-      "ExportRequest": {
-        "properties": {
-          "format": {
-            "type": "string",
-            "enum": [
-              "csv",
-              "npz",
-              "mat"
-            ],
-            "title": "Format"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "format"
-        ],
-        "title": "ExportRequest"
-      },
       "FieldDiagnostic": {
         "properties": {
           "field": {
@@ -15852,6 +15935,82 @@
           "cube_id"
         ],
         "title": "Workspace"
+      },
+      "spectrumagent__api__annotations__make_router___locals___ExportRequest": {
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "npz",
+              "mat"
+            ],
+            "title": "Format"
+          },
+          "annotation_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annotation Version Id"
+          },
+          "precision": {
+            "type": "string",
+            "enum": [
+              "preserve",
+              "float32_lossy"
+            ],
+            "title": "Precision",
+            "default": "preserve"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "format"
+        ],
+        "title": "ExportRequest"
+      },
+      "spectrumagent__api__preprocess__ExportRequest": {
+        "properties": {
+          "precision": {
+            "type": "string",
+            "enum": [
+              "float64",
+              "float32_lossy"
+            ],
+            "title": "Precision",
+            "default": "float64"
+          },
+          "missing_storage": {
+            "type": "string",
+            "enum": [
+              "summary_only",
+              "sidecar"
+            ],
+            "title": "Missing Storage",
+            "default": "summary_only"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "envi",
+              "csv",
+              "npz",
+              "mat"
+            ],
+            "title": "Format",
+            "default": "envi"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ExportRequest"
       }
     }
   }

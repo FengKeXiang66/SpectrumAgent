@@ -12,6 +12,7 @@ from spectrumagent.api.datasets import make_router
 from spectrumagent.api.recycle import RecycleJobsMiddleware, make_router as make_recycle_router
 from spectrumagent.api.annotations import LABEL_PATHS, make_router as make_label_router
 from spectrumagent.api.preprocess import make_router as make_preprocess_router
+from spectrumagent.api.exports import make_router as make_exports_router
 from spectrumagent.api.settings import make_router as make_settings_router
 from spectrumagent.api.agent import make_router as make_agent_router
 from spectrumagent.api.models import make_router as make_models_router
@@ -82,6 +83,7 @@ def create_app(paths, identity):
     from spectrumagent.api.current import make_router as make_current_router
     app.include_router(make_current_router(app.state.annotation_sessions, app.state.preprocess_runner))
     app.include_router(make_preprocess_router(app.state.preprocess_runner, app.state.preprocess_compare))
+    app.include_router(make_exports_router(paths))
     app.include_router(make_models_router(app.state.annotation_sessions, app.state.preprocess_runner, identity.boot_id))
     app.state.experiments = ExperimentService(paths)
     app.state.experiments.archive.recover_interrupted()

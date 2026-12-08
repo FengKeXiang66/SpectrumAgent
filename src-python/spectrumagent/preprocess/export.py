@@ -4,25 +4,20 @@ from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
-from uuid import uuid4
 
 import numpy as np
 from pydantic import ValidationError
 
-from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.data.readers.binary import mapped_dataset
 from spectrumagent.data.readers.header import normalize
-from spectrumagent.storage import guard as storage
 from . import builtin_registry
 from .operators.pca import transform
 from .operators.reflectance import reflectance
 from .registry import PreprocessError
-from .run import file_sha256, peak_rss, timestamp
 from .schema import ReflectanceParams
 
 
-BLOCK_SIZE = 32
 FITTED_OPS = {"pca", "mnf", "ica"}
 METHOD_A = FITTED_OPS | {"snv"}
 METHOD_B = {"standardize", "continuum"}
@@ -180,109 +175,19 @@ def raw_dataset(stored):
     return mapped_dataset(Path(stored.header_path), normalize(fields), stored.data_path, raw=True)
 
 
-def envi_header(shape, wavelengths):
+def envi_header(shape, wavelengths, *, precision="float64"):
     lines, samples, bands = shape
+    if precision not in ("float64", "float32_lossy"):
+        raise PreprocessError("INVALID_EXPORT_PRECISION", "ENVI 精度选项无效")
+    code = 5 if precision == "float64" else 4
     text = (f"ENVI\nsamples = {samples}\nlines = {lines}\nbands = {bands}\n"
-            "data type = 4\ninterleave = bsq\nbyte order = 0\nheader offset = 0\n"
+            f"data type = {code}\ninterleave = bsq\nbyte order = 0\nheader offset = 0\n"
             "data file = processed_cube.img\n")
     if wavelengths:
-        text += "wavelength = {" + ", ".join(repr(float(value)) for value in wavelengths) + "}\n"
+        text += "wavelength units = Nanometers\nwavelength = {" + ", ".join(repr(float(value)) for value in wavelengths) + "}\n"
     return text
 
 
-def export_run(runner, identifier):
-    with connect_database(runner.database) as db:
-        from spectrumagent.projects import require
-        require(db, 'preprocess', identifier)
-        row = db.execute("SELECT cube_id,status FROM preprocess_run WHERE id=?", (identifier,)).fetchone()
-        if row is None:
-            error = PreprocessError("RUN_NOT_FOUND", "run 不存在")
-            error.status_code = 404
-            raise error
-        if row[1] != "succeeded":
-            raise PreprocessError("EXPORT_RUN_NOT_READY", "仅可导出已成功的 run")
-        entry = db.execute("SELECT relative_path FROM preprocess_artifact WHERE run_id=? AND kind='report'",
-                           (identifier,)).fetchone()
-    root = runner.paths.artifact_root
-    guard = storage.for_database(runner.database)
-    if guard.output_root is not None and not guard.output_root_available:
-        # An unavailable root may also make report reads fail. Let the existing
-        # guard return its structured refusal before touching that filesystem.
-        storage.resolve_write(root/"processed_cube.img.tmp", kind="EXPORT_CREATE")
-    if entry is None:
-        raise mismatch()
-    report_path = artifact_path(root, entry[0])
-    report = json.loads(report_path.read_text("utf-8"))
-    replay = ReportReplay(report)  # Reject unsupported operators before any file write.
-    stored, _ = runner.registry.get(row[0])
-    dataset = raw_dataset(stored)
-    first = dataset.read_region(0, 1, 0, stored.shape[1])
-    output_bands = replay.apply(first[0]).shape[1]
-    del first, dataset
-    lines, samples, input_bands = stored.shape
-    axis = report["wavelengths"]
-    wavelengths = axis if axis and len(axis) == output_bands else None
-    directory = report_path.parent
-    targets = [directory/name for name in ("processed_cube.img", "processed_cube.hdr", "export_manifest.json")]
-    temporary = [path.with_name(path.name+".tmp") for path in targets]
-    started = False
-    rss = peak_rss()
-    try:
-        image = storage.resolve_write(temporary[0], kind="EXPORT_CREATE")
-        started = True
-        # Seeked BSQ band slices keep both source and output resident memory bounded.
-        with image.open("w+b") as stream:
-            stream.truncate(lines*samples*output_bands*4)
-            for l0 in range(0, lines, BLOCK_SIZE):
-                dataset = raw_dataset(stored)
-                block = dataset.read_region(l0, min(l0+BLOCK_SIZE, lines), 0, samples)
-                converted = np.empty((len(block), samples, output_bands), dtype="<f4")
-                for offset, line in enumerate(block):
-                    converted[offset] = replay.apply(line)
-                for band in range(output_bands):
-                    stream.seek((band*lines+l0)*samples*4)
-                    stream.write(np.ascontiguousarray(converted[:, :, band]).tobytes())
-                rss = max(rss, peak_rss())
-                del block, dataset, line, converted
-        image_hash = file_sha256(image)
-        header = storage.resolve_write(temporary[1], kind="EXPORT_HEADER")
-        header.write_text(envi_header((lines, samples, output_bands), wavelengths), encoding="utf-8")
-        artifacts = [{"kind": "processed_cube", "relative_path": target.relative_to(root).as_posix(),
-                      "sha256": digest, "bytes": source.stat().st_size}
-                     for target, source, digest in ((targets[0], image, image_hash),
-                                                     (targets[1], header, file_sha256(header)))]
-        manifest = {key: report[key] for key in ("run_id", "recipe_pipeline_sha256", "recipe_hash_alg",
-                                                "input_fingerprint", "code_version")}
-        manifest.update(scope="full_cube", input_bands=input_bands, output_bands=output_bands,
-                        fitting_pixels=report["fitting_source"]["n_spectra"],
-                        transform_chain=[{"op": step["op"], "version": step["version"]} for step in report["steps"]],
-                        fit_signature=replay.fit_signature, b01_params_source="report.b01.params",
-                        b01_method_class="C", b01_method_check="not_applicable", steps=replay.checks,
-                        band_axis_source="report.wavelengths" if wavelengths else "omitted",
-                        omission_reasons={"wavelengths": None if wavelengths else "absent or length differs from output_bands",
-                                          "fwhm": "TASK-32 D6: source fwhm is never copied"},
-                        wavelengths_present=bool(wavelengths),
-                        envi={"shape": [lines, samples, output_bands], "dtype": "float32", "interleave": "bsq",
-                              "wavelengths": {"count": len(wavelengths) if wavelengths else 0,
-                                              "sha256": canonical_hash(wavelengths) if wavelengths else None}},
-                        artifacts=artifacts, peak_rss_bytes=max(rss, peak_rss()), exported_at=timestamp())
-        storage.resolve_write(temporary[2], kind="EXPORT_MANIFEST").write_text(
-            json.dumps(manifest, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
-        for source, target in zip(temporary, targets):
-            storage.replace(source, target)
-        with connect_database(runner.database) as db:
-            for item in artifacts:
-                db.execute("INSERT INTO preprocess_artifact (id,run_id,kind,relative_path,sha256,created_at) "
-                           "VALUES (?,?,?,?,?,?) ON CONFLICT(run_id,kind,relative_path) DO UPDATE SET "
-                           "sha256=excluded.sha256,created_at=excluded.created_at",
-                           (str(uuid4()), identifier, item["kind"], item["relative_path"], item["sha256"], manifest["exported_at"]))
-        return {"run_id": identifier, "status": "succeeded", "scope": "full_cube", "artifacts": artifacts,
-                "manifest_relative_path": targets[2].relative_to(root).as_posix()}
-    except Exception:
-        if started:
-            for path in [*temporary, *targets]:
-                if path.exists():
-                    storage.unlink(path)
-            with connect_database(runner.database) as db:
-                db.execute("DELETE FROM preprocess_artifact WHERE run_id=? AND kind='processed_cube'", (identifier,))
-        raise
+def export_run(runner, identifier, *, precision="float64", missing_storage="summary_only", format="envi"):
+    from spectrumagent.exports.service import cube
+    return cube(runner, str(identifier), precision=precision, missing_storage=missing_storage, format=format)

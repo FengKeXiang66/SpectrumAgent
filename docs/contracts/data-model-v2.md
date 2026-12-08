@@ -237,6 +237,7 @@ NaN/空值是逻辑缺失；JSON 元数据不写 NaN 字面量。实际数组的
 
 三种表格格式承载相同逻辑结构，物理编码可以不同。CSV 必须配套元数据；NPZ/MAT 可内嵌，也可附清单。二维表不伪装成 H×W×B；立方体不提供 CSV，错误为 CSV_CUBE_UNAVAILABLE，并解释“CSV 仅支持二维表，完整立方体请选择其他容器”。ENVI 只承载立方体。
 
+PR 1 生产者使用 exports/instances/<export_id>/，三格式和 ENVI 均提供权威外置 meta.json；artifact_id=export_id，snapshot_id 为独立 snap-UUID，来源 annotation_version_id 单独记录。具体编码、算子映射及仅覆盖单后端进程的快照代次限制见 [导出实例协议](export-v2.md)。这不改变历史 legacy_readonly 描述的缺失规则。
 
 旧格式只能建立内存中的 legacy_readonly 描述；不迁移、不重写、不补造 ID、波长、阶段、拟合范围或精度。缺少必要形状等事实时，报告无法建立完整描述，而非猜测。
 

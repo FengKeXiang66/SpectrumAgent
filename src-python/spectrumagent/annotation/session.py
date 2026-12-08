@@ -353,7 +353,8 @@ class SessionStore:
         if note is not None and (not isinstance(note, str) or len(note) > 2000):
             raise DataError("INVALID_VERSION_NOTE", "保存备注须为不超过 2000 字符的文本")
         cube_id = str(cube_id)
-        with self._lock:
+        from spectrumagent.exports.snapshots import publication_lock
+        with self._lock, publication_lock():
             state = self._state(cube_id) if frozen is None else replace(
                 self._states[cube_id], document_json=frozen[0], label_map=frozen[1], revision=frozen[2],
                 label_ids=self._label_ids(cube_id))
@@ -430,6 +431,8 @@ class SessionStore:
                     db.execute('INSERT INTO annotation_confirmation_state VALUES (?,?,?,?) ON CONFLICT(cube_id) DO UPDATE SET '
                                'annotation_version_id=excluded.annotation_version_id,draft_revision=excluded.draft_revision,document_sha256=excluded.document_sha256',
                                (cube_id,version_id,state.revision,sha256(document.encode()).hexdigest()))
+                from spectrumagent.exports.snapshots import saved as export_snapshot_saved
+                export_snapshot_saved(self.database, cube_id)
                 transaction_seconds = perf_counter() - transaction_started
             except BaseException:
                 if published:

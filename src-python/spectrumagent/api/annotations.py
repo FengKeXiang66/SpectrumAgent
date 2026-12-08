@@ -549,11 +549,14 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
     class ExportRequest(BaseModel):
         model_config = ConfigDict(extra='forbid')
         format: Literal['csv', 'npz', 'mat']
+        annotation_version_id: UUID | None = None
+        precision: Literal['preserve', 'float32_lossy'] = 'preserve'
 
     @router.post('/datasets/{identifier}/annotations/export')
     def export_saved(identifier: UUID, request: ExportRequest):
         from spectrumagent.annotation.export import export_annotation
-        return export_annotation(sessions, identifier, request.format)
+        return export_annotation(sessions, identifier, request.format,
+                                 annotation_version_id=request.annotation_version_id, precision=request.precision)
 
     @router.get('/datasets/{identifier}/annotations/export-directory')
     def export_directory(identifier: UUID):
