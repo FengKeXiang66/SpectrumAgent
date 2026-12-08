@@ -90,8 +90,9 @@ export type TaskAccepted = {status:'accepted';task_id:string;task_status:Annotat
 export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch: number; generation: number; key: string; sessionId?: string; requestId?: string };
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
-export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
+export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
 export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root:string} | {op:'select_project';project_id:string}
+  | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
   | {op:'restore_project';project_id:string} | {op:'project_migration_preview'} | ({ op: 'create_session' } & CreateSessionInput)
@@ -172,7 +173,7 @@ export const requests = {
     ...(page.limit !== undefined ? {limit: page.limit} : {})}),
   selectCube: (id: string, cube_id: string | null): AgentRequest => ({op: 'select_cube', id, cube_id}),
   sendMessage: (id: string, body: MessageBody): AgentRequest => ({ op: 'send_message', id,
-    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('ui_action' in body ? { ui_action: body.ui_action } : 'content' in body ? { content: body.content, ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
+    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('ui_action' in body ? { ui_action: body.ui_action } : 'content' in body ? { content: body.content, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
       : body.action === 'approve' ? { plan_id: body.plan_id, action: 'approve' }
         : body.action === 'reject' ? { plan_id: body.plan_id, action: 'reject', reason: body.reason }
           : { plan_id: body.plan_id, action: body.action, step_ref: body.step_ref, reason: body.reason }) } }),
@@ -196,6 +197,10 @@ export function agentClient(send: InvokeAgent = invoke) {
     op:'list_sessions', query:{kind:'global', limit:page.limit??20, ...(page.cursor?{cursor:page.cursor}:{})},
   });
   return {
+    operatorPromptOptions:(id:string,cube_id?:string)=>forward<import('./operator-prompt-types').PromptOptions>({op:'operator_prompts',id,action:'options',...(cube_id?{cube_id}:{})}),
+    operatorPromptPreview:(id:string,body:import('./operator-prompt-types').PromptPreview)=>forward<import('./operator-prompt-types').PromptRecord>({op:'operator_prompts',id,action:'preview',body}),
+    operatorPromptVerify:(id:string,prompt_id:string,text:string)=>forward<import('./operator-prompt-types').PromptRecord>({op:'operator_prompts',id,action:'verify',prompt_id,body:{text}}),
+    operatorPromptGet:(id:string,prompt_id:string)=>forward<import('./operator-prompt-types').PromptRecord>({op:'operator_prompts',id,action:'get',prompt_id}),
     preprocessingEditor: (id:string,kind:'classification'|'recipe',cube_id?:string) => forward<import('./preprocessing-form').EditorState>({op:'preprocessing_editor',id,kind,...(cube_id?{cube_id}:{})}),
     regressionPlan: (id:string) => forward<import('./regression-plan-form').RegressionPlanView>({op:'regression_plan',id}),
     study:(id:string,study_id:string,action:'get'|'cancel'='get')=>forward<StudyStatus>({op:'study',id,study_id,action}),

@@ -131,9 +131,15 @@ class Workspace(AgentInput):
     annotation_method: Literal['sam', 'superpixels'] | None = None
 
 
+class PromptReference(AgentInput):
+    prompt_id: UUIDText
+    verification_id: UUIDText
+
+
 class ContentMessage(RequestMessage):
     content: Annotated[str, Field(min_length=1)]
     workspace: Workspace | None = None
+    operator_prompt: PromptReference | None = None
 
 
 class ActionMessage(RequestMessage):
@@ -166,7 +172,7 @@ class PlanChange(RequestMessage):
 PlanMessage = Annotated[PlanApproval | PlanRejection | PlanChange, Field(discriminator="action")]
 
 
-def make_router(database, tools, llm_factory=None, runtime_info=None, *, session_service=None, engine=None, annotations=None, batch=None):
+def make_router(database, tools, llm_factory=None, runtime_info=None, *, session_service=None, engine=None, annotations=None, batch=None, operator_prompts=None):
     router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
     store = AgentStore(database)
     if session_service is None:
@@ -182,6 +188,24 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     from spectrumagent.agent.state import _failure
     history = SessionHistory(session_service)
     history.startup()
+    if operator_prompts is not None:
+        from spectrumagent.operator_prompts import PromptPreview, PromptVerification
+
+        @router.get('/sessions/{session_id}/operator-prompts')
+        def prompt_options(session_id: UUIDText, cube_id: UUIDText | None = None):
+            return operator_prompts.options(session_id, cube_id)
+
+        @router.post('/sessions/{session_id}/operator-prompts')
+        def prompt_preview(session_id: UUIDText, body: PromptPreview):
+            return operator_prompts.preview(session_id, body.model_dump())
+
+        @router.get('/sessions/{session_id}/operator-prompts/{prompt_id}')
+        def prompt_get(session_id: UUIDText, prompt_id: UUIDText):
+            return operator_prompts._public(operator_prompts.get(session_id, prompt_id))
+
+        @router.post('/sessions/{session_id}/operator-prompts/{prompt_id}/verify')
+        def prompt_verify(session_id: UUIDText, prompt_id: UUIDText, body: PromptVerification):
+            return operator_prompts.verify(session_id, prompt_id, body.text)
     from spectrumagent.annotation.tasks import AnnotationTasks
     tasks = AnnotationTasks(batch, session_service.boot_id) if batch else None
     if engine is not None:
@@ -661,8 +685,16 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         desktop_action = isinstance(body, ActionMessage)
         payload = body.model_dump(exclude_unset=True) if desktop_action else body.model_dump(exclude_none=True)
         request_id = payload.pop('request_id', None)
-        events = history.execute(session_id, payload, lambda rid: StateMachine(
-            store, session_id, None if desktop_action else factory(session_id), scoped(session_id, rid)), request_id)
+        if isinstance(body, ContentMessage) and body.operator_prompt is not None:
+            from spectrumagent.operator_prompts import PromptMachine, fail
+            if operator_prompts is None or body.workspace is not None:
+                fail('模板通道不可用或附加了不一致的工作区')
+            operator_prompts.prepare_send(session_id, body.operator_prompt.prompt_id,
+                body.operator_prompt.verification_id, body.content)
+            events = history.execute(session_id, payload, lambda rid: PromptMachine(operator_prompts, session_id, factory(session_id)), request_id)
+        else:
+            events = history.execute(session_id, payload, lambda rid: StateMachine(
+                store, session_id, None if desktop_action else factory(session_id), scoped(session_id, rid)), request_id)
         async def encode():
             import anyio
             def pull():

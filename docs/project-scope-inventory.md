@@ -17,6 +17,7 @@
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | operator_catalog / operator_conditions / preprocessing-editor | 目录查询只读，不读取谱矩阵/文件/SQL、不签发授权；输入事实仅作适用性说明；HTTP 认证及项目中间件先处理，执行仍由原业务边界校验 | test_operator_catalog：认证、伪造项目拒绝、无执行/写入、Agent/方案/身份共源；既有跨项目回归 |
 | OperatorActions / actions.image / actions.evidence / operator-actions API | 卡片绑定项目会话、内容寻址输入、完整参数/修订/分支；DB 受理及业务父任务同事务，写证据后才认领；查询只核对原任务；文件证据按 SQLite 串行投影；对话只保留动作引用 | test_operator_actions：三动作真实业务、跨进程去重/认领及退出恢复、失败成员与旧成功不重复、指定位置、生命周期 |
+| OperatorPrompts / operator-prompts API / PromptMachine | 共用目录与 T04 实际条件；服务端固定源/显式标注内容；封闭全文 JSON 解析及差异、核验引用；项目 conversations/session/operator-prompts/UUID.json 原子保存，解析后路径归属；发送复验并只给 AI 空工具清单，对话仅附 prompt/verification 引用，不签卡片、不认领任务 | test_operator_prompts：同名差异、发布/条件、输入/会话/项目变化、重启、发送一致、模型工具拒绝；真实 Chrome 控件配脚本传输，不代表外部模型服务 |
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
 | exports.service / exports.run_table / exports.common / exports API | 标注经 Registry.get 校验 cube，run 经 projects.require 校验；处理表组合核验 run/report/源及显式标注内容，发布前重验；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2、test_preprocessed_table_export：跨项目、内容/代次/输出根变化、文件完整性、并发实例及旧文件只读 |
@@ -308,10 +309,10 @@
 | `src-python/spectrumagent/annotation/session.py:560` · `assign_samples` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT project_id FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/annotation/session.py:563` · `assign_samples` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) VALUES (?,?,?,?,?)` |
 | `src-python/spectrumagent/annotation/session.py:578` · `sample_labels` | dataset_registry, label, sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT sl.cube_id,l.* FROM sample_label sl JOIN label l ON l.id=sl.label_id AND l.project_id=sl.project_id JOIN dataset_registry d` |
-| `src-python/spectrumagent/api/agent.py:565` · `local_exchange` | agent_session_archive | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM agent_session_archive WHERE session_id=?` |
-| `src-python/spectrumagent/api/agent.py:579` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET updated_at=? WHERE id=?` |
-| `src-python/spectrumagent/api/agent.py:580` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET title=? WHERE id=? AND title=''` |
-| `src-python/spectrumagent/api/agent.py:693` · `runtime` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT s.id, v.name FROM agent_session s JOIN skill_version v ON v.id=s.skill_version_id` |
+| `src-python/spectrumagent/api/agent.py:589` · `local_exchange` | agent_session_archive | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM agent_session_archive WHERE session_id=?` |
+| `src-python/spectrumagent/api/agent.py:603` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET updated_at=? WHERE id=?` |
+| `src-python/spectrumagent/api/agent.py:604` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET title=? WHERE id=? AND title=''` |
+| `src-python/spectrumagent/api/agent.py:725` · `runtime` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT s.id, v.name FROM agent_session s JOIN skill_version v ON v.id=s.skill_version_id` |
 | `src-python/spectrumagent/api/annotations.py:391` · `colors` | label | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,color_hex FROM label` |
 | `src-python/spectrumagent/api/annotations.py:398` · `working_view` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT project_id FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/api/models.py:186` · `classification_download` | classification_export | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT path,sha256 FROM classification_export WHERE id=?` |

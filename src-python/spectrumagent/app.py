@@ -108,6 +108,8 @@ def create_app(paths, identity):
     from spectrumagent.actions.service import OperatorActions
     from spectrumagent.api.operator_actions import make_router as make_operator_actions_router
     app.state.operator_actions = OperatorActions(app.state.preprocess_runner, app.state.annotation_sessions)
+    from spectrumagent.operator_prompts import OperatorPrompts
+    app.state.operator_prompts = OperatorPrompts(app.state.operator_actions)
     app.include_router(make_operator_actions_router(app.state.operator_actions))
     from spectrumagent.api.spectral_tables import make_router as make_spectral_tables_router
     app.include_router(make_spectral_tables_router(paths))
@@ -146,7 +148,8 @@ def create_app(paths, identity):
                                         session_service=app.state.agent_sessions,
                                         engine=app.state.superpixel_engine,
                                         annotations=app.state.annotation_sessions,
-                                        batch=app.state.annotation_batch))
+                                        batch=app.state.annotation_batch,
+                                        operator_prompts=app.state.operator_prompts))
     original_validation_handler = app.exception_handlers[RequestValidationError]
 
     @app.exception_handler(Exception)

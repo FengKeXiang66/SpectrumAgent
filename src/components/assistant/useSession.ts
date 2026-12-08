@@ -548,6 +548,12 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const request = async (body: MessageBody, options: { preserveComposer?: boolean } = {}) => {
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
+    if ('content' in body && body.operator_prompt) {
+      try {
+        const definition=JSON.parse(body.content);
+        if(definition.project_id!==projectRef.current||definition.session_id!==sessionId.current) return;
+      } catch { return; }
+    }
     if ('ui_action' in body && state.pending) return;
     if ('check_id' in body && (!state.pending || !('check_id' in state.pending) || state.pending.check_id !== body.check_id)) return;
     if ('plan_id' in body && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== body.plan_id)) return;
@@ -606,7 +612,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const streamed:AgentEvent[]=[];
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
-        ? { content: body.content, request_id: requestId, ...(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {}) } : {...body,request_id:requestId}, event=>{
+        ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId}, event=>{
           if(epoch.current!==requestEpoch||callbacks.current.generation!==requestGeneration)return;
           if(event.event==='workspace')validateWorkspaceEvent(event.data);
           streamed.push(event);

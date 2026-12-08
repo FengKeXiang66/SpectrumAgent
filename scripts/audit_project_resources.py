@@ -18,6 +18,8 @@ operator_action_card operator_action operator_action_member operator_action_even
 
 
 def enforcement(path, function, sql):
+    if path.endswith('/operator_prompts.py'):
+        return '可信项目/会话与显式已保存输入；实际内容/schema/发布范围重验；模板 JSON 闭合解析；AI 单轮零工具；指定项目 conversations UUID 路径', 'test_operator_prompts：编辑失效/语义差异/内容变化/跨域/重启/真实 HTTP 零执行；Chrome 真实控件与脚本传输'
     if '/actions/' in path or path.endswith('/api/operator_actions.py'):
         return '可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根', 'test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据'
     if path.endswith('/spectral_tables.py'):
@@ -87,6 +89,7 @@ def document():
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | operator_catalog / operator_conditions / preprocessing-editor | 目录查询只读，不读取谱矩阵/文件/SQL、不签发授权；输入事实仅作适用性说明；HTTP 认证及项目中间件先处理，执行仍由原业务边界校验 | test_operator_catalog：认证、伪造项目拒绝、无执行/写入、Agent/方案/身份共源；既有跨项目回归 |
 | OperatorActions / actions.image / actions.evidence / operator-actions API | 卡片绑定项目会话、内容寻址输入、完整参数/修订/分支；DB 受理及业务父任务同事务，写证据后才认领；查询只核对原任务；文件证据按 SQLite 串行投影；对话只保留动作引用 | test_operator_actions：三动作真实业务、跨进程去重/认领及退出恢复、失败成员与旧成功不重复、指定位置、生命周期 |
+| OperatorPrompts / operator-prompts API / PromptMachine | 共用目录与 T04 实际条件；服务端固定源/显式标注内容；封闭全文 JSON 解析及差异、核验引用；项目 conversations/session/operator-prompts/UUID.json 原子保存，解析后路径归属；发送复验并只给 AI 空工具清单，对话仅附 prompt/verification 引用，不签卡片、不认领任务 | test_operator_prompts：同名差异、发布/条件、输入/会话/项目变化、重启、发送一致、模型工具拒绝；真实 Chrome 控件配脚本传输，不代表外部模型服务 |
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
 | exports.service / exports.run_table / exports.common / exports API | 标注经 Registry.get 校验 cube，run 经 projects.require 校验；处理表组合核验 run/report/源及显式标注内容，发布前重验；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2、test_preprocessed_table_export：跨项目、内容/代次/输出根变化、文件完整性、并发实例及旧文件只读 |

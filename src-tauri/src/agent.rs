@@ -158,6 +158,8 @@ pub enum MessageBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operator_prompt: Option<PromptReference>,
         #[serde(
             default,
             deserialize_with = "present_value",
@@ -192,6 +194,13 @@ pub enum MessageBody {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptReference {
+    prompt_id: String,
+    verification_id: String,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionScope {
     Global {},
@@ -208,6 +217,7 @@ pub struct SessionQuery {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
+    OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
     SpectralTables { action: String, #[serde(default)] body: Option<Value> },
     ListProjects {},
     LocalExchange { id: String, body: Value },
@@ -360,6 +370,20 @@ impl AgentRequest {
                 if name.trim().is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) { return Err(invalid_request()); }
                 if output_root.trim().is_empty() || output_root.len() > 4096 || !std::path::Path::new(output_root).is_absolute() { return Err(invalid_request()); }
                 Ok(())
+            },
+            Self::OperatorPrompts { id, action, prompt_id, cube_id, body } => {
+                uuid(id)?;
+                if let Some(cube) = cube_id { uuid(cube)?; }
+                if let Some(prompt) = prompt_id { uuid(prompt)?; }
+                let valid = match action.as_str() {
+                    "options" => prompt_id.is_none() && body.is_none(),
+                    "preview" => prompt_id.is_none() && cube_id.is_none() && body.as_ref().is_some_and(Value::is_object),
+                    "get" => prompt_id.is_some() && cube_id.is_none() && body.is_none(),
+                    "verify" => prompt_id.is_some() && cube_id.is_none() && body.as_ref().is_some_and(|b|
+                        b.as_object().is_some_and(|o| o.len()==1 && o.get("text").is_some_and(|s| s.as_str().is_some_and(|v| !v.is_empty() && v.len()<=32768)))),
+                    _ => false,
+                };
+                if valid { Ok(()) } else { Err(invalid_request()) }
             },
             Self::RegressionPlan { id } => uuid(id),
             Self::PreprocessingEditor { id, kind, cube_id } => {
@@ -554,6 +578,11 @@ impl AgentRequest {
                     MessageBody::Content { content, .. } if content.trim().is_empty() => {
                         Err(invalid_request())
                     }
+                    MessageBody::Content { operator_prompt: Some(reference), workspace, .. } => {
+                        if workspace.is_some() { return Err(invalid_request()); }
+                        uuid(&reference.prompt_id)?;
+                        uuid(&reference.verification_id)
+                    }
                     MessageBody::Content {
                         workspace: Some(workspace),
                         ..
@@ -607,6 +636,15 @@ impl AgentRequest {
                 Some(json!({"confirm_name":confirm_name,"confirmation_token":confirmation_token}))),
             Self::RestoreProject { project_id } => (format!("/api/v1/agent/projects/{project_id}/restore"), Method::POST, None),
             Self::ProjectMigrationPreview {} => ("/api/v1/agent/projects/migration-preview".into(), Method::GET, None),
+            Self::OperatorPrompts { id, action, prompt_id, body, .. } => {
+                let base = format!("/api/v1/agent/sessions/{id}/operator-prompts");
+                match action.as_str() {
+                    "preview" => (base, Method::POST, body.clone()),
+                    "verify" => (format!("{base}/{}/verify", prompt_id.as_ref().ok_or_else(invalid_request)?), Method::POST, body.clone()),
+                    "get" => (format!("{base}/{}", prompt_id.as_ref().ok_or_else(invalid_request)?), Method::GET, None),
+                    _ => (base, Method::GET, None),
+                }
+            },
             Self::RegressionPlan { id } => (
                 format!("/api/v1/agent/sessions/{id}/regression-plan"), Method::GET, None),
             Self::PreprocessingEditor { id, .. } => (
@@ -752,6 +790,7 @@ impl AgentRequest {
         {
             let mut q = url.query_pairs_mut();
             match self {
+                Self::OperatorPrompts { cube_id: Some(cube), .. } => { q.append_pair("cube_id", cube); }
                 Self::PreprocessingEditor { kind, cube_id, .. } => {
                     q.append_pair("kind", kind);
                     if let Some(cube) = cube_id { q.append_pair("cube_id", cube); }
@@ -1325,6 +1364,36 @@ mod streaming_tests {
         assert!(body.is_none());
         assert!(parse_request(json!({"op":"regression_plan","id":"../other"})).is_err());
         assert!(parse_request(json!({"op":"regression_plan","id":sid,"action":"execute"})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn operator_prompts_are_fixed_routes_without_execution_authority() -> Result<(), super::ForwardError> {
+        use super::{parse_request, Method};
+        use serde_json::json;
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let pid = "00000000-0000-0000-0000-000000000002";
+        for (action,method) in [("options",Method::GET),("preview",Method::POST),("get",Method::GET),("verify",Method::POST)] {
+            let mut value=json!({"op":"operator_prompts","id":sid,"action":action});
+            if ["get","verify"].contains(&action) { value["prompt_id"]=json!(pid); }
+            if action=="preview" { value["body"]=json!({"params":{}}); }
+            if action=="verify" { value["body"]=json!({"text":"edited"}); }
+            let (url,actual,_)=parse_request(value)?.destination(12345)?;
+            assert_eq!(actual,method);
+            assert!(url.path().starts_with(&format!("/api/v1/agent/sessions/{sid}/operator-prompts")));
+        }
+        for value in [
+            json!({"op":"operator_prompts","id":sid,"action":"execute"}),
+            json!({"op":"operator_prompts","id":sid,"action":"get","prompt_id":"../other"}),
+            json!({"op":"operator_prompts","id":sid,"action":"verify","prompt_id":pid,"body":{"text":"x","handler":"run"}}),
+            json!({"op":"operator_prompts","id":sid,"action":"options","tool":"http://other"}),
+            json!({"op":"send_message","id":sid,"body":{"content":"x","operator_prompt":{"prompt_id":pid,"verification_id":"../bad"}}}),
+            json!({"op":"send_message","id":sid,"body":{"content":"x","operator_prompt":{"prompt_id":pid,"verification_id":pid,"handler":"run"}}}),
+            json!({"op":"send_message","id":sid,"body":{"content":"x","workspace":{"cube_id":pid},"operator_prompt":{"prompt_id":pid,"verification_id":pid}}}),
+        ] { assert!(parse_request(value).is_err()); }
+        let reference=json!({"prompt_id":pid,"verification_id":pid});
+        let (_,_,body)=parse_request(json!({"op":"send_message","id":sid,"body":{"content":"exact edited text","operator_prompt":reference}}))?.destination(12345)?;
+        assert_eq!(body.unwrap()["operator_prompt"],reference);
         Ok(())
     }
 

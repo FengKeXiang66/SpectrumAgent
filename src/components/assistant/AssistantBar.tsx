@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import OperatorPromptTemplate from './OperatorPromptTemplate';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -112,6 +113,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
   const [pickerError,setPickerError] = useState('');
   const [editorKind, setEditorKind] = useState<EditorKind | null>(null);
   const [regressionOpen, setRegressionOpen] = useState(false);
+  const [promptOpen,setPromptOpen]=useState(false);
   const regressionReceipt = useRef('');
   useEffect(() => {
     const entry = [...state.entries].reverse().find(item => item.event === 'step' && item.data.result_summary.regression_plan === true);
@@ -159,12 +161,14 @@ export default function AssistantBar({session,onHistory,onViewer}:{
     {!state.entries.length && !session.loading && <ProjectWelcome session={session}
       onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
     <div className="work-actions" aria-label="对话预处理配置">
+      <button disabled={!session.canSend || !!state.pending} onClick={()=>setPromptOpen(true)}>算子提示词模板</button>
       <button disabled={!session.canSend || !!state.pending} onClick={() => setEditorKind('classification')}>分类预处理参数</button>
       <button disabled={!session.canSend || !!state.pending} onClick={() => setEditorKind('recipe')}>回归／高级配方参数</button>
       <button disabled={!session.canSend || !!state.pending} onClick={() => setRegressionOpen(true)}>回归训练方案</button>
     </div>
     {editorKind && <PreprocessingEditorCard key={`${session.active?.id ?? 'new'}:${editorKind}`} session={session} kind={editorKind} onClose={() => setEditorKind(null)} />}
     {regressionOpen && <RegressionPlanCard key={`regression:${session.active?.id ?? 'new'}`} session={session} onClose={() => setRegressionOpen(false)} />}
+    {promptOpen && <OperatorPromptTemplate key={`prompt:${session.projectId}:${session.active?.id??'new'}:${session.bootId}`} session={session} onClose={()=>setPromptOpen(false)}/>}
     {session.historyBefore!==null && <button disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
       // TASK-07b R2: step/error events leave the conversation flow. Steps fold
