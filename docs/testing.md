@@ -123,3 +123,8 @@ T05 最终源码完整后端 840 通过、4 既有失败、1 既有跳过；前�
 ## N01 v3 数据契约及共享样例（2026-12-09）
 
 实现提交 `07cf923738a6f5122b9c9b9e425f5cec7d2b57b0` 新增隔离的 v3 模型、明确版本分派和 SA-CSV-3 纯 codec，保留 v2 原结构/Schema/身份与全部现有业务源码。最终所选 8 个后端模块 **501 通过**（N01 专项 189＋既有兼容 312），Node 契约 **8 通过**，无失败/跳过；资源审计 584 条 SQL、目录投影与依赖检查通过。Windows 新检出副本 CSV 字节/SHA 一致，专项另记 189 通过，不累加。未重跑完整后端、Rust、类型构建、UI、DPAPI 或冻结发行版，不将 N00 858/1/1 记为本轮结果。见 [契约](contracts/data-model-v3.md)、[共享夹具](../tests/fixtures/csv-v3/README.md)、[N01 验收](acceptance/n01-20261209.md) 与 [机器结果](acceptance/n01-20261209-results.json)。未开始 N02/N03/N04。
+
+
+## N02 统一缺参追问与草稿（2026-12-09）
+
+实现 `264e2553e354e68c343f54cd591a20f0af2f4a9e`；所选 24 个后端模块 **801 通过、1 缺冻结数据跳过**，专项 87，Node 契约8通过，资源审计597条 SQL、目录投影和依赖检查通过。不是完整后端；未重跑 DPAPI/Rust/类型构建/外部模型。见 [共用机制](contracts/clarification-drafts.md)、[验收](acceptance/n02-20261209.md) 与 [机器结果](acceptance/n02-20261209-results.json)。
