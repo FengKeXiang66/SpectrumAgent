@@ -17,7 +17,7 @@
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
-| exports.service / exports.common / exports API | 标注经 Registry.get 校验 cube，立方体经 projects.require 校验 run；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2：路径穿越与文件白名单拒绝、并发实例及旧文件只读；项目绑定与摘要核验另作代码审查 |
+| exports.service / exports.run_table / exports.common / exports API | 标注经 Registry.get 校验 cube，run 经 projects.require 校验；处理表组合核验 run/report/源及显式标注内容，发布前重验；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2、test_preprocessed_table_export：跨项目、内容/代次/输出根变化、文件完整性、并发实例及旧文件只读 |
 | ReferenceBook | SRC/C/DEL 内部引用记录签发项目；不能跨项目重放 | 源引用重放拒绝 |
 | SAM 视图与候选 | 通过 cube 父资源验证项目；直接候选读取/拒绝也调用 Registry.get；对话另校验 owner_session、revision 和 view_ref | test_sam_annotation：跨项目读取/拒绝无副作用；候选跨重启及对话确认 |
 | 线程与 SSE | 每次生成器推进绑定会话项目；提交线程捕获上下文；队列按任务会话重绑 | 切项目后后台归档仍归原项目 |
@@ -51,7 +51,7 @@
 | `model_registry` | 2 | 10 |
 | `preprocess_recipe` | 4 | 14 |
 | `preprocess_recipe_version` | 11 | 27 |
-| `preprocess_run` | 17 | 25 |
+| `preprocess_run` | 18 | 27 |
 | `project` | 14 | 38 |
 | `project_recipe` | 3 | 9 |
 | `project_resource` | 3 | 10 |
@@ -245,8 +245,8 @@
 | `src-python/spectrumagent/api/annotations.py:391` · `colors` | label | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,color_hex FROM label` |
 | `src-python/spectrumagent/api/annotations.py:398` · `working_view` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT project_id FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/api/models.py:186` · `classification_download` | classification_export | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT path,sha256 FROM classification_export WHERE id=?` |
-| `src-python/spectrumagent/api/preprocess.py:162` · `require_project` | project | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM project WHERE id=?` |
-| `src-python/spectrumagent/api/preprocess.py:235` · `runs` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,status,b01_branch,input_fingerprint,created_at,finished_at,error FROM preprocess_run WHERE cube_id=? ORDER BY created_at` |
+| `src-python/spectrumagent/api/preprocess.py:163` · `require_project` | project | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM project WHERE id=?` |
+| `src-python/spectrumagent/api/preprocess.py:236` · `runs` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,status,b01_branch,input_fingerprint,created_at,finished_at,error FROM preprocess_run WHERE cube_id=? ORDER BY created_at` |
 | `src-python/spectrumagent/api/project_paths.py:72` · `set_project_paths` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id FROM agent_session WHERE project_id=?` |
 | `src-python/spectrumagent/api/project_paths.py:102` · `initialize_settings` | project | 结构/维护 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `CREATE TABLE IF NOT EXISTS project_path_settings ( project_id TEXT PRIMARY KEY REFERENCES project(id), source_path TEXT NOT NULL, ` |
 | `src-python/spectrumagent/api/project_paths.py:112` · `require_project` | project | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM project WHERE id=?` |
@@ -332,7 +332,9 @@
 | `src-python/spectrumagent/experiments/workspace_training.py:195` · `prepare` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL` |
 | `src-python/spectrumagent/experiments/workspace_training.py:199` · `prepare` | inference_draft | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE inference_draft SET active=0 WHERE session_id=?` |
 | `src-python/spectrumagent/experiments/workspace_training.py:233` · `split` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,review_turn=NULL,review_sources_json=NUL` |
-| `src-python/spectrumagent/exports/service.py:86` · `cube` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id FROM preprocess_run WHERE id=?` |
+| `src-python/spectrumagent/exports/run_table.py:27` · `export` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id,input_fingerprint,recipe_version_id FROM preprocess_run WHERE id=?` |
+| `src-python/spectrumagent/exports/run_table.py:74` · `check` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id,input_fingerprint,recipe_version_id FROM preprocess_run WHERE id=?` |
+| `src-python/spectrumagent/exports/service.py:105` · `cube` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id FROM preprocess_run WHERE id=?` |
 | `src-python/spectrumagent/modeling/classification.py:43` · `load_data` | label | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id,code,name,color_hex,is_background,sort_order FROM label ORDER BY sort_order,code,id` |
 | `src-python/spectrumagent/modeling/classification.py:47` · `load_data` | label | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id,code,name,color_hex,is_background FROM label ORDER BY sort_order,code,id` |
 | `src-python/spectrumagent/modeling/classification.py:315` · `train` | label, training_run | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `INSERT INTO training_run (id,cube_ids,annotation_version_ids,preprocess_run_ids,task,target,cv_strategy,cv_folds,seed,model_family` |
@@ -457,13 +459,13 @@
 | `src-python/spectrumagent/preprocess/references.py:17` · `registered_run` | preprocess_recipe_version, preprocess_run | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT r.* FROM preprocess_run r JOIN annotation_version a ON a.id=r.annotation_version_id AND a.cube_id=r.cube_id JOIN preprocess` |
 | `src-python/spectrumagent/preprocess/retry.py:51` · `verify` | preprocess_run | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT status FROM preprocess_run WHERE id=?` |
 | `src-python/spectrumagent/preprocess/run.py:177` · `_preflight` | preprocess_recipe_version | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT pipeline FROM preprocess_recipe_version WHERE id=?` |
-| `src-python/spectrumagent/preprocess/run.py:240` · `_transition` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `UPDATE preprocess_run SET` |
-| `src-python/spectrumagent/preprocess/run.py:294` · `run` | preprocess_run | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT input_fingerprint FROM preprocess_run WHERE cube_id=? AND recipe_version_id=? AND status='succeeded' ORDER BY created_at DE` |
-| `src-python/spectrumagent/preprocess/run.py:296` · `run` | dataset_registry | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT project_id FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/preprocess/run.py:297` · `run` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `INSERT INTO preprocess_run (id,cube_id,annotation_version_id,recipe_version_id,b01_branch,input_fingerprint,status,note,created_at` |
-| `src-python/spectrumagent/preprocess/run.py:445` · `run` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `UPDATE preprocess_run SET status='succeeded',metrics=?,scaler_params=?,finished_at=? WHERE id=?` |
-| `src-python/spectrumagent/preprocess/run.py:467` · `run` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `UPDATE preprocess_run SET status='failed',error=?,finished_at=? WHERE id=? AND status<>'succeeded'` |
-| `src-python/spectrumagent/preprocess/run.py:571` · `_get` | preprocess_run | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT * FROM preprocess_run WHERE id=?` |
+| `src-python/spectrumagent/preprocess/run.py:250` · `_transition` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `UPDATE preprocess_run SET` |
+| `src-python/spectrumagent/preprocess/run.py:304` · `run` | preprocess_run | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT input_fingerprint FROM preprocess_run WHERE cube_id=? AND recipe_version_id=? AND status='succeeded' ORDER BY created_at DE` |
+| `src-python/spectrumagent/preprocess/run.py:306` · `run` | dataset_registry | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/preprocess/run.py:307` · `run` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `INSERT INTO preprocess_run (id,cube_id,annotation_version_id,recipe_version_id,b01_branch,input_fingerprint,status,note,created_at` |
+| `src-python/spectrumagent/preprocess/run.py:461` · `run` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `UPDATE preprocess_run SET status='succeeded',metrics=?,scaler_params=?,finished_at=? WHERE id=?` |
+| `src-python/spectrumagent/preprocess/run.py:483` · `run` | preprocess_run | 写入 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `UPDATE preprocess_run SET status='failed',error=?,finished_at=? WHERE id=? AND status<>'succeeded'` |
+| `src-python/spectrumagent/preprocess/run.py:587` · `_get` | preprocess_run | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT * FROM preprocess_run WHERE id=?` |
 | `src-python/spectrumagent/projects.py:40` · `has_active_work` | dataset_registry, training_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM training_run r, json_each(r.cube_ids) c JOIN dataset_registry d ON d.id=c.value WHERE d.project_id=? AND r.status IN` |
 | `src-python/spectrumagent/projects.py:43` · `has_active_work` | dataset_registry, training_job | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM training_job j, json_each(j.body,'$.cube_ids') c JOIN dataset_registry d ON d.id=c.value WHERE d.project_id=? AND js` |
 | `src-python/spectrumagent/projects.py:47` · `has_active_work` | agent_session, study_draft | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT document FROM study_draft d JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?` |

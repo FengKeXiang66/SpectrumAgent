@@ -125,6 +125,10 @@ pub enum PreprocessRequest {
     Export {
         run_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         precision: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         missing_storage: Option<String>,
@@ -307,9 +311,11 @@ impl PreprocessRequest {
                 }
                 Ok(())
             }
-            Self::Export { run_id, precision, missing_storage } => {
+            Self::Export { run_id, precision, missing_storage, scope, format } => {
                 uuid(run_id, "INVALID_RUN_ID")?;
-                if precision.as_ref().is_some_and(|p| !matches!(p.as_str(), "float64" | "float32_lossy"))
+                if scope.as_ref().is_some_and(|p| !matches!(p.as_str(), "full_cube" | "table"))
+                    || format.as_ref().is_some_and(|p| !matches!(p.as_str(), "envi" | "csv" | "npz" | "mat"))
+                    || precision.as_ref().is_some_and(|p| !matches!(p.as_str(), "float64" | "float32_lossy"))
                     || missing_storage.as_ref().is_some_and(|p| !matches!(p.as_str(), "summary_only" | "sidecar")) {
                     return Err(invalid_request());
                 }
@@ -487,8 +493,10 @@ impl PreprocessRequest {
                 Method::POST,
                 Some(body.clone()),
             ),
-            Self::Export { run_id, precision, missing_storage } => {
+            Self::Export { run_id, precision, missing_storage, scope, format } => {
                 let mut body = serde_json::Map::new();
+                if let Some(s) = scope { body.insert("scope".into(), json!(s)); }
+                if let Some(f) = format { body.insert("format".into(), json!(f)); }
                 if let Some(p) = precision { body.insert("precision".into(), json!(p)); }
                 if let Some(m) = missing_storage { body.insert("missing_storage".into(), json!(m)); }
                 (format!("/api/v1/preprocess/runs/{run_id}/exports"), Method::POST,
@@ -1643,6 +1651,23 @@ mod tests {
             json!({"op":"download_export_instance","export_id":ID,"filename":"../data.npz","destination":"C:\\out\\x"}),
             json!({"op":"download_export_instance","export_id":ID,"filename":"export_manifest.json","destination":"C:\\out\\x"}),
         ] { assert!(parse_request(input).is_err()); }
+        Ok(())
+    }
+
+    #[test]
+    fn processed_table_scope_and_formats_forward_without_changing_old_defaults() -> TestResult {
+        for format in ["csv", "npz", "mat"] {
+            let request = parse_request(json!({"op":"export","run_id":ID,"scope":"table","format":format}))?;
+            request.validate()?;
+            let (_, method, body) = request.destination(4321)?;
+            assert_eq!(method, Method::POST);
+            assert_eq!(body, Some(json!({"scope":"table","format":format})));
+        }
+        for field in [json!({"scope":"other"}), json!({"format":"exe"})] {
+            let mut value=json!({"op":"export","run_id":ID});
+            value.as_object_mut().unwrap().extend(field.as_object().unwrap().clone());
+            assert!(parse_request(value).is_err());
+        }
         Ok(())
     }
 

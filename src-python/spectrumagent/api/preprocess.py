@@ -23,6 +23,7 @@ MAX_ARTIFACT_BYTES = 8*1024*1024  # 11.4/R13 IPC response-size guard, bytes.
 
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
+    scope: Literal['full_cube', 'table'] = 'full_cube'
     precision: Literal['float64', 'float32_lossy'] = 'float64'
     missing_storage: Literal['summary_only', 'sidecar'] = 'summary_only'
     format: Literal['envi', 'csv', 'npz', 'mat'] = 'envi'

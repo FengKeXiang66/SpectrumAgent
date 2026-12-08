@@ -107,12 +107,44 @@ class ReportReplay:
                 check["wavelengths_present"] = None if check["axis_branch"] == 1 else check["axis_branch"] == 3
                 self.steps.append((op, params, meta, entry.impl, check))
                 self.checks.append(check)
-        except (KeyError, TypeError, ValueError, IndexError, ValidationError) as error:
+        except (KeyError, TypeError, ValueError, IndexError, ValidationError, DataError) as error:
             raise mismatch() from error
         frozen = [{"op": step["op"], "version": step["version"], "meta": step["meta"]}
                   for step in report["steps"] if step["op"] in FITTED_OPS
                   or (step["op"] == "standardize" and step["params"]["method"] in {"standard", "minmax"})]
         self.fit_signature = canonical_hash(frozen)
+
+    def dimensions(self, input_bands):
+        """Validate frozen structure, including every intermediate width."""
+        bands = peak = input_bands
+        try:
+            if self.report['b01']['version'] != 1:
+                raise mismatch()
+            for op, params, meta, _, _ in self.steps:
+                if op in FITTED_OPS:
+                    mean = np.asarray(meta['mean'], dtype=np.float64)
+                    loadings = np.asarray(meta['loadings'], dtype=np.float64)
+                    if (mean.shape != (bands,) or loadings.shape != (bands, params['n_components'])
+                            or not np.isfinite(mean).all() or not np.isfinite(loadings).all()):
+                        raise mismatch()
+                    bands = params['n_components']
+                elif op in ('crop', 'resample'):
+                    if len(params['source']) != bands:
+                        raise mismatch()
+                    bands = (sum(params['range'][0] <= v <= params['range'][1] for v in params['source'])
+                             if op == 'crop' else len(params['target']))
+                elif op == 'standardize' and params['method'] in ('standard', 'minmax'):
+                    if len(meta['fitted']) != bands:
+                        raise mismatch()
+                if bands < 1:
+                    raise mismatch()
+                peak = max(peak, bands)
+            axis = self.report.get('wavelengths')
+            if axis is not None and len(axis) != bands:
+                raise mismatch()
+            return bands, peak
+        except (KeyError, TypeError, ValueError, IndexError):
+            raise mismatch() from None
 
     def apply(self, spectra):
         try:
@@ -188,6 +220,13 @@ def envi_header(shape, wavelengths, *, precision="float64"):
     return text
 
 
-def export_run(runner, identifier, *, precision="float64", missing_storage="summary_only", format="envi"):
+def export_run(runner, identifier, *, precision="float64", missing_storage="summary_only", format="envi", scope="full_cube"):
+    if scope == 'table':
+        if missing_storage != 'summary_only':
+            raise DataError('INVALID_EXPORT_MISSING_STORAGE', '样本表逐行缺失统计内嵌于元数据')
+        from spectrumagent.exports.run_table import export
+        return export(runner, str(identifier), format, precision)
+    if scope != 'full_cube':
+        raise DataError('INVALID_EXPORT_SCOPE', '导出范围无效')
     from spectrumagent.exports.service import cube
     return cube(runner, str(identifier), precision=precision, missing_storage=missing_storage, format=format)

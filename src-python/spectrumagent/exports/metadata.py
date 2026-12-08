@@ -120,14 +120,14 @@ def axis(bands, wavelengths=None, report=None):
 
 def build(instance, *, shape, source_dtype, dtype, precision, data_fingerprint, axis,
           missing, container, filename, rows=None, spatial=None, targets=None,
-          processing=None, fitting=None, output_values=None):
+          processing=None, fitting=None, output_values=None, value_origin=None):
     cube = len(shape) == 3
     value = dict(kind='data_model_v2', schema_version=2,
         identity=dict(project_id=instance.project, artifact_id=instance.export_id, snapshot_id=instance.snapshot_id,
                       data_fingerprint=data_fingerprint, origin='native_v2'),
         shape_kind='cube' if cube else ('feature_table' if axis['axis_kind'] in ('component', 'feature') else 'spectral_table'),
         matrix=dict(array_name='cube' if cube else 'X', shape=list(shape), source_dtype=source_dtype,
-                    storage_dtype=dtype, value_origin='computed' if cube else 'source', precision=precision),
+                    storage_dtype=dtype, value_origin=value_origin or ('computed' if cube else 'source'), precision=precision),
         targets=targets or dict(kind='none', array_name=None, dtype='none', unit=None, classes={}, missing_count=0),
         rows=rows, spatial=spatial, axis=axis, values=output_values or values(),
         processing=processing or processing_none(),

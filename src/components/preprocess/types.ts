@@ -25,6 +25,7 @@ export type CompareResult = { runs: PreprocessRun[]; ranking: Ranking[]; boundar
 export type Curves = { labeled: boolean; wavelengths_in: number[] | null; wavelengths_out: number[] | null;
   classes: { label_index: number; count: number; before: (number | null)[]; after: (number | null)[] | null }[]; sampling: string };
 export type Report = { run_id: string; cube_id: string; annotation_version_id: string; recipe_version_id: string;
+  annotation_input?: { version_id: string; snapshot_ref: string; parts: Record<string, string> };
   input_fingerprint: string; source_hashes: Record<string, string>; label_index: Record<string, string>; metrics: Metrics;
   steps: { op: string; version: number; params: Params; meta: Params }[]; b01: Json; wavelengths: number[] | null;
   curves: Curves; temporary_bytes: number; temporary_peak_bytes: number; temporary_data: string; peak_rss_bytes: number;

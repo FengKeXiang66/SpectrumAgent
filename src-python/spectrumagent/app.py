@@ -77,6 +77,7 @@ def create_app(paths, identity):
     app.include_router(make_label_router(LabelStore(paths.database), app.state.superpixel_engine,
                                         app.state.annotation_sessions, app.state.diffusion_engine))
     app.state.preprocess_runner = RunEngine(registry, paths)
+    app.state.preprocess_runner.export_sessions = app.state.annotation_sessions
     from spectrumagent.preprocess.submissions import recover_interrupted
     recover_interrupted(paths.database)
     app.state.preprocess_compare = CompareEngine(app.state.preprocess_runner)

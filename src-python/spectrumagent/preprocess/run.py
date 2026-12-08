@@ -197,6 +197,15 @@ class RunEngine:
             raise PreprocessError("INVALID_SNAPSHOT_REF", "label_map 与 cube 轴序或三态编码不匹配")
         if any(str(index) not in label_index for index in np.unique(label_map[label_map >= 0])):
             raise PreprocessError("INVALID_SNAPSHOT_REF", "label_index 缺少已标像素映射")
+        from spectrumagent.exports.run_table import sessions_for
+        from spectrumagent.exports import snapshots
+        annotation_snapshot = None
+        if (directory / 'annotation.json').is_file():
+            annotation_snapshot = snapshots.capture(sessions_for(self), cube_id, annotation_version_id)
+            if (not np.array_equal(annotation_snapshot.label_map, label_map)
+                    or annotation_snapshot.label_index != label_index):
+                raise snapshots.changed()
+            label_map, label_index = annotation_snapshot.label_map, annotation_snapshot.label_index
         text = read_text(dataset.header_path)
         hdr = json_object(text) if text.lstrip().startswith("{") else classic(text, magic=text.lstrip().startswith("ENVI"))
         first = dataset.read_region(0, min(block_size, dataset.shape[0]), 0, dataset.shape[1])
@@ -211,6 +220,7 @@ class RunEngine:
         annotation_digest = annotation_identity(label_map, label_index)
         fingerprint = input_fingerprint(str(cube_id), hashes, str(annotation_version_id)+":"+annotation_digest, count)
         source = BoundedInput(self.registry, str(cube_id), dataset.shape, label_map, block_size, hdr, branch, guard, self.operators)
+        source.annotation_snapshot = annotation_snapshot
         return dataset, source, pipeline, label_index, hashes, fingerprint
 
     def _step(self, x, axis, step, fitted):
@@ -411,6 +421,12 @@ class RunEngine:
                       "fitting_source": {"dataset_id": str(cube_id), "input_fingerprint": fingerprint,
                                          "n_spectra": int((source.label_map >= 0).sum()) if np.any(source.label_map >= 0) else int((source.label_map == -1).sum())},
                       "not_applicable": ["processed_cube/overlay：阶段一不产出；未登记临时 ICA 文件。"]}
+            if source.annotation_snapshot is not None:
+                snap = source.annotation_snapshot
+                from spectrumagent.exports import snapshots
+                from spectrumagent.exports.run_table import sessions_for
+                snapshots.check(sessions_for(self), snap)
+                report['annotation_input'] = dict(version_id=snap.version_id, snapshot_ref=snap.snapshot_ref, parts=snap.parts)
             report.update(
                 env={"python": sys.version, "numpy": np.__version__, "sklearn": sklearn.__version__},
                 code_version=revision, image_digest=None, seed=None, operator=None, actor="local",

@@ -37,8 +37,8 @@ def text(value):
     return repr(value)
 
 
-def table(instance, dataset, labels, identifiers, row, col, fmt, dtype, scan):
-    n, bands = len(row), dataset.shape[2]
+def table(instance, dataset, labels, identifiers, row, col, fmt, dtype, scan, *, replay=None, bands=None, peak_bands=None):
+    n, bands = len(row), bands if bands is not None else dataset.shape[2]
     if fmt == 'mat':
         mat_preflight(n, bands, dtype, identifiers)
     target = storage.resolve_write(instance.folder / ('data.' + fmt), kind='EXPORT_CREATE')
@@ -52,7 +52,7 @@ def table(instance, dataset, labels, identifiers, row, col, fmt, dtype, scan):
                 if writer:
                     writer.writerow([*IDS, 'row', 'col', 'y', *[f'x_{i+1}' for i in range(bands)]])
                 position = 0
-                width = tile_width(dataset.shape[1], bands)
+                width = tile_width(dataset.shape[1], dataset.shape[2], bands, peak_bands or bands)
                 for line in range(dataset.shape[0]):
                     all_selected = np.flatnonzero(labels[line] >= 0)
                     if not len(all_selected):
@@ -63,7 +63,12 @@ def table(instance, dataset, labels, identifiers, row, col, fmt, dtype, scan):
                         if not len(selected):
                             continue
                         with np.errstate(over='ignore', invalid='ignore'):
-                            values = dataset.read_region(line, line+1, start, stop)[0, selected-start].astype(dtype, copy=False)
+                            values = dataset.read_region(line, line+1, start, stop)[0, selected-start]
+                            if replay is not None:
+                                values = replay.apply(values)
+                            if values.shape != (len(selected), bands):
+                                raise DataError('EXPORT_CALIBRATION_MISMATCH', '冻结重放输出列数不一致')
+                            values = values.astype(dtype, copy=False)
                         scan.update(values)
                         if mapped is not None:
                             mapped[position:position+len(selected)] = values

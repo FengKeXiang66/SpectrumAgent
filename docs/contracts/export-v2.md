@@ -1,6 +1,26 @@
-# PR 1 导出实例协议
+# PR 1 / PR 2 导出实例协议
 
-本实现提供已保存标注的 CSV/NPZ/MAT 导出和成功 run 的完整 ENVI 导出。预处理逐像素样本表由后续 PR 接入；现有 sample_spectra 是聚合谱，本实现不将其冒充样本表。不实现导入、历史版本界面或算子面板。
+本实现提供已保存标注原值的 CSV/NPZ/MAT、成功 run 的完整 ENVI，以及该 run 冻结处理链作用于对应已确认像素后的 CSV/NPZ/MAT。sample_spectra 仍为聚合谱，不作为样本表。不实现导入、历史版本界面或算子面板。
+
+## PR 2：范围、内容身份与处理样本表
+
+POST `/api/v1/preprocess/runs/{run_id}/exports` 的 `scope` 与 `format` 分别表达范围和容器。合法组合为 `full_cube/envi`、`table/csv`、`table/npz`、`table/mat`。旧请求（无请求体或未指定 scope）仍为完整立方体；`format=csv` 不会隐式切换成表格，仍返回 CSV_CUBE_UNAVAILABLE。标注原值导出 API 及默认 preserve 不变。
+
+处理结果默认 precision=float64，显式 float32_lossy 才转换为 float32。表格 matrix.value_origin=computed，由元数据构造接口显式传入，不根据波长是否存在判断。missing_storage 对表格只接受默认 summary_only 请求，实际逐行统计始终 embedded；sidecar 仍为完整立方体专用选项。
+
+`exports.run_table.export` 统一验证项目、成功状态、数据库/report 的 run、cube、annotation_version_id、recipe_version_id、input_fingerprint，以及登记 report 的文件摘要。只用该显式标注版本 capture，要求 explicit=True；不访问最新标注或当前配方。新 run 在读取拟合输入时捕获四个标注文件摘要，并在报告生成前复核；报告的 annotation_input 为 `{version_id,snapshot_ref,parts}`。parts 包含 annotation.json、label_map.npz、label_index.json 和 spectra.npz 的 SHA256。因此区域或类别改变、同 ID 覆盖都不能冒充原 run 的输入。
+
+旧 run 没有 annotation_input 时返回 EXPORT_CALIBRATION_MISMATCH，明示缺少的证据；不回填报告、创建历史快照或重新运行。旧不完整快照仍沿用原 run 执行兼容路径，不获得新的样本表导出资格。旧 ENVI 和旧文件下载保持兼容。
+
+处理表只选择冻结 label_map>=0 的像素，N×K；空确认标注返回 ANNOTATION_EMPTY，不使用 run 拟合时的未标注像素回退。原坐标、五层 ID、标签、RegionMap 和未知样品/分组语义沿用原值表。输入指纹使用源 header/data、四个标注部件及冻结 report 字节摘要，清单写入 manifest.provenance.input_parts。
+
+表写出器接受 ReportReplay、输出 K 和中间最大列数。维度先由冻结结构逐步校验，再检查每个实际块；不靠任意左上角像素推断。水平分块预算同时包含输入、输出和中间最大宽度，逐行按坐标顺序选择已确认像素，不物化完整处理立方体。每块使用冻结 B01、standard/minmax 统计和 PCA/MNF/ICA 均值/载荷，不调用拟合入口；算子身份、状态文件和变换指纹沿用 PR 1 映射。
+
+crop/resample 改变波长列数；PCA/MNF/ICA 使用分量轴；组件裁剪保留原编号；组件重采样没有可靠新定义时为 unknown。fitting.scope 保持 exploratory。缺失统计来自转换至实际 storage dtype 后的块，float32 溢出的 Inf 单独计数。
+
+发布前在 sessions._lock → 共享 publication_lock 内复核标注内容/保存代次、run 与 report 登记、源登记与文件、报告摘要、项目和输出根，再原子发布实例。保护覆盖同一后端进程多个 SessionStore 的保存/发布竞态及 ABA；文件摘要只识别可观察的外部变化，不保证外部程序或多进程 ABA。失败清理暂存实例，不发布半成品。
+
+Agent、HTTP、Rust、结果卡片传递范围/格式/精度。成功运行的本地结果中可选择并创建导出实例；下载始终通过 export_id 的清单及文件白名单，旧卡片继续只读旧 run 文件。MSC/EMSC 仍为 EXPORT_OPERATOR_NOT_REPLAYABLE；冻结结构、轴、版本缺失或不一致为 EXPORT_CALIBRATION_MISMATCH。MAT 仍为 Level-5、512 MiB 预算。
 
 ## 实例、快照和发布
 

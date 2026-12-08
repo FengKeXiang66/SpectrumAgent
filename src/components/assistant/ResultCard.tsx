@@ -68,10 +68,41 @@ function RunReport({ runId }: {runId:string}) {
       <p>{record.display_name??record.dataset.name} · 运行 {runId.slice(0,8)} · {run.status}</p>
       <p>Fisher：{run.metrics?.fisher??'不适用'}；SNR 中位数：{run.metrics?.snr.median??'不适用'}</p>
       <CompareChart report={report} labels={labels} inputBands={record.dataset.shape[2]}/>
+      <RunExport runId={runId}/>
       <details><summary>指标与比较边界</summary><pre>{JSON.stringify(report.metrics,null,2)}</pre></details>
       <button onClick={()=>download({content_type:'application/octet-stream',filename:`report-${runId.slice(0,8)}.json`,body_base64:btoa(unescape(encodeURIComponent(JSON.stringify(report,null,2))))})}>下载报告</button>
     </section>;
   }}/>;
+}
+
+export function RunExport({runId}:{runId:string}) {
+  const [scope,setScope]=useState<'full_cube'|'table'>('full_cube');
+  const [format,setFormat]=useState<'csv'|'npz'|'mat'>('npz');
+  const [precision,setPrecision]=useState<'float64'|'float32_lossy'>('float64');
+  const [exportId,setExportId]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  async function create() {
+    setBusy(true);setError('');
+    try {
+      const result=await preprocessing.exportRun(runId,{scope,format:scope==='full_cube'?'envi':format,precision});
+      setExportId(result.export_id);
+    } catch(e) {setError(e instanceof Error?e.message:'导出失败，请核对运行对应的已保存标注。');}
+    finally {setBusy(false);}
+  }
+  return <section aria-label="预处理导出">
+    <label>导出范围<select disabled={busy} value={scope} onChange={e=>setScope(e.target.value as typeof scope)}>
+      <option value="full_cube">完整立方体</option><option value="table">已确认像素样本表</option>
+    </select></label>
+    <label>文件格式<select disabled={busy||scope==='full_cube'} value={scope==='full_cube'?'envi':format}
+      onChange={e=>setFormat(e.target.value as typeof format)}>
+      {scope==='full_cube'?<option value="envi">ENVI</option>:<><option value="csv">CSV</option><option value="npz">NPZ</option><option value="mat">MAT</option></>}
+    </select></label>
+    <label>数值精度<select disabled={busy} value={precision} onChange={e=>setPrecision(e.target.value as typeof precision)}>
+      <option value="float64">float64</option><option value="float32_lossy">float32（有损）</option>
+    </select></label>
+    <button disabled={busy} onClick={()=>void create()}>{busy?'正在导出…':'创建导出实例'}</button>
+    {error&&<p role="alert">{error}</p>}
+    {exportId&&<ExportFiles runId={runId} exportId={exportId}/>}
+  </section>;
 }
 
 function ExportFiles({runId,exportId}:{runId:string;exportId:string}) {
@@ -99,7 +130,7 @@ function ExportFiles({runId,exportId}:{runId:string;exportId:string}) {
     } catch(error){setMessage(error instanceof Error?error.message:'导出下载失败，服务器产物保留。');}
     finally{setBusy(false);}
   }
-  return <section aria-label="导出下载"><p>ENVI 图像与头文件需保存在同一目录。</p>
+  return <section aria-label="导出下载">{files.includes('processed_cube.img')&&<p>ENVI 图像与头文件需保存在同一目录。</p>}
     {files.map(name=><button key={name} disabled={busy} onClick={()=>void saveFile(name)}>保存 {name}</button>)}
     {message&&<p role="status">{message}</p>}</section>;
 }

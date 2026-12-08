@@ -83,7 +83,7 @@ def document():
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
-| exports.service / exports.common / exports API | 标注经 Registry.get 校验 cube，立方体经 projects.require 校验 run；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2：路径穿越与文件白名单拒绝、并发实例及旧文件只读；项目绑定与摘要核验另作代码审查 |
+| exports.service / exports.run_table / exports.common / exports API | 标注经 Registry.get 校验 cube，run 经 projects.require 校验；处理表组合核验 run/report/源及显式标注内容，发布前重验；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2、test_preprocessed_table_export：跨项目、内容/代次/输出根变化、文件完整性、并发实例及旧文件只读 |
 | ReferenceBook | SRC/C/DEL 内部引用记录签发项目；不能跨项目重放 | 源引用重放拒绝 |
 | SAM 视图与候选 | 通过 cube 父资源验证项目；直接候选读取/拒绝也调用 Registry.get；对话另校验 owner_session、revision 和 view_ref | test_sam_annotation：跨项目读取/拒绝无副作用；候选跨重启及对话确认 |
 | 线程与 SSE | 每次生成器推进绑定会话项目；提交线程捕获上下文；队列按任务会话重绑 | 切项目后后台归档仍归原项目 |

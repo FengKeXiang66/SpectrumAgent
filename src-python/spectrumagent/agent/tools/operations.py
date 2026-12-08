@@ -166,6 +166,8 @@ class RecipeCreateArguments(ToolInput):
 
 class RunExportArguments(ToolInput):
     run_id: Reference
+    scope: Literal['full_cube', 'table'] = 'full_cube'
+    format: Literal['envi', 'csv', 'npz', 'mat'] = 'envi'
     precision: Literal['float64', 'float32_lossy'] = 'float64'
     missing_storage: Literal['summary_only', 'sidecar'] = 'summary_only'
 
@@ -332,7 +334,7 @@ def register_operations(registry, *, datasets=None, recycle=None, runner=None, m
         return result
 
     def run_export(arguments):
-        row = export_run(runner, arguments.run_id, precision=arguments.precision, missing_storage=arguments.missing_storage)
+        row = export_run(runner, arguments.run_id, precision=arguments.precision, missing_storage=arguments.missing_storage, scope=arguments.scope, format=arguments.format)
         return {"status": row.get("status", "succeeded"), "run_id": row.get("run_id", arguments.run_id),
                 'view_kind':'exports', 'export_id':row['export_id'],
                 'scope':row['scope'], 'format':row['format']}
@@ -413,7 +415,7 @@ def register_operations(registry, *, datasets=None, recycle=None, runner=None, m
         ("datasets.delete_preview", DeletePreviewArguments, "永久删除前的影响清单预览；返回 deletion_ref，不删除任何内容", delete_preview, recycle is not None),
         ("datasets.delete", DeleteArguments, "按 deletion_ref 永久删除数据集及其产物；须 confirm=true，不确认只返回 need_confirm", delete, recycle is not None),
         ("preprocess.recipe_create", RecipeCreateArguments, "组合算子新建配方（snv、sg_smooth、sg_derivative、standardize）；返回 recipe 与首个版本引用", recipe_create, runner is not None),
-        ("preprocess.run_export", RunExportArguments, "把已成功的预处理 run 导出为 ENVI 实例；返回 export_id、scope 与 format", run_export, runner is not None and paths is not None),
+        ("preprocess.run_export", RunExportArguments, "导出已成功的 run：full_cube/envi 或 table/csv、npz、mat；返回 export_id、scope 与 format", run_export, runner is not None and paths is not None),
         ("modeling.register", RegisterArguments, "把成功的分类或回归训练 run 注册为模型；返回 model_id", register_model, models is not None),
         ("modeling.set_stage", StageArguments, "设置模型阶段：experiment、candidate、production；同目标只有一个生产模型", set_stage, models is not None),
         ("modeling.infer", InferArguments, "对指定回归模型和cube推理。training_snapshot模型直接使用冻结参数，未标注新数据不需要预处理run或标注；不提供标注时统计整图（含背景），不能称为目标物含量。有明确标注可传其引用限定前景，额外run如提供仍须匹配；历史重建模型仍须两个引用", infer, inferences is not None),
