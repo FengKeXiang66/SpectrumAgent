@@ -191,7 +191,10 @@ def _persist_project(db, project, root, tables):
     if info is None:
         return
     metadata = {}
+    action_tables = {'operator_action_card','operator_action','operator_action_member','operator_action_event'}
     for table, columns in tables.items():
+        if table in action_tables:
+            continue  # Full intents/events belong in actions/<UUID>, not chats.
         if 'project_id' in columns and table != 'agent_session':
             metadata[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE project_id=?', (project,))]
         elif 'cube_id' in columns and 'dataset_registry' in tables:
@@ -201,9 +204,25 @@ def _persist_project(db, project, root, tables):
     for session in db.execute('SELECT * FROM agent_session WHERE project_id=?', (project,)):
         state = {}
         for table, columns in tables.items():
+            if table in action_tables:
+                continue
             owner = 'session_id' if 'session_id' in columns else 'owner_session_id' if 'owner_session_id' in columns else None
             if owner:
                 state[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE "{owner}"=?', (session['id'],))]
+                if table == 'business_operation' and 'operator_action' in tables:
+                    action_ids={r[0] for r in db.execute('SELECT action_id FROM operator_action WHERE session_id=?',(session['id'],))}
+                    state[table]=[r for r in state[table] if r['submission_ref'] not in action_ids]
+                if table in ('recipe_draft','recipe_execution_confirmation') and 'operator_action_member' in tables:
+                    private=[tuple(r) for r in db.execute('''SELECT c.draft_id,c.confirmation_id FROM recipe_execution_confirmation c
+                        JOIN operator_action_member m ON m.confirmation_id=c.confirmation_id WHERE c.owner_session_id=?''',(session['id'],))]
+                    index,key=(0,'draft_id') if table=='recipe_draft' else (1,'confirmation_id')
+                    hidden={r[index] for r in private}
+                    state[table]=[r for r in state[table] if r[key] not in hidden]
+        if 'operator_action' in tables:
+            state['operator_action_refs'] = [dict(receipt_id=r[0],task_id=r[1] if r[2]!='operator_add_to_plan' else None,
+                status=r[3],evidence_directory='actions/'+r[0]) for r in db.execute(
+                    'SELECT action_id,operation_id,kind,status FROM operator_action WHERE project_id=? AND session_id=? ORDER BY rowid',
+                    (project,session['id']))]
         atomic_json(root / 'conversations' / session['id'] / 'context.json',
                     {'schema_version': 1, 'session': dict(session), 'state': state})
 

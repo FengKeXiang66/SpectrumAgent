@@ -105,6 +105,10 @@ def create_app(paths, identity):
     app.add_middleware(ProjectMiddleware, database=paths.database, token=identity.token,
                        boot_id=identity.boot_id, pid=identity.pid)
     app.state.agent_sessions = SessionService(paths.database, app.state.dataset_scope, identity.boot_id)
+    from spectrumagent.actions.service import OperatorActions
+    from spectrumagent.api.operator_actions import make_router as make_operator_actions_router
+    app.state.operator_actions = OperatorActions(app.state.preprocess_runner, app.state.annotation_sessions)
+    app.include_router(make_operator_actions_router(app.state.operator_actions))
     from spectrumagent.api.spectral_tables import make_router as make_spectral_tables_router
     app.include_router(make_spectral_tables_router(paths))
     from spectrumagent.modeling.run import TrainingRuns
@@ -127,6 +131,8 @@ def create_app(paths, identity):
         app.state.agent_tools.experiment_dialogue.inference.service.recover()
         app.state.agent_tools.experiment_dialogue.tasks.recover()
         app.state.agent_tools.experiment_dialogue.study.recover()
+        for action_id in app.state.operator_actions.recover():
+            app.state.operator_actions.start(action_id)
     from spectrumagent.storage.recovery import recover_workspace
     recover_workspace(paths.database)
     app.state.agent_llm_factory = lambda session_id: OpenAICompatibleClient(paths.database, session_id=session_id)

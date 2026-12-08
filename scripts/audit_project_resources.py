@@ -12,10 +12,14 @@ preprocess_recipe preprocess_recipe_version project_recipe preprocess_run
 training_run classification_model classification_evaluation classification_export
 training_job experiment_dialogue model_registry inference_run sample_target
 agent_session agent_session_scope dataset_intake agent_regression_plan study_draft annotation_sam_view annotation_sam_candidate
-project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run'''.split())
+project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run
+business_operation business_submission recipe_draft recipe_execution_confirmation agent_session_archive
+operator_action_card operator_action operator_action_member operator_action_event'''.split())
 
 
 def enforcement(path, function, sql):
+    if '/actions/' in path or path.endswith('/api/operator_actions.py'):
+        return '可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根', 'test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据'
     if path.endswith('/spectral_tables.py'):
         return '当前项目校验；表/模型直取按 project_id；写入重验会话归属；模型仅从本项目受校验归档加载', 'test_spectral_tables：CSV 校验、分组划分、训练内拟合、预测重放、跨项目拒绝与重启'
     if any(part in path for part in ('/migrations.py', 'session_migrations.py')) or function in {'migrate', 'initialize', 'install_guards', 'recover_interrupted', '_recover_interrupted', '_existing_sources', 'cleanup'}:
@@ -82,6 +86,7 @@ def document():
 | InferenceDialogue / inference_flow | 已执行及已关闭草稿只读；新请求经会话绑定暂存，修订号及令牌防旧按钮重放；明确新建才重置草稿 | test_inference_draft_lifecycle：新建、微调、历史文件不变；前端只读卡片 |
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | operator_catalog / operator_conditions / preprocessing-editor | 目录查询只读，不读取谱矩阵/文件/SQL、不签发授权；输入事实仅作适用性说明；HTTP 认证及项目中间件先处理，执行仍由原业务边界校验 | test_operator_catalog：认证、伪造项目拒绝、无执行/写入、Agent/方案/身份共源；既有跨项目回归 |
+| OperatorActions / actions.image / actions.evidence / operator-actions API | 卡片绑定项目会话、内容寻址输入、完整参数/修订/分支；DB 受理及业务父任务同事务，写证据后才认领；查询只核对原任务；文件证据按 SQLite 串行投影；对话只保留动作引用 | test_operator_actions：三动作真实业务、跨进程去重/认领及退出恢复、失败成员与旧成功不重复、指定位置、生命周期 |
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
 | exports.service / exports.run_table / exports.common / exports API | 标注经 Registry.get 校验 cube，run 经 projects.require 校验；处理表组合核验 run/report/源及显式标注内容，发布前重验；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2、test_preprocessed_table_export：跨项目、内容/代次/输出根变化、文件完整性、并发实例及旧文件只读 |

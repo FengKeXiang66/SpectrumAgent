@@ -140,6 +140,9 @@ class RecipeStore:
         latest = db.execute("SELECT id,version_no,created_at FROM preprocess_recipe_version WHERE recipe_id=? ORDER BY version_no DESC LIMIT 1", (str(recipe_id),)).fetchone()
         if latest is None:
             raise KeyError(recipe_id)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_action_member'").fetchone() and db.execute(
+                'SELECT 1 FROM operator_action_member WHERE recipe_version_id=?',(latest[0],)).fetchone():
+            raise DataError('RECIPE_EXECUTION_READ_ONLY','动作固定执行方案只读，请在原草稿中编辑并重新签发卡片')
         row.update(id=latest[0], version_no=latest[1], created_at=latest[2])
         db.execute("UPDATE preprocess_recipe_version SET pipeline=?,note=? WHERE id=?", (encoded,row['note'],row['id']))
         db.execute("UPDATE recipe_pipeline_hash SET algorithm=?,sha256=? WHERE recipe_version_id=?", (RECIPE_HASH_ALGORITHM,digest,row['id']))

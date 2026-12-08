@@ -29,6 +29,8 @@ def project_busy():
 
 def has_active_work(db, identifier):
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'operator_action' in tables and db.execute("SELECT 1 FROM operator_action WHERE project_id=? AND status IN ('accepted','running','needs_reconciliation') LIMIT 1", (identifier,)).fetchone():
+        return True
     for table in ('agent_session_request', 'experiment_task'):
         if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN agent_session s ON s.id=r.session_id
             WHERE s.project_id=? AND r.status IN ('queued','running') LIMIT 1''', (identifier,)).fetchone():
@@ -479,6 +481,8 @@ class Projects:
             if sessions != db.execute('SELECT id,updated_at FROM agent_session WHERE project_id=? ORDER BY id', (identifier,)).fetchall():
                 fail('PROJECT_BUSY', '项目刚有新的操作，请核对后重试')
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'operator_action' in tables and db.execute("SELECT 1 FROM operator_action WHERE project_id=? AND status IN ('accepted','running','needs_reconciliation') LIMIT 1", (identifier,)).fetchone():
+                fail('PROJECT_BUSY', '项目仍有已受理或运行的算子动作，请先核对原任务')
             for table in ('agent_session_request', 'experiment_task'):
                 if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN agent_session s ON s.id=r.session_id
                     WHERE s.project_id=? AND r.status IN ('queued','running') LIMIT 1''', (identifier,)).fetchone():

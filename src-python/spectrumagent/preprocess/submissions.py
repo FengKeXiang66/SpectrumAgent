@@ -169,9 +169,14 @@ def finish(db, operation_id, status, receipt):
 def claim(database, operation_id, executor_id):
     with connect_database(database) as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute("UPDATE business_operation SET status='running',executor_id=?,updated_at=? "
-                         "WHERE operation_id=? AND status='registered'", (executor_id, now(), operation_id))
-        return row.rowcount == 1
+        return claim_in_transaction(db, operation_id, executor_id)
+
+
+def claim_in_transaction(db, operation_id, executor_id):
+    """Share the business claim with action/task state in one caller transaction."""
+    row = db.execute("UPDATE business_operation SET status='running',executor_id=?,updated_at=? "
+                     "WHERE operation_id=? AND status='registered'", (executor_id, now(), operation_id))
+    return row.rowcount == 1
 
 
 def uncertain(database, operation_id):
@@ -185,7 +190,7 @@ def recover_interrupted(database):
     """A new engine may inspect old application-run records, never resume compute."""
     with connect_database(database) as db:
         db.execute('BEGIN IMMEDIATE')
-        db.execute("UPDATE business_operation SET status='needs_reconciliation',updated_at=? WHERE status IN ('registered','running')",
+        db.execute("UPDATE business_operation SET status='needs_reconciliation',updated_at=? WHERE status IN ('registered','running') AND kind NOT LIKE 'operator.%'",
                    (now(),))
 
 
@@ -198,6 +203,12 @@ def receipt(row):
 def get(database, operation_id, owner):
     with connect_database(database) as db:
         row = _row(db, operation_id)
+        if row and db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_action'").fetchone():
+            action=db.execute('SELECT project_id,session_id FROM operator_action WHERE action_id=?',(row['submission_ref'],)).fetchone()
+            if action:
+                from spectrumagent import projects
+                if action[0]!=projects.current(db) or action[1]!=owner:
+                    row=None
     if row is None or row['owner_session_id'] != owner:
         raise DataError('OPERATION_NOT_FOUND', '业务操作不存在或不属于当前会话')
     return {k: row[k] for k in ('operation_id','kind','status','run_id','created_at','updated_at')} | {

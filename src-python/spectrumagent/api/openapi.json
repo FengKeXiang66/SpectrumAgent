@@ -5367,6 +5367,346 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/operator-actions/cards": {
+      "post": {
+        "tags": [
+          "operator-actions"
+        ],
+        "summary": "Issue",
+        "operationId": "issue_api_v1_agent_sessions__session_id__operator_actions_cards_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AddProposal"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExecuteProposal"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CompareProposal"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedAction"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/operator-actions/cards/{card_id}": {
+      "get": {
+        "tags": [
+          "operator-actions"
+        ],
+        "summary": "Card",
+        "operationId": "card_api_v1_agent_sessions__session_id__operator_actions_cards__card_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Card Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedAction"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/operator-actions": {
+      "post": {
+        "tags": [
+          "operator-actions"
+        ],
+        "summary": "Submit",
+        "operationId": "submit_api_v1_agent_sessions__session_id__operator_actions_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AddToPlan"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExecuteOnce"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ComparePlans"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/operator-actions/cards/{card_id}/receipt": {
+      "get": {
+        "tags": [
+          "operator-actions"
+        ],
+        "summary": "Receipt For Card",
+        "operationId": "receipt_for_card_api_v1_agent_sessions__session_id__operator_actions_cards__card_id__receipt_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Card Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/operator-actions/tasks/{task_id}": {
+      "get": {
+        "tags": [
+          "operator-actions"
+        ],
+        "summary": "Task",
+        "operationId": "task_api_v1_agent_sessions__session_id__operator_actions_tasks__task_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/operator-actions/{receipt_id}": {
+      "get": {
+        "tags": [
+          "operator-actions"
+        ],
+        "summary": "Receipt",
+        "operationId": "receipt_api_v1_agent_sessions__session_id__operator_actions__receipt_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Receipt Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/spectral-tables": {
       "get": {
         "tags": [
@@ -9038,6 +9378,98 @@
         ],
         "title": "ActionBrightness"
       },
+      "ActionCard": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "operator_action_card",
+            "title": "Kind"
+          },
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Project Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Session Id"
+          },
+          "card_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Card Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key"
+          },
+          "intent_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Intent Sha256"
+          },
+          "issued_at_ms": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Issued At Ms"
+          },
+          "expires_at_ms": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expires At Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "project_id",
+          "session_id",
+          "card_id",
+          "idempotency_key",
+          "intent_sha256",
+          "issued_at_ms",
+          "expires_at_ms"
+        ],
+        "title": "ActionCard"
+      },
+      "ActionImageInput": {
+        "properties": {
+          "cube_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Cube Id"
+          },
+          "annotation_version_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Annotation Version Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube_id",
+          "annotation_version_id"
+        ],
+        "title": "ActionImageInput"
+      },
       "ActionMappingRow": {
         "properties": {
           "source_ref": {
@@ -9226,6 +9658,220 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ActionQuality"
+      },
+      "ActionReceipt": {
+        "properties": {
+          "receipt_id": {
+            "type": "string",
+            "title": "Receipt Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "card_id": {
+            "type": "string",
+            "title": "Card Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "title": "Idempotency Key"
+          },
+          "intent_sha256": {
+            "type": "string",
+            "title": "Intent Sha256"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "running",
+              "succeeded",
+              "failed",
+              "needs_reconciliation"
+            ],
+            "title": "Status"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "title": "Plan Revision"
+          },
+          "evidence_directory": {
+            "type": "string",
+            "title": "Evidence Directory"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MemberReceipt"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "receipt_id",
+          "project_id",
+          "session_id",
+          "card_id",
+          "idempotency_key",
+          "intent_sha256",
+          "kind",
+          "status",
+          "task_id",
+          "plan_revision",
+          "evidence_directory",
+          "members"
+        ],
+        "title": "ActionReceipt"
+      },
+      "AddProposal": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Plan Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Plan Revision"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ActionImageInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "kind": {
+            "type": "string",
+            "const": "operator_add_to_plan",
+            "title": "Kind"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/TransformStep"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Steps"
+          },
+          "insert_at": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Insert At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "plan_revision",
+          "inputs",
+          "kind",
+          "steps",
+          "insert_at"
+        ],
+        "title": "AddProposal"
+      },
+      "AddToPlan": {
+        "properties": {
+          "card_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Card Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key"
+          },
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Plan Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Plan Revision"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputSnapshot"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "kind": {
+            "type": "string",
+            "const": "operator_add_to_plan",
+            "title": "Kind"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/TransformStep"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Steps"
+          },
+          "insert_at": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Insert At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "card_id",
+          "idempotency_key",
+          "plan_id",
+          "plan_revision",
+          "inputs",
+          "kind",
+          "steps",
+          "insert_at"
+        ],
+        "title": "AddToPlan"
       },
       "AnnotationFlow": {
         "properties": {
@@ -10606,6 +11252,164 @@
         ],
         "title": "ColorPreview"
       },
+      "ComparePlans": {
+        "properties": {
+          "card_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Card Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key"
+          },
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Plan Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Plan Revision"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputSnapshot"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "kind": {
+            "type": "string",
+            "const": "operator_compare_plans",
+            "title": "Kind"
+          },
+          "variants": {
+            "items": {
+              "$ref": "#/components/schemas/PlanVariant"
+            },
+            "type": "array",
+            "minItems": 2,
+            "title": "Variants"
+          },
+          "split_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Id"
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Seed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "card_id",
+          "idempotency_key",
+          "plan_id",
+          "plan_revision",
+          "inputs",
+          "kind",
+          "variants",
+          "split_id",
+          "seed"
+        ],
+        "title": "ComparePlans"
+      },
+      "CompareProposal": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Plan Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Plan Revision"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ActionImageInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "kind": {
+            "type": "string",
+            "const": "operator_compare_plans",
+            "title": "Kind"
+          },
+          "variants": {
+            "items": {
+              "$ref": "#/components/schemas/PlanVariant"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 2,
+            "title": "Variants"
+          },
+          "split_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Id"
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Seed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "plan_revision",
+          "inputs",
+          "kind",
+          "variants",
+          "split_id",
+          "seed"
+        ],
+        "title": "CompareProposal"
+      },
       "ConfirmAction": {
         "properties": {
           "kind": {
@@ -11439,6 +12243,109 @@
         "additionalProperties": false,
         "type": "object",
         "title": "EmptyTrainingAction"
+      },
+      "ExecuteOnce": {
+        "properties": {
+          "card_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Card Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key"
+          },
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Plan Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Plan Revision"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputSnapshot"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "kind": {
+            "type": "string",
+            "const": "operator_execute_once",
+            "title": "Kind"
+          },
+          "variant": {
+            "$ref": "#/components/schemas/PlanVariant"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "card_id",
+          "idempotency_key",
+          "plan_id",
+          "plan_revision",
+          "inputs",
+          "kind",
+          "variant"
+        ],
+        "title": "ExecuteOnce"
+      },
+      "ExecuteProposal": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Plan Id"
+          },
+          "plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Plan Revision"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ActionImageInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "kind": {
+            "type": "string",
+            "const": "operator_execute_once",
+            "title": "Kind"
+          },
+          "variant": {
+            "$ref": "#/components/schemas/PlanVariant"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "plan_revision",
+          "inputs",
+          "kind",
+          "variant"
+        ],
+        "title": "ExecuteProposal"
       },
       "ExperimentComparison": {
         "properties": {
@@ -12645,6 +13552,37 @@
         "type": "object",
         "title": "InputFacts"
       },
+      "InputSnapshot": {
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Resource Id"
+          },
+          "snapshot_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Snapshot Id"
+          },
+          "data_fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Data Fingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "resource_id",
+          "snapshot_id",
+          "data_fingerprint"
+        ],
+        "title": "InputSnapshot"
+      },
       "Inspect": {
         "properties": {
           "path": {
@@ -12760,6 +13698,42 @@
           "mode"
         ],
         "title": "IntakeSelect"
+      },
+      "IssuedAction": {
+        "properties": {
+          "card": {
+            "$ref": "#/components/schemas/ActionCard"
+          },
+          "action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AddToPlan"
+              },
+              {
+                "$ref": "#/components/schemas/ExecuteOnce"
+              },
+              {
+                "$ref": "#/components/schemas/ComparePlans"
+              }
+            ],
+            "title": "Action",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "operator_add_to_plan": "#/components/schemas/AddToPlan",
+                "operator_compare_plans": "#/components/schemas/ComparePlans",
+                "operator_execute_once": "#/components/schemas/ExecuteOnce"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "card",
+          "action"
+        ],
+        "title": "IssuedAction"
       },
       "JsonValue": {},
       "KeyRequest": {
@@ -13089,6 +14063,102 @@
         ],
         "title": "MeanSpectrum"
       },
+      "MemberReceipt": {
+        "properties": {
+          "member_id": {
+            "type": "string",
+            "title": "Member Id"
+          },
+          "variant_id": {
+            "type": "string",
+            "title": "Variant Id"
+          },
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id"
+          },
+          "recipe_version_id": {
+            "type": "string",
+            "title": "Recipe Version Id"
+          },
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "calling",
+              "succeeded",
+              "failed",
+              "needs_reconciliation"
+            ],
+            "title": "Status"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "member_id",
+          "variant_id",
+          "resource_id",
+          "recipe_version_id",
+          "confirmation_id",
+          "status",
+          "operation_id",
+          "run_id",
+          "result",
+          "error"
+        ],
+        "title": "MemberReceipt"
+      },
       "MergeLabelsRequest": {
         "properties": {
           "source_id": {
@@ -13187,6 +14257,39 @@
           "mode"
         ],
         "title": "NoForeground"
+      },
+      "OperationIdentity": {
+        "properties": {
+          "canonical_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Canonical Id"
+          },
+          "adapter": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Adapter"
+          },
+          "implementation_version": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Implementation Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "canonical_id",
+          "adapter",
+          "implementation_version"
+        ],
+        "title": "OperationIdentity"
       },
       "PCA": {
         "properties": {
@@ -13420,6 +14523,51 @@
           "reason"
         ],
         "title": "PlanRejection"
+      },
+      "PlanVariant": {
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Variant Id"
+          },
+          "baseline": {
+            "type": "boolean",
+            "title": "Baseline"
+          },
+          "recipe_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipe Version Id"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/TransformStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variant_id",
+          "baseline",
+          "recipe_version_id",
+          "steps"
+        ],
+        "title": "PlanVariant"
       },
       "PointSeed": {
         "properties": {
@@ -16134,6 +17282,65 @@
           "table_id"
         ],
         "title": "Transform"
+      },
+      "TransformStep": {
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/OperationIdentity"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "fit_state": {
+            "type": "string",
+            "enum": [
+              "not_required",
+              "unfitted",
+              "frozen",
+              "unknown"
+            ],
+            "title": "Fit State"
+          },
+          "fitted_state_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fitted State Sha256"
+          },
+          "fitted_state_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^\\\\:\\x00-\\x1f\\x7f]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fitted State Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation",
+          "params",
+          "fit_state",
+          "fitted_state_sha256",
+          "fitted_state_ref"
+        ],
+        "title": "TransformStep"
       },
       "ValidationError": {
         "properties": {
