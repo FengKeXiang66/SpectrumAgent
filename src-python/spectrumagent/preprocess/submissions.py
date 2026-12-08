@@ -190,7 +190,7 @@ def recover_interrupted(database):
     """A new engine may inspect old application-run records, never resume compute."""
     with connect_database(database) as db:
         db.execute('BEGIN IMMEDIATE')
-        db.execute("UPDATE business_operation SET status='needs_reconciliation',updated_at=? WHERE status IN ('registered','running') AND kind NOT LIKE 'operator.%'",
+        db.execute("UPDATE business_operation SET status='needs_reconciliation',updated_at=? WHERE status IN ('registered','running') AND kind NOT LIKE 'operator.%' AND kind NOT LIKE 'stage.%'",
                    (now(),))
 
 
@@ -203,6 +203,12 @@ def receipt(row):
 def get(database, operation_id, owner):
     with connect_database(database) as db:
         row = _row(db, operation_id)
+        if row and db.execute("SELECT 1 FROM sqlite_master WHERE name='business_operation_intent'").fetchone():
+            binding=db.execute('SELECT project_id,session_id FROM business_operation_intent WHERE operation_id=?',(operation_id,)).fetchone()
+            if binding:
+                from spectrumagent import projects
+                if binding[0]!=projects.current(db) or binding[1]!=owner:
+                    row=None
         if row and db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_action'").fetchone():
             action=db.execute('SELECT project_id,session_id FROM operator_action WHERE action_id=?',(row['submission_ref'],)).fetchone()
             if action:

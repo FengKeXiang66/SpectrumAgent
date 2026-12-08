@@ -258,6 +258,10 @@ class SessionService:
             db.execute('BEGIN IMMEDIATE')
             # A just-finished request may have submitted work since the in-memory task check.
             updated = db.execute('SELECT updated_at FROM agent_session WHERE id=?', (sid,)).fetchone()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='business_operation_intent'").fetchone() and db.execute(
+                    """SELECT 1 FROM business_operation_intent i JOIN business_operation o USING(operation_id)
+                    WHERE i.session_id=? AND o.status IN ('registered','running','needs_reconciliation') LIMIT 1""", (sid,)).fetchone():
+                raise _failure('SESSION_BUSY','请先核对本会话原业务任务及证据',409)
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_action'").fetchone() and db.execute(
                     "SELECT 1 FROM operator_action WHERE session_id=? AND status IN ('accepted','running','needs_reconciliation') LIMIT 1",(sid,)).fetchone():
                 raise _failure('SESSION_BUSY','请先核对本会话已受理的算子动作',409)

@@ -191,7 +191,8 @@ def _persist_project(db, project, root, tables):
     if info is None:
         return
     metadata = {}
-    action_tables = {'operator_action_card','operator_action','operator_action_member','operator_action_event'}
+    action_tables = {'operator_action_card','operator_action','operator_action_member','operator_action_event',
+                     'business_operation_intent','business_operation_event'}
     for table, columns in tables.items():
         if table in action_tables:
             continue  # Full intents/events belong in actions/<UUID>, not chats.
@@ -212,6 +213,9 @@ def _persist_project(db, project, root, tables):
                 if table == 'business_operation' and 'operator_action' in tables:
                     action_ids={r[0] for r in db.execute('SELECT action_id FROM operator_action WHERE session_id=?',(session['id'],))}
                     state[table]=[r for r in state[table] if r['submission_ref'] not in action_ids]
+                if table == 'business_operation' and 'business_operation_intent' in tables:
+                    task_ids={r[0] for r in db.execute('SELECT operation_id FROM business_operation_intent WHERE session_id=?',(session['id'],))}
+                    state[table]=[r for r in state[table] if r['operation_id'] not in task_ids]
                 if table in ('recipe_draft','recipe_execution_confirmation') and 'operator_action_member' in tables:
                     private=[tuple(r) for r in db.execute('''SELECT c.draft_id,c.confirmation_id FROM recipe_execution_confirmation c
                         JOIN operator_action_member m ON m.confirmation_id=c.confirmation_id WHERE c.owner_session_id=?''',(session['id'],))]
@@ -223,6 +227,10 @@ def _persist_project(db, project, root, tables):
                 status=r[3],evidence_directory='actions/'+r[0]) for r in db.execute(
                     'SELECT action_id,operation_id,kind,status FROM operator_action WHERE project_id=? AND session_id=? ORDER BY rowid',
                     (project,session['id']))]
+        if 'business_operation_intent' in tables:
+            state['business_task_refs'] = [dict(task_id=r[0],status=r[1],evidence_directory='actions/'+r[0]) for r in db.execute(
+                '''SELECT i.operation_id,o.status FROM business_operation_intent i JOIN business_operation o USING(operation_id)
+                   WHERE i.project_id=? AND i.session_id=? ORDER BY i.rowid''',(project,session['id']))]
         atomic_json(root / 'conversations' / session['id'] / 'context.json',
                     {'schema_version': 1, 'session': dict(session), 'state': state})
 

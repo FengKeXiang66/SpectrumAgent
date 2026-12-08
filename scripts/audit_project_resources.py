@@ -15,10 +15,12 @@ agent_session agent_session_scope dataset_intake agent_regression_plan study_dra
 project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run
 business_operation business_submission recipe_draft recipe_execution_confirmation agent_session_archive
 operator_action_card operator_action operator_action_member operator_action_event
-configuration_draft configuration_draft_active'''.split())
+configuration_draft configuration_draft_active business_operation_intent business_operation_event'''.split())
 
 
 def enforcement(path, function, sql):
+    if '/tasks/' in path:
+        return '可信调用作用域及授权；草稿修订/有效参数/实际输入证据；复用 business_operation 原子受理和认领；追加证据、未知不重算、指定项目 UUID 投影', 'test_task_protocol：独立进程并发/退出、持久计数/故障、丢失回执/投影恢复、生命周期'
     if '/clarification/' in path:
         return '可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务', 'test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启'
     if path.endswith('/operator_prompts.py'):

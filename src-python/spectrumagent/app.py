@@ -129,8 +129,12 @@ def create_app(paths, identity):
                                           training_sets=app.state.training_sets, paths=paths,
                                           experiments=app.state.experiments)
     app.state.agent_sessions.clarification_drafts = app.state.agent_tools.clarification_drafts
+    from spectrumagent.tasks import TaskProtocol
+    # Production stage adapters/policy/tools and automatic dispatch are not enabled here.
+    app.state.task_protocol = TaskProtocol(paths, app.state.agent_tools.clarification_drafts)
     from spectrumagent import projects
     with projects.maintenance():
+        app.state.task_protocol.recover()
         app.state.agent_tools.experiment_dialogue.inference.service.recover()
         app.state.agent_tools.experiment_dialogue.tasks.recover()
         app.state.agent_tools.experiment_dialogue.study.recover()
