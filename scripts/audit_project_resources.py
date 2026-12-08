@@ -14,10 +14,13 @@ training_job experiment_dialogue model_registry inference_run sample_target
 agent_session agent_session_scope dataset_intake agent_regression_plan study_draft annotation_sam_view annotation_sam_candidate
 project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run
 business_operation business_submission recipe_draft recipe_execution_confirmation agent_session_archive
-operator_action_card operator_action operator_action_member operator_action_event'''.split())
+operator_action_card operator_action operator_action_member operator_action_event
+configuration_draft configuration_draft_active'''.split())
 
 
 def enforcement(path, function, sql):
+    if '/clarification/' in path:
+        return '可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务', 'test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启'
     if path.endswith('/operator_prompts.py'):
         return '可信项目/会话与显式已保存输入；实际内容/schema/发布范围重验；模板 JSON 闭合解析；AI 单轮零工具；指定项目 conversations UUID 路径', 'test_operator_prompts：编辑失效/语义差异/内容变化/跨域/重启/真实 HTTP 零执行；Chrome 真实控件与脚本传输'
     if '/actions/' in path or path.endswith('/api/operator_actions.py'):

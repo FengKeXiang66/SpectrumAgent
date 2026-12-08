@@ -198,7 +198,10 @@ class SessionService:
             request = _rows(db, "SELECT request_id,status,boot_id,events_complete FROM agent_session_request WHERE session_id=? ORDER BY created_at DESC LIMIT 1", (sid,))
             watermark = db.execute('SELECT COALESCE(MAX(seq),0) FROM agent_session_event WHERE session_id=?', (sid,)).fetchone()[0]
         flow = context.get('annotation_flow_request')
+        drafts = getattr(self, 'clarification_drafts', None)
+        draft = drafts.active(row['project_id'], sid) if drafts else None
         return {**self.created(sid), 'updated_at': row['updated_at'], 'boot_id': self.boot_id,
+                **({'configuration_draft': drafts.present(draft)} if draft else {}),
                 **({'annotation_flow': {'task_id': flow['response']['task_id'],
                     'request_id': flow['request_id'],
                     'cube_ids': self.authorization_records.get(flow['authorization_id'], {}).get('cube_ids', []),

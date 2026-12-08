@@ -69,6 +69,10 @@ POLICIES.update({
 
 class ScopedToolRegistry:
     @property
+    def clarification_drafts(self):
+        return getattr(self.base, 'clarification_drafts', None)
+
+    @property
     def data_intake(self):
         return getattr(self.base, 'data_intake', None)
 

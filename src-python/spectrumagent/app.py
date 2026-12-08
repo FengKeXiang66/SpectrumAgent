@@ -128,6 +128,7 @@ def create_app(paths, identity):
                                           engine=app.state.superpixel_engine, recycle=registry.recycle,
                                           training_sets=app.state.training_sets, paths=paths,
                                           experiments=app.state.experiments)
+    app.state.agent_sessions.clarification_drafts = app.state.agent_tools.clarification_drafts
     from spectrumagent import projects
     with projects.maintenance():
         app.state.agent_tools.experiment_dialogue.inference.service.recover()

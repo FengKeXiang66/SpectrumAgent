@@ -332,7 +332,10 @@ class StateMachine:
         busy = bool(self.store.pending(self.session_id) or dialogue and (dialogue.tasks.active(self.session_id) or dialogue.study.has_active(self.session_id)))
         with bind(project):
             before = dialogue._read(self.session_id) if dialogue else None
-            content, record = step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), busy)
+            from .clarification_flow import active as active_configuration
+            _, configuration = active_configuration(self)
+            content, record = ((kwargs.get('content'), None) if configuration else
+                               step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), busy))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
             events = self._project_message(**kwargs)
@@ -386,6 +389,13 @@ class StateMachine:
         if any(value is not None for value in (plan_id, action, step_ref, reason)):
             raise _failure("INVALID_REQUEST", "消息形态不合法")
         if content is not None and check_id is None and decision is None:
+            from .clarification_flow import active, route
+            draft_service, draft = active(self)
+            if draft is not None:
+                # Ordinary draft answers, including vague confirmation words, never
+                # approve an unrelated legacy execution card. Explicit card APIs retain
+                # their existing authorization/confirmation checks below.
+                return route(self, content, draft_service, draft)
             if self._workflow_enabled():
                 pending = self.store.pending(self.session_id)
                 if pending:

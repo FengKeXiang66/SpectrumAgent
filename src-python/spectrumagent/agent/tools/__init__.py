@@ -430,4 +430,8 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         if training is not None:
             from ..regression_plan import register as register_regression_plans
             register_regression_plans(registry, datasets=datasets, runner=runner, sessions=sessions, training=training)
+    if database is not None and sessions is not None:
+        from spectrumagent.clarification import DraftService
+        # Empty controlled registry. N03/N04/N05 register real fields in trusted startup code.
+        registry.clarification_drafts = DraftService(database)
     return registry

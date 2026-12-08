@@ -271,7 +271,7 @@ def validate_tool_response(result):
 
 def _workflow_wire(messages, tools, available_names=()):
     """Use portable function names at the provider boundary, retain domain names locally."""
-    if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit'}
+    if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit', 'draft.propose'}
                or tool['function']['name'].startswith('experiments.') for tool in tools or []):
         return messages, tools, {}
     def wire_name(name):
