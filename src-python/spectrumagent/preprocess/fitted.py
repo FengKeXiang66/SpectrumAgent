@@ -5,12 +5,12 @@ import json
 import numpy as np
 
 from spectrumagent.data import DataError
+from spectrumagent.operator_catalog import STRICT_TRAINING
 from . import builtin_registry
 from .operators.pca import transform as linear_transform
 from .registry import PreprocessError, effective_pipeline, validate
 
-TRAINING_OPERATORS = frozenset({'sg_smooth', 'sg_derivative', 'snv', 'standardize',
-                                'crop', 'resample', 'pca', 'mnf', 'ica', 'continuum'})
+TRAINING_OPERATORS = STRICT_TRAINING
 
 
 def fit(spectra, pipeline, *, wavelengths=None, sample_ids):

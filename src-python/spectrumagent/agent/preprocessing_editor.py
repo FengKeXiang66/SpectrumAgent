@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.preprocess import submissions
+from spectrumagent.operator_catalog import editor_operators
 
 PREFIX = '提交预处理表单 '
 
@@ -39,7 +40,8 @@ def editor_view(tools, sid, kind, cube_id=None):
     intake = tools.data_intake
     runner = intake.runner
     result = {'kind': kind, 'draft_id': None, 'revision': None, 'steps': [],
-              'recipe_id': None, 'name': '', 'recipes': [], 'axis': [], 'bands': 0, 'axis_cube_id': cube_id}
+              'recipe_id': None, 'name': '', 'recipes': [], 'axis': [], 'bands': 0, 'axis_cube_id': cube_id,
+              'operators': editor_operators(kind)}
     with connect_database(runner.database) as db:
         receipt = db.execute("SELECT status,result_summary FROM agent_step WHERE session_id=? AND tool='preprocess.form_update' ORDER BY seq DESC LIMIT 1", (sid,)).fetchone()
     if receipt:

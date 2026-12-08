@@ -81,6 +81,7 @@ def document():
 | Study.prepare / folder / submit | 草稿、归属及确认同事务提交；旧草稿/归档按可信会话补索引；默认项目也拒绝无归属编号；确认与结果读取均校验 | test_study_project_lifecycle：非默认项目、恢复、冲突、回滚；Study 评价回归 |
 | InferenceDialogue / inference_flow | 已执行及已关闭草稿只读；新请求经会话绑定暂存，修订号及令牌防旧按钮重放；明确新建才重置草稿 | test_inference_draft_lifecycle：新建、微调、历史文件不变；前端只读卡片 |
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
+| operator_catalog / operator_conditions / preprocessing-editor | 目录查询只读，不读取谱矩阵/文件/SQL、不签发授权；输入事实仅作适用性说明；HTTP 认证及项目中间件先处理，执行仍由原业务边界校验 | test_operator_catalog：认证、伪造项目拒绝、无执行/写入、Agent/方案/身份共源；既有跨项目回归 |
 | Modeling / Evaluations / TrainingJobs | run 的 cube 数组及模型父链归属；缓存任务回执、导出、取消均校验 | 模型 UUID、任务与部署回归 |
 | RecycleStore | 入口验证 cube，展开删除依赖后再次检查项目 | 删除影响清单与隔离测试 |
 | exports.service / exports.run_table / exports.common / exports API | 标注经 Registry.get 校验 cube，run 经 projects.require 校验；处理表组合核验 run/report/源及显式标注内容，发布前重验；实例清单绑定当前项目，下载限定 UUID、登记文件名、解析后路径与字节摘要 | test_export_v2、test_preprocessed_table_export：跨项目、内容/代次/输出根变化、文件完整性、并发实例及旧文件只读 |

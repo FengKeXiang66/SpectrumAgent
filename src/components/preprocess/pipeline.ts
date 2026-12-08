@@ -1,8 +1,9 @@
 import type { Json } from '../annotation/types.ts';
 import type { Pipeline, Step } from './types.ts';
+import surfaces from './operator-surfaces.json' with { type: 'json' };
 
 // R15 names are exhaustive: reflectance is run-owned; MSC/EMSC await reference provenance.
-export const OPERATORS = ['sg_smooth', 'sg_derivative', 'snv', 'standardize', 'crop', 'resample', 'pca', 'mnf', 'ica', 'continuum'] as const;
+export const OPERATORS: readonly string[] = surfaces.recipe;
 export const MODES = ['interp', 'mirror', 'constant', 'nearest', 'wrap'];
 const reductions = ['pca', 'mnf', 'ica'];
 export function axisAfter(steps: Step[], initialAxis: number[] | null): number[] | null {

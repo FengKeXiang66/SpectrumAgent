@@ -2985,6 +2985,93 @@
         }
       }
     },
+    "/api/v1/preprocess/operator-catalog": {
+      "get": {
+        "tags": [
+          "preprocess"
+        ],
+        "summary": "Operator Catalog",
+        "operationId": "operator_catalog_api_v1_preprocess_operator_catalog_get",
+        "parameters": [
+          {
+            "name": "adapter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Adapter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/preprocess/operator-catalog/evaluate": {
+      "post": {
+        "tags": [
+          "preprocess"
+        ],
+        "summary": "Evaluate Operator",
+        "operationId": "evaluate_operator_api_v1_preprocess_operator_catalog_evaluate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/preprocess/submissions/{submission_ref}": {
       "get": {
         "tags": [
@@ -9831,6 +9918,50 @@
         ],
         "title": "BoxSeed"
       },
+      "CatalogQuery": {
+        "properties": {
+          "adapter": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Adapter"
+          },
+          "op": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Op"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version",
+            "default": 1
+          },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "adapter",
+          "op"
+        ],
+        "title": "CatalogQuery"
+      },
       "CatalogRequest": {
         "properties": {
           "project_id": {
@@ -12275,6 +12406,244 @@
           "kind"
         ],
         "title": "InferenceView"
+      },
+      "InputFacts": {
+        "properties": {
+          "shape_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "cube",
+                  "spectral_table",
+                  "feature_table",
+                  "spectra_matrix"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shape Kind"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "raw_dn",
+                  "reflectance",
+                  "preprocessed",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "axis_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "wavelength",
+                  "component",
+                  "feature",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Axis Kind"
+          },
+          "axis_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 100000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Axis Values"
+          },
+          "table_axis_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 100000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Axis Values"
+          },
+          "table_feature_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Feature Count"
+          },
+          "feature_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feature Count"
+          },
+          "sample_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Count"
+          },
+          "finite_sample_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finite Sample Count"
+          },
+          "centered_rank": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Centered Rank"
+          },
+          "has_nan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Nan"
+          },
+          "has_inf": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Has Inf"
+          },
+          "class_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class Count"
+          },
+          "fit_scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "training_fold",
+                  "training_partition",
+                  "exploratory",
+                  "supplied_matrix",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fit Scope"
+          },
+          "b01_applied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "B01 Applied"
+          },
+          "allow_reprocess": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Reprocess"
+          },
+          "frozen_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "valid",
+                  "absent",
+                  "invalid"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frozen State"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InputFacts"
       },
       "Inspect": {
         "properties": {

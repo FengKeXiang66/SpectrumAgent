@@ -17,6 +17,7 @@ from spectrumagent.experiments.pipeline import SpectralPipeline
 from spectrumagent.experiments.schema import grid_hint
 from spectrumagent.storage import guard
 from spectrumagent.storage.workspaces import atomic_json
+from spectrumagent.operator_catalog import TABLE_STANDALONE
 
 MAX_VALUES = 10_000_000
 WAVE = re.compile(r'^\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(nm|um|µm|μm)?\s*$', re.I)
@@ -190,7 +191,7 @@ class SpectralTables:
         record, X, y, samples = self._load(body.table_id)
         if not body.steps:
             fail('请选择预处理步骤')
-        if any(step.op not in {'snv','l2','savgol','absorbance','continuum'} for step in body.steps):
+        if any(step.op not in TABLE_STANDALONE for step in body.steps):
             fail('独立预处理仅支持逐条光谱变换；MSC、中心化、标准化、PCA 或波段选择请放在建模步骤中，按训练集拟合')
         pipeline = self._steps(record, body.steps, body.allow_reprocess)
         output = pipeline.fit_transform(X)

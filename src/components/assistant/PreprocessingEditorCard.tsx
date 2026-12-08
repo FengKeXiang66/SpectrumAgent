@@ -4,6 +4,7 @@ import type { AssistantSession } from './useSession';
 import PipelineEditor from '../preprocess/PipelineEditor';
 import { compilePipeline } from '../preprocess/pipeline';
 import type { Step } from '../preprocess/types';
+import { editorNames } from '../preprocess/operator-catalog';
 import { draftEvents, recipeEvents } from '../preprocess/recipe-events';
 import ClassificationFields from './ClassificationPreprocessingFields';
 import { formCommand, recipeMemberStatus, validateClassification, type EditorKind, type EditorState, type ExperimentStep } from './preprocessing-form';
@@ -106,10 +107,10 @@ export default function PreprocessingEditorCard({ session, kind, onClose }: {
     </fieldset>}
     {data?.draft_id ? <form onSubmit={event => { event.preventDefault(); void submit('update'); }}>
       <p>当前草稿修订 {data.revision}</p>
-      {kind === 'classification' ? <ClassificationFields steps={steps as ExperimentStep[]} disabled={disabled || !!data.busy}
+      {kind === 'classification' ? <ClassificationFields steps={steps as ExperimentStep[]} disabled={disabled || !!data.busy} operators={data.operators && editorNames(data.operators)}
         onChange={next => { setSteps(next); setDirty(true); }} /> : <>
         <label>{data.recipe_id ? '当前配方名称' : '新配方名称'}<input value={name} disabled={disabled || !!data.recipe_id} maxLength={80} onChange={event => { setName(event.target.value); setDirty(true); }} /></label>
-        <PipelineEditor steps={steps as Step[]} initialAxis={data.axis} bands={axisId ? data.bands : Number.MAX_SAFE_INTEGER} disabled={disabled}
+        <PipelineEditor steps={steps as Step[]} initialAxis={data.axis} bands={axisId ? data.bands : Number.MAX_SAFE_INTEGER} disabled={disabled} operators={data.operators && editorNames(data.operators)}
           onChange={next => { setSteps(next); setDirty(true); }} />
       </>}
       <button type="submit" disabled={disabled || !dirty || !!data.busy}>提交参数到当前草稿</button>

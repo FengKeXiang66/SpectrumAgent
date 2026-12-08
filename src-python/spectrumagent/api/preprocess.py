@@ -16,6 +16,8 @@ from spectrumagent.preprocess.schema import Pipeline
 from spectrumagent.preprocess.export import artifact_path, export_run
 from spectrumagent.preprocess import submissions
 from spectrumagent.preprocess.capabilities import capabilities
+from spectrumagent.operator_catalog import ADAPTERS, catalog, describe
+from spectrumagent.operator_conditions import CatalogQuery
 
 
 MAX_ARTIFACT_BYTES = 8*1024*1024  # 11.4/R13 IPC response-size guard, bytes.
@@ -214,6 +216,16 @@ def make_router(runner, comparison):
     @router.get('/preprocess/operators')
     def operators():
         return capabilities(runner.operators)
+
+    @router.get('/preprocess/operator-catalog')
+    def operator_catalog(adapter: Annotated[str | None, Query(max_length=80)] = None):
+        if adapter is not None and adapter not in ADAPTERS:
+            raise DataError('INVALID_REQUEST', '未知算子 adapter')
+        return {'catalog_version': 1, 'authority': 'advisory_only', 'operators': catalog(adapter)}
+
+    @router.post('/preprocess/operator-catalog/evaluate')
+    def evaluate_operator(request: CatalogQuery):
+        return describe(request.adapter, request.op, request.params, version=request.version, context=request.context)
 
     @router.get('/preprocess/submissions/{submission_ref}')
     def submission_result(submission_ref: UUID,owner_session_id:Annotated[UUID|None,Query()]=None):

@@ -1,8 +1,8 @@
 import { classificationOperators, type ExperimentStep } from './preprocessing-form';
 import { useState } from 'react';
 
-export default function ClassificationPreprocessingFields({ steps, onChange, disabled }: {
-  steps: ExperimentStep[]; onChange(steps: ExperimentStep[]): void; disabled: boolean;
+export default function ClassificationPreprocessingFields({ steps, onChange, disabled, operators = classificationOperators }: {
+  steps: ExperimentStep[]; onChange(steps: ExperimentStep[]): void; disabled: boolean; operators?: string[];
 }) {
   const [op, setOp] = useState('savgol');
   const update = (index: number, key: string, value: number | string | null) =>
@@ -18,8 +18,8 @@ export default function ClassificationPreprocessingFields({ steps, onChange, dis
   return <fieldset disabled={disabled}><legend>分类预处理步骤</legend>
     <p>参数写入训练方案；需要学习的参数仅在训练折内拟合，再应用于验证和测试数据。</p>
     <label>算子<select value={op} onChange={event => setOp(event.target.value)}>
-      {classificationOperators.map(value => <option key={value}>{value}</option>)}</select></label>
-    <button type="button" onClick={() => onChange([...steps, { op }])}>添加一步</button>
+      {operators.map(value => <option key={value}>{value}</option>)}</select></label>
+    <button type="button" disabled={!operators.includes(op)} onClick={() => { if (operators.includes(op)) onChange([...steps, { op }]); }}>添加一步</button>
     <ol>{steps.map((step, index) => <li key={`${index}-${step.op}`}><strong>{index + 1} · {step.op}</strong>
       <button type="button" disabled={index === 0} onClick={() => { const next = [...steps]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; onChange(next); }}>上移</button>
       <button type="button" disabled={index === steps.length - 1} onClick={() => { const next = [...steps]; [next[index + 1], next[index]] = [next[index], next[index + 1]]; onChange(next); }}>下移</button>

@@ -1,29 +1,25 @@
-"""Explicit publication policy; registering an operator does not expose it to AI."""
-import os
+"""Compatible image discovery projected from the shared operator catalog."""
+from spectrumagent.operator_catalog import IMAGE_UI, ai_operators, describe, image_bindings
 
-UI_OPERATORS = ('snv', 'sg_smooth', 'sg_derivative', 'standardize',
-                'crop', 'resample', 'pca', 'mnf', 'ica', 'continuum')
-_LEGACY_AI_OPERATORS = ('snv', 'sg_smooth', 'sg_derivative', 'standardize')
-# 开发期放开：AI 与界面共享全部算子目录；SPECTRUMAGENT_OPEN_ACCESS=0 可恢复原白名单。
-AI_OPERATORS = UI_OPERATORS if os.environ.get('SPECTRUMAGENT_OPEN_ACCESS', '1') != '0' else _LEGACY_AI_OPERATORS
+UI_OPERATORS = IMAGE_UI
+AI_OPERATORS = ai_operators()
 
 
 def capabilities(registry):
     result = []
+    declared = {op: (model, impl) for op, _, model, impl in image_bindings()}
     for name in UI_OPERATORS:
         entry = registry.resolve(name, 1)
-        constraints, conditions = [], []
-        if name.startswith('sg_'):
-            constraints = ['window 为正奇数', 'polyorder 为非负整数且严格小于 window',
-                           'mode 默认为 interp']
-            if name == 'sg_derivative':
-                constraints.append('order 为 1 或 2')
-            conditions = ['interp 模式的 window 不得超过该步骤输入的有效 bands']
-        elif name in {'crop', 'resample'}:
-            conditions = ['需要当前有效波长轴；轴来源由界面核验，不能猜测']
-        elif name in {'pca', 'mnf', 'ica'}:
-            conditions = ['n_components 不得超过输入维数及有效拟合样本容量']
-        result.append({'op': name, 'version': 1, 'ai_enabled': name in AI_OPERATORS,
-                       'params_schema': entry.params_schema, 'parameter_constraints': constraints,
-                       'data_conditions': conditions})
+        row = describe('preprocess.image_run', name)
+        row['implementation_match'] = (entry.model, entry.impl) == declared[name]
+        if not row['implementation_match']:
+            row['identity'], row['identities'] = None, []
+            row['capabilities'] = {cap: dict(available=False, applicable=False,
+                reasons=['调用方替换了已注册内核/参数模型；目录没有该自定义实现的身份与能力声明'], pending=[])
+                for cap in row['capabilities']}
+        row['params_schema'] = entry.params_schema
+        constraints = ['参数由 ' + row['parameter_model'] + ' 校验', row['semantics']['mathematics']]
+        conditions = [item['rule'] for item in row['input_conditions']]
+        result.append({**row, 'ai_enabled': name in ai_operators(),
+                       'parameter_constraints': constraints, 'data_conditions': conditions})
     return result

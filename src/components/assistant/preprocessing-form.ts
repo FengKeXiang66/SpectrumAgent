@@ -1,4 +1,6 @@
 import type { Step } from '../preprocess/types';
+import surfaces from '../preprocess/operator-surfaces.json' with { type: 'json' };
+import type { OperatorDescription } from '../preprocess/operator-catalog';
 
 export type EditorKind = 'classification' | 'recipe';
 export type ExperimentStep = { op: string; [key: string]: string | number | null | undefined };
@@ -7,9 +9,10 @@ export type EditorState = {
   steps: (Step | ExperimentStep)[]; recipe_id: string | null; name: string;
   recipes: { id: string; name: string }[]; axis: number[]; bands: number; axis_cube_id: string | null; busy?: boolean;
   last_form_ok?: boolean; last_form_id?: string;
+  operators?: OperatorDescription[];
   members?: { cube_id: string; status: 'ready' | 'need_annotation' | 'need_preprocess'; recipe_id?: string | null }[];
 };
-export const classificationOperators = ['savgol', 'snv', 'l2', 'center', 'standard_scale', 'pca'];
+export const classificationOperators: string[] = surfaces.classification;
 export function recipeMemberStatus(data: EditorState | null, cubeId: string): 'ready' | 'need_annotation' | 'need_preprocess' {
   const member = data?.members?.find(row => row.cube_id === cubeId);
   if (!member) return 'need_annotation';

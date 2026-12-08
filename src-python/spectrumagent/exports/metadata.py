@@ -5,15 +5,8 @@ from spectrumagent.contracts import DataModelV2, axis_fingerprint, fingerprint, 
 from spectrumagent.contracts.schema_v2 import Axis, Processing
 from spectrumagent.data import DataError
 from spectrumagent.data.readers.header import key_name
+from spectrumagent.operator_catalog import identity
 from .common import digest, write_json
-
-
-CANONICAL = {'reflectance': 'reflectance', 'snv': 'snv', 'sg_smooth': 'savgol_smooth',
-             'sg_derivative': 'savgol_derivative', 'crop': 'wavelength_crop',
-             'resample': 'wavelength_resample', 'pca': 'pca', 'mnf': 'mnf', 'ica': 'ica',
-             'continuum': 'continuum_removal'}
-STANDARD = {'standard': 'standard_scale', 'minmax': 'minmax_scale',
-            'area': 'area_normalize', 'vector': 'vector_normalize'}
 
 
 def values(stage='unknown', quantity='unknown', *, processing=False):
@@ -27,9 +20,8 @@ def values(stage='unknown', quantity='unknown', *, processing=False):
 def operation(op, version, method=None):
     if type(version) is not int or version != 1:
         raise DataError('EXPORT_CALIBRATION_MISMATCH', '无法映射 report 算子实现版本')
-    name = STANDARD[method] if op == 'standardize' else CANONICAL[op]
-    return dict(canonical_id='spectral.' + name, adapter='preprocess.image_run.' + op,
-                implementation_version=str(version))
+    # The replay boundary still rejects MSC/EMSC before metadata production.
+    return identity(op, version, {'method': method})
 
 
 def processing_none():

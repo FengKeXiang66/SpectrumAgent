@@ -6,10 +6,12 @@ read by desktop components, never serialized into model context.
 from typing import Annotated, Literal
 import json
 
-from pydantic import Field
+from pydantic import Field, FiniteFloat
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.preprocess import submissions
+from spectrumagent.operator_catalog import catalog, describe
+from spectrumagent.operator_conditions import InputFacts
 from ..tool_context import owner_session
 from . import ToolInput, Reference, NoArguments, _run_summary
 
@@ -17,6 +19,41 @@ from . import ToolInput, Reference, NoArguments, _run_summary
 class Page(ToolInput):
     offset: Annotated[int, Field(ge=0)] = 0
     limit: Annotated[int, Field(ge=1, le=100)] = 32
+
+
+class OperatorParameters(ToolInput):
+    # Closed discovery envelope, not an execution parameter model. The catalog
+    # subsequently validates the selected adapter's real model.
+    method: str | None = None
+    window: int | None = None
+    polyorder: int | None = None
+    mode: str | None = None
+    order: int | None = None
+    derivative: int | None = None
+    delta_nm: FiniteFloat | None = None
+    ddof: int | None = None
+    epsilon: FiniteFloat | None = None
+    clip: bool | None = None
+    zero_std: str | None = None
+    source: list[FiniteFloat] | None = None
+    target: list[FiniteFloat] | None = None
+    range: list[FiniteFloat] | None = None
+    reference: list[FiniteFloat] | None = None
+    polynomial_order: int | None = None
+    n_components: int | None = None
+    random_state: int | None = None
+    top_k: int | None = None
+    threshold: FiniteFloat | None = None
+
+
+class OperatorDiscovery(ToolInput):
+    adapter: Literal['preprocess.image_run', 'preprocess.matrix', 'modeling.regression',
+                     'modeling.classification', 'experiments.pipeline',
+                     'spectral_tables.preprocess', 'spectral_tables.modeling'] | None = None
+    op: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    version: Annotated[int, Field(ge=1)] = 1
+    params: OperatorParameters = Field(default_factory=OperatorParameters)
+    context: InputFacts | None = None
 
 
 class RunPage(Page):
@@ -382,7 +419,7 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
 
     entries = [
         ('preprocess.runs',RunPage,'查询固定提交的整批预处理结果并分页；未给提交时只读本会话最近一次实际提交；也可明确 run_ids 或 cube_id，unknown 不算失败，不重跑',runs,runner is not None),
-        ('preprocess.operators',NoArguments,'读取全部已开放算子的版本、必填参数、默认值和校验条件，不执行',lambda a:operator_summary(runner),runner is not None),
+        ('preprocess.operators',OperatorDiscovery,'查询共用算子目录；空参数兼容影像开放清单，可指定adapter/op/version及参数和输入条件。分别报告执行、方案、完整结果、冻结重放和建模能力；未满足或未知条件不代表可执行，不授权、不拟合',lambda a:operator_summary(runner,a),runner is not None),
         ('projects.paths_set',ProjectPaths,'登记数据源和输出根，复用设置界面路径验证及写守卫；返回配置状态',paths_set,paths is not None),
         ('preprocess.recipe_select',RecipeSelect,'项目选用或取消选用明确配方',select,runner is not None),
         ('modeling.targets',TargetQuery,'查询样品连续量目标及字段引用',targets,database is not None),
@@ -406,13 +443,37 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
         registry.register(name,schema,description,handler if ready else None)
 
 
-def operator_summary(runner):
+def operator_summary(runner, query=None):
     from spectrumagent.preprocess.capabilities import capabilities
+    if query and query.op:
+        rows = [describe(query.adapter or 'preprocess.image_run', query.op, query.params.model_dump(exclude_unset=True),
+                         version=query.version, context=query.context)]
+    elif query and query.adapter:
+        rows = catalog(query.adapter)
+    else:
+        rows = capabilities(runner.recipes.registry)
     out = {}
-    for i, row in enumerate(capabilities(runner.recipes.registry),1):
+    for i, row in enumerate(rows,1):
         out[f'operator_{i}_name'] = row['op']
         out[f'operator_{i}_version'] = row['version']
-        out[f'operator_{i}_ai_enabled'] = row['ai_enabled']
+        out[f'operator_{i}_implemented'] = row['implemented']
+        if not row['implemented']:
+            out[f'operator_{i}_reason'] = row['capabilities']['execute']['reasons'][0]
+            continue
+        out[f'operator_{i}_ai_enabled'] = row.get('ai_enabled', row['publication']['agent'])
+        out[f'operator_{i}_adapter'] = row['adapter']
+        out[f'operator_{i}_implementation_version'] = row['implementation_version']
+        out[f'operator_{i}_mathematics'] = row['semantics']['mathematics']
+        out[f'operator_{i}_fit_scope'] = row['semantics']['fit_scope']
+        for capability, value in row['capabilities'].items():
+            out[f'operator_{i}_{capability}'] = value['available']
+            if value['applicable'] is not None:
+                out[f'operator_{i}_{capability}_applicable'] = value['applicable']
+            out[f'operator_{i}_{capability}_assessment'] = 'pending' if value['applicable'] is None else 'applicable' if value['applicable'] else 'inapplicable'
+            out[f'operator_{i}_{capability}_conditions'] = '；'.join(value['reasons'] + value['pending'])
+        for j, value in enumerate(row['identities'], 1):
+            out[f'operator_{i}_identity_{j}'] = value['canonical_id']
+            out[f'operator_{i}_identity_{j}_selector'] = ','.join(f'{k}={v}' for k,v in value['selector'].items())
         schema = row['params_schema']
         out[f'operator_{i}_required'] = '、'.join(schema.get('required',[]))
         for key,value in schema.get('properties',{}).items():
@@ -420,8 +481,8 @@ def operator_summary(runner):
             if value.get('enum'):out[f'operator_{i}_options_{key}']='、'.join(map(str,value['enum']))
             if 'default' in value and type(value['default']) in (str,int,float,bool):
                 out[f'operator_{i}_default_{key}'] = value['default']
-        out[f'operator_{i}_conditions'] = '；'.join(row['parameter_constraints']+row['data_conditions'])
-    out['count'] = len(capabilities(runner.recipes.registry))
+        out[f'operator_{i}_conditions'] = '；'.join(item['rule'] for item in row['input_conditions'])
+    out['count'] = len(rows)
     return out
 
 

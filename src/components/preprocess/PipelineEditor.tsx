@@ -21,8 +21,8 @@ function TargetEditor({ target, onChange }: { target: unknown; onChange: (axis: 
   </div>;
 }
 
-export default function PipelineEditor({ steps, onChange, initialAxis, bands, disabled = false }: {
-  steps: Step[]; onChange: (steps: Step[]) => void; initialAxis: number[]; bands: number; disabled?: boolean;
+export default function PipelineEditor({ steps, onChange, initialAxis, bands, disabled = false, operators = OPERATORS }: {
+  steps: Step[]; onChange: (steps: Step[]) => void; initialAxis: number[]; bands: number; disabled?: boolean; operators?: readonly string[];
 }) {
   const [op, setOp] = useState<string>('snv');
   const change = (index: number, params: Params) => onChange(steps.map((step, i) => i === index ? { ...step, params } : step));
@@ -36,9 +36,9 @@ export default function PipelineEditor({ steps, onChange, initialAxis, bands, di
   return <fieldset disabled={disabled} className="pp-editor"><legend>算子链 · v1</legend>
     <p className="pp-hint pp-chain-hint">按顺序执行</p>
     <div className="pp-add-operator">
-    <select aria-label="添加算子" value={op} onChange={e => setOp(e.target.value)}>{OPERATORS.map(name => <option key={name}
+    <select aria-label="添加算子" value={op} onChange={e => setOp(e.target.value)}>{operators.map(name => <option key={name}
       disabled={['crop', 'resample'].includes(name) && !initialAxis.length}>{name}</option>)}</select>{' '}
-    <button type="button" className="pp-add-step" disabled={['crop', 'resample'].includes(op) && !initialAxis.length} onClick={() => onChange([...steps, { op, version: 1, params: {} }])}>添加一步</button>
+    <button type="button" className="pp-add-step" disabled={!operators.includes(op) || ['crop', 'resample'].includes(op) && !initialAxis.length} onClick={() => { if (operators.includes(op)) onChange([...steps, { op, version: 1, params: {} }]); }}>添加一步</button>
     </div>
     {!initialAxis.length && <p>数据集无波长轴，crop/resample 禁用。</p>}
     <ol className="pp-step-chain">{steps.map((step, index) => {

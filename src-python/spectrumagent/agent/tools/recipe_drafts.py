@@ -6,7 +6,7 @@ from pydantic import Field, model_validator
 from spectrumagent.data import DataError
 from spectrumagent.preprocess import submissions
 from ..tool_context import owner_session
-from ..open_access import OPEN_ACCESS
+from spectrumagent.operator_catalog import ai_operators
 from . import Reference, ToolInput
 
 
@@ -112,9 +112,8 @@ def summary(draft):
     result['validation_valid'] = draft['validation_result']['valid']
     result['step_count'] = len(draft['pipeline']['steps'])
     result.update({f'metadata_{key}':value for key,value in draft.get('metadata',{}).items()})
-    legacy = {'snv','sg_smooth','sg_derivative','standardize'}
     for index,step in enumerate(draft['pipeline']['steps'][:256],1):
-        allowed = step['op'] in (legacy | {'crop','resample','pca','mnf','ica','continuum'} if OPEN_ACCESS else legacy)
+        allowed = step['op'] in ai_operators()
         result[f'step_{index}_op'] = step['op'] if allowed else 'unsupported'
         result[f'step_{index}_version'] = step['version']
         if allowed:
