@@ -75,7 +75,9 @@ class DatasetIntake:
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
-        if any(Path(path).suffix.lower()=='.csv' for path in paths) and not re.search(r'如何|怎么|是否|能否|不要|不用',text):
+        if (paths and all(Path(path).suffix.lower() == '.csv' for path in paths)
+                and not re.search(r'如何|怎么|是否|能否|不要|不用', text)
+                and not re.search(r'分组|划分|清单|manifest|映射|实物|目标值|连续量|测量值|排除|配对|中心|原图|标注|推理', text, re.I)):
             return self.generate(machine, content, 'csv_table', None)
         state = self.read(machine.session_id)
         from spectrumagent.experiments.workspace_training import OPEN

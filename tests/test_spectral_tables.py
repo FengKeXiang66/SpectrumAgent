@@ -186,3 +186,18 @@ def test_csv_chat_routes_to_the_column_mapping_form_without_image_annotation(app
     reply,_=send(f'导入 CSV "{path}" 然后直接建模')
     assert 'CSV 光谱表' in reply['content'] and '无需图像标注' in reply['content']
     assert application.state.dataset_registry.catalog()['total']==0
+
+
+@pytest.mark.parametrize('message', [
+    '提供分组表 "{csv}"',
+    '使用配对 MANIFEST "{csv}"',
+    '数据在 "{folder}" 和 "{csv}"',
+])
+def test_auxiliary_or_mixed_csv_paths_bypass_spectral_table_intake(application, tmp_path, message):
+    from test_data_intake import session
+    from test_experiment_conversation import ScriptedModel, machine_for
+
+    sid, _ = session(application)
+    machine = machine_for(application, sid, ScriptedModel())
+    content = message.format(csv=tmp_path / 'metadata.CSV', folder=tmp_path)
+    assert machine.tools.data_intake.route(machine, content) is None
