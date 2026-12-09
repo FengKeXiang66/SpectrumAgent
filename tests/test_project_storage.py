@@ -220,6 +220,51 @@ def test_disconnected_project_does_not_prevent_other_project_saving(workspace, t
     assert guard.for_database(workspace.database).project_outputs[first] == first_root
 
 
+def test_sam_binary_state_projects_losslessly_and_can_be_read_again(workspace, tmp_path):
+    import base64
+    from hashlib import sha256
+    from spectrumagent.annotation.engines.sam import packed, unpacked
+    from spectrumagent.storage.workspaces import persist
+    app = create_app(workspace, EngineIdentity())
+    project = make_project(app, workspace, tmp_path/'chosen')
+    cube_id, _, _, _ = annotated(app, tmp_path, project)
+    payload = packed({'rows': [[1, 2, 2]], 'score': 0.875, 'model_name': 'SAM'})
+    with connect_database(workspace.database) as db:
+        db.execute('INSERT INTO annotation_sam_view VALUES (?,?,?,?)', ('view', cube_id, 'hash', '{}'))
+        db.execute('INSERT INTO annotation_sam_candidate(ref,cube_id,view_ref,revision,group_ref,payload) VALUES (?,?,?,?,?,?)',
+                   ('candidate', cube_id, 'view', 1, 'group', payload))
+    root = workspace.product_root
+    state = json.loads((root/'project.json').read_text('utf-8'))
+    binary = state['state']['annotation_sam_candidate'][0]['payload']
+    assert binary == dict(kind='sqlite_blob', encoding='base64', data=base64.b64encode(payload).decode('ascii'),
+                          size_bytes=len(payload), sha256=sha256(payload).hexdigest())
+    assert unpacked(base64.b64decode(binary['data'], validate=True))['rows'] == [[1, 2, 2]]
+    with connect_database(workspace.database) as db:
+        assert db.execute('SELECT payload FROM annotation_sam_candidate').fetchone()[0] == payload
+    persist(workspace.database, projects={project})
+    assert json.loads((root/'project.json').read_text('utf-8')) == state
+    assert project not in guard.for_database(workspace.database).project_save_errors
+
+
+def test_invalid_projection_reports_file_field_and_type_without_losing_local_commit(workspace, tmp_path):
+    from spectrumagent.storage.workspaces import persist
+    app = create_app(workspace, EngineIdentity())
+    project = make_project(app, workspace, tmp_path/'chosen')
+    root = workspace.product_root
+    previous = (root/'project.json').read_bytes()
+    with connect_database(workspace.database) as db:
+        db.execute('CREATE TABLE projection_probe(project_id TEXT, value REAL)')
+        db.execute('INSERT INTO projection_probe VALUES (?,?)', (project, float('inf')))
+    error = guard.for_database(workspace.database).project_save_errors[project]
+    assert str(root/'project.json') in error
+    assert 'state.projection_probe[0].value' in error and 'float' in error
+    assert (root/'project.json').read_bytes() == previous
+    with connect_database(workspace.database) as db:
+        assert db.execute('SELECT value FROM projection_probe').fetchone()[0] == float('inf')
+    with pytest.raises(ValueError, match='projection_probe'):
+        persist(workspace.database, projects={project})
+
+
 def test_experiment_products_use_bound_project_and_remain_discoverable(workspace, tmp_path):
     from test_experiments import config_for
     from spectrumagent.experiments.schema import ExperimentConfig

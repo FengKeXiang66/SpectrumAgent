@@ -5,8 +5,11 @@ Numerical products live directly in the chosen project directory; committed
 conversation and annotation state is also published there as readable JSON.
 """
 from contextlib import closing
+import base64
+from hashlib import sha256
 import json
 import logging
+import math
 from pathlib import Path
 import sqlite3
 import shutil
@@ -38,10 +41,38 @@ def product_root(paths):
     return guard.project_outputs.get(project, paths.root)
 
 
+class ProjectionError(ValueError):
+    """A projection failure without logging the contents of the user's state."""
+
+    def __init__(self, path, field, value_type, reason):
+        self.path, self.field, self.value_type = path, field, value_type
+        super().__init__(f'{path}；字段 {field}；类型 {value_type}；{reason}')
+
+
+def projection_value(value, path, field='$'):
+    # SQLite BLOBs (notably compressed SAM masks) are legitimate state, not
+    # strings. Preserve their exact bytes with an explicit, verifiable encoding.
+    if isinstance(value, bytes):
+        return dict(kind='sqlite_blob', encoding='base64',
+                    data=base64.b64encode(value).decode('ascii'),
+                    size_bytes=len(value), sha256=sha256(value).hexdigest())
+    if value is None or type(value) in (str, int, bool):
+        return value
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ProjectionError(path, field, 'float', '非有限数不能写入 JSON')
+        return value
+    if type(value) is list:
+        return [projection_value(item, path, f'{field}[{i}]') for i, item in enumerate(value)]
+    if type(value) is dict and all(type(key) is str for key in value):
+        return {key: projection_value(item, path, f'{field}.{key}') for key, item in value.items()}
+    raise ProjectionError(path, field, type(value).__name__, '不支持的 JSON 字段类型')
+
+
 def atomic_json(path, value):
     from spectrumagent.storage import guard as storage
+    text = json.dumps(projection_value(value, path), ensure_ascii=False, allow_nan=False, indent=2)
     storage.mkdir(path.parent, parents=True, exist_ok=True)
-    text = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2)
     if path.is_file() and path.read_text(encoding='utf-8') == text:
         return
     temporary = path.with_name('.' + path.name + '.' + uuid4().hex + '.tmp')
@@ -52,6 +83,18 @@ def atomic_json(path, value):
     finally:
         if temporary.exists():
             storage.unlink(temporary)
+
+
+def record_projection_error(guard, project, root, error):
+    target = getattr(error, 'path', None) or getattr(error, 'filename', None) or root
+    detail = str(error) if isinstance(error, ProjectionError) else f'{target}（{type(error).__name__}）'
+    if isinstance(error, OSError):
+        detail += f'；系统错误 {error.winerror if hasattr(error, "winerror") else error.errno}'
+    guard.project_save_errors[project] = (
+        '上下文同步失败，本机 SQLite 记录已保留；项目目录 JSON 投影未完成：' + detail +
+        '。请检查错误字段或指定目录后重试；未切换保存位置。')
+    logging.getLogger(__name__).error('PROJECT_STATE_SYNC_FAILED project=%s target=%s field=%s value_type=%s error_type=%s',
+        project, target, getattr(error, 'field', None), getattr(error, 'value_type', None), type(error).__name__)
 
 
 def migrate_products(paths, project, old, target, *, legacy_output=None):
@@ -189,11 +232,10 @@ def persist(database, *, projects=None, strict=True):
             try:
                 _persist_project(db, project, root, tables)
                 guard.project_save_errors.pop(project, None)
-            except (OSError, ValueError, TypeError, sqlite3.Error, DataError):
-                guard.project_save_errors[project] = '上下文同步失败，本机记录已保留；请检查项目目录并重新保存位置'
+            except (OSError, ValueError, TypeError, sqlite3.Error, DataError) as error:
+                record_projection_error(guard, project, root, error)
                 if strict:
                     raise
-                logging.getLogger(__name__).error('PROJECT_STATE_SYNC_FAILED')
 
 
 def _persist_project(db, project, root, tables):
@@ -254,9 +296,8 @@ def persist_committed(database):
     if guard is not None and guard.project_outputs:
         try:
             persist(database, strict=False)
-        except (OSError, ValueError, TypeError, sqlite3.Error, DataError):
+        except (OSError, ValueError, TypeError, sqlite3.Error, DataError) as error:
             # Do not turn a post-commit publication failure into a rollback of
             # already committed artifact files. Retry on the next commit.
-            for project in guard.project_outputs:
-                guard.project_save_errors[project] = '上下文同步失败，本机记录已保留；请检查项目目录并重新保存位置'
-            logging.getLogger(__name__).error('PROJECT_STATE_SYNC_FAILED')
+            for project, root in guard.project_outputs.items():
+                record_projection_error(guard, project, root, error)
