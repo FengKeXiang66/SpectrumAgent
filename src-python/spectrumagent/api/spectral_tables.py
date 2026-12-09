@@ -127,7 +127,11 @@ def make_router(paths,service=None):
             legacy=service.inspect_legacy(body.table_id)
             return dict(record=legacy['record'],sample_mapping_status=legacy['sample_mapping_status'],shape=list(legacy['X'].shape))
         dataset=service.read_dataset(body.table_id)
-        return dict(record=dataset.record,metadata=dataset.metadata.model_dump(mode='json'),cache_status=dataset.cache_status)
+        from spectrumagent.contracts.csv_v3 import number_text
+        preview=[dict(info={k:str(v) if k=='y' and v is not None else v for k,v in info.items()},
+                      features=[number_text(v,dataset.metadata.matrix.storage_dtype) for v in values])
+                 for info,values in zip(dataset.table.row_info[:5],dataset.table.X[:5])]
+        return dict(record=dataset.record,metadata=dataset.metadata.model_dump(mode='json'),cache_status=dataset.cache_status,preview=preview)
     @router.post('/download')
     def download(body:Download):
         raw=service.csv_store.download(body.table_id,body.filename)

@@ -6341,6 +6341,84 @@
         }
       }
     },
+    "/api/v1/agent/extractions/inputs": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Inputs",
+        "operationId": "inputs_api_v1_agent_extractions_inputs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__extraction__models__SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/current": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Current",
+        "operationId": "current_api_v1_agent_extractions_current_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__extraction__models__SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/extractions/prepare": {
       "post": {
         "tags": [
@@ -6469,7 +6547,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Commit"
+                "$ref": "#/components/schemas/AcceptAnswer"
               }
             }
           },
@@ -6621,6 +6699,376 @@
         ],
         "summary": "Reconcile",
         "operationId": "reconcile_api_v1_agent_extractions_reconcile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/methods": {
+      "get": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Methods",
+        "operationId": "methods_api_v1_agent_csv_preprocessing_methods_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/prepare": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Prepare",
+        "operationId": "prepare_api_v1_agent_csv_preprocessing_prepare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__csv_preprocessing__models__Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/current": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Current",
+        "operationId": "current_api_v1_agent_csv_preprocessing_current_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__csv_preprocessing__models__SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/execute": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Execute",
+        "operationId": "execute_api_v1_agent_csv_preprocessing_execute_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__csv_preprocessing__models__Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/review": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Review",
+        "operationId": "review_api_v1_agent_csv_preprocessing_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/accept-answer": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Accept",
+        "operationId": "accept_api_v1_agent_csv_preprocessing_accept_answer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/commit": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Commit",
+        "operationId": "commit_api_v1_agent_csv_preprocessing_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/cancel-draft": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_api_v1_agent_csv_preprocessing_cancel_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/task": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Query",
+        "operationId": "query_api_v1_agent_csv_preprocessing_task_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/csv-preprocessing/reconcile": {
+      "post": {
+        "tags": [
+          "csv-preprocessing"
+        ],
+        "summary": "Reconcile",
+        "operationId": "reconcile_api_v1_agent_csv_preprocessing_reconcile_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -10185,6 +10633,35 @@
           "op"
         ],
         "title": "Absorbance"
+      },
+      "AcceptAnswer": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "operation_ref": {
+            "type": "string",
+            "title": "Operation Ref"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "adopt_suggestions": {
+            "type": "boolean",
+            "title": "Adopt Suggestions",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_ref",
+          "review_token"
+        ],
+        "title": "AcceptAnswer"
       },
       "AcceptRequest": {
         "properties": {
@@ -15623,6 +16100,36 @@
         ],
         "title": "PairingAction"
       },
+      "PartialStep": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "snv",
+              "l2",
+              "savgol",
+              "absorbance",
+              "continuum",
+              "crop",
+              "resample"
+            ],
+            "title": "Op"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Params"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op"
+        ],
+        "title": "PartialStep"
+      },
       "Pipeline": {
         "properties": {
           "steps": {
@@ -19135,6 +19642,104 @@
         "type": "object",
         "title": "ExportRequest"
       },
+      "spectrumagent__csv_preprocessing__models__Prepare": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Client Request Id"
+          },
+          "table_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Table Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartialStep"
+                },
+                "type": "array",
+                "maxItems": 12,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "precision": {
+            "type": "string",
+            "enum": [
+              "float64",
+              "float32_lossy"
+            ],
+            "title": "Precision",
+            "default": "float64"
+          },
+          "reprocess_confirmed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reprocess Confirmed"
+          },
+          "new_processing_intent": {
+            "type": "boolean",
+            "title": "New Processing Intent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "table_id",
+          "name"
+        ],
+        "title": "Prepare"
+      },
+      "spectrumagent__csv_preprocessing__models__SessionQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Session Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionQuery"
+      },
       "spectrumagent__csv_store__models__Prepare": {
         "properties": {
           "session_id": {
@@ -19265,6 +19870,20 @@
           "name"
         ],
         "title": "Prepare"
+      },
+      "spectrumagent__extraction__models__SessionQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionQuery"
       }
     }
   }

@@ -9,6 +9,15 @@ class SavedInput(Closed):
     annotation_version_id:Id
 
 
+class SessionQuery(Closed):
+    session_id:str
+
+
+from spectrumagent.csv_store.models import Commit
+class AcceptAnswer(Commit):
+    adopt_suggestions:bool=False
+
+
 class Prepare(Closed):
     session_id:str
     client_request_id:Annotated[str,Field(pattern=r'^[0-9a-f-]{36}$')]

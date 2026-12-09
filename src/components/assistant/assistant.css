@@ -317,3 +317,16 @@
 .spectral-tables table { border-collapse: collapse; font-size: 12px; }
 .spectral-tables td,.spectral-tables th { border: 1px solid #d6dfe6; padding: 4px 8px; white-space: nowrap; }
 .spectral-tables [role=alert] { color: #ad2424; }
+.extraction-panel { margin: 8px 12px; padding: 12px; border: 1px solid #b6cadd; border-radius: 8px; background: #f7fafc; }
+.extraction-panel summary { cursor: pointer; font-weight: 650; color: #234e70; }
+.extraction-panel fieldset { border: 0; padding: 8px 0; display: grid; gap: 10px; min-width: 0; }
+.extraction-panel label { display: grid; gap: 4px; }
+.extraction-panel .extraction-source { display: flex; align-items: flex-start; gap: 6px; }
+.extraction-panel textarea,.extraction-panel select { width: 100%; box-sizing: border-box; padding: 8px; font: inherit; }
+.extraction-panel button { margin: 6px 6px 4px 0; }
+.extraction-panel dl { display: grid; gap: 5px; }
+.extraction-panel dl>div { display: grid; grid-template-columns: 8em 1fr; gap: 8px; overflow-wrap: anywhere; }
+.extraction-panel dd { margin: 0; }
+.extraction-panel [role=alert] { color: #ad2424; }
+.extraction-panel table { border-collapse: collapse; font-size: 12px; }
+.extraction-panel td,.extraction-panel th { border: 1px solid #d6dfe6; padding: 4px 8px; white-space: nowrap; }

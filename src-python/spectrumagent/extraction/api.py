@@ -3,7 +3,7 @@ from fastapi import APIRouter
 from spectrumagent import projects
 from spectrumagent.tasks import Caller
 from spectrumagent.csv_store.models import Commit,TaskQuery
-from .models import Prepare
+from .models import Prepare,SessionQuery,AcceptAnswer
 from .kernel import METHODS
 
 
@@ -16,6 +16,10 @@ def router(service):
     def methods():
         from spectrumagent.operator_catalog import describe
         return dict(methods=[describe('extraction.image',m) for m in METHODS])
+    @api.post('/inputs')
+    def inputs(body:SessionQuery):return service.inputs(caller(body.session_id))
+    @api.post('/current')
+    def current(body:SessionQuery):return service.current(caller(body.session_id))
     @api.post('/prepare')
     def prepare(body:Prepare):return service.prepare(caller(body.session_id),body)
     @api.post('/execute')
@@ -26,7 +30,7 @@ def router(service):
     @api.post('/review')
     def review(body:TaskQuery):return service.review(caller(body.session_id),body.operation_ref)
     @api.post('/accept-answer')
-    def accept(body:Commit):return service.accept_answer(caller(body.session_id),body.operation_ref,body.review_token)
+    def accept(body:AcceptAnswer):return service.accept_answer(caller(body.session_id),body.operation_ref,body.review_token,adopt_suggestions=body.adopt_suggestions)
     @api.post('/commit')
     def commit(body:Commit):return service.commit(caller(body.session_id),body.operation_ref,body.review_token)
     @api.post('/cancel-draft')

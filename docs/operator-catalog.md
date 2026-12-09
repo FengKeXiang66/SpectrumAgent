@@ -81,3 +81,7 @@ MSC/EMSC 的关闭依据是 ReportReplay 的显式拒绝分支；即使 report.p
 ## T05 后续接线
 
 T05 提示词模板复用本目录的三层身份、参数 schema、默认值和数学说明；仅 UI/Agent 发布交集与 T04 实际动作条件通过时可核验，不能以目录查询作为授权。详见 [模板实施说明](operator-prompt-templates.md)。
+
+## N04b1 CSV 无拟合适配
+
+新增真实 `csv.preprocess` adapter：snv、l2、savgol（平滑／一阶／二阶）、absorbance、continuum、crop、resample。参数、科学前提、非有限值及实际内核版本见 [CSV 预处理契约](contracts/csv-preprocessing.md)。能力仅经指定 CSV、N02 和可信原生动作进入 N07a/CsvStore；目录 available 不是授权。旧 `spectral_tables.*` 计算能力仍关闭，不回退 NPZ；拟合、训练及新阶段界面未开放。上文 T03 数量与验收是历史事实，不作为本次完整回归基线。
