@@ -1,4 +1,4 @@
-"""Project-owned spectral tables; CSV rows are samples, never image pixels."""
+"""Project-owned CSV observations and read-only historical spectral tables."""
 import csv
 import json
 from pathlib import Path
@@ -28,36 +28,24 @@ def fail(message, code='SPECTRAL_TABLE_INVALID'):
 
 
 def csv_rows(path, encoding):
+    from spectrumagent.csv_store.convert import external_rows
+    from spectrumagent.csv_store.store import bounded, MAX_CSV
     path = Path(path)
-    if not path.is_absolute() or path.suffix.lower() != '.csv' or not path.is_file():
-        fail('请选择存在的 CSV 文件绝对路径')
-    if path.stat().st_size > 256 * 1024 * 1024:
-        fail('CSV 超过 256 MB，请拆分后导入')
-    try:
-        with path.open('r', encoding=encoding, newline='') as stream:
-            reader = csv.reader(stream, strict=True)
-            header = [value.strip() for value in next(reader, [])]
-            if not header or any(not value for value in header) or len(set(header)) != len(header):
-                fail('CSV 首行须为非空且不重复的列名')
-            rows = []
-            for number, row in enumerate(reader, 2):
-                if not row or all(not value.strip() for value in row):
-                    continue
-                if len(row) != len(header):
-                    fail(f'CSV 第 {number} 行列数与表头不一致')
-                rows.append([value.strip() for value in row])
-                if len(rows) * len(header) > MAX_VALUES:
-                    fail('CSV 超过一千万个单元格，请拆分后导入')
-    except (UnicodeError, csv.Error) as error:
-        fail('CSV 编码或分隔格式无法读取，请核对 UTF-8／GB18030 编码及逗号分隔')
-    if not rows:
-        fail('CSV 没有样本数据')
-    return path.resolve(), header, rows
+    if not path.is_absolute() or path.suffix.lower() != '.csv':
+        fail('请选择 CSV 文件绝对路径')
+    raw=bounded(path,MAX_CSV)
+    try:header,rows = external_rows(raw,encoding)
+    except (ValueError,UnicodeError,csv.Error) as error:
+        fail('CSV 编码或结构不合法：'+str(error)[:300])
+    from spectrumagent.csv_store.store import sha
+    return path.resolve(),header,rows,sha(raw)
 
 
 class SpectralTables:
     def __init__(self, paths):
         self.paths, self.database = paths, paths.database
+        from spectrumagent.csv_store import CsvStore
+        self.csv_store = CsvStore(paths)
         with connect_database(self.database) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS spectral_table (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id),
@@ -79,83 +67,35 @@ class SpectralTables:
             project = self.identity(db)
             tables = [json.loads(r[0]) for r in db.execute('SELECT document FROM spectral_table WHERE project_id=? ORDER BY created_at,id', (project,))]
             runs = [json.loads(r[0]) for r in db.execute('SELECT document FROM spectral_table_run WHERE project_id=? ORDER BY created_at,id', (project,))]
-        return {'tables': tables, 'runs': runs}
+        return {'tables': [dict(r,storage_kind=r.get('storage_kind','legacy_readonly')) for r in tables], 'runs': runs}
 
     def inspect(self, body):
         with connect_database(self.database) as db:
             self.identity(db)
-        path, header, rows = csv_rows(body.path, body.encoding)
+        path, header, rows, content_sha = csv_rows(body.path, body.encoding)
         spectral = [name for name in header if WAVE.fullmatch(name) and float(WAVE.fullmatch(name)[1]) > 0]
         targets = [name for name in header if name.lower() in {'label','class','target','y','标签','类别','目标值','含量'}]
         samples = [name for name in header if name.lower() in {'sample_id','sample','样品编号','样本编号','样品','id'}]
-        return {'name':path.stem, 'sha256':sha256(path), 'columns':header, 'row_count':len(rows),
+        return {'name':path.stem, 'sha256':content_sha, 'columns':header, 'row_count':len(rows),
                 'preview':rows[:5], 'suggested_spectra':spectral,
                 'suggested_target':targets[0] if len(targets)==1 else '',
                 'suggested_sample':samples[0] if len(samples)==1 else ''}
 
-    def _save_table(self, session_id, name, X, y, samples, document):
-        identifier = str(uuid4())
-        folder = self.paths.product_root/'spectra'/identifier
-        guard.mkdir(folder, parents=True, exist_ok=True)
-        target = folder/'data.npz'
-        with guard.temporary_directory(dir=folder, prefix='.save-') as temp:
-            temporary = Path(temp)/'data.npz'
-            with guard.resolve_write(temporary, kind='SPECTRAL_TABLE').open('wb') as stream:
-                np.savez_compressed(stream, X=X, y=np.asarray(y, dtype=str), sample_ids=np.asarray(samples, dtype=str),
-                                    wavelengths_nm=np.asarray(document['wavelengths_nm'], dtype=float))
-            guard.replace(temporary, target)
-        document.update(id=identifier, name=name, n_samples=len(X), n_bands=X.shape[1],
-                        has_target=bool(len(y)), sample_grouped=bool(document.get('sample_column')),
-                        data_relative=f'spectra/{identifier}/data.npz', sha256=sha256(target), created_at=now())
-        with connect_database(self.database) as db:
-            project = self.identity(db, session_id)
-            db.execute('INSERT INTO spectral_table VALUES(?,?,?,?,?,?)',
-                       (identifier, project, session_id, name, json.dumps(document, ensure_ascii=False), document['created_at']))
-        atomic_json(folder/'metadata.json', document)
-        return document
+    def _save_table(self, *args, **kwargs):
+        fail('新数据集必须通过 N02/N07a CSV 权威发布接口保存', 'CSV_PRIMARY_REQUIRED')
 
     def import_csv(self, body):
-        with connect_database(self.database) as db:
-            self.identity(db, body.session_id)
-        path, header, rows = csv_rows(body.path, body.encoding)
-        if sha256(path) != body.source_sha256:
-            fail('CSV 在预览后发生变化，请重新读取并确认列配置', 'SOURCE_CHANGED')
-        columns = body.spectral_columns
-        selected = [*columns, *([body.target_column] if body.target_column else []), *([body.sample_column] if body.sample_column else [])]
-        if len(columns) < 2 or len(selected) != len(set(selected)) or any(name not in header for name in selected):
-            fail('请选择至少两个光谱列；光谱、目标和样品编号列须互不重叠且存在于 CSV 中')
-        waves = body.wavelengths_nm
-        if waves is None:
-            waves = []
-            for name in columns:
-                match = WAVE.fullmatch(name)
-                if not match:
-                    fail('光谱列名不是波长，请填写逐列对应的波长列表')
-                suffix = (match[2] or body.wavelength_unit).lower().replace('µ','u').replace('μ','u')
-                if suffix != body.wavelength_unit:
-                    fail('列名中的波长单位与所选单位不一致')
-                waves.append(float(match[1]) * (1000 if suffix=='um' else 1))
-        axis = np.asarray(waves, dtype=float)
-        if axis.shape != (len(columns),) or not np.isfinite(axis).all() or np.any(axis<=0) or np.any(np.diff(axis)<=0):
-            fail('波长须与光谱列逐一对应，以 nm 表示，有限、正数且严格递增')
-        indices = [header.index(name) for name in columns]
-        try:
-            X = np.asarray([[row[index] for index in indices] for row in rows], dtype=np.float64)
-        except ValueError:
-            fail('光谱列含空值或非数值，请先清理或更正列配置')
-        if not np.isfinite(X).all():
-            fail('光谱列含 NaN 或无穷值，不会静默填补或删除样本')
-        y = [row[header.index(body.target_column)] for row in rows] if body.target_column else []
-        samples = [row[header.index(body.sample_column)] for row in rows] if body.sample_column else [str(i+1) for i in range(len(X))]
-        if any(not value for value in y+samples):
-            fail('目标值或样品编号含空值，请先补齐或取消该列选择')
-        storage = guard.for_database(self.database)
-        if not any(path.is_relative_to(root) for root in (storage.root, *storage.project_outputs.values())):
-            storage.add_sources([path])
-        return self._save_table(body.session_id, body.name.strip() or path.stem, X, y, samples,
-            {'source_path':str(path), 'source_sha256':body.source_sha256, 'spectral_columns':columns,
-             'target_column':body.target_column, 'sample_column':body.sample_column,
-             'stage':body.stage, 'wavelengths_nm':axis.tolist(), 'history':[], 'encoding':body.encoding})
+        fail('请使用已接入 N02/N07a 的原生 CSV 导入接口', 'CSV_PRIMARY_REQUIRED')
+
+    def read_dataset(self, identifier, *, cache=True):
+        return self.csv_store.read(identifier, cache=cache)
+
+    def inspect_legacy(self, identifier):
+        record, arrays = self.csv_store.legacy(identifier)
+        return {'record':dict(record,storage_kind='legacy_readonly'), 'X':arrays['X'],
+                'y':arrays['y'], 'legacy_sample_ids':arrays['sample_ids'],
+                'sample_mapping_status':'unknown' if not record.get('sample_grouped') else 'legacy_declared',
+                'wavelengths_nm':arrays['wavelengths_nm']}
 
     def _record(self, identifier, table='spectral_table'):
         with connect_database(self.database) as db:
@@ -167,11 +107,9 @@ class SpectralTables:
 
     def _load(self, identifier):
         record = self._record(identifier)
-        path = self.paths.product_root/record['data_relative']
-        if not path.is_file() or sha256(path) != record['sha256']:
-            fail('项目光谱数据副本缺失或变化，请恢复文件或重新导入', 'SOURCE_CHANGED')
-        with np.load(path, allow_pickle=False) as arrays:
-            return record, arrays['X'].copy(), arrays['y'].copy(), arrays['sample_ids'].copy()
+        if record.get('storage_kind') == 'csv_v3':
+            fail('CSV 的预处理、训练与预测适配尚未交付；不会回落到 NPZ', 'CSV_STAGE_NOT_ADAPTED')
+        fail('历史 NPZ 只读；请明确另存为 CSV 后等待相应阶段适配', 'CSV_LEGACY_READONLY')
 
     @staticmethod
     def _steps(record, steps, allow_reprocess):

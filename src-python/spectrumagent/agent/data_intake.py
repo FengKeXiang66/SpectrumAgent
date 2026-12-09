@@ -391,7 +391,7 @@ class DatasetIntake:
         try:
             check()
             if action == 'csv_table':
-                yield finish('这是 CSV 光谱表，请在上方“CSV 光谱表”入口读取预览，确认光谱列、标签／目标值列和数据阶段。可以仅预处理，也可直接分类或回归建模，无需图像标注。',card=False)
+                yield finish('这是 CSV 光谱表或特征表，请在上方“CSV 光谱表”入口读取预览，明确特征、目标类型、样品、采集批次和轴语义后保存为 CSV＋v3。无需图像标注；缺项保留追问草稿。CSV 预处理、训练和预测适配尚未交付，当前只保存、读取和查看历史结果。',card=False)
                 return
             if action in TRAIN_ACTIONS:
                 if (expected_id or command) and (not state or (expected_id or command[2]) != state['id']):

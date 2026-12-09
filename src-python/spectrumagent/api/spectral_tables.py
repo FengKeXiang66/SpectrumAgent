@@ -1,9 +1,17 @@
 from typing import Literal
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 from spectrumagent.experiments.schema import Step
 from spectrumagent.spectral_tables import SpectralTables
 from spectrumagent.data import DataError
+from spectrumagent.csv_store.models import Prepare, Commit, TaskQuery, Download, DatasetQuery
+from spectrumagent.tasks import Caller
+from spectrumagent.csv_store.store import sha
+from backend.database import connect_database
+from spectrumagent import projects
+from uuid import NAMESPACE_URL, UUID, uuid5
+import base64
+from starlette.responses import Response
 
 
 class Input(BaseModel):
@@ -52,8 +60,8 @@ class Predict(Input):
     run_id: str
 
 
-def make_router(paths):
-    service=SpectralTables(paths)
+def make_router(paths,service=None):
+    service=service or SpectralTables(paths)
     router=APIRouter(prefix='/api/v1/agent/spectral-tables',tags=['spectral-tables'])
     router.add_api_route('',service.list,methods=['GET'])
     def execute(operation,body):
@@ -63,8 +71,78 @@ def make_router(paths):
             raise DataError('SPECTRAL_TABLE_PARAMETERS','参数与当前样本、波段或类别数量不兼容，请核对预处理和模型参数') from None
     @router.post('/inspect')
     def inspect(body:Inspect): return service.inspect(body)
+    def intake(request,session_id):
+        caller=Caller(project_id=projects.session_project(paths.database,session_id),session_id=session_id,
+                      principal='authenticated-desktop-user',channel='native-csv')
+        return request.app.state.csv_intake,caller
+    @router.post('/prepare')
+    def prepare(body:Prepare,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.prepare(caller,body)
     @router.post('/import')
-    def import_csv(body:Import): return service.import_csv(body)
+    def import_csv(body:Prepare,request:Request):
+        worker,caller=intake(request,body.session_id)
+        _,reference,request_sha=worker.request_identity(caller,body)
+        with connect_database(paths.database) as db:
+            original=db.execute('SELECT request_sha256 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone()
+        if original:
+            if original[0]!=request_sha:raise DataError('CSV_OPERATION_CONFLICT','同一用户操作引用对应不同配置')
+            try:return worker.query(caller,reference)
+            except DataError as error:
+                if error.code!='TASK_NOT_FOUND':raise
+        review=worker.prepare(caller,body)
+        # Another identical request may have completed between the initial
+        # lookup and preparation. Return its real receipt, not a draft shape.
+        if 'task' in review:return review
+        if review['review_token'] is None:return review
+        return worker.commit(caller,review['operation_ref'],review['review_token'])
+    @router.post('/commit')
+    def commit(body:Commit,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.commit(caller,body.operation_ref,body.review_token)
+    @router.post('/accept-answer')
+    def accept_answer(body:Commit,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.accept_answer(caller,body.operation_ref,body.review_token)
+    @router.post('/cancel-draft')
+    def cancel_draft(body:Commit,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.cancel_draft(caller,body.operation_ref,body.review_token)
+    @router.post('/task')
+    def task(body:TaskQuery,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.query(caller,body.operation_ref)
+    @router.post('/review')
+    def review(body:TaskQuery,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.review(caller,body.operation_ref)
+    @router.post('/resume')
+    def resume(body:TaskQuery,request:Request):
+        worker,caller=intake(request,body.session_id)
+        return worker.resume(caller,body.operation_ref)
+    @router.post('/read')
+    def read(body:DatasetQuery):
+        record=service.csv_store.record(body.table_id)
+        if record.get('storage_kind')!='csv_v3':
+            legacy=service.inspect_legacy(body.table_id)
+            return dict(record=legacy['record'],sample_mapping_status=legacy['sample_mapping_status'],shape=list(legacy['X'].shape))
+        dataset=service.read_dataset(body.table_id)
+        return dict(record=dataset.record,metadata=dataset.metadata.model_dump(mode='json'),cache_status=dataset.cache_status)
+    @router.post('/download')
+    def download(body:Download):
+        raw=service.csv_store.download(body.table_id,body.filename)
+        if len(raw)>5*1024*1024:raise DataError('CSV_DOWNLOAD_LIMIT','大文件请使用经过核验的 files 二进制下载入口')
+        return dict(filename=body.filename,sha256=sha(raw),content_base64=base64.b64encode(raw).decode('ascii'))
+    @router.get('/{table_id}/files/{filename}')
+    def download_file(table_id:str,filename:str):
+        # Validate the full authority before sending the frozen bounded bytes;
+        # later filesystem edits cannot change an in-flight download.
+        if filename not in ('data.csv','metadata.json','evidence.json','original.csv','data.npz'):
+            raise DataError('CSV_DOWNLOAD_INVALID','下载文件不在登记白名单内')
+        body=Download(table_id=table_id,filename=filename)
+        raw=service.csv_store.download(body.table_id,body.filename)
+        return Response(raw,media_type='application/octet-stream',headers={
+            'Content-Disposition':f'attachment; filename="{body.filename}"','X-Content-SHA256':sha(raw)})
     @router.post('/preprocess')
     def preprocess(body:Transform): return execute(service.preprocess,body)
     @router.post('/train')

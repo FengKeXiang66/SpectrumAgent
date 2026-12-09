@@ -88,7 +88,9 @@ def test_fixed_intent_sources_and_no_tasks_from_preview(env):
     assert count(env)==0
     with connect_database(s.database) as db:
         assert db.execute('SELECT COUNT(*) FROM business_operation_intent').fetchone()[0]==0
-    assert app.state.task_protocol.registry._adapters=={} and app.state.task_protocol.authorizer is None
+    production=list(app.state.task_protocol.registry._adapters.values())
+    assert [a.operation.canonical_id for a in production]==['dataset.csv.publish']
+    assert app.state.task_protocol.authorizer is not None  # N04a real native intake only, no test provider.
     assert not any('task_protocol' in str(t) for t in app.state.agent_tools.snapshot())
 
 

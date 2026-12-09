@@ -5766,6 +5766,45 @@
         }
       }
     },
+    "/api/v1/agent/spectral-tables/prepare": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Prepare",
+        "operationId": "prepare_api_v1_agent_spectral_tables_prepare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/spectral-tables/import": {
       "post": {
         "tags": [
@@ -5777,12 +5816,373 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Import"
+                "$ref": "#/components/schemas/Prepare"
               }
             }
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/commit": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Commit",
+        "operationId": "commit_api_v1_agent_spectral_tables_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/accept-answer": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Accept Answer",
+        "operationId": "accept_answer_api_v1_agent_spectral_tables_accept_answer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/cancel-draft": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Cancel Draft",
+        "operationId": "cancel_draft_api_v1_agent_spectral_tables_cancel_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/task": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Task",
+        "operationId": "task_api_v1_agent_spectral_tables_task_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/review": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Review",
+        "operationId": "review_api_v1_agent_spectral_tables_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/resume": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Resume",
+        "operationId": "resume_api_v1_agent_spectral_tables_resume_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/read": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Read",
+        "operationId": "read_api_v1_agent_spectral_tables_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/download": {
+      "post": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Download",
+        "operationId": "download_api_v1_agent_spectral_tables_download_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Download"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/spectral-tables/{table_id}/files/{filename}": {
+      "get": {
+        "tags": [
+          "spectral-tables"
+        ],
+        "summary": "Download File",
+        "operationId": "download_file_api_v1_agent_spectral_tables__table_id__files__filename__get",
+        "parameters": [
+          {
+            "name": "table_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Table Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Filename"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -10354,6 +10754,142 @@
         ],
         "title": "AssignedSamples"
       },
+      "Axis": {
+        "properties": {
+          "axis_kind": {
+            "type": "string",
+            "enum": [
+              "wavelength",
+              "component",
+              "feature",
+              "unknown"
+            ],
+            "title": "Axis Kind"
+          },
+          "feature_count": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Feature Count"
+          },
+          "wavelengths": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelengths"
+          },
+          "wavelength_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "nm",
+                  "um",
+                  "µm",
+                  "μm"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Unit"
+          },
+          "names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 160,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Names"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 160,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units"
+          },
+          "fingerprint_policy": {
+            "type": "string",
+            "enum": [
+              "definition_only",
+              "implementation_bound"
+            ],
+            "title": "Fingerprint Policy"
+          },
+          "implementation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "axis_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Axis Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "axis_kind",
+          "feature_count",
+          "wavelengths",
+          "wavelength_unit",
+          "names",
+          "units",
+          "fingerprint_policy",
+          "implementation",
+          "axis_sha256"
+        ],
+        "title": "Axis"
+      },
       "BandResponse": {
         "properties": {
           "id": {
@@ -11472,6 +12008,30 @@
         ],
         "title": "ColorPreview"
       },
+      "Commit": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "operation_ref": {
+            "type": "string",
+            "title": "Operation Ref"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_ref",
+          "review_token"
+        ],
+        "title": "Commit"
+      },
       "ComparePlans": {
         "properties": {
           "card_id": {
@@ -11879,6 +12439,20 @@
         ],
         "title": "CustomRequest"
       },
+      "DatasetQuery": {
+        "properties": {
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "table_id"
+        ],
+        "title": "DatasetQuery"
+      },
       "DatasetRecord": {
         "properties": {
           "id": {
@@ -12042,6 +12616,32 @@
           "doodle"
         ],
         "title": "DoodleSeed"
+      },
+      "Download": {
+        "properties": {
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          },
+          "filename": {
+            "type": "string",
+            "enum": [
+              "data.csv",
+              "metadata.json",
+              "evidence.json",
+              "original.csv",
+              "data.npz"
+            ],
+            "title": "Filename"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "table_id",
+          "filename"
+        ],
+        "title": "Download"
       },
       "DraftAddRequest": {
         "properties": {
@@ -13045,109 +13645,6 @@
           "sample_id"
         ],
         "title": "ImageMember"
-      },
-      "Import": {
-        "properties": {
-          "path": {
-            "type": "string",
-            "title": "Path"
-          },
-          "encoding": {
-            "type": "string",
-            "enum": [
-              "utf-8-sig",
-              "gb18030"
-            ],
-            "title": "Encoding",
-            "default": "utf-8-sig"
-          },
-          "session_id": {
-            "type": "string",
-            "title": "Session Id"
-          },
-          "source_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Source Sha256"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 100,
-            "title": "Name",
-            "default": ""
-          },
-          "spectral_columns": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Spectral Columns"
-          },
-          "target_column": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Column"
-          },
-          "sample_column": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sample Column"
-          },
-          "wavelength_unit": {
-            "type": "string",
-            "enum": [
-              "nm",
-              "um"
-            ],
-            "title": "Wavelength Unit"
-          },
-          "wavelengths_nm": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "number"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Wavelengths Nm"
-          },
-          "stage": {
-            "type": "string",
-            "enum": [
-              "raw_dn",
-              "reflectance",
-              "preprocessed"
-            ],
-            "title": "Stage"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "path",
-          "session_id",
-          "source_sha256",
-          "spectral_columns",
-          "wavelength_unit",
-          "stage"
-        ],
-        "title": "Import"
       },
       "ImportRequest": {
         "properties": {
@@ -14240,6 +14737,179 @@
         ],
         "title": "MSC"
       },
+      "Mapping": {
+        "properties": {
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8-sig",
+              "gb18030"
+            ],
+            "title": "Encoding"
+          },
+          "feature_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Feature Columns"
+          },
+          "storage_dtype": {
+            "type": "string",
+            "enum": [
+              "uint8",
+              "uint16",
+              "uint32",
+              "uint64",
+              "int8",
+              "int16",
+              "int32",
+              "int64",
+              "float64",
+              "float32"
+            ],
+            "title": "Storage Dtype"
+          },
+          "precision": {
+            "type": "string",
+            "enum": [
+              "preserve",
+              "float32_lossy"
+            ],
+            "title": "Precision"
+          },
+          "target_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Column"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression",
+              "none"
+            ],
+            "title": "Target Kind"
+          },
+          "target_dtype": {
+            "type": "string",
+            "enum": [
+              "integer",
+              "float64",
+              "utf8",
+              "none"
+            ],
+            "title": "Target Dtype"
+          },
+          "target_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Unit"
+          },
+          "sample_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Column"
+          },
+          "batch_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Column"
+          },
+          "source_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Column"
+          },
+          "grouping_basis": {
+            "type": "string",
+            "enum": [
+              "source",
+              "sample",
+              "batch",
+              "unknown"
+            ],
+            "title": "Grouping Basis"
+          },
+          "grouping_scope_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grouping Scope Id"
+          },
+          "axis": {
+            "$ref": "#/components/schemas/Axis"
+          },
+          "values": {
+            "$ref": "#/components/schemas/ValueSemantics"
+          },
+          "missing_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Tokens"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "encoding",
+          "feature_columns",
+          "storage_dtype",
+          "precision",
+          "target_column",
+          "target_kind",
+          "target_dtype",
+          "target_unit",
+          "sample_column",
+          "batch_column",
+          "source_column",
+          "grouping_basis",
+          "grouping_scope_id",
+          "axis",
+          "values",
+          "missing_tokens"
+        ],
+        "title": "Mapping"
+      },
       "MeanSpectrum": {
         "properties": {
           "id": {
@@ -15040,6 +15710,64 @@
           "seed"
         ],
         "title": "PreflightRequest"
+      },
+      "Prepare": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}$",
+            "title": "Client Request Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ordinary_without_complete_batches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ordinary Without Complete Batches"
+          },
+          "new_import_intent": {
+            "type": "boolean",
+            "title": "New Import Intent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "source",
+          "name",
+          "mapping"
+        ],
+        "title": "Prepare"
       },
       "PreprocessCompareRequest": {
         "properties": {
@@ -16521,6 +17249,76 @@
         "title": "SimpleLabelRequest",
         "description": "Minimal workbench creation: the user supplies only a name and a color.\n\nThe internal code and tree path are generated here so no structured\nregistration ever leaks into the annotation UI."
       },
+      "Source": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "external",
+              "canonical",
+              "legacy"
+            ],
+            "title": "Mode"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "source_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Sha256"
+          },
+          "metadata_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Path"
+          },
+          "evidence_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Path"
+          },
+          "legacy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legacy Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "path",
+          "source_sha256"
+        ],
+        "title": "Source"
+      },
       "SpectrumDataSet": {
         "properties": {
           "name": {
@@ -17292,6 +18090,25 @@
         ],
         "title": "TargetValue"
       },
+      "TaskQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "operation_ref": {
+            "type": "string",
+            "title": "Operation Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_ref"
+        ],
+        "title": "TaskQuery"
+      },
       "TaskRetry": {
         "properties": {
           "request_id": {
@@ -17707,6 +18524,103 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ValueSemantics": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "raw_dn",
+              "reflectance",
+              "absorbance",
+              "preprocessed",
+              "unknown"
+            ],
+            "title": "Stage"
+          },
+          "quantity": {
+            "type": "string",
+            "enum": [
+              "dn",
+              "reflectance",
+              "absorbance",
+              "intensity",
+              "transformed",
+              "unknown"
+            ],
+            "title": "Quantity"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "scale": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
+          "declaration_source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "processing",
+              "legacy_unknown"
+            ],
+            "title": "Declaration Source"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "quantity",
+          "unit",
+          "scale",
+          "offset",
+          "declaration_source",
+          "warnings"
+        ],
+        "title": "ValueSemantics"
       },
       "VerifyResult": {
         "properties": {

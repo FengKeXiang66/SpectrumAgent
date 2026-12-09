@@ -1,0 +1,415 @@
+"""Bounded immutable publication over the existing spectral_table registry.
+
+CSV + metadata are authoritative. The publication journal is resource evidence,
+not another task/status ledger; all execution remains in business_operation.
+"""
+from contextlib import closing
+from dataclasses import dataclass
+from hashlib import sha256
+from io import BytesIO
+import json
+import base64
+from pathlib import Path
+from uuid import UUID, uuid4
+import zipfile
+
+import numpy as np
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.actions.evidence import output_root
+from spectrumagent.contracts.versions import parse_data_document
+from spectrumagent.contracts.schema_v2 import canonical_json, fingerprint
+from spectrumagent.contracts.schema_v3 import DataModelV3, verify_batch_declaration, verify_support, verify_protocol_reference
+from spectrumagent.contracts.csv_v3 import CsvTable, decode_csv
+from spectrumagent.data import DataError
+from spectrumagent.exports.common import safe_path, export_file
+from spectrumagent.preprocess import submissions
+from spectrumagent.storage import guard
+from spectrumagent.tasks import Result, Output
+
+MAX_CSV = 16*1024*1024
+MAX_META = 4*1024*1024
+MAX_VALUES = 250_000
+MAX_ARRAY_BYTES = 32*1024*1024
+MAX_SOURCE_BYTES = 2*1024*1024*1024
+CACHE_VERSION = 'SA-CSV-NPZ-CACHE-1'
+
+
+def fail(detail, code='CSV_DATASET_INVALID', **context):
+    raise DataError(code,detail,**context)
+
+
+def sha(raw):
+    return sha256(raw).hexdigest()
+
+
+def json_bytes(value):
+    return (json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False,separators=(',',':'))+'\n').encode('utf-8')
+
+
+def json_value(raw):
+    def pairs(items):
+        value={}
+        for k,v in items:
+            if k in value:fail('JSON 存在重复键')
+            value[k]=v
+        return value
+    return json.loads(raw.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _:fail('JSON 非有限值非法'))
+
+
+def bounded(path, maximum):
+    path=Path(path)
+    if not path.is_file() or path.stat().st_size>maximum:
+        fail('文件不可用或超过本轮资源上限','CSV_RESOURCE_LIMIT')
+    with path.open('rb') as stream:
+        raw=stream.read(maximum+1)
+    if len(raw)>maximum:fail('文件超过本轮资源上限','CSV_RESOURCE_LIMIT')
+    return raw
+
+
+@dataclass(frozen=True)
+class Bundle:
+    csv: bytes
+    metadata: bytes
+    evidence: bytes
+    original: bytes | None = None
+
+    def files(self):
+        return {'data.csv':self.csv,'metadata.json':self.metadata,'evidence.json':self.evidence,
+                **({'original.csv':self.original} if self.original is not None else {})}
+
+
+@dataclass(frozen=True)
+class Dataset:
+    record: dict
+    metadata: DataModelV3
+    table: CsvTable
+    X: np.ndarray
+    cache_status: str
+    evidence: dict
+
+
+class CsvStore:
+    def __init__(self, paths, *, fault=None):
+        self.paths,self.database=paths,paths.database
+        self.fault=fault or (lambda _:None)
+        with connect_database(self.database) as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS spectral_table (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id),
+                session_id TEXT NOT NULL REFERENCES agent_session(id), name TEXT NOT NULL,
+                document TEXT NOT NULL, created_at TEXT NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS csv_publication (
+                task_id TEXT PRIMARY KEY REFERENCES business_operation(operation_id),
+                project_id TEXT NOT NULL REFERENCES project(id), session_id TEXT NOT NULL REFERENCES agent_session(id),
+                artifact_id TEXT UNIQUE NOT NULL, plan_json TEXT NOT NULL)''')
+            db.execute('''CREATE TRIGGER IF NOT EXISTS csv_publication_immutable_update BEFORE UPDATE ON csv_publication
+                BEGIN SELECT RAISE(ABORT,'immutable CSV publication plan'); END''')
+            db.execute('''CREATE TRIGGER IF NOT EXISTS csv_publication_immutable_delete BEFORE DELETE ON csv_publication
+                BEGIN SELECT RAISE(ABORT,'immutable CSV publication plan'); END''')
+
+    def root(self):
+        with connect_database(self.database) as db:project=projects.require_project(db,projects.current(db))
+        return output_root(self.paths,project)
+
+    def legacy_root(self):
+        """Original application location only for never-configured legacy records.
+
+        A configured but unavailable project root is always an error, no fallback.
+        """
+        with connect_database(self.database) as db:
+            project=projects.require_project(db,projects.current(db))
+            setting=db.execute('SELECT output_root FROM project_path_settings WHERE project_id=?',(project,)).fetchone()
+        return self.root() if setting and setting[0] else self.paths.root.resolve()
+
+    def record(self, identifier):
+        with connect_database(self.database) as db:
+            project=projects.require_project(db,projects.current(db))
+            row=db.execute('SELECT document FROM spectral_table WHERE id=? AND project_id=?',(identifier,project)).fetchone()
+        if row is None:raise projects.denied()
+        return json_value(row[0].encode('utf-8'))
+
+    def _parents(self, document, seen):
+        for parent in document.parents:
+            if parent.kind=='data_model_v3':
+                loaded=self.read(parent.artifact_id,cache=False,_seen=seen)
+                target=safe_path(self.root(),loaded.record['metadata_relative'])
+                identity=loaded.metadata.identity
+                if (sha(bounded(target,MAX_META)),identity.snapshot_id,identity.data_fingerprint)!=(parent.content_sha256,parent.snapshot_id,parent.data_fingerprint):
+                    fail('v3 父文档、快照或数据指纹变化','CSV_PARENT_CHANGED')
+            elif parent.kind=='legacy_dataset':
+                record,arrays=self.legacy(parent.artifact_id)
+                if record['sha256']!=parent.content_sha256:fail('历史父载体实际摘要不符','CSV_PARENT_CHANGED')
+            else:
+                raw=bounded(export_file(self.paths,self.database,parent.artifact_id,'meta.json'),MAX_META)
+                actual=parse_data_document(raw)
+                if (actual.schema_version!=2 or sha(raw)!=parent.content_sha256 or
+                    actual.identity.project_id!=parent.project_id or actual.identity.artifact_id!=parent.artifact_id or actual.identity.snapshot_id!=parent.snapshot_id or
+                    actual.identity.data_fingerprint!=parent.data_fingerprint):fail('v2 父文档引用不符','CSV_PARENT_CHANGED')
+                from spectrumagent.exports.common import read_manifest
+                for item in read_manifest(self.paths,self.database,parent.artifact_id)['files']:
+                    export_file(self.paths,self.database,parent.artifact_id,item['filename'])
+
+    def validate(self, bundle, *, project=None, seen=()):
+        if len(bundle.csv)>MAX_CSV or max(len(bundle.metadata),len(bundle.evidence))>MAX_META or (bundle.original is not None and len(bundle.original)>MAX_CSV):
+            fail('CSV/元数据/证据超过内存读取上限','CSV_RESOURCE_LIMIT')
+        document=parse_data_document(bundle.metadata)
+        if not isinstance(document,DataModelV3):fail('新数据集必须是 v3')
+        with connect_database(self.database) as db:
+            actual_project=projects.require_project(db,projects.current(db))
+        if document.identity.project_id!=(project or actual_project) or actual_project!=(project or actual_project):
+            fail('CSV 数据集不属于当前可信项目','CSV_SCOPE_MISMATCH')
+        n,b=document.matrix.shape
+        if n*b>MAX_VALUES or n>50_000 or b>4096:fail('本版上限为50000行、4096列、250000个特征值','CSV_RESOURCE_LIMIT')
+        table=decode_csv(bundle.csv,document)
+        evidence=json_value(bundle.evidence)
+        if not {'batch','support','protocol','sources','provenance'}<=set(evidence) or set(evidence)-{'batch','support','protocol','sources','provenance','states'}:
+            fail('CSV 证据结构不符')
+        verify_batch_declaration(document,evidence['batch'])
+        if document.extraction is not None:verify_support(document,evidence['support'])
+        elif evidence['support'] is not None:fail('无提取声明不能携带伪造支持证据')
+        if document.protocol_ref:verify_protocol_reference(document.protocol_ref,evidence['protocol'])
+        elif evidence['protocol'] is not None:fail('未引用协议不能隐含执行协议')
+        states=evidence.get('states',{})
+        expected_states={}
+        for step in ([document.processing.b01] if document.processing.b01 else [])+document.processing.steps:
+            if step.fit_state=='frozen':expected_states[step.fitted_state_ref or ('sha256:'+step.fitted_state_sha256)]=step.fitted_state_sha256
+        if set(document.fitting.state_refs)!={r for r in expected_states if not r.startswith('sha256:')}:
+            fail('拟合引用未与完整变换状态摘要对应，当前不能确认','CSV_STATE_EVIDENCE_INVALID')
+        if type(states) is not dict or set(states)!=set(expected_states):fail('缺少实际冻结状态内容，不能只保留状态文件名','CSV_STATE_EVIDENCE_INVALID')
+        for ref,value in states.items():
+            if type(value) is not dict or set(value)!={'profile','payload'}:fail('冻结状态证据结构不符','CSV_STATE_EVIDENCE_INVALID')
+            if value['profile']=='bytes':actual=sha(base64.b64decode(value['payload'],validate=True))
+            elif value['profile']=='sa-cjson-1':actual=fingerprint(value['payload'])
+            else:fail('冻结状态摘要协议未知','CSV_STATE_EVIDENCE_INVALID')
+            if actual!=expected_states[ref]:fail('实际冻结状态内容与元数据不符','CSV_STATE_EVIDENCE_INVALID')
+        expected={}
+        for source in document.sources:
+            expected.update({(source.source_id,'part:'+part):digest for part,digest in source.source_parts.items()})
+            expected[source.source_id,'annotation']=source.annotation_sha256
+        observed={};source_bytes=0
+        if len(evidence['sources'])>128:fail('来源文件数量超过128','CSV_RESOURCE_LIMIT')
+        for item in evidence['sources']:
+            if set(item)!={'source_id','part','profile','path','payload'}:fail('来源证据结构不符')
+            key=item['source_id'],item['part']
+            if key in observed:fail('来源证据重复')
+            if item['profile']=='sa-cjson-1' and item['path'] is None:
+                digest=fingerprint(item['payload'])
+            elif item['profile']=='bytes' and item['payload'] is None:
+                p=Path(item['path'])
+                if not p.is_absolute() or not p.is_file():fail('原始来源文件不可用','CSV_SOURCE_CHANGED')
+                if p.stat().st_size+source_bytes>MAX_SOURCE_BYTES:fail('来源核验总量超过2GiB','CSV_RESOURCE_LIMIT')
+                h=sha256()
+                with p.open('rb') as stream:
+                    for block in iter(lambda:stream.read(1024*1024),b''):
+                        source_bytes+=len(block)
+                        if source_bytes>MAX_SOURCE_BYTES:fail('核验期间来源超过2GiB','CSV_RESOURCE_LIMIT')
+                        h.update(block)
+                digest=h.hexdigest()
+            else:fail('来源证据摘要协议不符')
+            observed[key]=digest
+        if observed!=expected:fail('实际来源/标注内容与声明不符','CSV_SOURCE_CHANGED')
+        provenance=evidence['provenance']
+        if bundle.original is not None and provenance.get('source_sha256')!=sha(bundle.original):
+            fail('外部原 CSV 副本摘要不符','CSV_SOURCE_CHANGED')
+        self._parents(document,seen)
+        return document,table
+
+    def _bundle(self, folder, plan):
+        if not folder.is_dir() or {p.name for p in folder.iterdir()}!=set(plan['files']):
+            fail('产物目录布局与原发布凭据不符','CSV_AUTHORITY_CHANGED')
+        files={}
+        for name,entry in plan['files'].items():
+            raw=bounded(safe_path(folder,name),MAX_CSV if name in ('data.csv','original.csv') else MAX_META)
+            if len(raw)!=entry['bytes'] or sha(raw)!=entry['sha256']:fail('发布文件实际字节与凭据不符','CSV_AUTHORITY_CHANGED')
+            files[name]=raw
+        return Bundle(files['data.csv'],files['metadata.json'],files['evidence.json'],files.get('original.csv'))
+
+    def publish(self, context, bundle, name):
+        """Trusted stage entry. Same original task/intent => one immutable resource plan."""
+        identifier=str(UUID(context['task_id']))
+        caller=context['intent']['caller'];root=self.root()
+        document,_=self.validate(bundle,project=caller['project_id'])
+        if document.identity.artifact_id!=identifier:fail('产物身份须绑定原任务发布身份')
+        files={k:{'bytes':len(v),'sha256':sha(v)} for k,v in bundle.files().items()}
+        record=dict(id=identifier,name=name,storage_kind='csv_v3',data_relative=f'spectra/{identifier}/data.csv',
+            metadata_relative=f'spectra/{identifier}/metadata.json',evidence_relative=f'spectra/{identifier}/evidence.json',
+            sha256=files['data.csv']['sha256'],metadata_sha256=files['metadata.json']['sha256'],evidence_sha256=files['evidence.json']['sha256'],
+            data_fingerprint=document.identity.data_fingerprint,snapshot_id=document.identity.snapshot_id,
+            n_samples=document.matrix.shape[0],n_bands=document.matrix.shape[1],has_target=document.targets.kind!='none',
+            sample_grouped=document.rows.grouping_basis=='sample',stage=document.values.stage,
+            wavelengths_nm=(document.axis.wavelengths or []) if document.axis.wavelength_unit=='nm' else [],
+            history=[s.model_dump(mode='json') for s in document.processing.steps],
+            task_id=identifier,intent_sha256=context['intent_sha256'],created_at=submissions.now())
+        with connect_database(self.database,timeout=30) as db:
+            db.execute('BEGIN IMMEDIATE')
+            prior=db.execute('SELECT plan_json FROM csv_publication WHERE task_id=?',(identifier,)).fetchone()
+            op=db.execute('''SELECT o.status,i.intent_sha256,i.document_json,i.project_id,i.session_id
+                FROM business_operation o JOIN business_operation_intent i USING(operation_id) WHERE operation_id=?''',(identifier,)).fetchone()
+            if (op is None or op[1]!=context['intent_sha256'] or json_value(op[2].encode())['intent']!=context['intent'] or
+                    tuple(op[3:])!=(caller['project_id'],caller['session_id'])):
+                fail('必须绑定数据库中 N07a 原任务及真实意图')
+            if prior:
+                plan=json_value(prior[0].encode())
+                if plan['files']!=files or plan['intent_sha256']!=context['intent_sha256']:fail('原发布身份绑定不同内容','CSV_PUBLICATION_CONFLICT')
+            else:
+                if op[0]!='running':
+                    fail('必须绑定数据库中 N07a 已认领原任务及真实意图')
+                plan=dict(protocol='SA-CSV-PUBLICATION-1',task_id=identifier,intent_sha256=context['intent_sha256'],files=files,record=record,
+                          project_id=caller['project_id'],session_id=caller['session_id'])
+                db.execute('INSERT INTO csv_publication VALUES(?,?,?,?,?)',(identifier,caller['project_id'],caller['session_id'],identifier,submissions.encode(plan)))
+        self.fault('after_publication_plan')
+        final=safe_path(root,f'spectra/{identifier}')
+        staging=safe_path(root,f'spectra/.staging/{identifier}')
+        # A DB-held publication lock fences other processes, and never replaces
+        # an existing immutable final directory. Resume fills only missing parts.
+        with connect_database(self.database,timeout=30) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if final.exists():
+                self._bundle(final,plan)
+            else:
+                guard.mkdir(staging,parents=True,exist_ok=True)
+                for filename,raw in bundle.files().items():
+                    path=safe_path(staging,filename)
+                    existing=bounded(path,MAX_CSV if filename in ('data.csv','original.csv') else MAX_META) if path.exists() else b''
+                    if existing!=raw[:len(existing)] or len(existing)>len(raw):
+                        fail('原暂存文件内容冲突，保留现场','CSV_PUBLICATION_CONFLICT')
+                    if len(existing)<len(raw):
+                        with guard.resolve_write(path,kind='CSV_STAGING').open('ab' if path.exists() else 'xb') as stream:
+                            middle=len(existing)+(len(raw)-len(existing))//2
+                            stream.write(raw[len(existing):middle]);stream.flush()
+                            import os
+                            os.fsync(stream.fileno())
+                            self.fault('during_'+filename)
+                            stream.write(raw[middle:]);stream.flush();os.fsync(stream.fileno())
+                    self.fault('after_'+filename)
+                self.validate(self._bundle(staging,plan))
+                guard.mkdir(final.parent,parents=True,exist_ok=True)
+                self.fault('before_directory_publish')
+                guard.replace(staging,final)
+        self.fault('after_directory_publish')
+        self.register(context)
+        self.fault('after_registry_commit')
+        return self.result(context)
+
+    def plan(self, identifier):
+        with connect_database(self.database) as db:
+            project=projects.require_project(db,projects.current(db))
+            row=db.execute('SELECT plan_json FROM csv_publication WHERE task_id=? AND project_id=?',(identifier,project)).fetchone()
+        return json_value(row[0].encode()) if row else None
+
+    def register(self, context):
+        plan=self.plan(context['task_id'])
+        if plan is None or plan['intent_sha256']!=context['intent_sha256']:fail('缺少原数据库发布凭据','CSV_PUBLICATION_UNCERTAIN')
+        folder=safe_path(self.root(),f"spectra/{plan['task_id']}")
+        self.validate(self._bundle(folder,plan))
+        with connect_database(self.database,timeout=30) as db:
+            db.execute('BEGIN IMMEDIATE')
+            prior=db.execute('SELECT document,project_id,session_id FROM spectral_table WHERE id=?',(plan['task_id'],)).fetchone()
+            if prior:
+                if json_value(prior[0].encode())!=plan['record'] or tuple(prior[1:])!=(plan['project_id'],plan['session_id']):
+                    fail('原登记与发布凭据冲突','CSV_PUBLICATION_CONFLICT')
+            else:
+                db.execute('INSERT INTO spectral_table VALUES(?,?,?,?,?,?)',(plan['task_id'],plan['project_id'],plan['session_id'],
+                    plan['record']['name'],submissions.encode(plan['record']),plan['record']['created_at']))
+
+    def result(self, context):
+        plan=self.plan(context['task_id'])
+        if plan is None:fail('原发布凭据不存在')
+        loaded=self.read(context['task_id'],cache=False)
+        if loaded.record!=plan['record'] or plan['intent_sha256']!=context['intent_sha256']:fail('任务与产物登记不符')
+        return Result(outputs=[Output(reference_id=context['task_id']+':'+name,kind='csv_dataset_file',content_sha256=e['sha256'],size_bytes=e['bytes'],
+            parents=[p.artifact_id for p in loaded.metadata.parents]) for name,e in sorted(plan['files'].items())],
+            summary=dict(dataset_id=context['task_id'],data_fingerprint=loaded.metadata.identity.data_fingerprint))
+
+    def read(self, identifier, *, cache=True, _seen=()):
+        if identifier in _seen or len(_seen)>=32:fail('父引用循环或超过32层','CSV_PARENT_CHANGED')
+        record=self.record(identifier)
+        if record.get('storage_kind')!='csv_v3':fail('历史 NPZ 只能只读检查或明确另存 CSV','CSV_LEGACY_READONLY')
+        plan=self.plan(record['task_id'])
+        if plan is None or plan['record']!=record:fail('登记与原发布凭据不符','CSV_AUTHORITY_CHANGED')
+        folder=safe_path(self.root(),f'spectra/{identifier}')
+        bundle=self._bundle(folder,plan)
+        doc,table=self.validate(bundle,seen=(*_seen,identifier))
+        if doc.identity.artifact_id!=identifier or doc.identity.snapshot_id!=record['snapshot_id'] or doc.identity.data_fingerprint!=record['data_fingerprint']:
+            fail('元数据、身份与登记关联不符','CSV_AUTHORITY_CHANGED')
+        array=np.asarray(table.X,dtype=doc.matrix.storage_dtype)
+        status='disabled'
+        if cache:array,status=self._cache(record,array)
+        array.setflags(write=False)
+        return Dataset(record,doc,table,array,status,json_value(bundle.evidence))
+
+    def _cache(self, record, expected):
+        folder=safe_path(self.root(),f"cache/csv-v3/{record['id']}")
+        binding=dict(format=CACHE_VERSION,csv_sha256=record['sha256'],metadata_sha256=record['metadata_sha256'],data_fingerprint=record['data_fingerprint'],
+                     shape=list(expected.shape),dtype=expected.dtype.name)
+        try:
+            manifest=json_value(bounded(folder/'manifest.json',MAX_META));raw=bounded(folder/'arrays.npz',MAX_ARRAY_BYTES)
+            if manifest['binding']!=binding or manifest['npz_sha256']!=sha(raw):raise ValueError('cache binding')
+            arrays=safe_npz(raw,{'X'})
+            actual=arrays['X']
+            if actual.shape!=expected.shape or actual.dtype!=expected.dtype or actual.tobytes()!=expected.tobytes():raise ValueError('cache values/layout')
+            return actual,'hit'
+        except (OSError,ValueError,KeyError,DataError,zipfile.BadZipFile,EOFError,TypeError,NotImplementedError):
+            stream=BytesIO();np.savez_compressed(stream,X=expected);raw=stream.getvalue()
+            guard.mkdir(folder,parents=True,exist_ok=True)
+            # Cache replacement is intentional and never writes authority files.
+            for filename,data in [('arrays.npz',raw),('manifest.json',json_bytes(dict(binding=binding,npz_sha256=sha(raw))))]:
+                temporary=folder/('.'+uuid4().hex+'.tmp')
+                guard.resolve_write(temporary,kind='CSV_CACHE').write_bytes(data)
+                guard.replace(temporary,folder/filename)
+            return expected,'rebuilt'
+
+    def legacy(self, identifier):
+        record=self.record(identifier)
+        if record.get('storage_kind')=='csv_v3':fail('此数据集不是历史 NPZ')
+        # Only registered relative locations; never guess a newer carrier.
+        path=safe_path(self.legacy_root(),record['data_relative'])
+        raw=bounded(path,MAX_ARRAY_BYTES)
+        if sha(raw)!=record['sha256']:fail('历史 NPZ 原字节变化','CSV_PARENT_CHANGED')
+        try:arrays=safe_npz(raw,{'X','y','sample_ids','wavelengths_nm'})
+        except (ValueError,OSError,EOFError,TypeError,zipfile.BadZipFile) as error:
+            fail('历史 NPZ 布局或完整性核验失败：'+type(error).__name__,'CSV_LEGACY_INVALID')
+        X=arrays['X']
+        if X.ndim!=2 or X.size>MAX_VALUES or X.dtype.kind not in 'iuf' or list(X.shape)!=[record['n_samples'],record['n_bands']]:
+            fail('历史 NPZ 布局或资源大小不符')
+        if arrays['y'].shape not in ((0,),(len(X),)) or arrays['sample_ids'].shape!=(len(X),) or arrays['wavelengths_nm'].shape!=(X.shape[1],):
+            fail('历史 NPZ 行列布局不符')
+        return record,arrays
+
+    def download(self, identifier, filename):
+        record=self.record(identifier)
+        if record.get('storage_kind')=='csv_v3':
+            self.read(identifier,cache=False)
+            plan=self.plan(record['task_id'])
+            if filename not in plan['files']:fail('下载文件未登记','CSV_DOWNLOAD_INVALID')
+            raw=bounded(safe_path(self.root(),f'spectra/{identifier}/{filename}'),MAX_CSV if filename in ('data.csv','original.csv') else MAX_META)
+            entry=plan['files'][filename]
+            if len(raw)!=entry['bytes'] or sha(raw)!=entry['sha256']:fail('下载期间权威文件变化','CSV_AUTHORITY_CHANGED')
+            return raw
+        if filename!='data.npz':fail('历史载体仅允许原 NPZ 下载','CSV_DOWNLOAD_INVALID')
+        self.legacy(identifier)
+        raw=bounded(safe_path(self.legacy_root(),record['data_relative']),MAX_ARRAY_BYTES)
+        if sha(raw)!=record['sha256']:fail('下载期间历史载体变化','CSV_PARENT_CHANGED')
+        return raw
+
+
+def safe_npz(raw, expected):
+    """Bound compressed and uncompressed layout before numpy can allocate arrays."""
+    if len(raw)>MAX_ARRAY_BYTES:fail('NPZ 超过资源限制','CSV_RESOURCE_LIMIT')
+    with zipfile.ZipFile(BytesIO(raw)) as archive:
+        if {i.filename for i in archive.infolist()}!={name+'.npy' for name in expected} or len(archive.infolist())!=len(expected):
+            raise ValueError('NPZ layout mismatch')
+        if sum(i.file_size for i in archive.infolist())>MAX_ARRAY_BYTES:raise ValueError('NPZ uncompressed limit')
+        for item in archive.infolist():
+            with archive.open(item) as stream:
+                version=np.lib.format.read_magic(stream)
+                if version==(1,0):shape,_,dtype=np.lib.format.read_array_header_1_0(stream)
+                elif version==(2,0):shape,_,dtype=np.lib.format.read_array_header_2_0(stream)
+                else:raise ValueError('unsupported NPY header version')
+                count=1
+                for n in shape:count*=n
+                if dtype.hasobject or count>MAX_VALUES*10 or count*dtype.itemsize>MAX_ARRAY_BYTES:
+                    raise ValueError('NPZ allocation limit/object dtype')
+    with np.load(BytesIO(raw),allow_pickle=False) as arrays:
+        return {name:arrays[name].copy() for name in expected}

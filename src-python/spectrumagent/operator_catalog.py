@@ -151,6 +151,9 @@ def _policy(adapter, op):
                 close(cap, '独立表格预处理未开放跨样本拟合；请放入现有表格建模方案')
     elif adapter == 'spectral_tables.modeling':
         close('save_full_result', '保存训练模型及预测；没有完整变换矩阵导出入口')
+    if adapter.startswith('spectral_tables.'):
+        for capability in CAPABILITIES:
+            close(capability, 'CSV_PRIMARY_ADAPTER_PENDING：CSV 权威链路仅开放保存和读取，计算适配等待 N04b/N05；历史 NPZ 只读')
     return availability, reasons
 
 

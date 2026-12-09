@@ -93,6 +93,16 @@ def migrate_products(paths, project, old, target, *, legacy_output=None):
                         if document.get(key):
                             identifier = str(UUID(document[key]))
                             sources.append((paths.root/'exports'/'split-plans'/(identifier+'.json'), target/'exports'/'split-plans'/(identifier+'.json')))
+            # Spectral tables created before a project output was configured
+            # remain NPZ/JSON byte-for-byte. This is location migration only,
+            # never a startup/first-read format conversion or record backfill.
+            from spectrumagent.exports.common import safe_path
+            for table, prefix in (('spectral_table','spectra'),('spectral_table_run','spectra/runs')):
+                if table not in tables:
+                    continue
+                for identifier, raw in db.execute(f'SELECT id,document FROM "{table}" WHERE project_id=?',(project,)):
+                    relative=prefix+'/'+str(UUID(identifier))
+                    sources.append((safe_path(paths.root,relative),safe_path(target,relative)))
             # Generated training inputs and replay products referenced by a
             # project's durable drafts belong to that project too.
             def referenced(value):
@@ -207,6 +217,8 @@ def _persist_project(db, project, root, tables):
         for table, columns in tables.items():
             if table in action_tables:
                 continue
+            if table in {'csv_publication','csv_intake_source','csv_user_operation'}:
+                continue  # CSV authority/authorization stays out of chats.
             owner = 'session_id' if 'session_id' in columns else 'owner_session_id' if 'owner_session_id' in columns else None
             if owner:
                 state[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE "{owner}"=?', (session['id'],))]

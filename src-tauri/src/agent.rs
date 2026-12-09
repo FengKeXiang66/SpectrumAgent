@@ -219,6 +219,7 @@ pub struct SessionQuery {
 pub enum AgentRequest {
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
     SpectralTables { action: String, #[serde(default)] body: Option<Value> },
+    SpectralTableDownload { table_id: String, filename: String, destination: String },
     ListProjects {},
     LocalExchange { id: String, body: Value },
     CreateProject { name: String, output_root: String },
@@ -345,8 +346,16 @@ fn page_limit(limit: &Option<u32>, maximum: u32) -> Result<(), ForwardError> {
 impl AgentRequest {
     fn validate(&self) -> Result<(), ForwardError> {
         match self {
+            Self::SpectralTableDownload { table_id, filename, destination } => {
+                uuid(table_id)?;
+                let path=std::path::Path::new(destination);
+                if !["data.csv","metadata.json","evidence.json","original.csv","data.npz"].contains(&filename.as_str())
+                    || !path.is_absolute() || destination.len()>4096
+                    || path.extension()!=std::path::Path::new(filename).extension() { return Err(invalid_request()); }
+                Ok(())
+            }
             Self::SpectralTables { action, body } => {
-                if action == "list" && body.is_none() || ["inspect","import","preprocess","train","predict"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
+                if action == "list" && body.is_none() || ["inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
                     Ok(())
                 } else { Err(invalid_request()) }
             }
@@ -622,6 +631,8 @@ impl AgentRequest {
     pub fn destination(&self, port: u16) -> Result<(Url, Method, Option<Value>), ForwardError> {
         self.validate()?;
         let (path, method, body) = match self {
+            Self::SpectralTableDownload { table_id, filename, .. } =>
+                (format!("/api/v1/agent/spectral-tables/{table_id}/files/{filename}"),Method::GET,None),
             Self::SpectralTables { action, body } => if action == "list" {
                 ("/api/v1/agent/spectral-tables".into(), Method::GET, None)
             } else { (format!("/api/v1/agent/spectral-tables/{action}"), Method::POST, body.clone()) },
@@ -1173,6 +1184,9 @@ fn save_experiment_export(identity: &Handshake, url: Url, destination: &str, lim
 
 pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
+    if let AgentRequest::SpectralTableDownload { destination, .. } = request {
+        return save_experiment_export(identity, url, destination, Some(32 * 1024 * 1024));
+    }
     if let AgentRequest::ExperimentExport { destination, kind, .. } | AgentRequest::ArchivedExperimentExport { destination, kind, .. } = request {
         let limit = (kind == "report").then_some(16 * 1024 * 1024);
         return save_experiment_export(identity, url, destination, limit);
@@ -1587,7 +1601,7 @@ mod streaming_tests {
         let (url,method,body)=request.destination(1234)?;
         assert_eq!(url.path(),"/api/v1/agent/spectral-tables");
         assert_eq!(method,Method::GET);assert!(body.is_none());
-        for action in ["inspect","import","preprocess","train","predict"] {
+        for action in ["inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"] {
             let payload=json!({"session_id":"00000000-0000-0000-0000-000000000001"});
             let request=parse_request(json!({"op":"spectral_tables","action":action,"body":payload}))?;
             let (url,method,body)=request.destination(1234)?;
@@ -1723,6 +1737,69 @@ mod streaming_tests {
             Ok(())
         })();
         std::fs::remove_file(folder.join("report.html")).ok();
+        std::fs::remove_dir(folder)?;
+        run
+    }
+    #[test]
+    fn csv_download_checks_identity_fixed_route_and_never_overwrites() -> Result<(), Box<dyn std::error::Error>> {
+        use std::{io::Write, net::TcpListener, thread};
+        let tid = "00000000-0000-0000-0000-000000000002";
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let folder = std::env::temp_dir().join(format!("spectrum-csv-result-{}-{stamp}",std::process::id()));
+        std::fs::create_dir(&folder)?;
+        let run = (|| -> Result<(), Box<dyn std::error::Error>> {
+            for valid_identity in [false, true] {
+                let listener = TcpListener::bind(("127.0.0.1",0))?;
+                listener.set_nonblocking(true)?;
+                let identity = crate::handshake::parse(&serde_json::to_vec(&json!({
+                    "boot_id":"1234abcd","pid":123,"port":listener.local_addr()?.port(),
+                    "token":"0123456789abcdef0123456789abcdef","protocol":1,"version":"0.1.0",
+                    "process_created_at":"2026-10-19T00:00:00.000Z","started_at":"2026-10-19T00:00:00.000Z"
+                }))?)?;
+                let path = folder.join("data.csv");
+                let request = parse_request(json!({"op":"spectral_table_download","table_id":tid,"filename":"data.csv","destination":path}))?;
+                let server = thread::spawn(move || -> std::io::Result<String> {
+                    let deadline = std::time::Instant::now()+Duration::from_secs(5);
+                    let mut socket = loop {
+                        match listener.accept() {
+                            Ok((socket,_))=>break socket,
+                            Err(error) if error.kind()==std::io::ErrorKind::WouldBlock => {
+                                if std::time::Instant::now()>=deadline { return Err(std::io::Error::other("stub accept timeout")); }
+                                thread::sleep(Duration::from_millis(2));
+                            }
+                            Err(error)=>return Err(error),
+                        }
+                    };
+                    socket.set_nonblocking(false)?;
+                    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    let mut incoming=Vec::new();
+                    while !incoming.ends_with(b"\r\n\r\n") && incoming.len()<65536 {
+                        let mut byte=[0];
+                        if socket.read(&mut byte)?==0 { return Err(std::io::Error::other("incomplete request")); }
+                        incoming.push(byte[0]);
+                    }
+                    let boot=if valid_identity {"1234abcd"} else {"different"};
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nX-SpectrumAgent-Boot-Id: {boot}\r\nX-SpectrumAgent-Pid: 123\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\na,b\n1,2\n").as_bytes())?;
+                    Ok(String::from_utf8_lossy(&incoming).into_owned())
+                });
+                let result=forward(&identity,&request);
+                let incoming=server.join().map_err(|_|std::io::Error::other("stub thread failed"))??;
+                assert!(incoming.starts_with(&format!("GET /api/v1/agent/spectral-tables/{tid}/files/data.csv ")));
+                assert!(incoming.to_ascii_lowercase().contains("authorization: bearer 0123456789abcdef0123456789abcdef"));
+                if valid_identity {
+                    assert_eq!(result?["saved"],true);
+                    assert_eq!(std::fs::read(&path)?,b"a,b\n1,2\n");
+                    assert_eq!(forward(&identity,&request).err().map(|e|e.error),Some("EXPORT_DESTINATION_EXISTS".into()));
+                    assert_eq!(std::fs::read(&path)?,b"a,b\n1,2\n");
+                } else {
+                    assert_eq!(result.err().map(|e|e.error),Some("SESSION_IDENTITY_MISMATCH".into()));
+                    assert!(!path.exists());
+                }
+            }
+            assert_eq!(std::fs::read_dir(&folder)?.count(),1); // no partial download remains
+            Ok(())
+        })();
+        std::fs::remove_file(folder.join("data.csv")).ok();
         std::fs::remove_dir(folder)?;
         run
     }

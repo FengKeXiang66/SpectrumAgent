@@ -214,9 +214,9 @@ def test_table_standalone_closed_fitted_paths_are_real_server_rejections(tables,
     record=imported(service,sid,path)
     row=describe('spectral_tables.preprocess',op,params)
     assert row['implemented'] and not row['capabilities']['execute']['available']
-    with pytest.raises(DataError,match='独立预处理仅支持'):
+    with pytest.raises(DataError,match='适配尚未交付'):
         service.preprocess(Transform(session_id=sid,table_id=record['id'],steps=[dict(op=op,**params)]))
-    assert describe('spectral_tables.modeling',op,params)['capabilities']['modeling']['available']
+    assert not describe('spectral_tables.modeling',op,params)['capabilities']['modeling']['available']
 
 
 def test_stage_axis_finiteness_and_training_scope_conditions():
@@ -260,7 +260,7 @@ def test_table_sg_keeps_its_existing_original_axis_validation_and_tolerance():
     assert pipeline.fit_transform(np.asarray(GOLDEN['input'])).shape==(12,3)
     ctx=changed_facts(axis_kind='component',axis_values=None,feature_count=3,
                       table_axis_values=waves,table_feature_count=6)
-    assert describe('spectral_tables.modeling','savgol',step.model_dump(),context=ctx)['capabilities']['execute']['applicable'] is True
+    assert describe('spectral_tables.modeling','savgol',step.model_dump(),context=ctx)['capabilities']['execute']['applicable'] is False
     assert describe('experiments.pipeline','savgol',step.model_dump(),context=ctx)['capabilities']['execute']['applicable'] is False
 
 

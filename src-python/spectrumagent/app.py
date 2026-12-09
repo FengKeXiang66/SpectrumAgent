@@ -112,7 +112,9 @@ def create_app(paths, identity):
     app.state.operator_prompts = OperatorPrompts(app.state.operator_actions)
     app.include_router(make_operator_actions_router(app.state.operator_actions))
     from spectrumagent.api.spectral_tables import make_router as make_spectral_tables_router
-    app.include_router(make_spectral_tables_router(paths))
+    from spectrumagent.spectral_tables import SpectralTables
+    app.state.spectral_tables = SpectralTables(paths)
+    app.include_router(make_spectral_tables_router(paths, app.state.spectral_tables))
     from spectrumagent.modeling.run import TrainingRuns
     from spectrumagent.modeling.registry import ModelRegistry
     from spectrumagent.modeling.inference import InferenceRuns
@@ -130,8 +132,10 @@ def create_app(paths, identity):
                                           experiments=app.state.experiments)
     app.state.agent_sessions.clarification_drafts = app.state.agent_tools.clarification_drafts
     from spectrumagent.tasks import TaskProtocol
-    # Production stage adapters/policy/tools and automatic dispatch are not enabled here.
+    # Only the actual CSV publication adapter is enabled; numerical stages stay closed.
     app.state.task_protocol = TaskProtocol(paths, app.state.agent_tools.clarification_drafts)
+    from spectrumagent.csv_store.intake import CsvIntake
+    app.state.csv_intake = CsvIntake(paths, app.state.task_protocol)
     from spectrumagent import projects
     with projects.maintenance():
         app.state.task_protocol.recover()

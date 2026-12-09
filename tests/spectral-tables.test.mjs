@@ -10,12 +10,18 @@ test('CSV entry supports explicit stages and column roles without an annotation 
     const {default:Panel,csvImportBody}=await server.ssrLoadModule('/src/components/assistant/SpectralTablesPanel.tsx');
     const session={enabled:true,loading:false,state:{busy:false,entries:[]},currentEpoch:()=>1,isCurrentEpoch:()=>true};
     const html=renderToStaticMarkup(createElement(Panel,{session}));
-    assert.match(html,/CSV 光谱表/);assert.match(html,/分类／回归建模/);assert.match(html,/无需进入图像标注/);
+    assert.match(html,/CSV 光谱表/);assert.match(html,/保存、读取/);assert.match(html,/无需进入图像标注/);
     const preview={sha256:'a'.repeat(64)};
     assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['1000','1010'],'target','sample_id','','nm',''),/数据阶段/);
-    const body=csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['1000','1010'],'target','sample_id','preprocessed','nm','');
-    assert.equal(body.stage,'preprocessed');assert.equal(body.target_column,'target');assert.equal(body.sample_column,'sample_id');
-    assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','1000'),/逐一对应/);
-    assert.deepEqual(csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','1000, 1010').wavelengths_nm,[1000,1010]);
+    const choices={client_request_id:'00000000-0000-0000-0000-000000000001',axis_kind:'unknown',dtype:'uint64',target_kind:'classification',target_dtype:'utf8',batch_column:'',ordinary:false};
+    assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','',{...choices,axis_kind:''}),/轴语义/);
+    const body=csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'target','sample_id','preprocessed','nm','',choices);
+    assert.equal(body.mapping.values.stage,'preprocessed');assert.equal(body.mapping.target_column,'target');assert.equal(body.mapping.sample_column,'sample_id');
+    assert.equal(body.mapping.axis.axis_kind,'unknown');assert.equal(body.mapping.axis.wavelengths,null);
+    assert.equal(body.ordinary_without_complete_batches,null);assert.equal(body.client_request_id,choices.client_request_id);
+    assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','1000',{...choices,axis_kind:'wavelength'}),/逐一对应/);
+    assert.deepEqual(csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','1000,1010',{...choices,axis_kind:'wavelength',ordinary:true}).mapping.axis.wavelengths,[1000,1010]);
+    assert.match(html,/预处理、训练及预测适配尚未交付/);assert.match(html,/样品身份与批次须明确声明/);
+
   }finally{await server.close();}
 });

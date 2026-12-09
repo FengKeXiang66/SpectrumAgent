@@ -15,10 +15,13 @@ agent_session agent_session_scope dataset_intake agent_regression_plan study_dra
 project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run
 business_operation business_submission recipe_draft recipe_execution_confirmation agent_session_archive
 operator_action_card operator_action operator_action_member operator_action_event
-configuration_draft configuration_draft_active business_operation_intent business_operation_event'''.split())
+configuration_draft configuration_draft_active business_operation_intent business_operation_event
+csv_publication csv_intake_source csv_user_operation csv_intake_review csv_intake_request'''.split())
 
 
 def enforcement(path, function, sql):
+    if '/csv_store/' in path:
+        return '可信原生用户操作/N02/N07a；项目及会话绑定；CSV+v3实际字节/声明/父项核验；原发布凭据、固定任务身份；缓存可弃，历史NPZ只读', 'test_csv_primary_store：共享11夹具/实际父项/缓存、独立进程并发及13退出窗口、原任务恢复、下载/隔离/只读'
     if '/tasks/' in path:
         return '可信调用作用域及授权；草稿修订/有效参数/实际输入证据；复用 business_operation 原子受理和认领；追加证据、未知不重算、指定项目 UUID 投影', 'test_task_protocol：独立进程并发/退出、持久计数/故障、丢失回执/投影恢复、生命周期'
     if '/clarification/' in path:
@@ -28,7 +31,7 @@ def enforcement(path, function, sql):
     if '/actions/' in path or path.endswith('/api/operator_actions.py'):
         return '可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根', 'test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据'
     if path.endswith('/spectral_tables.py'):
-        return '当前项目校验；表/模型直取按 project_id；写入重验会话归属；模型仅从本项目受校验归档加载', 'test_spectral_tables：CSV 校验、分组划分、训练内拟合、预测重放、跨项目拒绝与重启'
+        return '可信原生操作经 N02/N07a；CSV 权威读取；历史 NPZ 只读；旧数值入口明确拒绝；表及历史结果按 project_id', 'test_spectral_tables/test_csv_primary_store：实际发布、身份保持、下载、跨项目、只读及未适配拒绝'
     if any(part in path for part in ('/migrations.py', 'session_migrations.py')) or function in {'migrate', 'initialize', 'install_guards', 'recover_interrupted', '_recover_interrupted', '_existing_sources', 'cleanup'}:
         return '启动/结构维护；不作为会话发现入口', '迁移备份与重启用例'
     if path.endswith('projects.py'):
