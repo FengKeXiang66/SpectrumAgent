@@ -1,0 +1,42 @@
+from typing import Literal
+from uuid import UUID
+from fastapi import APIRouter
+from starlette.responses import Response
+from spectrumagent import projects
+from spectrumagent.tasks import Caller
+from spectrumagent.csv_store.models import Commit,TaskQuery
+from spectrumagent.csv_store.store import sha
+from .models import Prepare,AcceptAnswer,SessionQuery,ResultQuery,methods
+
+def router(service):
+    api=APIRouter(prefix='/api/v1/agent/csv-modeling',tags=['csv-modeling'])
+    def caller(sid):return Caller(project_id=projects.session_project(service.database,sid),session_id=sid,
+        principal='authenticated-desktop-user',channel='native-csv-modeling')
+    @api.get('/methods')
+    def models():return methods()
+    @api.post('/inputs')
+    def inputs(body:SessionQuery):return service.discover(caller(body.session_id))
+    @api.post('/prepare')
+    def prepare(body:Prepare):return service.prepare(caller(body.session_id),body)
+    @api.post('/current')
+    def current(body:SessionQuery):return service.current(caller(body.session_id))
+    @api.post('/review')
+    def review(body:TaskQuery):return service.review(caller(body.session_id),body.operation_ref)
+    @api.post('/accept-answer')
+    def accept(body:AcceptAnswer):return service.accept_answer(caller(body.session_id),body.operation_ref,body.review_token,adopt_suggestions=body.adopt_suggestions)
+    @api.post('/commit')
+    def commit(body:Commit):return service.commit(caller(body.session_id),body.operation_ref,body.review_token)
+    @api.post('/cancel-draft')
+    def cancel(body:Commit):return service.cancel_draft(caller(body.session_id),body.operation_ref,body.review_token)
+    @api.post('/task')
+    def task(body:TaskQuery):return service.query(caller(body.session_id),body.operation_ref)
+    @api.post('/reconcile')
+    def reconcile(body:TaskQuery):return service.resume(caller(body.session_id),body.operation_ref)
+    @api.post('/result')
+    def result(body:ResultQuery):return service.artifacts.read(caller(body.session_id),body.run_id)
+    @api.get('/sessions/{session_id}/runs/{run_id}/files/{filename}')
+    def download(session_id:UUID,run_id:UUID,filename:Literal['model.joblib','split.json','evaluation.json','predictions.csv','training.json','result.json']):
+        raw=service.artifacts.download(caller(str(session_id)),str(run_id),filename)
+        return Response(raw,media_type='application/octet-stream',headers={
+            'Content-Disposition':f'attachment; filename="{filename}"','X-SpectrumAgent-Content-SHA256':sha(raw)})
+    return api

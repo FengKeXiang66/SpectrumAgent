@@ -43,6 +43,7 @@ def _tool(provider, fields):
 def route(machine, content, service, draft):
     extraction=draft.provider_id.startswith('spectral.extraction.')
     csv_processing=draft.provider_id=='csv.preprocessing'
+    csv_modeling=draft.provider_id=='csv.modeling'
     def present(document):
         if extraction:
             from spectrumagent.extraction.presentation import present as project
@@ -50,12 +51,15 @@ def route(machine, content, service, draft):
         if csv_processing:
             from spectrumagent.csv_preprocessing.presentation import present as project
             return project(document,service.registry)
+        if csv_modeling:
+            from spectrumagent.csv_modeling.presentation import present as project
+            return project(document,service.registry)
         return service.present(document)
     def generate():
         document = draft
         text = content.strip()
         try:
-            if extraction or csv_processing:
+            if extraction or csv_processing or csv_modeling:
                 from backend.database import connect_database
                 with connect_database(service.database) as db:
                     task=db.execute('''SELECT o.operation_id,o.status FROM csv_user_operation u
@@ -64,7 +68,7 @@ def route(machine, content, service, draft):
                         (draft.scope.draft_id,draft.scope.project_id,draft.scope.session_id)).fetchone()
                 if task:
                     yield 'done',dict(content=('原提取任务状态：'+task[1]+'。请在提取卡片查询或核对原任务；本条消息不会重新提取。') if extraction else
-                        ('原CSV处理任务状态：'+task[1]+'。请查询或核对原任务；本条消息不会重新计算。'),step_count=0)
+                        ('原CSV任务状态：'+task[1]+'。请查询或核对原任务；本条消息不会重新计算或训练。'),step_count=0)
                     return
             control = getattr(machine, 'control', None)
             if control:
@@ -108,6 +112,8 @@ def route(machine, content, service, draft):
                 return
             else:
                 provider, fields = service.registry.get(draft.provider_id, draft.field_version)
+                if csv_modeling:
+                    fields=tuple(f for f in fields if f.name!='frozen_split')
                 # Do not export input paths, identities, prior history or trusted provenance.
                 messages = [
                     {'role':'system', 'content':'将本轮自然语言转为局部字段提议；不猜科学参数。未知含义先询问。只能使用 draft.propose；所有提议待用户逐字段核对，不能声称已验证、授权或执行。'},
@@ -120,6 +126,8 @@ def route(machine, content, service, draft):
                     messages.insert(1,{'role':'system','content':'当前为光谱提取阶段。method 是本轮请求的方法；若原话希望更换方法，必须提议修改 method，不能忽略矛盾。source_ids 为程序绑定，不能猜或更换。坐标必须属于绑定来源。批次未知时必须询问是否按普通数据保存，不可替用户确认。保留标注分类标签对应 target_kind=classification；无明确物件分组对应 grouping_basis=unknown。固定协议常量不用追问。'})
                 if csv_processing:
                     messages.insert(1,{'role':'system','content':'当前为指定CSV的无拟合预处理。order 保存有序算子；第i步参数名为 s{i}_{op}_{name}，从0计。只按用户原话补缺参数或提建议，不执行。crop.range 与 resample.target 单位均为nm，实际 source 轴由服务端读取，不向用户索要。SG delta_nm 须匹配当前实际波长间隔。requires_reprocess_confirmation 是服务端事实，不能修改；再次处理或未知历史须由用户明确确认，不能替用户确认。不支持的拟合步骤明确说明。'})
+                if csv_modeling:
+                    messages.insert(1,{'role':'system','content':'当前为指定CSV的固定留出监督建模。仅支持明确分类/回归与pls/svm/rf，无附加预处理、寻优或预测。询问缺失的任务/模型/分组/划分及必要参数；不能猜实物或批次独立性。独立逐行声明须用户明确作出，不能绕过已知依赖；冻结 row_id 划分由服务端生成，不能提议或修改 frozen_split。只形成待接受更新，不授权、不训练。'})
                 if control and hasattr(machine.llm, 'chat_cancellable'):
                     result = machine.llm.chat_cancellable(messages, tools, control)
                 else:
@@ -141,6 +149,8 @@ def route(machine, content, service, draft):
                     if type(raw) is not dict or set(raw) != {'changes'} or type(raw['changes']) is not list:
                         raise ValueError('closed proposal required')
                     changes = [Change.model_validate(c) for c in raw['changes']]
+                    if csv_modeling and any(c.field=='frozen_split' for c in changes):
+                        fail('DRAFT_FIELD_READONLY','实际冻结划分只由可信服务形成，模型不能提交。')
                     document = service.update(draft.scope, draft.revision,
                         propose=Proposal(changes=changes, utterance=content))
                 else:
@@ -170,4 +180,4 @@ def route(machine, content, service, draft):
 def _model_values(draft):
     from .llm import _egress_blocked
     return {k: v.value if not _egress_blocked(v.value) else '[local value withheld]'
-            for k,v in draft.parameters.items()}
+            for k,v in draft.parameters.items() if not (draft.provider_id=='csv.modeling' and k=='frozen_split')}

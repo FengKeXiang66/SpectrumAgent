@@ -217,6 +217,8 @@ pub struct SessionQuery {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
+    CsvModeling { action: String, #[serde(default)] body: Option<Value> },
+    CsvModelDownload { session_id: String, run_id: String, filename: String, destination: String },
     CsvPreprocessing { action: String, #[serde(default)] body: Option<Value> },
     Extractions { action: String, #[serde(default)] body: Option<Value> },
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
@@ -348,6 +350,21 @@ fn page_limit(limit: &Option<u32>, maximum: u32) -> Result<(), ForwardError> {
 impl AgentRequest {
     fn validate(&self) -> Result<(), ForwardError> {
         match self {
+            Self::CsvModeling { action, body } => {
+                if action=="methods" && body.is_none() { return Ok(()); }
+                if !["inputs","current","prepare","review","accept-answer","commit","task","reconcile","cancel-draft","result"].contains(&action.as_str()) {return Err(invalid_request());}
+                let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
+                uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
+                if serde_json::to_vec(value).map_err(|_|invalid_request())?.len()>131072 {return Err(invalid_request());}
+                Ok(())
+            }
+            Self::CsvModelDownload { session_id, run_id, filename, destination } => {
+                uuid(session_id)?; uuid(run_id)?;
+                if !["model.joblib","split.json","evaluation.json","predictions.csv","training.json","result.json"].contains(&filename.as_str())
+                    || !std::path::Path::new(destination).is_absolute() || destination.len()>4096
+                    || std::path::Path::new(destination).extension()!=std::path::Path::new(filename).extension() {return Err(invalid_request());}
+                Ok(())
+            }
             Self::CsvPreprocessing { action, body } => {
                 if action=="methods" && body.is_none() { return Ok(()); }
                 if !["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"].contains(&action.as_str()) {return Err(invalid_request());}
@@ -649,6 +666,9 @@ impl AgentRequest {
     pub fn destination(&self, port: u16) -> Result<(Url, Method, Option<Value>), ForwardError> {
         self.validate()?;
         let (path, method, body) = match self {
+            Self::CsvModeling { action, body } => (format!("/api/v1/agent/csv-modeling/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
+            Self::CsvModelDownload { session_id, run_id, filename, .. } =>
+                (format!("/api/v1/agent/csv-modeling/sessions/{session_id}/runs/{run_id}/files/{filename}"),Method::GET,None),
             Self::CsvPreprocessing { action, body } => (format!("/api/v1/agent/csv-preprocessing/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::Extractions { action, body } => (format!("/api/v1/agent/extractions/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::SpectralTableDownload { table_id, filename, .. } =>
@@ -1204,6 +1224,9 @@ fn save_experiment_export(identity: &Handshake, url: Url, destination: &str, lim
 
 pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
+    if let AgentRequest::CsvModelDownload { destination, filename, .. } = request {
+        return save_experiment_export(identity, url, destination, Some(if filename=="model.joblib" {64 * 1024 * 1024}else{32 * 1024 * 1024}));
+    }
     if let AgentRequest::SpectralTableDownload { destination, .. } = request {
         return save_experiment_export(identity, url, destination, Some(32 * 1024 * 1024));
     }

@@ -144,6 +144,10 @@ def create_app(paths, identity):
     from spectrumagent.csv_preprocessing.api import router as csv_preprocessing_router
     app.state.csv_preprocessing = CsvPreprocessing(app.state.csv_intake)
     app.include_router(csv_preprocessing_router(app.state.csv_preprocessing))
+    from spectrumagent.csv_modeling.service import CsvModeling
+    from spectrumagent.csv_modeling.api import router as csv_modeling_router
+    app.state.csv_modeling = CsvModeling(app.state.csv_intake)
+    app.include_router(csv_modeling_router(app.state.csv_modeling))
     from spectrumagent import projects
     with projects.maintenance():
         app.state.task_protocol.recover()
