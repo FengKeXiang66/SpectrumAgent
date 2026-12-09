@@ -20,7 +20,7 @@ def present(document,registry):
                 value=field.adapter.validate_python(parameter.value,strict=True)
                 if field.validate(value,values) is None:values[field.name]=value
             except ValueError:pass
-        if field.name!='source_ids':display.append(dict(field=field.name,label=LABELS.get(field.name,field.name),value=parameter.value,verification=parameter.verification))
+        if field.name!='source_ids':display.append(dict(field=field.name,label=LABELS.get(field.name,field.name),value=parameter.value,verification=parameter.verification,source=parameter.source))
     p['fields']=display
     p['question']='\n'.join(i['label']+'：'+i['message'] for i in p['issues'] if i['field']!='$proposal')
     if document.proposal:p['question']+='\n已整理本轮参数更新，请在光谱提取卡片核对并接受；尚未执行。'

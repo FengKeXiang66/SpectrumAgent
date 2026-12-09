@@ -47,6 +47,9 @@ def route(machine, content, service, draft):
         if extraction:
             from spectrumagent.extraction.presentation import present as project
             return project(document,service.registry)
+        if csv_processing:
+            from spectrumagent.csv_preprocessing.presentation import present as project
+            return project(document,service.registry)
         return service.present(document)
     def generate():
         document = draft

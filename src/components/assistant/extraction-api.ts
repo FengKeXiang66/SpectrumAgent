@@ -7,7 +7,7 @@ export const extractionMethods = {
 } as const;
 export type ExtractionMethod=keyof typeof extractionMethods;
 export type ExtractionInput={cube_id:string;display_name:string;annotation_version_id:string|null;saved_at?:string};
-type FieldValue={field:string;label:string;value:unknown;verification:string};
+type FieldValue={field:string;label:string;value:unknown;verification:string;source?:string};
 export type ExtractionReview={operation_ref:string;session_id?:string;method?:ExtractionMethod;inputs?:ExtractionInput[];
   review_token?:string|null;draft_token?:string;draft?:{draft_id:string;revision:number;status:string;question:string;
     fields:FieldValue[];issues:{field:string;label:string;message:string;category:string}[];

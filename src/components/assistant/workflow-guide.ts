@@ -211,3 +211,15 @@ export function guideFill(current: string, prompt: string, last: GuideFill | nul
 export function guideUndo(current: string, last: GuideFill | null): string | undefined {
   return current === last?.prompt ? last.previous : undefined;
 }
+
+// The CSV workflow uses current trusted projections, never old chat cards or
+// image workflow_status as evidence that a CSV training input is ready.
+export function currentWorkflowGuide(facts:{mode:'chat'|'extraction'|'csv';savedInput:boolean;csvInput:boolean;taskStatus?:string;ready?:boolean}){
+  const progress=facts.mode==='csv'?(facts.taskStatus==='succeeded'?3:2):facts.mode==='extraction'?(facts.taskStatus==='succeeded'?3:facts.savedInput?2:1):0;
+  const labels=facts.mode==='csv'?['导入／选择 CSV','核验 CSV','有序预处理','新 CSV','建模（待接入）','结果／预测']:['导入','保存标注 JSON','光谱提取','CSV','预处理 → 新 CSV','建模（待接入）','结果／预测'];
+  const note=facts.taskStatus?`原任务状态：${facts.taskStatus}。请查询或核对原任务，不自动重新计算。`:
+    facts.mode==='csv'?(facts.csvInput?'当前为指定 CSV 的无拟合预处理；原数据不覆盖。':'请选择本项目已登记的规范 CSV。外部 CSV 可直接从表格阶段接入，无需影像 B01。'):
+    facts.mode==='extraction'?(facts.savedInput?'从当前选定源影像和固定的已保存标注提取光谱，保存为 CSV。':'请选择源影像与已保存标注；没有保存标注时请先在标注工作台保存。'):
+    '普通对话与历史实验兼容入口。请选择光谱提取或 CSV 预处理进入新主流程；CSV 建模尚未接入。';
+  return {note:note+(facts.ready?' 参数完整仍需核对并明确执行。':''),steps:labels.map((label,index)=>({label,status:index===progress?'current':index<progress?'done':'upcoming'}))};
+}

@@ -150,7 +150,29 @@ class CsvPreprocessing(CsvIntake):
     def review(self,caller,reference):
         _,d,_,_=self._operation(caller,reference)
         self._defaults(self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=d)))
-        return super().review(caller,reference)
+        from spectrumagent.data import DataError
+        try:result=super().review(caller,reference)
+        except DataError as error:
+            # Keep failed real-input/plan validation visible and editable. This
+            # token only binds the persisted draft, never authorizes execution.
+            document=self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=d))
+            token=str(uuid4())
+            with connect_database(self.database) as db:
+                db.execute('INSERT INTO csv_intake_review VALUES(?,?,?,?,?)',
+                    (token,reference,document.revision,'draft:'+digest(document.model_dump(mode='json')),caller.model_dump_json()))
+            result=dict(operation_ref=reference,review_token=None,draft_token=token,input_error=error.as_dict())
+        return self.describe(caller,result)
+
+    def describe(self,caller,result):
+        """Readable current binding; never substitutes for actual execution checks."""
+        from .presentation import present
+        source,draft_id,_,_=self._operation(caller,result['operation_ref'])
+        document=self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=draft_id))
+        binding,_=self._binding(caller,source)
+        return {**result,'input':binding['input'],'draft':present(document,self.drafts.registry)}
+
+    def response(self,caller,reference,receipt):
+        return self.describe(caller,super().response(caller,reference,receipt))
 
     def accept_answer(self,caller,reference,token,*,adopt_suggestions=False):
         result=super().accept_answer(caller,reference,token)

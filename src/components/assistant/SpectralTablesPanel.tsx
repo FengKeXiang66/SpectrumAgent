@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState} from 'react';
 import {open,save} from '@tauri-apps/plugin-dialog';
 import type {AssistantSession} from './useSession';
+import {useCsvWorkflow} from './csv-workflow';
 import {requestError} from './sse';
 import {spectralTables,type CsvPreview,type SpectralTable,type TableRun,type TableStage,type TableStep} from './spectral-table-api';
 
 const stages:Record<TableStage,string>={raw_dn:'原始 DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
-const operations:Record<string,string>={snv:'SNV',l2:'L2 归一化',savgol:'SG 平滑／导数',msc:'MSC（训练集拟合）',center:'中心化（训练集拟合）',standard_scale:'标准化（训练集拟合）',pca:'PCA（训练集拟合）'};
 const metricNames:Record<string,string>={accuracy:'准确率',macro_f1:'宏平均 F1',rmse:'RMSE',mae:'MAE',r2:'R²'};
 
 export type ImportChoices={client_request_id:string;axis_kind:string;dtype:string;target_kind:string;target_dtype:string;batch_column:string;ordinary:boolean};
@@ -28,12 +28,13 @@ export function csvImportBody(preview:CsvPreview,path:string,encoding:string,nam
 }
 
 export default function SpectralTablesPanel({session}:{session:AssistantSession}) {
+  const workflow=useCsvWorkflow();
   const [tables,setTables]=useState<SpectralTable[]>([]),[runs,setRuns]=useState<TableRun[]>([]);
   const [path,setPath]=useState(''),[encoding,setEncoding]=useState('utf-8-sig'),[preview,setPreview]=useState<CsvPreview|null>(null);
   const [name,setName]=useState(''),[columns,setColumns]=useState<string[]>([]),[target,setTarget]=useState(''),[sample,setSample]=useState('');
   const [stage,setStage]=useState(''),[unit,setUnit]=useState('nm'),[waves,setWaves]=useState('');
   const [tableId,setTableId]=useState(''),[modelId,setModelId]=useState('');
-  const [steps,setSteps]=useState<TableStep[]>([]),[op,setOp]=useState('snv');
+  const [steps,setSteps]=useState<TableStep[]>([]);
   const [task,setTask]=useState('classification'),[model,setModel]=useState('pls');
   const [fraction,setFraction]=useState('0.2'),[seed,setSeed]=useState('42'),[components,setComponents]=useState('2');
   const [C,setC]=useState('1'),[trees,setTrees]=useState('100');
@@ -116,12 +117,8 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
       await session.refreshProjects();
     });
   }
-  function addStep(){
-    const delta=selected&&selected.wavelengths_nm.length>1?selected.wavelengths_nm[1]-selected.wavelengths_nm[0]:1;
-    setSteps(rows=>[...rows,op==='savgol'?{op,window:5,polyorder:2,derivative:0,delta_nm:delta,mode:'interp'}:op==='pca'?{op,n_components:2}:op==='snv'?{op,ddof:1}: {op}]);
-  }
   return <details className="spectral-tables" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary>CSV 光谱表 · 保存、读取与历史结果（{tables.length}）</summary>
-    <p>每行是观测；样品身份与批次须明确声明。支持规范 CSV＋v3 或外部字段映射，无需进入图像标注。预处理、训练及预测适配尚未交付，本轮只保存和读取。</p>
+    <p>每行是观测；样品身份与批次须明确声明。支持规范 CSV＋v3 或外部字段映射，无需进入图像标注。无拟合预处理请在现有右侧栏操作；CSV 训练和预测尚未接入。</p>
     <fieldset disabled={disabled}><legend>导入光谱表</legend>
       <label><input type="checkbox" checked={native} onChange={e=>{setNative(e.target.checked);setLegacyId('');setPending(null);requestId.current=crypto.randomUUID();}}/>原文件为 SA-CSV-3，并有完整 v3 元数据及证据</label>
       {native&&<><label>元数据 JSON 文件<input value={metaPath} onChange={e=>setMetaPath(e.target.value)}/></label><label>证据 JSON 文件<input value={evidencePath} onChange={e=>setEvidencePath(e.target.value)}/></label></>}
@@ -155,20 +152,14 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
     {!!tables.length&&<fieldset disabled={disabled}><legend>从当前数据阶段继续处理</legend>
       <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);setSteps([]);setRepeat(false);setIndependent(false);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
       {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
-      {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'CSV＋v3 为权威产物；缓存可丢弃。计算入口等待后续适配。'}</p>
+      {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'CSV＋v3 为权威产物；缓存可丢弃。可在右侧栏进行无拟合预处理。'}</p>
         <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
+        {selected.storage_kind==='csv_v3'&&<button type="button" disabled={workflow.busy} onClick={()=>workflow.useCsv(selected.id)}>使用该 CSV 进行预处理</button>}
         {selected.storage_kind==='csv_v3'&&['metadata.json','evidence.json'].map(filename=><button key={filename} type="button" onClick={()=>void perform(async()=>{await downloadCurrent(selected.id,filename);})}>下载 {filename}</button>)}
         {selected.storage_kind==='legacy_readonly'&&<button type="button" onClick={()=>{setNative(false);setLegacyId(selected.id);setPreview({name:selected.name,sha256:selected.sha256,columns:['sample_id','target',...Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0'))],row_count:selected.n_samples,preview:[],suggested_spectra:[],suggested_sample:'',suggested_target:''});setName(selected.name+' · CSV');setColumns(Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0')));setSample('');setTarget(selected.has_target?'target':'');setStage('');setWaves(selected.wavelengths_nm.join(','));setOrdinary(false);requestId.current=crypto.randomUUID();}}>明确另存为 CSV（保留原 NPZ）</button>}
       </>}
-      <label>添加预处理<select value={op} onChange={e=>setOp(e.target.value)}>{Object.entries(operations).map(([value,title])=><option key={value} value={value}>{title}</option>)}</select></label>
-      <button type="button" onClick={addStep}>添加步骤</button>
-      <ol>{steps.map((step,i)=><li key={i}>{operations[step.op]}
-        {Object.entries(step).filter(([key,value])=>key!=='op'&&typeof value==='number').map(([key,value])=><label key={key}>{({window:'窗口',polyorder:'多项式阶数',derivative:'导数阶数',delta_nm:'波长步长（nm）',n_components:'主成分数',ddof:'自由度'} as Record<string,string>)[key]||key}<input type="number" value={String(value)} onChange={e=>setSteps(rows=>rows.map((item,index)=>index===i?{...item,[key]:Number(e.target.value)}:item))}/></label>)}
-        <button type="button" onClick={()=>setSteps(rows=>rows.filter((_,index)=>index!==i))}>移除</button></li>)}</ol>
-      {!steps.length&&<p>当前未配置计算步骤；执行入口尚未开放。</p>}
-      {selected?.stage==='preprocessed'&&!!steps.length&&<label><input type="checkbox" checked={repeat} onChange={e=>setRepeat(e.target.checked)}/>确认在已预处理数据上再次执行上述步骤</label>}
-      <button type="button" disabled={true||!steps.length||steps.some(step=>['msc','center','standard_scale','pca'].includes(step.op))} onClick={()=>void operate('preprocess')}>仅执行预处理并保存新表</button>
-      <p>以下保留历史配置；CSV 预处理及训练适配尚未交付。</p>
+      <p>有序无拟合预处理已接入右侧“引导与算子”；不在此处重复配置。</p>
+      <details><summary>历史计算配置（只读兼容，CSV 建模待接入）</summary>
       <label>建模任务<select value={task} onChange={e=>setTask(e.target.value)}><option value="classification">分类（标签可以是文本或数值类别）</option><option value="regression">回归（连续数值目标）</option></select></label>
       <label>模型<select value={model} onChange={e=>setModel(e.target.value)}><option value="pls">{task==='classification'?'PLS-DA':'PLS 回归'}</option><option value="svm">{task==='classification'?'SVM':'SVR'}</option><option value="rf">随机森林</option></select></label>
       {model==='pls'&&<label>潜变量数量<input type="number" min={1} value={components} onChange={e=>setComponents(e.target.value)}/></label>}
@@ -181,6 +172,7 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
       <button type="button" disabled={true||!selected?.has_target||(!selected?.sample_grouped&&!independent)} onClick={()=>void operate('train')}>{busy?'正在执行…':'确认方案并建模'}</button>
       {!!runs.filter(row=>row.kind==='model').length&&<><label>本项目已训练模型<select value={modelId} onChange={e=>setModelId(e.target.value)}>{runs.filter(row=>row.kind==='model').map(row=><option key={row.id} value={row.id}>{row.name} · {row.id.slice(0,8)}</option>)}</select></label>
         <button type="button" disabled={true} onClick={()=>void operate('predict')}>使用所选模型预测当前光谱表</button></>}
+      </details>
     </fieldset>}
     {busy&&<p role="status">正在读取或保存，请稍候…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
     {!!runs.length&&<details><summary>本项目光谱表处理记录（{runs.length}）</summary>{[...runs].reverse().map(row=><section key={row.id}><strong>{row.name}</strong>

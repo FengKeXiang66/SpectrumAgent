@@ -9,6 +9,7 @@ import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
 import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
 import type { GuideTaskStatuses, GuideTaskUpdate } from '../components/assistant/workflow-guide';
+import { CsvWorkflowProvider } from '../components/assistant/csv-workflow';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
@@ -17,6 +18,10 @@ type WorkTab = keyof typeof tabs;
 const localTime = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 
 export default function S01({ session }: { session: AssistantSession }) {
+  return <CsvWorkflowProvider key={session.projectId+':'+session.bootId} session={session}><S01Content session={session}/></CsvWorkflowProvider>;
+}
+
+function S01Content({ session }: { session: AssistantSession }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>('guide');
   const [collapsed,setCollapsed] = useState(false);
