@@ -1,6 +1,6 @@
 import {createContext,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
 import type {AssistantSession} from './useSession';
-import {extractions,extractionMethods,extractionPrompt,boundExtractionAnswer,ExtractionGate,type ExtractionMethod,type ExtractionInput,type ExtractionReview} from './extraction-api';
+import {extractions,extractionMethods,extractionPrompt,boundExtractionAnswer,rejectedPreparationIsUnbound,ExtractionGate,type ExtractionMethod,type ExtractionInput,type ExtractionReview} from './extraction-api';
 import {spectralTables,type SpectralTable} from './spectral-table-api';
 import {invoke} from '@tauri-apps/api/core';
 import {requestError} from './sse';
@@ -166,7 +166,14 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
         if(targetMode==='extraction'&&!selected.length)throw Error('请选择有已保存标注的源影像。');
         if(targetMode==='extraction'&&selected.length>8)throw Error('单次最多选择 8 个源影像；请减少所选输入后发送。');
         pendingPrepare.current={mode:targetMode,body};
-        r=await api(targetMode).call<WorkflowReview>('prepare',body);if(!current())return;
+        try{r=await api(targetMode).call<WorkflowReview>('prepare',body);}
+        catch(error){
+          if(await rejectedPreparationIsUnbound(error,()=>api(targetMode).call<{current:WorkflowReview|null}>('current',{session_id:sid}))&&current()){
+            pendingPrepare.current=null;request.current={id:crypto.randomUUID(),fresh:request.current.fresh};
+          }
+          throw error;
+        }
+        if(!current())return;
         pendingPrepare.current=null;remember(targetMode,r);setDirty(false);
       }
       if(!r.draft)throw Error('请先刷新原配置。');

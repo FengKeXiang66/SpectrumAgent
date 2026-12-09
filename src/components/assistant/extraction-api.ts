@@ -25,6 +25,13 @@ export function extractionPrompt(method:ExtractionMethod){
 export function boundExtractionAnswer(text:string,draft:{draft_id:string;revision:number}){
   return `草稿 ${draft.draft_id} 修订 ${draft.revision}：${text}`;
 }
+
+// Only a completed resource rejection with a successful empty readback proves
+// that the selection can be edited. Transport/identity failures remain unknown.
+export async function rejectedPreparationIsUnbound(error:unknown,readCurrent:()=>Promise<{current:unknown|null}>):Promise<boolean>{
+  if(!error||typeof error!=='object'||!('error' in error)||error.error!=='EXTRACTION_RESOURCE_LIMIT')return false;
+  try{return (await readCurrent()).current===null;}catch{return false;}
+}
 export function extractionValue(value:unknown):string {
   if(value===null||value===undefined)return '未知／空';
   if(typeof value==='boolean')return value?'是':'否';
