@@ -21,7 +21,11 @@
 
 prepare 形状：`{session_id, client_request_id, table_id, name, parameters, new_modeling_intent?}`。parameters 可部分提供：task(classification/regression)、model(pls/svm/rf)、split_mode(holdout/batch)、grouping(sample/source/independent)、seed；holdout 需要 test_fraction，batch 需要 train_batches/test_batches；independent 需要明确 independent_rows_confirmed；PLS 需要 n_components、SVM/SVR 需要 C、RF 需要 n_estimators。未提供与显式 null 不合并：前者缺项，后者进入 N02 非法值核验。没有附加预处理参数。
 
-普通自然语言使用既有会话发送，自动绑定草稿身份与修订，形成 `draft.propose`，不是授权。`frozen_split` 由可信服务产生，不向模型开放修改，也不把完整行清单外发给模型。N06c 自动携带这些传输绑定、原请求键和 review token，用户不手输 ID/JSON。本轮只增加 `csv-modeling-api.ts` 和 Rust 固定传输 `csv_modeling / csv_model_download`，**未实现建模界面**；当前侧栏“建模待接入”保留到 N06c。
+普通自然语言使用既有会话发送，自动绑定草稿身份与修订，形成 `draft.propose`，不是授权。`frozen_split` 由可信服务产生，不向模型开放修改，也不把完整行清单外发给模型。N06c 在现有侧栏、主输入框和共用审阅区接入建模阶段，自动携带传输绑定、原请求键和 review token；用户不手输 ID/JSON。复用 `csv-modeling-api.ts` 和 Rust 固定传输 `csv_modeling / csv_model_download`。
+
+侧栏模型名称及可选任务/划分/分组从 methods 取得，数据集和当前会话模型从既有服务读取。点击选项只填入可编辑提示词；缺参由 N02 追问，用户在共用审阅区接受展示的更新。逐行独立声明不默认勾选，接受相关建议前须本人明确声明。训练前展示实际 frozen_split 两侧观测数量、分组/独立性说明及规范摘要；组比例不等于观测比例。输入、模型或划分选项改变时原绑定停用，未执行草稿明确取消后重新绑定；仅编辑主输入文字可发送局部更新，清除文字后须重新核验才能恢复执行。执行始终是原生“明确训练”动作，不把 ready 或 AI 建议当授权。
+
+成功回执后 result 读取经核验的真实评价、训练内部拟合记录、只读划分和前5条字符串结果；六个固定文件沿用安全下载。保留原任务查询/核对与 result_error，没有重训按钮或新预测入口。current 只恢复活动记录，inputs 只列出当前会话获准读取的 CSV 模型；不更改 session_id 获取其他会话模型，也不宣称完整任务历史。
 
 同作用域相同初始意图复用原操作，随机换键不会自动产生另一训练；同键不同意图冲突。参数/输入/修订变化须重新审阅。只有明确发起另一个独立建模意图才使用 new_modeling_intent；它不能绕过未决草稿或任务。查询、刷新、启动恢复不隐式训练。原任务注册但有“尚未开始”证据时，用户可明确 commit 继续原任务。
 
@@ -52,4 +56,4 @@ CsvStore.read(cache=False) 核验实际 CSV、metadata、evidence、snapshot_id�
 
 继承 CSV 有界整表读取。基础训练预算：最多1万训练行，SVM最多3000行，RF训练行×树数最多200万；分类最多256类、行×类分数最多200万、RF训练行×树数×类最多400万。划分4MiB、模型64MiB、其他单个结果32MiB。限制不是整个进程的严格峰值内存保证，不宣称流式训练。
 
-本轮没有运行训练、自动测试、Rust/类型/构建或 UI 验收。实际生成与 Git 检查、人工检查步骤见 [本轮记录](../acceptance/n05a-n07d-20261209.md)。
+N05a 未运行训练、自动测试、Rust/类型/构建或 UI 验收，历史记录见 [N05a](../acceptance/n05a-n07d-20261209.md)。N06c 的源码接线、实际 Git 检查和待人工检查项见 [N06c](../acceptance/n06c-20261209.md)；源码交付不构成功能验收。

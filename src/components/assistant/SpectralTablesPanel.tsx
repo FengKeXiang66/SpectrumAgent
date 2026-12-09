@@ -118,7 +118,7 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
     });
   }
   return <details className="spectral-tables" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary>CSV 光谱表 · 保存、读取与历史结果（{tables.length}）</summary>
-    <p>每行是观测；样品身份与批次须明确声明。支持规范 CSV＋v3 或外部字段映射，无需进入图像标注。无拟合预处理请在现有右侧栏操作；CSV 训练和预测尚未接入。</p>
+    <p>每行是观测；样品身份与批次须明确声明。支持规范 CSV＋v3 或外部字段映射，无需进入图像标注。无拟合预处理和基础分类／回归建模请在现有右侧栏操作；新数据预测尚未适配。</p>
     <fieldset disabled={disabled}><legend>导入光谱表</legend>
       <label><input type="checkbox" checked={native} onChange={e=>{setNative(e.target.checked);setLegacyId('');setPending(null);requestId.current=crypto.randomUUID();}}/>原文件为 SA-CSV-3，并有完整 v3 元数据及证据</label>
       {native&&<><label>元数据 JSON 文件<input value={metaPath} onChange={e=>setMetaPath(e.target.value)}/></label><label>证据 JSON 文件<input value={evidencePath} onChange={e=>setEvidencePath(e.target.value)}/></label></>}
@@ -155,11 +155,12 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
       {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'CSV＋v3 为权威产物；缓存可丢弃。可在右侧栏进行无拟合预处理。'}</p>
         <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
         {selected.storage_kind==='csv_v3'&&<button type="button" disabled={workflow.busy} onClick={()=>workflow.useCsv(selected.id)}>使用该 CSV 进行预处理</button>}
+        {selected.storage_kind==='csv_v3'&&<button type="button" disabled={workflow.busy} onClick={()=>workflow.useModeling(selected.id)}>使用该 CSV 建模（无需预处理）</button>}
         {selected.storage_kind==='csv_v3'&&['metadata.json','evidence.json'].map(filename=><button key={filename} type="button" onClick={()=>void perform(async()=>{await downloadCurrent(selected.id,filename);})}>下载 {filename}</button>)}
         {selected.storage_kind==='legacy_readonly'&&<button type="button" onClick={()=>{setNative(false);setLegacyId(selected.id);setPreview({name:selected.name,sha256:selected.sha256,columns:['sample_id','target',...Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0'))],row_count:selected.n_samples,preview:[],suggested_spectra:[],suggested_sample:'',suggested_target:''});setName(selected.name+' · CSV');setColumns(Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0')));setSample('');setTarget(selected.has_target?'target':'');setStage('');setWaves(selected.wavelengths_nm.join(','));setOrdinary(false);requestId.current=crypto.randomUUID();}}>明确另存为 CSV（保留原 NPZ）</button>}
       </>}
       <p>有序无拟合预处理已接入右侧“引导与算子”；不在此处重复配置。</p>
-      <details><summary>历史计算配置（只读兼容，CSV 建模待接入）</summary>
+      <details><summary>历史计算配置（只读兼容；新 CSV 建模请使用右侧栏）</summary>
       <label>建模任务<select value={task} onChange={e=>setTask(e.target.value)}><option value="classification">分类（标签可以是文本或数值类别）</option><option value="regression">回归（连续数值目标）</option></select></label>
       <label>模型<select value={model} onChange={e=>setModel(e.target.value)}><option value="pls">{task==='classification'?'PLS-DA':'PLS 回归'}</option><option value="svm">{task==='classification'?'SVM':'SVR'}</option><option value="rf">随机森林</option></select></label>
       {model==='pls'&&<label>潜变量数量<input type="number" min={1} value={components} onChange={e=>setComponents(e.target.value)}/></label>}

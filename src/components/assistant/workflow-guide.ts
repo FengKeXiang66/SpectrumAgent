@@ -214,12 +214,13 @@ export function guideUndo(current: string, last: GuideFill | null): string | und
 
 // The CSV workflow uses current trusted projections, never old chat cards or
 // image workflow_status as evidence that a CSV training input is ready.
-export function currentWorkflowGuide(facts:{mode:'chat'|'extraction'|'csv';savedInput:boolean;csvInput:boolean;taskStatus?:string;ready?:boolean}){
-  const progress=facts.mode==='csv'?(facts.taskStatus==='succeeded'?3:2):facts.mode==='extraction'?(facts.taskStatus==='succeeded'?3:facts.savedInput?2:1):0;
-  const labels=facts.mode==='csv'?['导入／选择 CSV','核验 CSV','有序预处理','新 CSV','建模（待接入）','结果／预测']:['导入','保存标注 JSON','光谱提取','CSV','预处理 → 新 CSV','建模（待接入）','结果／预测'];
+export function currentWorkflowGuide(facts:{mode:'chat'|'extraction'|'csv'|'modeling';savedInput:boolean;csvInput:boolean;taskStatus?:string;ready?:boolean}){
+  const progress=facts.mode==='modeling'?(facts.taskStatus==='succeeded'?3:facts.taskStatus||facts.ready?2:facts.csvInput?1:0):facts.mode==='csv'?(facts.taskStatus==='succeeded'?3:2):facts.mode==='extraction'?(facts.taskStatus==='succeeded'?3:facts.savedInput?2:1):0;
+  const labels=facts.mode==='modeling'?['选择 CSV','核验输入与目标','配置、冻结划分与训练','评价与逐行结果','新数据预测（未适配）']:facts.mode==='csv'?['导入／选择 CSV','核验 CSV','有序预处理','新 CSV','基础分类／回归建模','结果（预测未适配）']:['导入','保存标注 JSON','光谱提取','CSV','可选预处理 → 新 CSV','基础分类／回归建模','结果（预测未适配）'];
   const note=facts.taskStatus?`原任务状态：${facts.taskStatus}。请查询或核对原任务，不自动重新计算。`:
+    facts.mode==='modeling'?(facts.csvInput?'使用指定 CSV 当前特征建模。先补参并审阅服务端冻结划分，再明确训练；无需先执行预处理或影像 B01。':'请选择本项目已登记的规范 CSV；提取、预处理和合规外部 CSV 共用此入口。'):
     facts.mode==='csv'?(facts.csvInput?'当前为指定 CSV 的无拟合预处理；原数据不覆盖。':'请选择本项目已登记的规范 CSV。外部 CSV 可直接从表格阶段接入，无需影像 B01。'):
     facts.mode==='extraction'?(facts.savedInput?'从当前选定源影像和固定的已保存标注提取光谱，保存为 CSV。':'请选择源影像与已保存标注；没有保存标注时请先在标注工作台保存。'):
-    '普通对话与历史实验兼容入口。请选择光谱提取或 CSV 预处理进入新主流程；CSV 建模尚未接入。';
+    '普通对话与历史实验兼容入口。新流程可选择光谱提取、CSV 无拟合预处理或基础分类／回归建模；新数据预测尚未适配。';
   return {note:note+(facts.ready?' 参数完整仍需核对并明确执行。':''),steps:labels.map((label,index)=>({label,status:index===progress?'current':index<progress?'done':'upcoming'}))};
 }

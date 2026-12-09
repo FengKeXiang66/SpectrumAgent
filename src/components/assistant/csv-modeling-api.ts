@@ -7,8 +7,17 @@ export type ModelingParameters={task?:'classification'|'regression';model?:'pls'
   independent_rows_confirmed?:boolean;n_components?:number;C?:number;n_estimators?:number};
 export type CsvModelRun={id:string;protocol:'csv-model/1';session_id:string;task_id:string;table_id:string;name:string;
   task:'classification'|'regression';model:'pls'|'svm'|'rf';n_train:number;n_test:number;model_sha256:string;split_sha256:string;
-  input:Record<string,string>;metrics:Record<string,Record<string,number|null>>;score_definition:string;independence:string};
-export type ModelingReview=Omit<ExtractionReview,'dataset'|'method'|'inputs'> & {run?:CsvModelRun|null;input:Record<string,string>;input_error?:unknown;result_error?:unknown};
+  input:Record<string,string>;metrics:Record<string,Record<string,number|null>>;score_definition:string;independence:string;
+  grouping:string;classes:string[]|null;config:ModelingParameters;implementation:unknown;created_at:string};
+export type SplitSummary={train_rows:number;test_rows:number;sha256:string;grouping:string;independence:string;excluded:unknown[]};
+export type ModelingMethods={protocol:string;implementation_version:string;
+  tasks:Record<NonNullable<ModelingParameters['task']>,Record<NonNullable<ModelingParameters['model']>,string>>;
+  split_modes:NonNullable<ModelingParameters['split_mode']>[];grouping:NonNullable<ModelingParameters['grouping']>[];limitations:string[]};
+export type ModelingResult={record:CsvModelRun;evaluation:{metrics:CsvModelRun['metrics'];score_definition:string;score_note:string;
+  classes:string[]|null;class_names:Record<string,string>;score_columns:{column:string;class_code:string}[];target_dtype:string;target_unit:string|null};
+  training:Record<string,unknown>;split:{train_row_ids:string[];test_row_ids:string[];grouping:string;independence:string;
+    rule:string;seed:number;split_mode:string;grouping_scope:unknown;excluded:unknown[]};preview:Record<string,string>[];files:ModelFile[]};
+export type ModelingReview=Omit<ExtractionReview,'dataset'|'method'|'inputs'|'draft'> & {draft?:(NonNullable<ExtractionReview['draft']>&{split_summary?:SplitSummary|null});run?:CsvModelRun|null;input:Record<string,string>;input_error?:unknown;result_error?:unknown};
 export type ModelFile='model.joblib'|'split.json'|'evaluation.json'|'predictions.csv'|'training.json'|'result.json';
 export type ModelingAction='methods'|'inputs'|'prepare'|'current'|'review'|'accept-answer'|'commit'|'task'|'reconcile'|'cancel-draft'|'result';
 // N06c owns selection/composer UI. Stable client_request_id and operation_ref are

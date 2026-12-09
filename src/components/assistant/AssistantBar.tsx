@@ -431,7 +431,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
     <form onSubmit={event => { event.preventDefault(); if(state.pending) void request({ content }); else void csvWorkflow.submit(); }}>
-      <p className="assistant-hint">当前输入用途：{csvWorkflow.mode==='chat'?'普通对话／历史实验':csvWorkflow.mode==='csv'?'所选 CSV 的有序预处理配置':'所选已保存标注的光谱提取配置'}。可在右侧切换；切换不会取消或重算任务。</p>
+      <p className="assistant-hint">当前输入用途：{csvWorkflow.mode==='chat'?'普通对话／历史实验':csvWorkflow.mode==='modeling'?'所选 CSV 的分类／回归建模配置':csvWorkflow.mode==='csv'?'所选 CSV 的有序预处理配置':'所选已保存标注的光谱提取配置'}。可在右侧切换；切换不会取消或重算任务。</p>
       <p className="assistant-project-destination">当前操作项目：<strong>{currentProjectName(session)}</strong> · 新导入的数据保存在此项目</p>
       <label htmlFor="assistant-message">对话</label>
       <MessageInput id="assistant-message" session={session} inputRef={input}/>
