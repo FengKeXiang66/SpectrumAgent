@@ -57,7 +57,7 @@ EXPERIMENT_KERNELS = (
 IMAGE_ADAPTERS = ('preprocess.image_run', 'preprocess.matrix',
                   'modeling.regression', 'modeling.classification')
 EXPERIMENT_ADAPTERS = ('experiments.pipeline', 'spectral_tables.preprocess', 'spectral_tables.modeling')
-ADAPTERS = IMAGE_ADAPTERS + EXPERIMENT_ADAPTERS + ('extraction.image',)
+ADAPTERS = IMAGE_ADAPTERS + EXPERIMENT_ADAPTERS + ('extraction.image','csv.preprocess')
 CAPABILITIES = ('execute', 'plan', 'save_full_result', 'replay', 'modeling')
 
 
@@ -80,6 +80,11 @@ def _kernel(adapter, op):
 
 def identity(op, version, params=None, *, adapter='preprocess.image_run'):
     """Exact identities; absent selector/version is never replaced with latest."""
+    if adapter=='csv.preprocess':
+        from spectrumagent.csv_preprocessing.engine import identity as csv_identity
+        from spectrumagent.csv_preprocessing.models import MODELS
+        if op not in MODELS or type(version) is not int or version!=1 or op=='savgol' and (type((params or {}).get('derivative')) is not int or params['derivative'] not in (0,1,2)):raise KeyError((op,version))
+        return csv_identity(op,params)
     if adapter=='extraction.image':
         if type(version) is not int or version!=1:raise KeyError((adapter,op,version))
         from spectrumagent.extraction.kernel import identity as extraction_identity
@@ -113,6 +118,9 @@ def _variants(adapter, op):
 
 
 def parameter_model(adapter, op):
+    if adapter=='csv.preprocess':
+        from spectrumagent.csv_preprocessing.models import REQUEST_MODELS
+        return REQUEST_MODELS[op]
     if adapter=='extraction.image':
         from spectrumagent.contracts import schema_v3 as model
         return {'specified_pixels':model.SpecifiedParams,'region_center':model.CenterParams,'stride':model.StrideParams,
@@ -209,6 +217,10 @@ def _semantics(adapter, op, variant):
 
 def describe(adapter, op, params=None, *, version=1, context=None):
     """Metadata-only query; context is advisory facts, never source authority."""
+    if adapter=='csv.preprocess':
+        from spectrumagent.csv_preprocessing.engine import describe as csv_description
+        from spectrumagent.csv_preprocessing.models import MODELS
+        if op in MODELS and type(version) is int and version==1:return csv_description(op,params,version,context)
     if adapter=='extraction.image':
         from spectrumagent.extraction.kernel import METHODS
         if op in METHODS and type(version) is int and version==1:return extraction_description(op,version)
@@ -271,6 +283,12 @@ def catalog(adapter=None):
     """Include unopened bindings so implementation presence is not publication."""
     result = []
     for path in ADAPTERS if adapter is None else (adapter,):
+        if path=='csv.preprocess':
+            from spectrumagent.csv_preprocessing.models import MODELS
+            for op in MODELS:
+                for variant in ([dict(derivative=d) for d in (0,1,2)] if op=='savgol' else [{}]):
+                    result.append(dict(**describe(path,op,variant),selector=variant))
+            continue
         if path=='extraction.image':
             from spectrumagent.extraction.kernel import METHODS
             result.extend(describe(path,m) for m in METHODS)

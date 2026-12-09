@@ -42,6 +42,7 @@ def _tool(provider, fields):
 
 def route(machine, content, service, draft):
     extraction=draft.provider_id.startswith('spectral.extraction.')
+    csv_processing=draft.provider_id=='csv.preprocessing'
     def present(document):
         if extraction:
             from spectrumagent.extraction.presentation import present as project
@@ -51,7 +52,7 @@ def route(machine, content, service, draft):
         document = draft
         text = content.strip()
         try:
-            if extraction:
+            if extraction or csv_processing:
                 from backend.database import connect_database
                 with connect_database(service.database) as db:
                     task=db.execute('''SELECT o.operation_id,o.status FROM csv_user_operation u
@@ -59,7 +60,8 @@ def route(machine, content, service, draft):
                         WHERE u.draft_id=? AND i.project_id=? AND i.session_id=?''',
                         (draft.scope.draft_id,draft.scope.project_id,draft.scope.session_id)).fetchone()
                 if task:
-                    yield 'done',dict(content='原提取任务状态：'+task[1]+'。请在提取卡片查询或核对原任务；本条消息不会重新提取。',step_count=0)
+                    yield 'done',dict(content=('原提取任务状态：'+task[1]+'。请在提取卡片查询或核对原任务；本条消息不会重新提取。') if extraction else
+                        ('原CSV处理任务状态：'+task[1]+'。请查询或核对原任务；本条消息不会重新计算。'),step_count=0)
                     return
             control = getattr(machine, 'control', None)
             if control:
@@ -113,6 +115,8 @@ def route(machine, content, service, draft):
                 tools = [_tool(provider, fields)]
                 if extraction:
                     messages.insert(1,{'role':'system','content':'当前为光谱提取阶段。method 是本轮请求的方法；若原话希望更换方法，必须提议修改 method，不能忽略矛盾。source_ids 为程序绑定，不能猜或更换。坐标必须属于绑定来源。批次未知时必须询问是否按普通数据保存，不可替用户确认。保留标注分类标签对应 target_kind=classification；无明确物件分组对应 grouping_basis=unknown。固定协议常量不用追问。'})
+                if csv_processing:
+                    messages.insert(1,{'role':'system','content':'当前为指定CSV的无拟合预处理。order 保存有序算子；第i步参数名为 s{i}_{op}_{name}，从0计。只按用户原话补缺参数或提建议，不执行。crop.range 与 resample.target 单位均为nm，实际 source 轴由服务端读取，不向用户索要。SG delta_nm 须匹配当前实际波长间隔。requires_reprocess_confirmation 是服务端事实，不能修改；再次处理或未知历史须由用户明确确认，不能替用户确认。不支持的拟合步骤明确说明。'})
                 if control and hasattr(machine.llm, 'chat_cancellable'):
                     result = machine.llm.chat_cancellable(messages, tools, control)
                 else:
