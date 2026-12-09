@@ -435,11 +435,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       <p className="assistant-project-destination">当前操作项目：<strong>{currentProjectName(session)}</strong> · 新导入的数据保存在此项目</p>
       <label htmlFor="assistant-message">对话</label>
       <MessageInput id="assistant-message" session={session} inputRef={input}/>
+      {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
+      {!content.trim()&&!!csvWorkflow.bound?.review.draft?.proposal.length&&!state.busy&&<p className="assistant-hint">请点击上方“接受以上回答与建议”；如仍有缺项，请在此输入补充信息后发送。</p>}
       <div className="assistant-compose-actions">
       <button type="button" disabled={!enabled} onClick={()=>void pickPath(true)}>选择目录</button>
       <button type="button" disabled={!enabled} onClick={()=>void pickPath(false)}>选择文件</button>
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止…':'停止'}</button>
-        :<button type="submit" disabled={!session.canSend || !content.trim()}>发送</button>}
+        :<button type="submit" disabled={!session.canSend || csvWorkflow.busy || !content.trim()} title={session.sendBlockedReason??(!content.trim()?'请输入补充信息，或接受上方参数更新':csvWorkflow.busy?'正在同步当前配置，请稍候':undefined)}>{csvWorkflow.busy?'正在同步配置…':'发送'}</button>}
       </div>
     </form>
   </section>;

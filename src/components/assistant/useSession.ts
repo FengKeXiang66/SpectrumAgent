@@ -545,7 +545,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       retry_of: card.result.batchRef }));
     return true;
   };
-  const request = async (body: MessageBody, options: { preserveComposer?: boolean } = {}) => {
+  const request = async (body: MessageBody, options: { preserveComposer?: boolean; onReply?: () => void } = {}) => {
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
     if ('content' in body && body.operator_prompt) {
@@ -628,6 +628,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (epoch.current !== requestEpoch || callbacks.current.generation !== requestGeneration) return;
       const buffered=result.events;
       result.events=[...streamed,...buffered];
+      if(result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event)))options.onReply?.();
       if (catalogChanged(buffered)) catalogRefresh = onCatalogChanged?.();
       // Navigation refreshes only the selected cube's name. Finish the full
       // catalog reload first so that it cannot be replaced by that narrow read.
@@ -777,8 +778,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
     }
   };
+  const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
+    archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
+    state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
   return { projects, deletedProjects, projectId, projectError, changeProject, createProject, deleteProject, restoreProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
-    enabled: enabled && !loading, canSend:!!projectId&&enabled&&!loading&&!archivingSessionId&&!recoveryFailed&&!state.busy&&active?.request?.status!=='running',
+    enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
     sessionControlsDisabled:!enabled||loading||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',

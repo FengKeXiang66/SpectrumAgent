@@ -188,7 +188,7 @@ export function requestError(error: unknown): string {
   if (error && typeof error === 'object') {
     const failure = error as { error?: unknown; code?: unknown; detail?: unknown };
     const code = typeof failure.error === 'string' ? failure.error : typeof failure.code === 'string' ? failure.code : '';
-    return friendlyError(code, typeof failure.detail === 'string' ? failure.detail : '');
+    return friendlyError(code, typeof failure.detail === 'string' ? failure.detail : error instanceof Error ? error.message : '');
   }
   return friendlyError(typeof error === 'string' ? error : '', '');
 }

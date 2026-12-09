@@ -52,6 +52,7 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
   }
   function remember(m:Stage,r:WorkflowReview){
     setBound({mode:m,review:r});setUncertain(false);
+    if(m==='extraction'&&r.method&&!dirty)setMethod(r.method);
     if(m==='modeling'){
       restoreModel(r);
       if(r.run)setModelRuns(rows=>[...rows.filter(v=>v.id!==r.run!.id),r.run!]);
@@ -112,7 +113,7 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
     if(bound?.review.task&&['succeeded','failed'].includes(bound.review.task.status)){
       setBound(null);request.current={id:crypto.randomUUID(),fresh:true};
     }
-    setDirty(true);setError('');lastMessage.current=null;work();
+    setDirty(!!bound&&!bound.review.task);setError('');lastMessage.current=null;work();
   }
   function setMode(m:WorkflowMode){if(busy)return;if(pendingPrepare.current){setError('请先刷新原准备请求，确认其状态。');return;}setModeState(m);setNotice(bound&&bound.mode!==m?'原草稿或任务已保留。新阶段发送前须明确取消未执行草稿；未决任务只能查询或核对。':'');}
   function modelPrompt(p:ModelingParameters){
@@ -147,7 +148,7 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
     const text=session.content;const targetMode=mode;
     await run(async(sid,current)=>{
       let r=bound?.review;
-      if(bound&&(bound.mode!==targetMode||dirty))throw Error('输入、方法、步骤或建模配置已变化。请先明确取消原未执行草稿；已有任务须查询／核对，完成后再新建。');
+      if(bound&&(bound.mode!==targetMode||dirty))throw Error('输入、方法、步骤或建模配置已变化。请点击上方“取消原未执行草稿”，然后重新发送当前消息；消息会保留，已受理任务只能查询／核对。');
       if(r?.task||uncertain)throw Error('请查询或核对原任务；不会重新计算。');
       if(!r){
         if(targetMode==='modeling'&&!modelMethods)throw Error('请先刷新并取得后端建模能力，再准备配置。');
@@ -169,13 +170,20 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
         pendingPrepare.current=null;remember(targetMode,r);setDirty(false);
       }
       if(!r.draft)throw Error('请先刷新原配置。');
-      if(lastMessage.current===text)throw Error('这条消息已经发送，请查看回答或刷新原配置，不自动重复提交。');
-      lastMessage.current=text;
-      await owner.current.request({content:boundExtractionAnswer(text,r.draft),workspace:{}},{preserveComposer:true});
+      const messageKey=JSON.stringify([r.operation_ref,r.draft.revision,text]);
+      if(lastMessage.current===messageKey)throw Error('这条消息已发送到当前修订，请先接受上方参数更新或刷新原配置；后续问题可以继续在主输入框回答。');
+      lastMessage.current=messageKey;
+      let replied=false;
+      await owner.current.request({content:boundExtractionAnswer(text,r.draft),workspace:{}},{preserveComposer:true,onReply:()=>{replied=true;}});
       if(!current())return;
+      if(!replied){lastMessage.current=null;setError('未收到完整回复，输入已保留。请先点击“核对会话状态”确认原请求；不会自动重新发送。');return;}
+      // A received reply consumes only its own text. A failed configuration
+      // readback must not leave that sent text blocking parameter acceptance.
+      setTextDirty(owner.current.content!==text);
+      if(owner.current.content===text){observedText.current='';owner.current.setContent('');}
       const latest=await api(targetMode).call<WorkflowReview>('review',{session_id:sid,operation_ref:r.operation_ref});
       if(current()){remember(targetMode,latest);if(targetMode==='csv')restoreSteps(latest);
-        setTextDirty(owner.current.content!==text);if(owner.current.content===text){observedText.current='';owner.current.setContent('');}}
+        setNotice('本轮回复已保存。请接受上方参数更新，或在主输入框补充仍缺少的信息。');}
     });
   }
   async function action(a:'accept-answer'|'commit'|'task'|'reconcile'|'cancel-draft'|'review'){
@@ -208,7 +216,7 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
   function fresh(){if(busy||uncertain||bound?.review.task&&!['succeeded','failed'].includes(bound.review.task.status))return;
     if(bound&&!bound.review.task){setNotice('请先点击“取消原未执行草稿”。');return;}
     setBound(null);setDirty(false);setTextDirty(false);lastMessage.current=null;request.current={id:crypto.randomUUID(),fresh:true};}
-  return <Context.Provider value={{mode,setMode,session,sources,selected,select:ids=>edit(()=>setSelected(ids)),tables,tableId,selectTable:id=>edit(()=>{setInputFacts(null);setTableId(id);}),method,chooseMethod,steps,
+  return <Context.Provider value={{mode,setMode,session,sources,selected,select:ids=>{if(ids.length!==selected.length||ids.some((id,i)=>id!==selected[i]))edit(()=>setSelected(ids));},tables,tableId,selectTable:id=>{if(id!==tableId)edit(()=>{setInputFacts(null);setTableId(id);});},method,chooseMethod,steps,
     addStep,changeSteps:s=>edit(()=>setSteps(s)),prompt,bound,busy,error,notice,dirty,textDirty,uncertain,inputFacts,modelParameters,modelMethods,modelRuns,chooseModeling,trainingSteps:trainingStepsOf(modelParameters),changeTrainingSteps,submit,action,fresh,
     useCsv:id=>{setMode('csv');edit(()=>{if(id!==tableId)setInputFacts(null);setTableId(id);setSteps([]);});},
     useModeling:id=>{setMode('modeling');edit(()=>{if(id!==tableId)setInputFacts(null);setTableId(id);setModelParameters({});});},
