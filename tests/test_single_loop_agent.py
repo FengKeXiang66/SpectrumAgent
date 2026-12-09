@@ -412,7 +412,8 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     identifier = base.service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
     def cold(messages, tools):
         assert 'ui.show' not in names(tools)
-        assert '系数和 VIP 解读用 experiments.explain_result' in system_messages(messages)
+        prompt = system_messages(messages)
+        assert all(term in prompt for term in ('PLS-DA 回归系数/VIP', '随机森林波段重要性', '线性 SVM 波段权重', 'experiments.explain_result'))
         return enable('results')
 
     def explain(messages, tools):
@@ -585,3 +586,87 @@ def test_sampling_update_invalidates_study_and_submission_releases_kit(single_ap
     assert names(ordinary.requests[0][1]) == CORE_TOOLS
     assert until(base.study, sid, identifier)['status'] == 'succeeded'
     assert review['study_preview_id'] != identifier
+
+
+@pytest.mark.parametrize('command', ['回到训练方案编辑', '请帮我回到配置预处理方案。'])
+def test_resume_completed_training_requires_edit_before_reconfirmation(single_app, tmp_path, command):
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    base.presented(sid, 'review')
+    original = base.run_confirmed(sid, '确认执行', 'execute')
+    identifier = original['experiment_id']
+    archive = (base.service.folder(identifier) / 'result.json').read_bytes()
+    events = send(single_app, sid, command, Model())
+    presentation = card(events, 'experiments.draft_presentation')
+    assert presentation['draft_ready'] is False
+    assert '已切回训练方案编辑（原归档结果保留）' in events[-1][1]['question']
+    assert not base.confirmation(sid) and base._read(sid)['run_status'] == 'succeeded'
+    model = Model(tool('experiments.draft_update', {
+        'expected_revision': presentation['draft_revision'], 'additional_metrics': ['balanced_accuracy'],
+    }))
+    events = send(single_app, sid, '附加均衡准确率', model)
+    assert card(events, 'experiments.draft_presentation')['draft_ready'] is True
+    assert (base.service.folder(identifier) / 'result.json').read_bytes() == archive
+
+
+def test_resume_training_discards_study_preview_and_closes_inference(single_app, tmp_path, monkeypatch):
+    sid, base, _ = imported(single_app, tmp_path, count=6)
+    base.study.prepare_structured(sid, str(uuid4()), {'folds': 2})
+    assert base.study.draft_summary(sid)
+    events = send(single_app, sid, '回到训练方案编辑', Model())
+    assert card(events, 'experiments.draft_presentation')['study_preview_invalidated'] is True
+    assert base.study.draft_summary(sid) is None
+    base.inference.capture(sid, '配置推理')
+    assert base.inference.read(sid)['active']
+    assert card(send(single_app, sid, '返回预处理方案', Model()), 'experiments.draft_presentation')
+    assert not base.inference.read(sid)['active']
+    monkeypatch.setattr(base.tasks, 'active', lambda _sid: True)
+    assert send(single_app, sid, '继续编辑当前训练方案', Model())[-1][1]['code'] == 'EXPERIMENT_BUSY'
+
+
+def test_resume_training_from_saved_workspace_without_chat_draft(single_app, tmp_path):
+    imported(single_app, tmp_path, count=6, prepare_training=False)
+    sid = owner(single_app)
+    events = send(single_app, sid, '回到训练方案编辑', Model())
+    assert card(events, 'experiments.draft_presentation')
+    assert single_app.state.agent_tools.experiment_dialogue._read(sid)['document']['workspace_selection']
+
+
+@pytest.mark.parametrize(('params', 'label'), [
+    (dict(kind='rf', n_estimators=10), '基尼重要性'),
+    (dict(kind='svm', kernel='linear', C=1.), '权重范数'),
+    (dict(kind='svm', kernel='rbf', C=1.), None),
+])
+def test_explain_wavelength_importance_uses_archive_scores(single_app, tmp_path, params, label):
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    config, _ = patch_for(tmp_path)
+    config.update(model=params)
+    archived = base.service.run(ExperimentConfig.model_validate(config))
+    identifier = archived['experiment_id']
+    model = Model(enable('results'), tool('experiments.explain_result', {'topic':'coefficients', 'experiment_id':identifier}))
+    events = send(single_app, sid, '解读关键波段重要性与模型权重', model)
+    assert card(events, 'experiments.explain_result')['archived_experiment_id'] == identifier
+    answer = events[-1][1]['content']
+    assert identifier[:8] in answer
+    if label:
+        importance = archived['wavelength_importance']
+        assert f"共 {importance['band_count']} 个波段" in answer and '预处理' in answer
+        for row in importance['top_wavelengths'][:10]:
+            assert f"{row['wavelength_nm']:g} nm · {label} {row['score']:.6g}" in answer
+    else:
+        assert '未生成逐波段重要性' in answer and 'RBF 核 SVM' in answer
+
+
+def test_draft_update_shows_advice_but_does_not_guess_parameters(single_app, tmp_path):
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    model = Model(tool('experiments.draft_update', {
+        'expected_revision': base._read(sid)['revision'], 'model': {'kind':'svm', 'kernel':'linear'},
+        'advice': '线性核 SVM 建议先尝试 C=1。\n如果要比较，请明确告诉我候选值。',
+    }))
+    events = send(single_app, sid, '改用线性 SVM，C 推荐取多少？', model)
+    presentation = card(events, 'experiments.draft_presentation')
+    assert '建议先尝试 C=1。\n如果要比较' in presentation['draft_notes']
+    assert '建议先尝试' not in presentation['draft_changes']
+    document = base._read(sid)['document']
+    assert document['model'] == {'kind': 'svm', 'kernel': 'linear'}
+    assert 'advice' not in document and 'draft_advice' not in document and not presentation['draft_ready']

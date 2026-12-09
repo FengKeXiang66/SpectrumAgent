@@ -185,6 +185,8 @@ def test_invalid_classifier_study_shows_only_the_safe_parameter_error(applicatio
 
 def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application,tmp_path,monkeypatch):
     base,owner,training,holdout = grouped_draft(application,tmp_path)
+    base.update(owner, DraftUpdate(expected_revision=base._read(owner)['revision'],
+                                  name='分组划分 PLS-DA 基线 多模型测试'))
     manager = base.study
     calls = []
     fit = SpectralPipeline.fit_transform
@@ -225,6 +227,8 @@ def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application
         events = chat(application,owner,f'采用候选 {candidate["id"]}新建正式训练 {identifier}')
         assert '确认执行' in events[-1][1]['question'],events
         assert base._config(base._read(owner)).model.model_dump()==candidate['model_params']
+        name = 'SVM' if kind == 'svm' else '随机森林'
+        assert base._read(owner)['document']['name'] == f'分组划分 {name} 基线 多模型测试'
         chat(application,owner,'确认执行')
         task = wait_task(base.tasks,owner,base.tasks.latest(owner))
         assert task['status']=='succeeded',task
@@ -787,6 +791,11 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
                 if kind=='step' and payload['tool']=='experiments.draft_presentation')
     assert all(value in note for value in ('未生效', '一阶 SG', '等间距目标波长网格', '映射窗口', '最近波长容差'))
     assert base._read(cropped_owner)['document'] == saved_native['document']
+    view = base.update(cropped_owner, DraftUpdate(expected_revision=saved_native['revision'],
+        preprocessing_edits=[{'action':'append', 'step':{'op':op}} for op in ('l2','savgol')]))
+    assert [step['op'] for step in base._read(cropped_owner)['document']['preprocessing']] == ['l2']
+    assert 'SG 步骤未应用' in view['unapplied_notes'] and '其余合法预处理步骤' in view['unapplied_notes']
+    saved_native = base._read(cropped_owner)
     base.update(cropped_owner, DraftUpdate(expected_revision=saved_native['revision'],
                 train={'kind':'roi_images','mapping_window_nm':3.,'nearest_tolerance_nm':2.}))
     record_with_mapping = base._read(cropped_owner)

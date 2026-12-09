@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from .confirmation import command as confirmation_command
-from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
+from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import grid_hint, ExperimentConfig
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 
@@ -50,22 +50,35 @@ def merge(old, patch):
     return result
 
 
-def edit_preprocessing(document, edit):
+def sync_default_model_name(document):
+    model_name = MODEL_NAMES.get((document.get('model') or {}).get('kind', 'plsda'), 'PLS-DA')
+    name = document.get('name') or ''
+    if re.fullmatch(r'当前标注 (?:PLS-DA|SVM|随机森林)', name):
+        document['name'] = f'当前标注 {model_name}'
+    elif match := re.fullmatch(r'(分组划分 |显式配对 )(?:PLS-DA|SVM|随机森林)( 基线 .+)', name):
+        document['name'] = f'{match[1]}{model_name}{match[2]}'
+
+
+def edit_preprocessing(document, edits):
     steps = deepcopy(document.get('preprocessing', []))
-    index = edit['index'] - 1
-    action = edit['action']
-    if index > len(steps) or action != 'insert' and index == len(steps):
-        raise DataError('EXPERIMENT_STEP_NOT_FOUND', '预处理步骤序号超出当前清单，请先核对草稿。')
-    if action == 'remove':
-        steps.pop(index)
-    elif action == 'insert':
-        steps.insert(index, edit['step'])
-    else:
-        step = edit['step']
-        previous = steps[index] if step['op'] == steps[index]['op'] else {}
-        if step['op'] == 'band_select' and previous.get('method') and step.get('method') not in (None, previous['method']):
-            previous = {}
-        steps[index] = merge(previous, {key:value for key,value in step.items() if value is not None})
+    for edit in edits:
+        action = edit['action']
+        if action == 'append':
+            steps.append(edit['step'])
+            continue
+        index = edit['index'] - 1
+        if index > len(steps) or action != 'insert' and index == len(steps):
+            raise DataError('EXPERIMENT_STEP_NOT_FOUND', '预处理步骤序号超出当前清单，请先核对草稿。')
+        if action == 'remove':
+            steps.pop(index)
+        elif action == 'insert':
+            steps.insert(index, edit['step'])
+        else:
+            step = edit['step']
+            previous = steps[index] if step['op'] == steps[index]['op'] else {}
+            if step['op'] == 'band_select' and previous.get('method') and step.get('method') not in (None, previous['method']):
+                previous = {}
+            steps[index] = merge(previous, {key:value for key,value in step.items() if value is not None})
     return steps
 
 
@@ -1190,7 +1203,9 @@ class ExperimentDialogue:
         revision = patch.pop('expected_revision')
         reset = patch.pop('reset', False)
         edit = patch.pop('preprocessing_edit', None)
+        edits = patch.pop('preprocessing_edits', None) or ([edit] if edit else [])
         unapplied = patch.pop('unapplied_requests', None) or []
+        advice = patch.pop('advice', None)
         crop = patch.pop('axis') if (patch.get('axis') or {}).get('kind') == 'crop' else None
         with connect_database(self.database) as db:
             original = self._read(session_id, db)
@@ -1226,12 +1241,14 @@ class ExperimentDialogue:
                 patch.update({role: deepcopy(shared) for role in ('train', 'test') if record['document'].get(role)})
             if sampling:
                 patch['train'] = {**patch.get('train',{}), **sampling}
-        if edit:
-            patch['preprocessing'] = edit_preprocessing(record['document'], edit)
+        if edits:
+            patch['preprocessing'] = edit_preprocessing(record['document'], edits)
         base = deepcopy({} if reset else record['document'])
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = merge(base, patch)
+        if 'name' not in patch:
+            sync_default_model_name(document)
         proposal = json.loads(saved[0]) if saved else None
         if crop:
             try:
@@ -1242,13 +1259,9 @@ class ExperimentDialogue:
         axis = document.get('axis') or {}
         if ('preprocessing' in patch and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths'])
                 and any(s['op'] == 'savgol' for s in document.get('preprocessing') or [])):
-            before = {} if reset else record['document']
-            if 'preprocessing' in before:
-                document['preprocessing'] = deepcopy(before['preprocessing'])
-            else:
-                document.pop('preprocessing', None)
-            unapplied.append(dict(topic='savgol', requested='修改包含 SG 的预处理链',
-                                  reason='当前原生波长轴非等距，本次预处理修改未应用。'))
+            document['preprocessing'] = [step for step in document['preprocessing'] if step['op'] != 'savgol']
+            unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
+                                  reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
         auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('sampling_stride', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
@@ -1277,6 +1290,8 @@ class ExperimentDialogue:
                 invalidated_study = self.study.discard_preview(db, session_id)
                 self.clear_confirmation(db, session_id)
         view = self.view(session_id)
+        if advice:
+            view['draft_advice'] = self.redact(session_id, advice)
         if auto_delta is not None:
             view['auto_delta_nm'] = auto_delta
         if invalidated_study:

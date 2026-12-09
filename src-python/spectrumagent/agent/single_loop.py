@@ -7,6 +7,7 @@ from pydantic import Field, FiniteFloat
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
+from spectrumagent.experiments.classifiers import MODEL_NAMES
 from spectrumagent.experiments.conversation import PATHS, describe
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .tool_context import owner_session
@@ -50,13 +51,13 @@ WORKSPACE_ADDITIONS = {
 
 CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
 按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；preprocess_recipe 配方；regression 定量回归；admin 数据源、导入、删除和系统设置。
-查询、比较归档实验、实物评价或解读 PLS-DA 回归系数、VIP 时，使用 results 中对应工具（系数和 VIP 解读用 experiments.explain_result），不要调用 ui.show。
+查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
 RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
-解读现有结果用 experiments.explain_result，PLS-DA 回归系数或 VIP 用 topic=coefficients。
+解读现有结果用 experiments.explain_result，解读 PLS-DA 回归系数/VIP、随机森林波段重要性或线性 SVM 波段权重均用 topic=coefficients。
 实物报告通过 experiments.sample_evaluation_get 打开表单，不先调用 experiments.history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 experiments.sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
 
 
@@ -177,10 +178,13 @@ def register_tools(registry, dialogue):
             focus = dialogue.focus(owner)
             result = (dialogue.service.get(args.experiment_id) if args.experiment_id else
                       dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment' else dialogue.result(owner))
-            importance = (result or {}).get('wavelength_importance')
+            if not result or result.get('status') != 'succeeded':
+                return {'answer': '请先选择一项已完成的归档实验。'}
+            identifier = result['experiment_id']
+            config = result['config']
+            processing = ' → '.join(step['op'] for step in config['preprocessing']) or '无'
+            importance = result.get('wavelength_importance')
             if importance and importance['method'] == 'plsda_vip':
-                config = result['config']
-                processing = ' → '.join(step['op'] for step in config['preprocessing']) or '无'
                 lines = [f"归档实验 {result['experiment_id'][:8]} · PLS-DA 回归系数与 VIP",
                          f"预处理 {processing} · 潜变量 {config['model']['n_components']}",
                          f"VIP ≥ 1.0 的波段 {importance['above_one_count']} / {importance['band_count']}。",
@@ -201,9 +205,28 @@ def register_tools(registry, dialogue):
                 if weights:
                     lines.append('各类绝对值最大的回归系数波段 · ' + '、'.join(weights))
                 lines.append('系数使用拟合尺度，VIP 汇总波段贡献。完整曲线见实验结果卡。')
-                return {'answer': '\n'.join(lines), 'archived_experiment_id': result['experiment_id'],
-                        'status': 'succeeded'}
-            return {'answer': '请先选择有 PLS-DA 波长重要性结果的已完成实验。'}
+            else:
+                model = config['model']
+                kind = model.get('kind', 'plsda')
+                model_name = MODEL_NAMES[kind]
+                if kind == 'svm':
+                    kernel_name = {'linear': '线性', 'rbf': 'RBF 核'}.get(model.get('kernel'), '')
+                    model_name = f'{kernel_name} {model_name}'.strip()
+                lines = [f'归档实验 {identifier[:8]} · {model_name}', f'预处理 {processing}']
+                score_label = {'rf_gini_importance': '基尼重要性', 'svm_linear_weight': '权重范数'}
+                label = score_label.get((importance or {}).get('method'))
+                if label:
+                    lines.append(f"共 {importance['band_count']} 个波段。Top-10 重要波长与{label}")
+                    lines.extend(f"{row['wavelength_nm']:g} nm · {label} {row['score']:.6g}"
+                                 for row in importance['top_wavelengths'][:10])
+                    lines.append('完整重要性图见实验结果卡。')
+                else:
+                    lines.append('本实验未生成逐波段重要性。')
+                    if any(step['op'] == 'pca' for step in config['preprocessing']):
+                        lines.append('PCA 分量属于变换后的特征空间，无法直接对应原始波长权重。')
+                    elif kind == 'svm' and model.get('kernel') == 'rbf':
+                        lines.append('RBF 核 SVM 无直接对应原始波长的线性权重。')
+            return {'answer': '\n'.join(lines), 'archived_experiment_id': identifier, 'status': 'succeeded'}
         return {'answer': explain_result(dialogue, owner, '', experiment_id=args.experiment_id)}
 
     registry.register('experiments.pairing_preview', PairingPreview,
@@ -216,7 +239,7 @@ def register_tools(registry, dialogue):
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
-                      '读取当前项目的归档结果事实，解释混淆、推理分布或 PLS-DA 回归系数。', explain)
+                      '读取当前项目的归档结果事实，解释混淆、推理分布或关键波段与模型权重。', explain)
 
 
 class SingleLoop:
@@ -386,7 +409,8 @@ class SingleLoop:
             card = self.dialogue.draft_presentation(self.owner, view, check)
             if summary.get('study_preview_invalidated'):
                 card['study_preview_invalidated'] = True
-            notes = '\n\n'.join(filter(None, [summary.get('draft_notice'), summary.get('unapplied_notes'), note]))
+            notes = '\n\n'.join(filter(None, [summary.get('draft_notice'), summary.get('unapplied_notes'),
+                                              summary.get('draft_advice'), note]))
             answer = f"当前实验方案（修订 {view['revision']}）：\n{view['plan']}\n\n{view['question']}"
             if notes:
                 card['draft_notes'] = self.redact(notes)

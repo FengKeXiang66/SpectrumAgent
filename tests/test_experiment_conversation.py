@@ -97,6 +97,60 @@ def application(workspace):
         wait_task(app.state.agent_tools.experiment_dialogue.tasks, row['session_id'], task_id)
 
 
+@pytest.mark.parametrize(('old_name', 'params', 'expected'), [
+    ('当前标注 PLS-DA', dict(kind='rf', n_estimators=10), '当前标注 随机森林'),
+    ('分组划分 PLS-DA 基线 01', dict(kind='svm', kernel='linear', C=1.), '分组划分 SVM 基线 01'),
+    ('显式配对 PLS-DA 基线 02', dict(kind='rf', n_estimators=10), '显式配对 随机森林 基线 02'),
+    ('我的自定义 PLS-DA 实验', dict(kind='rf', n_estimators=10), '我的自定义 PLS-DA 实验'),
+])
+def test_switching_model_synchronizes_only_default_names(application, old_name, params, expected):
+    base = application.state.agent_tools.experiment_dialogue
+    sid = AgentStore(base.database).create_session()['id']
+    base.capture(sid, '新建实验')
+    base.update(sid, DraftUpdate(expected_revision=0, name=old_name))
+    revision = base._read(sid)['revision']
+    base.update(sid, DraftUpdate(expected_revision=revision, model=params))
+    assert base._read(sid)['document']['name'] == expected
+
+
+@pytest.mark.parametrize(('steps', 'ready'), [
+    (['continuum', 'absorbance'], True),
+    (['l2', 'savgol'], False),
+])
+def test_batch_preprocessing_appends_in_user_order(application, tmp_path, steps, ready):
+    base = application.state.agent_tools.experiment_dialogue
+    sid = AgentStore(base.database).create_session()['id']
+    body, patch = patch_for(tmp_path)
+    base.capture(sid, f'训练 "{body["train"]["paths"][0]}" 测试 "{body["test"]["paths"][0]}"')
+    patch['preprocessing'] = []
+    base.update(sid, DraftUpdate.model_validate(patch))
+    view = base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'],
+        preprocessing_edits=[{'action':'append', 'step':{'op':op}} for op in steps]))
+    assert [step['op'] for step in base._read(sid)['document']['preprocessing']] == steps
+    assert view['can_run'] is ready
+
+
+@pytest.mark.parametrize('suggestion', [r'参考 C:\data\secret.csv', '/tmp/secret.csv', r'参考 \\server\share\secret.csv'])
+def test_draft_advice_rejects_local_absolute_paths(suggestion):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match='参数建议须省略本机路径'):
+        DraftUpdate(expected_revision=0, advice=suggestion)
+
+
+@pytest.mark.parametrize('fields', [
+    {'preprocessing_edits': []},
+    {'preprocessing_edits': [{'action':'append', 'index':1, 'step':{'op':'l2'}}]},
+    {'preprocessing_edits': [{'action':'remove'}]},
+    {'preprocessing_edits': [{'action':'append', 'step':{'op':'l2'}}], 'preprocessing': []},
+    {'preprocessing_edit': {'action':'remove', 'index':1}, 'preprocessing_edits': [{'action':'remove', 'index':1}]},
+    {'preprocessing': [], 'reset': True},
+])
+def test_batch_preprocessing_rejects_invalid_edits_or_combined_write_modes(fields):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        DraftUpdate(expected_revision=0, **fields)
+
+
 def wait_task(tasks, session, task_id):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:

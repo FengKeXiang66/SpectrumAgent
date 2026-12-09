@@ -28,11 +28,13 @@ test('guide follows the eleven stages and the current conversation cards', () =>
   assert.equal(predicting.stage, 'inference_draft');
   assert.equal(predicting.actions[0].prompt, '确认推理');
   assert.ok(predicting.actions.some(item => item.prompt === '探查前景'));
+  assert.ok(predicting.actions.some(item => item.prompt === '回到训练方案编辑'));
   assert.equal(get([inference(false)]).actions[0].label, '补充推理数据目录');
   assert.equal(get([archive, draft, study, inference(true, false)]).stage, 'study_preview');
   const tuning = get([archive, draft, study]);
   assert.equal(tuning.stage, 'study_preview');
   assert.deepEqual(tuning.actions[0], {label:'确认探索性寻优', prompt:'确认探索性寻优'});
+  assert.ok(tuning.actions.some(item => item.prompt === '回到训练方案编辑'));
   const incomplete = get([archive, draft]);
   assert.equal(incomplete.stage, 'training_draft_incomplete');
   assert.equal(incomplete.note, '对齐波长并补测试集');
@@ -45,6 +47,8 @@ test('guide follows the eleven stages and the current conversation cards', () =>
   assert.ok(training.actions.some(item => item.prompt.includes('3 折')));
   const saved = get([intake, archive]);
   assert.equal(saved.stage, 'archived_result');
+  assert.ok(saved.actions.some(item => item.prompt === '回到训练方案编辑'));
+  assert.deepEqual(saved.actions[0], {label:'解读关键波段与模型权重', prompt:'解读刚才实验的关键波段重要性和模型权重'});
   assert.ok(saved.actions.some(item => item.prompt.includes('model-123')));
   assert.equal(get([intake], {records: [record('ready')]}).stage, 'intake_active');
   assert.equal(get([], {records: [record('need_annotation')]}).stage, 'awaiting_annotation');

@@ -981,6 +981,8 @@ class StudyService:
         if params is None:
             params = {**plan['config']['model'], 'n_components':candidate['n_components']}
         document.update(preprocessing=candidate['preprocessing'], model=params)
+        from .conversation import sync_default_model_name
+        sync_default_model_name(document)
         document['notes'] = (document.get('notes','') + f'\n参数来自训练集内寻优 {identifier}，候选 {choice}。').strip()
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')

@@ -136,14 +136,19 @@ PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft
 
 
 class PreprocessingEdit(ToolInput):
-    action: Literal['update', 'insert', 'remove']
-    index: Annotated[int, Field(ge=1, description='从 1 开始的步骤序号；插入放在该位置')]
+    action: Literal['update', 'insert', 'remove', 'append']
+    index: Annotated[int, Field(ge=1, description='从 1 开始的步骤序号；append 时可省略')] | None = None
     step: PreprocessingStep | None = Field(default=None, description='修改同一算子时合并参数；换成另一算子时替换该步')
 
     @model_validator(mode='after')
     def step_required(self):
+        if self.action == 'append':
+            if self.index is not None:
+                raise ValueError('末尾追加无需提供步骤序号')
+        elif self.index is None:
+            raise ValueError('修改、插入或删除须提供步骤序号')
         if (self.step is None) != (self.action == 'remove'):
-            raise ValueError('修改或插入须提供步骤，删除只需要序号')
+            raise ValueError('修改、插入或追加须提供步骤，删除只需要序号')
         return self
 
 
@@ -156,17 +161,25 @@ class DraftUpdate(ToolInput):
     classes: list[ClassName] | None = None
     preprocessing: list[PreprocessingStep] | None = None
     preprocessing_edit: PreprocessingEdit | None = None
+    preprocessing_edits: Annotated[list[PreprocessingEdit], Field(min_length=1)] | None = None
     model: ModelDraft | None = None
     axis: Annotated[Union[ArchiveAxis, GridAxis, CropAxis], Field(discriminator='kind')] | None = None
     unapplied_requests: list[UnappliedRequest] | None = None
+    advice: Annotated[str, Field(min_length=1, max_length=600, description='用户边改参边提问或请教缺项建议时的简明回复，禁止含本机路径，不可代替用户写入未确认参数')] | None = None
     additional_metrics: list[Metric] | None = None
     test_usage: Literal['independent_test', 'development_regression'] | None = None
     sample_evaluation: SampleDefinition | None = None
 
     @model_validator(mode='after')
     def one_preprocessing_operation(self):
-        if self.preprocessing_edit is not None and (self.reset or 'preprocessing' in self.model_fields_set):
-            raise ValueError('局部修改不能与重置或替换预处理清单同时使用')
+        modes = (self.preprocessing_edit is not None, self.preprocessing_edits is not None,
+                 'preprocessing' in self.model_fields_set, self.reset)
+        if sum(modes) > 1:
+            raise ValueError('单项编辑、批量编辑、替换预处理清单和重置只能选一种')
+        if self.advice:
+            from spectrumagent.experiments.conversation import PATHS
+            if PATHS.search(self.advice) or '\\\\' in self.advice:
+                raise ValueError('参数建议须省略本机路径')
         return self
 
 
@@ -250,7 +263,7 @@ def register_experiments(registry, dialogue):
                       '检查用户提供的输入源引用；只返回文件类型、NPZ字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))
     registry.register('experiments.draft_update', DraftUpdate,
-                      '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit（从 1 开始）；'
+                      '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
                       'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
                       'SG缺参允许留空以便追问。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
                       lambda args: dialogue.update(owner_session.get(), args, resume_focused=True))

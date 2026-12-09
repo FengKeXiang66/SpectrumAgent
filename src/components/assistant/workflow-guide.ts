@@ -106,6 +106,7 @@ const listData = action('查看已导入的数据');
 const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = action('开始标注尚未标注的数据');
 const multistudy = operatorGroups[4].actions[0];
+const backToTraining = action('返回修改训练方案', '回到训练方案编辑');
 
 function deriveStage(records: readonly GuideRecord[], catalogPhase: string | undefined,
   entries: readonly ChatEntry[], tasks: GuideTaskStatuses): Guide {
@@ -119,14 +120,14 @@ function deriveStage(records: readonly GuideRecord[], catalogPhase: string | und
       const inputs = action('补充推理数据目录', '推理数据目录为 ');
       const actions = inference.ready ? [action('确认推理'), inputs] : [inputs];
       if (inference.envi) actions.push(action('重新探查前景', '探查前景'));
-      return guide('inference_draft', 4, firstLine(inference.todo), ...actions, action('取消推理'));
+      return guide('inference_draft', 4, firstLine(inference.todo), ...actions, backToTraining, action('取消推理'));
     }
   }
   if (study?.event === 'step') {
     const { study_confirm, study_overview } = study.data.result_summary;
     const actions = typeof study_confirm === 'string' && study_confirm ? [action(study_confirm)] : [];
     return guide('study_preview', 3, firstLine(study_overview) || '请审阅当前寻优方案。', ...actions,
-      action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, action('取消寻优'));
+      action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, action('取消寻优'));
   }
   if (draft?.event === 'step' && draft.data.tool === 'experiments.draft_presentation') {
     const { draft_ready, draft_todo, draft_revision, wavelength_label, study_folds } = draft.data.result_summary;
@@ -147,7 +148,8 @@ function deriveStage(records: readonly GuideRecord[], catalogPhase: string | und
     return guide('training_draft_incomplete', 2, todo || '请核对训练方案缺项。', ...suggestions);
   }
   if (cards.experimentId) return guide('archived_result', 4, '归档实验 ' + cards.experimentId.slice(0, 8) + ' 可供分析。',
-    action('解读 PLS-DA 回归系数和 VIP', '解读刚才实验的 PLS-DA 回归系数图和 VIP 关键波段'),
+    action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'),
+    action('调整方案并重新训练', backToTraining.prompt),
     action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
     action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
     action('基于归档实验数据寻优', '基于此数据寻优 ' + cards.experimentId),

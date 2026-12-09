@@ -3,7 +3,7 @@ import re
 from spectrumagent.experiments import group_split, pairing, pairing_intake, study, wavelength_proposal
 from spectrumagent.experiments.conversation import PATHS, CONFIRM, CANCEL
 from spectrumagent.experiments import inference_dialogue as infer
-from .experiment_flow import EXPERIMENT_LIST, RECENT_EXPERIMENT, RETRAIN_CLARIFICATION, generate as experiment
+from .experiment_flow import EXPERIMENT_LIST, RECENT_EXPERIMENT, RESUME_DRAFT, RETRAIN_CLARIFICATION, generate as experiment
 from .inference_flow import generate as inference
 
 
@@ -60,21 +60,35 @@ def direct(machine, dialogue, content):
         entry = workspace_training_entry(machine, dialogue, content)
         if entry is not None:
             return entry
-    if RECENT_EXPERIMENT.fullmatch(text) or EXPERIMENT_LIST.fullmatch(text) or bare == '继续数值实验':
+    if RESUME_DRAFT.fullmatch(text):
+        if ((dialogue._read(owner) or {}).get('document') or dialogue.focus(owner) or dialogue.selected(owner)
+                or ((dialogue.inference.read(owner) or {}).get('document') or {}).get('model_id')):
+            return experiment(machine, content)
+        entry = workspace_training_entry(machine, dialogue, content, allow_project_labels=True)
+        return entry if entry is not None else experiment(machine, content)
+    if RECENT_EXPERIMENT.fullmatch(text) or EXPERIMENT_LIST.fullmatch(text):
         return experiment(machine, content)
     if RETRAIN_CLARIFICATION.fullmatch(text) and ((dialogue._read(owner) or {}).get('document') or dialogue.focus(owner)):
         return experiment(machine, content, retrain=True)
     return None
 
 
-def workspace_training_entry(machine, dialogue, content):
+def workspace_training_entry(machine, dialogue, content, *, allow_project_labels=False):
     if PATHS.search(content) or EXPERIMENT_UUID.search(content):
         return None
     owner = machine.session_id
     intake = getattr(machine.tools, 'data_intake', None)
     state = intake.read(owner) if intake else None
-    if not state or state.get('stage') == 'cancelled' or not state.get('imported_ids'):
-        return None
     if (dialogue._read(owner) or {}).get('document') or dialogue.focus(owner) or dialogue.has_paired_inputs(owner):
         return None
-    return intake.generate(machine, content, '统一训练', state)
+    if state and state.get('stage') != 'cancelled' and state.get('imported_ids'):
+        if not allow_project_labels:
+            return intake.generate(machine, content, '统一训练', state)
+        intake.refresh_annotations(state)
+        if state['ready_ids']:
+            return intake.generate(machine, content, '统一训练', state)
+    if allow_project_labels and intake and any(
+        row.get('workflow_status') in {'need_preprocess', 'ready'} for row in intake.catalog_rows()
+    ):
+        return intake.generate(machine, content, '统一训练', None)
+    return None
