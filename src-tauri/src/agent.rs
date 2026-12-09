@@ -360,7 +360,7 @@ impl AgentRequest {
             }
             Self::CsvModelDownload { session_id, run_id, filename, destination } => {
                 uuid(session_id)?; uuid(run_id)?;
-                if !["model.joblib","split.json","evaluation.json","predictions.csv","training.json","result.json"].contains(&filename.as_str())
+                if !["model.joblib","split.json","evaluation.json","predictions.csv","training.json","result.json","preprocessing.json"].contains(&filename.as_str())
                     || !std::path::Path::new(destination).is_absolute() || destination.len()>4096
                     || std::path::Path::new(destination).extension()!=std::path::Path::new(filename).extension() {return Err(invalid_request());}
                 Ok(())

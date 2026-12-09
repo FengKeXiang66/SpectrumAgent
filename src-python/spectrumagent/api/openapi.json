@@ -7170,7 +7170,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/spectrumagent__csv_modeling__models__Prepare"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/spectrumagent__csv_modeling__models__Prepare"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PrepareV2"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },
@@ -7549,7 +7557,8 @@
                 "evaluation.json",
                 "predictions.csv",
                 "training.json",
-                "result.json"
+                "result.json",
+                "preprocessing.json"
               ],
               "type": "string",
               "title": "Filename"
@@ -17209,6 +17218,60 @@
         ],
         "title": "PreflightRequest"
       },
+      "PrepareV2": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Client Request Id"
+          },
+          "table_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Table Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "parameters": {
+            "$ref": "#/components/schemas/TrainingModelParameters"
+          },
+          "new_modeling_intent": {
+            "type": "boolean",
+            "title": "New Modeling Intent",
+            "default": false
+          },
+          "configuration_version": {
+            "type": "integer",
+            "const": 2,
+            "title": "Configuration Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "table_id",
+          "name",
+          "configuration_version"
+        ],
+        "title": "PrepareV2"
+      },
       "PreprocessCompareRequest": {
         "properties": {
           "annotation_version_id": {
@@ -19802,6 +19865,491 @@
           "seed"
         ],
         "title": "Train"
+      },
+      "TrainingModelParameters": {
+        "properties": {
+          "task": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "classification",
+                  "regression"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pls",
+                  "svm",
+                  "rf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "split_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "holdout",
+                  "batch"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Mode"
+          },
+          "grouping": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sample",
+                  "source",
+                  "independent"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grouping"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "test_fraction": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Fraction"
+          },
+          "train_batches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 160,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                },
+                "type": "array",
+                "maxItems": 50000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Train Batches"
+          },
+          "test_batches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 160,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                },
+                "type": "array",
+                "maxItems": 50000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Batches"
+          },
+          "independent_rows_confirmed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Independent Rows Confirmed"
+          },
+          "n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 256.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Components"
+          },
+          "C": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "C"
+          },
+          "n_estimators": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Estimators"
+          },
+          "training_order": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "center",
+                "standard_scale",
+                "pca",
+                "msc"
+              ]
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Training Order"
+          },
+          "t0_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T0 Pca N Components"
+          },
+          "t0_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T0 Msc Epsilon"
+          },
+          "t1_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T1 Pca N Components"
+          },
+          "t1_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T1 Msc Epsilon"
+          },
+          "t2_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T2 Pca N Components"
+          },
+          "t2_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T2 Msc Epsilon"
+          },
+          "t3_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T3 Pca N Components"
+          },
+          "t3_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T3 Msc Epsilon"
+          },
+          "t4_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T4 Pca N Components"
+          },
+          "t4_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T4 Msc Epsilon"
+          },
+          "t5_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T5 Pca N Components"
+          },
+          "t5_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T5 Msc Epsilon"
+          },
+          "t6_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T6 Pca N Components"
+          },
+          "t6_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T6 Msc Epsilon"
+          },
+          "t7_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T7 Pca N Components"
+          },
+          "t7_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T7 Msc Epsilon"
+          },
+          "t8_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T8 Pca N Components"
+          },
+          "t8_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T8 Msc Epsilon"
+          },
+          "t9_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T9 Pca N Components"
+          },
+          "t9_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T9 Msc Epsilon"
+          },
+          "t10_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T10 Pca N Components"
+          },
+          "t10_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T10 Msc Epsilon"
+          },
+          "t11_pca_n_components": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T11 Pca N Components"
+          },
+          "t11_msc_epsilon": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "T11 Msc Epsilon"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TrainingModelParameters"
       },
       "TrainingSampling": {
         "properties": {

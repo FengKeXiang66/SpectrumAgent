@@ -127,7 +127,8 @@ def route(machine, content, service, draft):
                 if csv_processing:
                     messages.insert(1,{'role':'system','content':'当前为指定CSV的无拟合预处理。order 保存有序算子；第i步参数名为 s{i}_{op}_{name}，从0计。只按用户原话补缺参数或提建议，不执行。crop.range 与 resample.target 单位均为nm，实际 source 轴由服务端读取，不向用户索要。SG delta_nm 须匹配当前实际波长间隔。requires_reprocess_confirmation 是服务端事实，不能修改；再次处理或未知历史须由用户明确确认，不能替用户确认。不支持的拟合步骤明确说明。'})
                 if csv_modeling:
-                    messages.insert(1,{'role':'system','content':'当前为指定CSV的固定留出监督建模。仅支持明确分类/回归与pls/svm/rf，无附加预处理、寻优或预测。询问缺失的任务/模型/分组/划分及必要参数；不能猜实物或批次独立性。独立逐行声明须用户明确作出，不能绕过已知依赖；冻结 row_id 划分由服务端生成，不能提议或修改 frozen_split。只形成待接受更新，不授权、不训练。'})
+                    chain=('training_order 为仅训练侧拟合的有序 center/standard_scale/pca/msc，可为空；第i步参数 t{i}_{op}_{name} 从0计。PCA 分量数是 t{i}_pca_n_components，模型 PLS 潜变量是 n_components，不能混用。MSC epsilon 默认由既有模型提供，不逐项追问固定默认。仅拟合训练行，测试只 transform；不接受全表/测试 fit、缺状态补 fit 或 train_fold/CV。' if draft.field_version==2 else '无附加预处理。')
+                    messages.insert(1,{'role':'system','content':'当前为指定CSV的固定留出监督建模。仅支持明确分类/回归与pls/svm/rf。'+chain+'不支持寻优或预测。询问缺失的任务/模型/分组/划分及必要参数；不能猜实物或批次独立性。独立逐行声明须用户明确作出，不能绕过已知依赖；冻结 row_id 划分由服务端生成，不能提议或修改 frozen_split。只形成待接受更新，不授权、不训练。'})
                 if control and hasattr(machine.llm, 'chat_cancellable'):
                     result = machine.llm.chat_cancellable(messages, tools, control)
                 else:

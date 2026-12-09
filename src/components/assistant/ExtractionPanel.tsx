@@ -6,6 +6,7 @@ import {extractionValue} from './extraction-api';
 import {spectralTables} from './spectral-table-api';
 import {requestError} from './sse';
 import ModelingResults,{groupingName,independenceName} from './ModelingResults';
+import type {TrainingOp} from './csv-modeling-api';
 
 type DatasetView={metadata:{matrix:{shape:number[];precision:string};axis:{axis_kind:string;feature_count:number};missing:unknown;targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;batch_ids:(string|null)[]};csv:{feature_columns:string[]}};
  preview:{info:Record<string,string|number|null>;features:string[]}[]};
@@ -25,6 +26,7 @@ export default function ExtractionPanel({session}:{session:AssistantSession}){
   if(modeling&&field==='model'&&(task==='classification'||task==='regression')&&typeof value==='string')return w.modelMethods?.tasks[task]?.[value as 'pls'|'svm'|'rf']??extractionValue(value);
   if(modeling&&field==='grouping'&&typeof value==='string')return groupingName(value);
   if(modeling&&field==='split_mode')return value==='batch'?'跨采集批次留出':value==='holdout'?'普通固定留出':extractionValue(value);
+  if(modeling&&field==='training_order'&&Array.isArray(value))return value.length?value.map((op,i)=>`${i+1}. ${w.modelMethods?.training_operators?.[op as TrainingOp]?.label??String(op)}`).join(' → '):'空处理链，直接建模';
   return extractionValue(value);
  }
  const resultId=useRef(r?.dataset?.id);resultId.current=r?.dataset?.id;
@@ -44,6 +46,7 @@ export default function ExtractionPanel({session}:{session:AssistantSession}){
    <p>固定输入：{r.inputs?.map(i=>i.display_name+'（已保存标注 '+i.annotation_version_id?.slice(0,8)+'）').join('、')||w.tables.find(t=>t.id===r.input?.table_id)?.name||'指定 CSV'}</p>
    {r.input&&<details><summary>固定 CSV 内容身份</summary><pre>{extractionValue(r.input)}</pre></details>}
    <dl>{r.draft.fields.filter(f=>f.field!=='frozen_split').map(f=><div key={f.field}><dt>{f.label}</dt><dd>{fieldValue(f.field,f.value)}{f.verification==='stale'?'（已失效，不会执行）':f.verification==='proposed'?'（建议未接受）':''}{f.source&&<small> · 参数来源：{f.source}</small>}</dd></div>)}</dl>
+   {modeling&&r.draft.fit_note&&<p>拟合范围：仅训练集。{r.draft.fit_note}</p>}
    {modeling&&r.draft.split_summary&&<section aria-label="服务端冻结划分审阅"><h4>{r.review_token&&r.draft.status==='ready'&&!w.dirty&&!w.textDirty?'实际冻结划分（只读）':'原修订冻结划分（待重新核验，不可执行）'}</h4><p>训练 {r.draft.split_summary.train_rows} 条观测；测试 {r.draft.split_summary.test_rows} 条观测；{groupingName(r.draft.split_summary.grouping)}；{independenceName(r.draft.split_summary.independence)}。</p><p>划分摘要 SHA256：{r.draft.split_summary.sha256}。</p><p>排除记录：{r.draft.split_summary.excluded.length?extractionValue(r.draft.split_summary.excluded):'无'}。按组比例不等于最终观测比例，执行使用服务端冻结行清单，前端不重新划分。</p></section>}
    <p style={{whiteSpace:'pre-wrap'}}>{r.draft.question}</p>
    {!!r.input_error&&<p role="alert">实际输入／{modeling?'建模或划分':'步骤'}核验失败：{extractionValue(r.input_error)}。原原因保留，不作为普通缺参或提供强制继续；可修改参数或取消草稿，不会执行。</p>}

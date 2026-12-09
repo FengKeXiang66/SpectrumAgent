@@ -3,7 +3,7 @@ import type {AssistantSession} from './useSession';
 import {guideFill,guideUndo,operatorGroups,workflowGuide,currentWorkflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 import {useCsvWorkflow,csvOperators,csvStepLabel,type CsvOp} from './csv-workflow';
 import {extractionMethods,type ExtractionMethod} from './extraction-api';
-import type {ModelingParameters} from './csv-modeling-api';
+import type {ModelingParameters,TrainingOp,TrainingStep} from './csv-modeling-api';
 
 export function GuideActions({items,disabled,fill}:{items:GuideAction[];disabled:boolean;fill(prompt:string):void}){
  return <div className="guide-actions">{items.map(item=><button type="button" key={item.label} disabled={disabled} onClick={()=>fill(item.prompt)}><span>{item.label}</span>{item.badge&&<small>{item.badge}</small>}</button>)}</div>;
@@ -34,6 +34,9 @@ export default function WorkflowGuidePanel({session,tasks,onFill}:{session:Assis
  const splitNames={holdout:'普通固定留出',batch:'跨采集批次留出'};
  const modelUnavailable=disabled||fixed||table?.storage_kind!=='csv_v3'||!w.modelMethods;
  function modelChoice(patch:ModelingParameters){fill(w.chooseModeling(patch));}
+ const legacyDraft=w.bound?.mode==='modeling'&&review?.draft?.configuration_version===1;
+ const trainingDisabled=modelUnavailable||legacyDraft;
+ function trainingOrder(next:TrainingStep[]){fill(w.changeTrainingSteps(next));}
  if(!session.projectId)return <p>请先创建或选择项目。</p>;
  return <div className="workflow-guide" data-stage={w.mode}>
   <label>主输入框用途<select aria-label="当前工作阶段" value={w.mode} disabled={disabled} onChange={e=>w.setMode(e.target.value as typeof w.mode)}>
@@ -65,7 +68,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill}:{session:Assis
    <h3>指定 CSV 建模</h3>
    <button type="button" disabled={disabled} onClick={()=>void w.refresh()}>刷新输入、模型能力与活动记录</button>
    <label>建模输入<select value={w.tableId} disabled={disabled||fixed} onChange={e=>w.selectTable(e.target.value)}><option value="">请选择项目内 CSV</option>{w.tables.map(t=><option key={t.id} value={t.id} disabled={t.storage_kind!=='csv_v3'}>{t.name} · {t.n_samples} 条观测 × {t.n_bands} 特征{t.storage_kind==='legacy_readonly'?' · 历史 NPZ 只读':''}</option>)}</select></label>
-   <p>提取、预处理和合规外部 CSV 使用同一入口；直接使用当前特征，不执行 B01 或附加预处理。</p>
+   <p>提取、预处理和合规外部 CSV 使用同一入口，不执行 B01。可直接建模，或明确配置仅在训练集拟合的处理链。</p>
    {table&&facts&&<><p>{table.name} · 目标：{facts.targets.kind==='classification'?'分类':facts.targets.kind==='regression'?'回归':'无目标'} · {facts.matrix.shape[0]} 条观测 × {facts.matrix.shape[1]} 特征 · 缺目标 {facts.targets.missing_count} 行。</p>
     <p>样品映射：{facts.rows.sample_mapping_status==='user_confirmed'?'已确认':'未知'}，{facts.rows.sample_ids.filter(v=>v!==null).length} 条观测有样品身份；{new Set(facts.rows.source_ids).size} 个声明来源；{new Set(facts.rows.batch_ids.filter(v=>v!==null)).size} 个已知采集批次，{facts.rows.batch_ids.filter(v=>v===null).length} 条批次未知。</p>
     <p>已知采集批次：{[...new Set(facts.rows.batch_ids.filter(v=>v!==null))].join('、')||'无'}。观测数和来源数不代表实物样品数。</p>
@@ -74,12 +77,21 @@ export default function WorkflowGuidePanel({session,tasks,onFill}:{session:Assis
    <h4>任务与模型</h4><div className="guide-actions">{w.modelMethods&&(Object.keys(w.modelMethods.tasks) as NonNullable<ModelingParameters['task']>[]).map(task=><button type="button" key={task} aria-pressed={p.task===task} disabled={modelUnavailable} onClick={()=>modelChoice({task})}>{task==='classification'?'分类':'回归'}</button>)}</div>
    <div className="guide-actions">{p.task&&w.modelMethods&&Object.entries(w.modelMethods.tasks[p.task]).map(([model,label])=><button type="button" key={model} disabled={modelUnavailable} aria-pressed={p.model===model} onClick={()=>modelChoice({model:model as ModelingParameters['model']})}>{label}</button>)}</div>
    <p>PLS／PLS-DA：潜变量数；SVM／SVR：C；随机森林：树数。参数、种子及比例可在主对话中说明或由 N02 追问。PLS 内部拟合行为将按实际训练记录。</p>
+   <h4>有序处理链 · 仅在训练集拟合</h4>
+   {legacyDraft&&<p>这是旧版直接建模草稿／任务，保持原版本。需使用训练处理链时，先明确取消未执行草稿，或保留终态结果后开始新配置；不原地升级。</p>}
+   <div className="guide-actions">{w.modelMethods?.training_operators&&(Object.entries(w.modelMethods.training_operators) as [TrainingOp,{label:string}][]).filter(([op])=>['center','standard_scale','pca','msc'].includes(op)).map(([op,entry])=><button type="button" key={op} disabled={trainingDisabled||w.trainingSteps.length>=12} onClick={()=>trainingOrder([...w.trainingSteps,{op,params:{}}])}>添加 {entry.label}</button>)}</div>
+   <ol>{w.trainingSteps.map((s,i)=><li key={i}>{w.modelMethods?.training_operators?.[s.op]?.label??s.op}{Object.entries(s.params).map(([k,v])=><small key={k}> · {s.op==='pca'?'PCA 分量数':k}：{String(v)}</small>)}
+    <button type="button" disabled={trainingDisabled||i===0} aria-label={'上移训练链第'+(i+1)+'步'} onClick={()=>{const next=[...w.trainingSteps];[next[i-1],next[i]]=[next[i],next[i-1]];trainingOrder(next);}}>↑</button>
+    <button type="button" disabled={trainingDisabled||i===w.trainingSteps.length-1} aria-label={'下移训练链第'+(i+1)+'步'} onClick={()=>{const next=[...w.trainingSteps];[next[i+1],next[i]]=[next[i],next[i+1]];trainingOrder(next);}}>↓</button>
+    <button type="button" disabled={trainingDisabled} onClick={()=>trainingOrder(w.trainingSteps.filter((_,j)=>i!==j))}>删除</button></li>)}</ol>
+   {!w.trainingSteps.length&&<p>空处理链：直接使用 CSV 当前特征，兼容原有建模。</p>}
+   <p>按冻结训练行逐步 fit，测试侧只 transform。PCA 分量数与模型 PLS 潜变量数分别询问；模型内部缩放继续如实记录，不自动关闭。MSC 参考谱来自该步骤实际训练输入。这里不发布全表变换 CSV。</p>
    <h4>划分方式</h4><div className="guide-actions">{w.modelMethods?.split_modes.map(split_mode=><button type="button" key={split_mode} disabled={modelUnavailable} aria-pressed={p.split_mode===split_mode} onClick={()=>modelChoice({split_mode})}>{splitNames[split_mode]}</button>)}</div>
    <div className="guide-actions">{w.modelMethods?.grouping.map(grouping=>{const incomplete=grouping==='sample'&&(!facts||facts.rows.sample_mapping_status!=='user_confirmed'||facts.rows.sample_ids.some(v=>v===null));return <div key={grouping}><button type="button" disabled={modelUnavailable||incomplete} aria-pressed={p.grouping===grouping} onClick={()=>modelChoice({grouping})}>{groupNames[grouping]}</button>{incomplete&&<small>按样品分组需要完整确认的 sample_id。</small>}</div>;})}</div>
    <p>按来源保守分组不证明实物独立。逐行独立声明不默认接受；不能绕过已知重复样品或影像依赖。组比例不等同实际观测比例，执行前以服务端冻结划分为准。</p>
    <button type="button" disabled={modelUnavailable} onClick={()=>fill(w.prompt())}>将当前建模意图填入主输入框</button>
    <p>点击仅填入可编辑自然语言，不发送或训练。无目标、缺失／无穷、拟合历史与划分问题由后端核验，不提供强制继续。</p>
-   <details><summary>当前后端能力边界</summary><ul>{w.modelMethods?.limitations.map(v=><li key={v}>{v}</li>)}</ul><p>不开放拟合型预处理、Study、开放世界或新数据预测。下载模型不代表可导入或用于旧预测流程。</p></details>
+   <details><summary>当前后端能力边界</summary><ul>{w.modelMethods?.limitations.map(v=><li key={v}>{v}</li>)}</ul><p>四项拟合步骤仅用于模型内部训练链，不提供全表拟合预处理、完整变换表导出、VIP／SPA、填补、交叉验证、Study、开放世界或新数据预测。下载模型不代表可导入或用于旧预测流程。</p></details>
   </section>}
   {w.mode==='chat'&&<details><summary>历史影像实验兼容操作</summary><p>以下为既有影像实验；新 CSV 建模请使用对应阶段。当前草稿和未决任务保留，可切回原阶段继续查询。</p>
    <p>{legacy.note}</p><GuideActions items={legacy.actions} disabled={disabled} fill={fill}/>

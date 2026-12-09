@@ -21,7 +21,7 @@ csv_publication csv_intake_source csv_user_operation csv_intake_review csv_intak
 
 def enforcement(path, function, sql):
     if '/csv_modeling/' in path:
-        return '可信会话/N02/N07a；实际 CSV/父链核验；冻结行划分与样品/批次闭包；训练侧拟合；现有 spectral_table_run 登记；原任务追加产物凭据，恢复只核对不重训', 'N05a 后续人工：分类/回归、分组/跨批次、闭集/拟合泄漏拒绝、原任务与结果下载；本轮未运行功能测试'
+        return '可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训', 'N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试'
     if '/extraction/' in path:
         return '可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取', 'test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对'
     if '/csv_store/' in path:

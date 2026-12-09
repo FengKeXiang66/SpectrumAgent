@@ -4,7 +4,7 @@ import {extractions,extractionMethods,extractionPrompt,boundExtractionAnswer,Ext
 import {spectralTables,type SpectralTable} from './spectral-table-api';
 import {invoke} from '@tauri-apps/api/core';
 import {requestError} from './sse';
-import {csvModeling,type ModelingParameters,type ModelingMethods,type CsvModelRun,type SplitSummary} from './csv-modeling-api';
+import {csvModeling,type ModelingParameters,type ModelingMethods,type CsvModelRun,type SplitSummary,type TrainingStep,type TrainingOp} from './csv-modeling-api';
 
 export const csvOperators={snv:'SNV',l2:'L2 归一化',savgol:'SG 平滑／导数',absorbance:'吸光度',continuum:'连续统去除',crop:'波长裁剪',resample:'重采样'} as const;
 export type CsvOp=keyof typeof csvOperators;
@@ -12,7 +12,7 @@ export type WorkflowMode='chat'|'extraction'|'csv'|'modeling';
 type Stage=Exclude<WorkflowMode,'chat'>;
 type Step={op:CsvOp;params:Record<string,unknown>};
 export function csvStepLabel(step:Step){return step.op==='savgol'&&typeof step.params.derivative==='number'?['SG 平滑','SG 一阶导数','SG 二阶导数'][step.params.derivative]??csvOperators.savgol:csvOperators[step.op];}
-export type WorkflowReview=Omit<ExtractionReview,'draft'> & {draft?:(NonNullable<ExtractionReview['draft']>&{split_summary?:SplitSummary|null});
+export type WorkflowReview=Omit<ExtractionReview,'draft'> & {draft?:(NonNullable<ExtractionReview['draft']>&{split_summary?:SplitSummary|null;configuration_version?:number;fit_scope?:string;fit_note?:string});
   input?:{table_id:string;csv_sha256:string;metadata_sha256:string;data_fingerprint:string;evidence_sha256?:string;snapshot_id?:string};input_error?:unknown;run?:CsvModelRun|null;result_error?:unknown};
 type Bound={mode:Stage;review:WorkflowReview};
 type InputFacts={axis:{axis_kind:string;wavelengths:number[]|null;wavelength_unit:string|null};values:{quantity:string;stage:string;scale:number|null;offset:number|null};
@@ -23,6 +23,7 @@ type Controls={mode:WorkflowMode;setMode:(m:WorkflowMode)=>void;session:Assistan
   steps:Step[];addStep:(op:CsvOp,derivative?:number)=>string;changeSteps:(s:Step[])=>void;prompt:()=>string;bound:Bound|null;busy:boolean;error:string;notice:string;
   dirty:boolean;textDirty:boolean;uncertain:boolean;inputFacts:InputFacts|null;submit:()=>Promise<void>;action:(a:'accept-answer'|'commit'|'task'|'reconcile'|'cancel-draft'|'review')=>Promise<void>;
   modelParameters:ModelingParameters;modelMethods:ModelingMethods|null;modelRuns:CsvModelRun[];chooseModeling:(patch:ModelingParameters)=>string;
+  trainingSteps:TrainingStep[];changeTrainingSteps:(steps:TrainingStep[])=>string;
   fresh:()=>void;useCsv:(id:string)=>void;useModeling:(id:string)=>void;refresh:()=>Promise<void>};
 const Context=createContext<Controls|null>(null);
 export function useCsvWorkflow(){const value=useContext(Context);if(!value)throw Error('CSV workflow scope missing');return value;}
@@ -79,8 +80,8 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
     if(Array.isArray(order))setSteps(order.filter((op):op is CsvOp=>typeof op==='string'&&op in csvOperators).map((op,i)=>({op,params:Object.fromEntries(fields.filter(f=>f.field.startsWith(`s${i}_${op}_`)&&f.verification!=='stale'&&f.verification!=='proposed').map(f=>[f.field.slice(`s${i}_${op}_`.length),f.value]))})));
   }
   function restoreModel(r:WorkflowReview){
-    const keys=['task','model','split_mode','grouping','seed','test_fraction','train_batches','test_batches','independent_rows_confirmed','n_components','C','n_estimators'];
-    setModelParameters(Object.fromEntries((r.draft?.fields??[]).filter(f=>keys.includes(f.field)&&!['stale','proposed'].includes(f.verification)).map(f=>[f.field,f.value])) as ModelingParameters);
+    const keys=['task','model','split_mode','grouping','seed','test_fraction','train_batches','test_batches','independent_rows_confirmed','n_components','C','n_estimators','training_order'];
+    setModelParameters(Object.fromEntries((r.draft?.fields??[]).filter(f=>(keys.includes(f.field)||/^t\d+_(pca|msc)_/.test(f.field))&&!['stale','proposed'].includes(f.verification)).map(f=>[f.field,f.value])) as ModelingParameters);
   }
   useEffect(()=>{live.current=true;return()=>{live.current=false;gate.current.invalidate();};},[]);
   useEffect(()=>{
@@ -116,7 +117,18 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
   function setMode(m:WorkflowMode){if(busy)return;if(pendingPrepare.current){setError('请先刷新原准备请求，确认其状态。');return;}setModeState(m);setNotice(bound&&bound.mode!==m?'原草稿或任务已保留。新阶段发送前须明确取消未执行草稿；未决任务只能查询或核对。':'');}
   function modelPrompt(p:ModelingParameters){
     const model=p.task&&p.model?modelMethods?.tasks[p.task]?.[p.model]:undefined;
-    return `请使用所选 CSV 当前特征${p.task==='classification'?'进行闭集分类':p.task==='regression'?'进行回归':'建立分类或回归模型'}${model?'，模型选择'+model:''}${p.split_mode?'，采用'+(p.split_mode==='batch'?'跨采集批次留出':'普通固定留出'):''}${p.grouping?'，'+({sample:'按已确认样品分组',source:'按来源保守分组（不证明实物独立）',independent:'请先询问并核验观测独立声明，不代替我确认'}[p.grouping]):''}。缺少模型参数、划分或种子请询问我。先展示真实冻结划分供审阅，不添加训练时预处理，不自动训练。`;
+    const chain=trainingStepsOf(p).map((s,i)=>`${i+1}. ${modelMethods?.training_operators?.[s.op]?.label??s.op}${Object.entries(s.params).map(([k,v])=>`，${k} 为 ${String(v)}`).join('')}`).join(' → ');
+    return `请使用所选 CSV${p.task==='classification'?'进行闭集分类':p.task==='regression'?'进行回归':'建立分类或回归模型'}${model?'，模型选择'+model:''}${p.split_mode?'，采用'+(p.split_mode==='batch'?'跨采集批次留出':'普通固定留出'):''}${p.grouping?'，'+({sample:'按已确认样品分组',source:'按来源保守分组（不证明实物独立）',independent:'请先询问并核验观测独立声明，不代替我确认'}[p.grouping]):''}。${chain?'仅在训练集按以下顺序拟合：'+chain+'；测试集只使用同一冻结链变换。':'空处理链，直接使用当前特征。'}缺少所选步骤参数、模型参数、划分或种子时请询问我。若使用 PCA，其分量数与 PLS 潜变量数分别核对。先展示真实冻结划分供审阅，不自动训练。`;
+  }
+  function trainingStepsOf(p:ModelingParameters):TrainingStep[]{
+    return (Array.isArray(p.training_order)?p.training_order:[]).filter((op):op is TrainingOp=>['center','standard_scale','pca','msc'].includes(op)).map((op,i)=>({op,
+      params:Object.fromEntries(Object.entries(p).filter(([k])=>k.startsWith(`t${i}_${op}_`)).map(([k,v])=>[k.slice(`t${i}_${op}_`.length),v]))}));
+  }
+  function changeTrainingSteps(steps:TrainingStep[]){
+    const next:ModelingParameters={...modelParameters,training_order:steps.map(s=>s.op)};
+    for(const k of Object.keys(next))if(/^t\d+_/.test(k))delete next[k as `t${number}_${TrainingOp}_${string}`];
+    steps.forEach((s,i)=>Object.entries(s.params).forEach(([k,v])=>{next[`t${i}_${s.op}_${k}`]=v;}));
+    edit(()=>setModelParameters(next));return modelPrompt(next);
   }
   function prompt(){return mode==='modeling'?modelPrompt(modelParameters):mode==='extraction'?extractionPrompt(method):`请对所选 CSV 按以下顺序处理：${steps.map((s,i)=>`${i+1}. ${csvStepLabel(s)}`).join(' → ')}，保存为新的 CSV，不覆盖原数据。缺少参数请询问我。`;}
   function chooseModeling(patch:ModelingParameters){
@@ -138,7 +150,9 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
       if(bound&&(bound.mode!==targetMode||dirty))throw Error('输入、方法、步骤或建模配置已变化。请先明确取消原未执行草稿；已有任务须查询／核对，完成后再新建。');
       if(r?.task||uncertain)throw Error('请查询或核对原任务；不会重新计算。');
       if(!r){
+        if(targetMode==='modeling'&&!modelMethods)throw Error('请先刷新并取得后端建模能力，再准备配置。');
         const body=pendingPrepare.current?.body??(targetMode==='modeling'?{
+          ...(modelMethods?.configuration_version===2?{configuration_version:2}:{}),
           session_id:sid,client_request_id:request.current.id,new_modeling_intent:request.current.fresh,table_id:tableId,
           name:(tables.find(t=>t.id===tableId)?.name??'CSV').slice(0,90)+' · 建模',parameters:modelParameters,
         }:targetMode==='csv'?{
@@ -195,7 +209,7 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
     if(bound&&!bound.review.task){setNotice('请先点击“取消原未执行草稿”。');return;}
     setBound(null);setDirty(false);setTextDirty(false);lastMessage.current=null;request.current={id:crypto.randomUUID(),fresh:true};}
   return <Context.Provider value={{mode,setMode,session,sources,selected,select:ids=>edit(()=>setSelected(ids)),tables,tableId,selectTable:id=>edit(()=>{setInputFacts(null);setTableId(id);}),method,chooseMethod,steps,
-    addStep,changeSteps:s=>edit(()=>setSteps(s)),prompt,bound,busy,error,notice,dirty,textDirty,uncertain,inputFacts,modelParameters,modelMethods,modelRuns,chooseModeling,submit,action,fresh,
+    addStep,changeSteps:s=>edit(()=>setSteps(s)),prompt,bound,busy,error,notice,dirty,textDirty,uncertain,inputFacts,modelParameters,modelMethods,modelRuns,chooseModeling,trainingSteps:trainingStepsOf(modelParameters),changeTrainingSteps,submit,action,fresh,
     useCsv:id=>{setMode('csv');edit(()=>{if(id!==tableId)setInputFacts(null);setTableId(id);setSteps([]);});},
     useModeling:id=>{setMode('modeling');edit(()=>{if(id!==tableId)setInputFacts(null);setTableId(id);setModelParameters({});});},
     refresh:()=>run(async(sid,current)=>{if(pendingPrepare.current){const p=pendingPrepare.current;const r=await api(p.mode).call<WorkflowReview>('prepare',p.body);if(current()){pendingPrepare.current=null;remember(p.mode,r);setModeState(p.mode);setDirty(false);}}else await load(sid,current,false);})}}>{children}</Context.Provider>;

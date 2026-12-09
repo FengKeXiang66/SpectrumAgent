@@ -57,7 +57,7 @@ def groups(data,values):
             else:seen[k]=i
     return np.array([root(i) for i in range(len(parent))])
 
-def freeze(data,values):
+def freeze(data,values,*,check_model_capacity=True):
     X,y=checked_data(data,values);idx=np.arange(len(X));rows=data.metadata.rows
     try:
         if values['split_mode']=='batch':
@@ -79,10 +79,10 @@ def freeze(data,values):
         grouping_scope=dict(snapshot_id=data.metadata.identity.snapshot_id,declared_basis=rows.grouping_basis,declared_scope_id=rows.grouping_scope_id,known_sample_closure=True),
         independence='explicit_row_declaration' if values['grouping']=='independent' else 'sample_mapping' if values['grouping']=='sample' else 'conservative_source_not_physical_independence',
         excluded=[],seed=values['seed'],split_mode=values['split_mode'])
-    validate(data,values,plan)
+    validate(data,values,plan,check_model_capacity=check_model_capacity)
     return plan
 
-def validate(data,values,plan):
+def validate(data,values,plan,*,check_model_capacity=True):
     X,y=checked_data(data,values);ids=data.metadata.rows.row_ids
     if plan.get('profile')!='csv-fixed-split/1' or plan.get('grouping')!=values['grouping'] or plan.get('seed')!=values['seed'] or plan.get('split_mode')!=values['split_mode'] or plan.get('excluded')!=[]:
         fail('冻结划分协议、依据或种子不符；本轮不支持排除观测','CSV_MODEL_SPLIT_STALE')
@@ -101,7 +101,7 @@ def validate(data,values,plan):
     if values['task']=='classification':
         classes={y[i] for i in train};unseen={y[i] for i in test}-classes
         if len(classes)<2 or unseen:fail('训练需至少两类，测试类别必须全部属于训练类；本轮仅闭集评价','CSV_MODEL_CLOSED_SET',unseen_classes=[str(v) for v in unseen])
-    if values['model']=='pls':
+    if check_model_capacity and values['model']=='pls':
         A=np.asarray(X[train],dtype=np.float64)
         maximum=min(len(train)-1,X.shape[1],int(np.linalg.matrix_rank(A-A.mean(axis=0))))
         if values['n_components']>maximum:fail(f'PLS 潜变量超过训练特征允许范围，最多 {maximum}','CSV_MODEL_COMPONENTS')

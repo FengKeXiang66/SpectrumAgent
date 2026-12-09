@@ -14,6 +14,7 @@ from .models import FILES
 from spectrumagent.extraction.inputs import readonly_pin
 
 class Artifacts:
+    files=FILES
     def __init__(self,service):self.service=service;self.database=service.database
 
     def folder(self,context):
@@ -36,7 +37,7 @@ class Artifacts:
     def publish(self,context,data,files,evaluation,training):
         identifier=context['task_id'];intent=context['intent'];caller=Caller.model_validate(intent['caller']);p=intent['parameters']
         hashes={name:dict(sha256=sha(raw),bytes=len(raw)) for name,raw in files.items()}
-        record=dict(id=identifier,kind='model',protocol='csv-model/1',project_id=caller.project_id,session_id=caller.session_id,
+        record=dict(id=identifier,kind='model',protocol=self.service.record_protocol,project_id=caller.project_id,session_id=caller.session_id,
             task_id=identifier,intent_sha256=context['intent_sha256'],table_id=data.record['id'],name=p['name'],task=p['task'],model=p['model'],
             config={k:v for k,v in p.items() if k!='frozen_split'},input=p['frozen_split']['input'],input_stage=data.metadata.values.stage,
             input_history=data.metadata.processing.model_dump(mode='json'),input_fitting=data.metadata.fitting.model_dump(mode='json'),
@@ -46,7 +47,11 @@ class Artifacts:
             split_sha256=hashes['split.json']['sha256'],model_relative=f'spectra/runs/{identifier}/model.joblib',
             model_sha256=hashes['model.joblib']['sha256'],output_relative=f'spectra/runs/{identifier}',
             files=hashes,implementation=intent['operation'],environment=training['environment'],created_at=submissions.now())
+        if self.service.field_version==2:
+            record['preprocessing']=training['preprocessing']
+            record['preprocessing_sha256']=hashes['preprocessing.json']['sha256']
         files={**files,'result.json':json_bytes(record)}
+        if set(files)!=set(self.files):fail('模型与冻结处理状态必须共同发布','CSV_MODEL_RESULT_CHANGED')
         plan=dict(record=record,files={name:dict(sha256=sha(raw),bytes=len(raw)) for name,raw in files.items()})
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE');task=self.service.protocol._record(db,caller,identifier,writing=True)
@@ -78,12 +83,12 @@ class Artifacts:
     def locked(self,context):
         folder=self.folder(context)
         with ExitStack() as stack:
-            for name in FILES:stack.enter_context(readonly_pin(safe_path(folder,name)))
+            for name in self.files:stack.enter_context(readonly_pin(safe_path(folder,name)))
             yield
 
     def _verify(self,context,*,register=False):
         plan=self.planned(context);record=plan['record'];folder=self.folder(context)
-        if set(plan['files'])!=set(FILES):fail('模型凭据文件清单不完整','CSV_MODEL_RESULT_CHANGED')
+        if set(plan['files'])!=set(self.files):fail('模型凭据文件清单不完整','CSV_MODEL_RESULT_CHANGED')
         for name,entry in plan['files'].items():
             raw=bounded(safe_path(folder,name),MAX_MODEL if name=='model.joblib' else MAX_RESULT)
             if len(raw)!=entry['bytes'] or sha(raw)!=entry['sha256']:fail('模型或结果实际字节与原任务凭据不符','CSV_MODEL_RESULT_CHANGED',filename=name)
@@ -93,6 +98,7 @@ class Artifacts:
             fail('模型产物作用域或原意图不符','CSV_MODEL_RESULT_CHANGED')
         # Recheck actual parent/input identity; a modified source is not repaired by model files.
         self.service.verify_inputs(context['intent'])
+        self.verify_state(context,record,folder)
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE');self.service.protocol._record(db,caller,context['task_id'])
             old=db.execute('SELECT project_id,session_id,table_id,document FROM spectral_table_run WHERE id=?',(record['id'],)).fetchone()
@@ -132,13 +138,40 @@ class Artifacts:
         from itertools import islice
         preview=list(islice(csv.DictReader(StringIO(bounded(folder/'predictions.csv',MAX_RESULT).decode('utf-8-sig'))),5))
         return dict(record=plan['record'],evaluation=json_value(bounded(folder/'evaluation.json',MAX_RESULT)),
-            training=json_value(bounded(folder/'training.json',MAX_RESULT)),split=json_value(bounded(folder/'split.json',MAX_RESULT)),preview=preview,files=list(FILES))
+            training=json_value(bounded(folder/'training.json',MAX_RESULT)),split=json_value(bounded(folder/'split.json',MAX_RESULT)),preview=preview,files=list(self.files),**self.state_projection(folder))
 
     def download(self,caller,run_id,filename):
-        if filename not in FILES:fail('不是已登记的模型产物文件','CSV_MODEL_FILE')
+        if filename not in self.files:fail('不是已登记的模型产物文件','CSV_MODEL_FILE')
         context=self.context(caller,run_id)
         with self.locked(context):
             self._verify(context)
             raw=bounded(safe_path(self.folder(context),filename),MAX_MODEL if filename=='model.joblib' else MAX_RESULT)
             if sha(raw)!=self.planned(context)['files'][filename]['sha256']:fail('下载前产物已变化','CSV_MODEL_RESULT_CHANGED')
             return raw
+
+    def verify_state(self,context,record,folder):pass
+    def state_projection(self,folder):return {}
+
+class ArtifactsV2(Artifacts):
+    from .training_models import FILES_V2 as files
+
+    def verify_state(self,context,record,folder):
+        from .training_state import restore
+        from .training_models import compile_steps
+        from spectrumagent.tasks.service import digest
+        value=json_value(bounded(folder/'preprocessing.json',MAX_RESULT));plan=context['intent']['parameters']['frozen_split']
+        pipeline=restore(value)  # Reconstruct attributes only. No fit or transform.
+        if (value['task_id']!=context['task_id'] or value['input']!=plan['input'] or value['split_id']!=plan['split_id'] or
+            value['split_sha256']!=digest(plan) or value['train_row_ids']!=plan['train_row_ids'] or
+            [v.model_dump(mode='json') for v in pipeline.steps]!=[v.model_dump(mode='json') for v in compile_steps(context['intent']['parameters'])]):
+            fail('冻结处理状态与原训练范围、输入或有序配置不符','CSV_MODEL_STATE')
+        training=json_value(bounded(folder/'training.json',MAX_RESULT))
+        if record.get('preprocessing')!=training.get('preprocessing') or any(training['preprocessing'].get(k)!=value[k] for k in
+            ('profile','fit_scope','input_n_features','output_n_features','input_axis','output_axis','train_row_ids_sha256','split_id','state_sha256','transform_fingerprint')):
+            fail('模型登记/训练记录未绑定完整冻结状态','CSV_MODEL_STATE')
+        if record.get('preprocessing_sha256')!=sha(bounded(folder/'preprocessing.json',MAX_RESULT)):
+            fail('模型登记的处理状态文件身份不符','CSV_MODEL_STATE')
+
+    def state_projection(self,folder):
+        value=json_value(bounded(folder/'preprocessing.json',MAX_RESULT))
+        return dict(preprocessing={k:value[k] for k in ('profile','fit_scope','input_n_features','output_n_features','input_axis','output_axis','split_id','state_sha256','transform_fingerprint')})

@@ -45,15 +45,27 @@ def fields():
 class CsvModeling(CsvPreprocessing):
     authorization_source='native_csv_modeling_user_action'
     operation=OP
+    field_version=1
+    binding_kind='csv-modeling'
+    request_model=Prepare
+    execution_path='csv_modeling.train'
+    record_protocol='csv-model/1'
+    field_definitions=staticmethod(fields)
+    split_config=staticmethod(config)
+    validate_split=staticmethod(validate)
+
+    def freeze_split(self,data,values,previous=None):return freeze(data,values)
+    def train(self,data,values,context):return fit(data,values)
+    def make_artifacts(self):return Artifacts(self)
 
     def __init__(self,intake,*,fault=None):
         self.paths,self.database,self.protocol,self.drafts,self.store=intake.paths,intake.database,intake.protocol,intake.drafts,intake.store
         self.fault=fault or (lambda _:None)
         from spectrumagent.spectral_tables import SpectralTables
         self.tables=SpectralTables(self.paths)
-        self.artifacts=Artifacts(self)
-        self.drafts.registry.register(Provider(PROVIDER,1,fields()))
-        self.protocol.registry.register(Adapter(OP,'csv_modeling.train','1',self.verify_inputs,self.execute,self.verify_result,self.artifacts.reconcile))
+        self.artifacts=self.make_artifacts()
+        self.drafts.registry.register(Provider(PROVIDER,self.field_version,self.field_definitions()))
+        self.protocol.registry.register(Adapter(self.operation,self.execution_path,self.operation.implementation_version,self.verify_inputs,self.execute,self.verify_result,self.artifacts.reconcile))
 
     def _binding(self,caller,identifier):
         with connect_database(self.database) as db:
@@ -62,7 +74,7 @@ class CsvModeling(CsvPreprocessing):
                 (identifier,caller.project_id,caller.session_id)).fetchone()
         if not row:fail('模型输入不属于当前项目会话','CSV_MODEL_SCOPE')
         value=json_value(row[0].encode())
-        if value.get('kind')!='csv-modeling' or digest(value)!=row[1]:fail('不是原 CSV 建模绑定','CSV_MODEL_INPUT_CHANGED')
+        if value.get('kind')!=self.binding_kind or digest(value)!=row[1]:fail('不是原 CSV 建模绑定','CSV_MODEL_INPUT_CHANGED')
         return value,row[1]
 
     def _history(self,data,grouping):
@@ -91,7 +103,7 @@ class CsvModeling(CsvPreprocessing):
                 else:pending.append(parse_data_document(bounded(export_file(self.paths,self.database,parent.artifact_id,'meta.json'),MAX_META)))
 
     def prepare(self,caller,body):
-        body=Prepare.model_validate(body)
+        body=self.request_model.model_validate(body)
         if body.session_id!=caller.session_id:fail('会话绑定不符','CSV_MODEL_SCOPE')
         data=self.store.read(body.table_id,cache=False)
         request=body.model_dump(mode='json');request.pop('client_request_id');request.pop('new_modeling_intent')
@@ -111,8 +123,8 @@ class CsvModeling(CsvPreprocessing):
                         JOIN business_operation o ON o.operation_id=i.operation_id WHERE u.draft_id=? AND o.status IN ('succeeded','failed')''',(active[0],)).fetchone()
                     if not done:fail('当前会话已有草稿或未决任务，请继续或明确取消原草稿','DRAFT_ACTIVE_EXISTS')
                     db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?',(caller.project_id,caller.session_id))
-                binding=dict(kind='csv-modeling',input=content(data));scope=Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=str(uuid4()))
-                document=evaluate(Draft(scope=scope,provider_id=PROVIDER,field_version=1,operation=OP,
+                binding=dict(kind=self.binding_kind,input=content(data));scope=Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=str(uuid4()))
+                document=evaluate(Draft(scope=scope,provider_id=PROVIDER,field_version=self.field_version,operation=self.operation,
                     inputs=[InputRef(reference_id=identifier,kind='registered-csv-v3',content_sha256=digest(binding))]),self.drafts.registry)
                 db.execute('INSERT INTO csv_intake_source VALUES(?,?,?,?,?)',(identifier,caller.project_id,caller.session_id,digest(binding),submissions.encode(binding)))
                 db.execute('INSERT INTO configuration_draft VALUES(?,?,?,?,?)',(scope.draft_id,caller.project_id,caller.session_id,document.revision,self.drafts._raw(document)))
@@ -133,7 +145,7 @@ class CsvModeling(CsvPreprocessing):
         source,d,_,_=self._operation(caller,reference)
         document=self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=d))
         if document.proposal or document.status=='cancelled':return document
-        _,definitions=self.drafts.registry.get(PROVIDER,1);values={}
+        _,definitions=self.drafts.registry.get(PROVIDER,self.field_version);values={}
         for f in definitions:
             if f.name=='frozen_split':continue
             if any(k not in values for k in f.dependencies):return document
@@ -145,11 +157,11 @@ class CsvModeling(CsvPreprocessing):
             if f.validate(value,values) is not None:return document
             values[f.name]=value
         _,_,data=self._dataset(caller,source);self._history(data,values['grouping']);old=document.parameters.get('frozen_split')
-        if old and old.verification not in ('stale','proposed') and old.source=='deterministic' and old.value.get('config_sha256')==digest(config(values)) and old.value.get('input')==content(data):
-            validate(data,values,old.value);return document
-        plan=freeze(data,values)
+        if old and old.verification not in ('stale','proposed') and old.source=='deterministic' and old.value.get('config_sha256')==digest(self.split_config(values)) and old.value.get('input')==content(data):
+            self.validate_split(data,values,old.value);return document
+        plan=self.freeze_split(data,values,old.value if old and old.source=='deterministic' else None)
         if len(json_bytes(plan))>4*1024*1024:fail('冻结划分超过4MiB上限','CSV_MODEL_RESOURCE_LIMIT')
-        return self._patch(document,dict(frozen_split=plan),source='deterministic',evidence='csv-fixed-split/1 actual row IDs, group closure, batch/class checks; '+digest(plan))
+        return self._patch(document,dict(frozen_split=plan),source='deterministic',evidence=plan['profile']+' actual row IDs, group closure, batch/class checks; '+digest(plan))
 
     def review(self,caller,reference):
         self._operation(caller,reference)
@@ -178,7 +190,7 @@ class CsvModeling(CsvPreprocessing):
         if adopt_suggestions:
             _,d,_,_=self._operation(caller,reference);document=self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=d))
             if document.revision!=result['draft']['revision']:fail('展示修订失效','CSV_REVIEW_STALE')
-            _,definitions=self.drafts.registry.get(PROVIDER,1);values={};selected=[]
+            _,definitions=self.drafts.registry.get(PROVIDER,self.field_version);values={};selected=[]
             for f in definitions:
                 if f.name=='frozen_split' or any(k not in values for k in f.dependencies) or not f.active(values):continue
                 p=document.parameters.get(f.name)
@@ -196,14 +208,14 @@ class CsvModeling(CsvPreprocessing):
         self._history(data,p['grouping'])
         if sha!=ref['content_sha256'] or intent['parameter_sources']['frozen_split']['source']!='deterministic':
             fail('输入证据或冻结划分来源不符','CSV_MODEL_INPUT_CHANGED')
-        train,_=validate(data,p,p['frozen_split'])
+        train,_=self.validate_split(data,p,p['frozen_split'])
         if len(train)>10000 or p['model']=='svm' and len(train)>3000 or p['model']=='rf' and len(train)*p['n_estimators']>2000000:
             fail('超过本轮整体训练预算：最多1万训练行，SVM最多3000行，RF训练行×树数最多200万','CSV_MODEL_RESOURCE_LIMIT')
         if p['task']=='classification':
             classes=len({data.table.y[i] for i in train})
             if classes>256 or classes*len(data.X)>2000000 or p['model']=='rf' and classes*len(train)*p['n_estimators']>4000000:
                 fail('超过分类资源预算：最多256类、200万行×类别分数、RF训练行×树数×类别最多400万','CSV_MODEL_RESOURCE_LIMIT')
-        return [InputEvidence(reference_id=ref['reference_id'],kind=ref['kind'],content_sha256=sha,verifier='csv-model:1',
+        return [InputEvidence(reference_id=ref['reference_id'],kind=ref['kind'],content_sha256=sha,verifier='csv-model:'+self.operation.implementation_version,
             size_bytes=len(self.store.download(data.record['id'],'data.csv')),evidence='actual CSV/metadata/evidence/parents, target and fit history, frozen row partition and leakage checks')]
 
     def execute(self,context):
@@ -213,7 +225,7 @@ class CsvModeling(CsvPreprocessing):
             for name in self.store.plan(table)['files']:
                 stack.enter_context(readonly_pin(safe_path(self.store.root(),f'spectra/{table}/{name}')))
             self.verify_inputs(context['intent']);_,_,data=self._dataset(caller,identifier)
-            self.fault('before_training');files,evaluation,training=fit(data,context['intent']['parameters']);self.fault('after_training')
+            self.fault('before_training');files,evaluation,training=self.train(data,context['intent']['parameters'],context);self.fault('after_training')
             self.verify_inputs(context['intent'])
             return self.artifacts.publish(context,data,files,evaluation,training)
 
@@ -233,8 +245,8 @@ class CsvModeling(CsvPreprocessing):
         with connect_database(self.database) as db:
             self.protocol._scope(db,caller,writing=False)
             row=db.execute('''SELECT u.reference FROM configuration_draft_active a JOIN csv_user_operation u ON u.draft_id=a.draft_id
-                JOIN csv_intake_source s ON s.id=u.source_id WHERE a.project_id=? AND a.session_id=? AND json_extract(s.document_json,'$.kind')='csv-modeling' ''',
-                (caller.project_id,caller.session_id)).fetchone()
+                JOIN csv_intake_source s ON s.id=u.source_id WHERE a.project_id=? AND a.session_id=? AND json_extract(s.document_json,'$.kind')=? ''',
+                (caller.project_id,caller.session_id,self.binding_kind)).fetchone()
         if not row:return dict(current=None)
         try:value=self.query(caller,row[0])
         except DataError as error:
@@ -246,4 +258,4 @@ class CsvModeling(CsvPreprocessing):
         with connect_database(self.database) as db:
             self.protocol._scope(db,caller,writing=False)
             runs=[json_value(r[0].encode()) for r in db.execute('SELECT document FROM spectral_table_run WHERE project_id=? AND session_id=? ORDER BY created_at,id',(caller.project_id,caller.session_id))]
-        return dict(inputs=[t for t in self.tables.list()['tables'] if t['storage_kind']=='csv_v3'],models=[r for r in runs if r.get('protocol')=='csv-model/1'])
+        return dict(inputs=[t for t in self.tables.list()['tables'] if t['storage_kind']=='csv_v3'],models=[r for r in runs if r.get('protocol')==self.record_protocol])

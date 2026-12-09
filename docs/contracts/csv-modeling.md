@@ -1,6 +1,6 @@
 # CSV 基础监督建模（N05a / N07d 基础）
 
-服务 `app.state.csv_modeling`，Provider `csv.modeling:1`，适配器 `dataset.csv.supervised_holdout / csv.modeling / 1`，执行路径 `csv_modeling.train`。复用 N02、CsvIntake 的原生操作/审阅/请求记录、N07a business_operation 和追加事件；模型登记复用 `spectral_table_run`，文件位于指定项目的 `spectra/runs/{原任务 UUID}`。没有第二套任务或模型管理系统。
+服务 `app.state.csv_modeling` 按固定版本分派。保留 Provider `csv.modeling:1`、适配器 `dataset.csv.supervised_holdout / csv.modeling / 1`、执行路径 `csv_modeling.train`；新增 Provider `csv.modeling:2`、同 canonical/adapter 的实现版本 `2`、执行路径 `csv_modeling.train_v2`。复用 N02、CsvIntake 的原生操作/审阅/请求记录、N07a business_operation 和追加事件；模型登记复用 `spectral_table_run`，文件位于指定项目的 `spectra/runs/{原任务 UUID}`。没有第二套任务或模型管理系统。
 
 ## N06c 接口
 
@@ -19,7 +19,7 @@
 | POST | result | 以 session_id、run_id 读取经实际核验的模型记录、指标、日志、划分及前5行字符串预览 |
 | GET | sessions/{session_id}/runs/{run_id}/files/{filename} | 固定清单产物的实际核验下载 |
 
-prepare 形状：`{session_id, client_request_id, table_id, name, parameters, new_modeling_intent?}`。parameters 可部分提供：task(classification/regression)、model(pls/svm/rf)、split_mode(holdout/batch)、grouping(sample/source/independent)、seed；holdout 需要 test_fraction，batch 需要 train_batches/test_batches；independent 需要明确 independent_rows_confirmed；PLS 需要 n_components、SVM/SVR 需要 C、RF 需要 n_estimators。未提供与显式 null 不合并：前者缺项，后者进入 N02 非法值核验。没有附加预处理参数。
+v1 prepare 形状：`{session_id, client_request_id, table_id, name, parameters, new_modeling_intent?}`。parameters 可部分提供：task(classification/regression)、model(pls/svm/rf)、split_mode(holdout/batch)、grouping(sample/source/independent)、seed；holdout 需要 test_fraction，batch 需要 train_batches/test_batches；independent 需要明确 independent_rows_confirmed；PLS 需要 n_components、SVM/SVR 需要 C、RF 需要 n_estimators。未提供与显式 null 不合并：前者缺项，后者进入 N02 非法值核验。v1 不增加预处理字段；v2 请求显式携带 `configuration_version:2`，其训练处理参数见下节。
 
 普通自然语言使用既有会话发送，自动绑定草稿身份与修订，形成 `draft.propose`，不是授权。`frozen_split` 由可信服务产生，不向模型开放修改，也不把完整行清单外发给模型。N06c 在现有侧栏、主输入框和共用审阅区接入建模阶段，自动携带传输绑定、原请求键和 review token；用户不手输 ID/JSON。复用 `csv-modeling-api.ts` 和 Rust 固定传输 `csv_modeling / csv_model_download`。
 
@@ -46,9 +46,9 @@ CsvStore.read(cache=False) 核验实际 CSV、metadata、evidence、snapshot_id�
 
 ## 训练与证据
 
-分类构造、拟合和响应复用 experiments.classifiers；回归复用既有 sklearn PLSRegression、SVR、RandomForestRegressor 及既有指标算法。没有复制旧 NPZ train 流程。LabelEncoder 仅在训练行拟合，整数类别不经浮点中转；PLS 内部训练侧缩放/中心化、SVM/SVR 的实际 gamma、模型参数、库版本、实现摘要均记录。没有额外可配置预处理。
+分类构造、拟合和响应复用 experiments.classifiers；回归复用既有 sklearn PLSRegression、SVR、RandomForestRegressor 及既有指标算法。没有复制旧 NPZ train 流程。LabelEncoder 仅在训练行拟合，整数类别不经浮点中转；PLS 内部训练侧缩放/中心化、SVM/SVR 的实际 gamma、模型参数、库版本、实现摘要均记录。v1 没有额外可配置预处理；v2 显式训练链不会自动关闭模型自身缩放。
 
-固定文件：model.joblib（只保存/下载，不加载不可信模型）、split.json、evaluation.json、predictions.csv、training.json、result.json。预测结果是本模型协议的业务产物，不是新的 SA-CSV-3 数据集；不改全项目旧 predictions.csv 兼容方案。逐行保留 row/source/region/sample/batch/group 身份，未知 sample 为空。分类代码、分数列与训练编码对应；PLS 响应/SVM margin 不称概率，RF 分数沿用原定义及未校准说明。训练/测试指标分开。
+v1 固定文件：model.joblib（只保存/下载，不加载不可信模型）、split.json、evaluation.json、predictions.csv、training.json、result.json。v2 另含必须共同登记的 preprocessing.json。预测结果是本模型协议的业务产物，不是新的 SA-CSV-3 数据集；不改全项目旧 predictions.csv 兼容方案。逐行保留 row/source/region/sample/batch/group 身份，未知 sample 为空。分类代码、分数列与训练编码对应；PLS 响应/SVM margin 不称概率，RF 分数沿用原定义及未校准说明。训练/测试指标分开。
 
 训练完成后，先在原任务追加不可变产物摘要凭据，再在指定项目位置暂存/原子发布，核验实际全部字节后登记同一 task_id 的模型。文件与读取/下载复用 WriteGuard、safe_path 和原安全下载通道；没有默认路径回退。读取/下载期间锁定原产物文件、与原追加凭据和登记逐一比对；文件存在本身不是成功依据。
 
@@ -56,4 +56,16 @@ CsvStore.read(cache=False) 核验实际 CSV、metadata、evidence、snapshot_id�
 
 继承 CSV 有界整表读取。基础训练预算：最多1万训练行，SVM最多3000行，RF训练行×树数最多200万；分类最多256类、行×类分数最多200万、RF训练行×树数×类最多400万。划分4MiB、模型64MiB、其他单个结果32MiB。限制不是整个进程的严格峰值内存保证，不宣称流式训练。
 
-N05a 未运行训练、自动测试、Rust/类型/构建或 UI 验收，历史记录见 [N05a](../acceptance/n05a-n07d-20261209.md)。N06c 的源码接线、实际 Git 检查和待人工检查项见 [N06c](../acceptance/n06c-20261209.md)；源码交付不构成功能验收。
+## v2：训练集内拟合链（N04b2a＋N05b 第一部分）
+
+- `configuration_version:2` 使用独立严格请求模型，不放宽 v1。`parameters.training_order` 为至多12项的有序 center/standard_scale/pca/msc 列表，默认空链；只使用 experiments.schema 的四个参数模型。PCA 第i步（0基）参数为 `t{i}_pca_n_components`，与模型 PLS 的 `n_components` 分离；MSC 为 `t{i}_msc_epsilon`，未提供时由既有参数模型默认值确定性记录。非法显式 null 不替换为默认值。N02 接受/来源/修订规则不变。
+- 新划分文件 `csv-fixed-split/2` 的 configuration 摘要包含完整活动训练链；partition 摘要只绑定真实划分配置，相同划分规则变更模型或处理步骤时复用原行分配并重新核验。split_id 绑定实际输入、两侧 row_id 及划分配置。改变顺序或参数必须重新审阅/授权，不借容量失败重新抽划分。
+- `TrainingPipeline` 复用 SpectralPipeline 数值路径，只补训练容量守卫：`fit_transform(X_train,y_train)`，测试只 `transform(X_test)`。各步真实输入来自前一步训练输出，MSC 在该处生成均值参考谱；PCA 在该处生成均值和 full-SVD 分量。审阅检查实际行数/当前列数上界；执行检查每个 PCA 的实际训练矩阵秩和变换后 PLS 的实际秩。空链仍按原矩阵核验容量。非有限/退化或非法容量原样失败，不填补、不降级、不换种子。
+- 原输入实际字节/身份、父图、目标、sample/source/batch 闭包、闭集和上游拟合历史检查保持；模型内部训练链不会使 exploratory/unknown 或其他已拟合上游 CSV 获准独立评价。没有 train_fold/CV 接口；后续每折须独立创建并拟合处理链。
+- `csv-model/2` 模型归档包含 estimator、实际 fitted pipeline、完整 frozen_preprocessing 状态及原始/模型输入轴。`preprocessing.json` 为 `csv-training-preprocessing/1`：每步原有算子身份（experiments.pipeline adapter/version）、实际参数和实现源码/库版本，center/standard_scale 的 mean_/var_/scale_/训练数量，PCA 的 mean_/components_/方差/奇异值/实际维数等，MSC 实际 reference。数组用带 dtype/shape 的小端 base64 编码保留实际数值，不经过十进制浮点截断。状态绑定 train 范围、完整训练 row_id 及摘要、split_id/摘要、输入身份、原 task_id、state_sha256 与 transform_fingerprint。
+- PCA 输出为带实际变换身份的 component 轴；后续 center/standard_scale/MSC 保留该轴，不将 PC 名称变成波长身份。执行归档前用明确状态解码器恢复已拟合对象并只 transform 对照实际输出；读取/恢复仅校验属性、布局和原任务/文件凭据，不 fit、不训练、不反序列化模型进行推断。状态包含实际运行库版本，不宣称跨任意库版本重放兼容。
+- v1/v2 Provider、Adapter、结果协议和文件清单并存；旧六文件仍按 v1 读取，不回填或原地升级；v2 必须七文件全部核验后登记/成功。新状态文件沿用固定安全下载；缺失/篡改导致 result_error 或待核对，恢复只核对原产物。完整变换矩阵 CSV 发布/下载、新数据预测/模型导入留待后续。
+- 现有侧栏只在建模阶段显示四项“仅训练集拟合”步骤，复用有序编辑、主输入框、N02 参数接受和原生训练动作。旧活动 v1 草稿/任务保持版本；取消未执行草稿或保留终态后另起新配置才能使用新链。结果显示实际输入/输出特征数、轴和冻结摘要；训练日志仍显示 PLS 内部缩放等真实配置。
+- 有界整表预算仍适用；新增 PCA 稠密工作区256MiB估计预算、单步分量数组16MiB、链原始状态数组合计20MiB、状态 JSON 32MiB限制。预算不等于严格进程峰值保证，不宣称流式大表或全表变换输出。
+
+N05a/N06c 历史记录分别见 [N05a](../acceptance/n05a-n07d-20261209.md)、[N06c](../acceptance/n06c-20261209.md)。本轮实际生成/Git检查和待人工检查项见 [N04b2a](../acceptance/n04b2a-n05b-20261209.md)。按要求未运行训练、测试、类型/构建或 UI 验收；源码交付不构成功能验收。
