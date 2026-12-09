@@ -226,7 +226,8 @@ def test_actual_process_concurrent_production_admission_and_publication(csv_env,
     task=values[0]['value']['task']['task_id']
     assert all(v['value']['task']['task_id']==task for v in values)
     assert len({v['pid'] for v in values})==2 and all(v['pid']!=os.getpid() for v in values)
-    assert all('n04a-worktree' in v['source'] for v in values)
+    actual_source_root=Path(__file__).resolve().parents[1]/'src-python'
+    assert all(Path(v['source']).resolve().is_relative_to(actual_source_root) for v in values)
     result=worker.query(caller,review['operation_ref'])
     assert result['task']['status']=='succeeded'
     with connect_database(worker.database) as db:
