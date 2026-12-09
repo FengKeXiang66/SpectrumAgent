@@ -6,7 +6,7 @@ from pydantic import Field, FiniteFloat, ValidationError, model_validator
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
-from spectrumagent.experiments.schema import Absorbance, BandSelect, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
+from spectrumagent.experiments.schema import Absorbance, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
 
 
 class ArchiveDraft(ToolInput):
@@ -124,7 +124,15 @@ class GridAxis(ToolInput):
     step_nm: Annotated[FiniteFloat, Field(gt=0)]
 
 
-PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelect], Field(discriminator='op')]
+class BandSelectDraft(ToolInput):
+    op: Literal['band_select']
+    method: Literal['vip', 'spa'] | None = None
+    top_k: Annotated[int, Field(ge=2)] | None = None
+    threshold: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    n_components: Annotated[int, Field(ge=1)] | None = None
+
+
+PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelectDraft], Field(discriminator='op')]
 
 
 class PreprocessingEdit(ToolInput):

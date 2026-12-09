@@ -56,6 +56,37 @@ def patch_for(tmp_path):
     return body, patch
 
 
+@pytest.mark.parametrize(('initial', 'missing', 'params'), [
+    (dict(method='vip'), '保留波段数 或 VIP 阈值', dict(threshold=1.)),
+    (dict(method='spa'), '保留波段数', dict(top_k=3)),
+    ({}, '波段选择方法', dict(method='vip', top_k=3)),
+])
+def test_band_selection_draft_can_save_incomplete_step(application, tmp_path, initial, missing, params):
+    dialogue = application.state.agent_tools.experiment_dialogue
+    sid = AgentStore(dialogue.database).create_session()['id']
+    body, patch = patch_for(tmp_path)
+    dialogue.capture(sid, f'训练 "{body["train"]["paths"][0]}" 测试 "{body["test"]["paths"][0]}"')
+    step = dict(op='band_select', **initial)
+    patch['preprocessing'] = [step]
+    dialogue.update(sid, DraftUpdate.model_validate(patch))
+    assert dialogue._read(sid)['document']['preprocessing'] == [step]
+    view = dialogue.view(sid)
+    assert not view['can_run'] and missing in view['question']
+
+    def edit(fields):
+        revision = dialogue.view(sid)['revision']
+        return dialogue.update(sid, DraftUpdate(expected_revision=revision, preprocessing_edit={
+            'action': 'update', 'index': 1, 'step': dict(op='band_select', **fields),
+        }))
+
+    assert edit(params)['can_run']
+    assert edit(dict(method='vip', threshold=1., n_components=1))['can_run']
+    assert edit(dict(method='spa', top_k=2))['can_run']
+    assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='spa', top_k=2)]
+    assert edit(dict(method='vip', threshold=1.))['can_run']
+    assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='vip', threshold=1.)]
+
+
 @pytest.fixture
 def application(workspace):
     identity = EngineIdentity()

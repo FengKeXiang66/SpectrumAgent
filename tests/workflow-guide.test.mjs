@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+import { guideCards, guideFill, guideUndo, workflowGuide } from '../src/components/assistant/workflow-guide.ts';
+
+const initial = {projectId: 'project', records: [], catalogPhase: 'ready', state: {entries: [], pending: null}};
+const step = (tool, result_summary = {}, status = 'ok') => ({event: 'step', data: {tool: 'experiments.' + tool, status, result_summary}});
+const inference = (ready, editable = true) => step('inference_presentation', {
+  inference_card_json: JSON.stringify({revision: 1, todo: '核对推理输入', groups: [], changes: [], envi: true, ready, editable}),
+});
+const study = step('study_preview', {study_confirm: '确认探索性寻优'});
+const draft = step('draft_presentation', {draft_ready: false, draft_todo: '对齐波长并补测试集\n更多细节',
+  draft_revision: 3, wavelength_label: '共同波段', study_folds: 2});
+const ready = step('draft_presentation', {draft_ready: true});
+const archive = step('history_select', {archived_experiment_id: 'experiment-123', model_id: 'model-123', status: 'succeeded'});
+const intake = {event: 'done', data: {data_intake: {stage: 'review'}}};
+const record = workflow_status => ({workflow_status});
+const get = (entries = [], options = {}, tasks) => workflowGuide({
+  ...initial, ...options, state: {entries, pending: options.pending},
+}, tasks);
+
+test('guide follows the eleven stages and the current conversation cards', () => {
+  assert.equal(get([inference(true)], {projectId: null, pending: {}}).stage, 'no_project');
+  assert.equal(get([inference(true)], {pending: {}}).stage, 'pending_approval');
+  const predicting = get([archive, draft, study, inference(true)]);
+  assert.equal(predicting.stage, 'inference_draft');
+  assert.equal(predicting.actions[0].prompt, '确认推理');
+  assert.ok(predicting.actions.some(item => item.prompt === '探查前景'));
+  assert.equal(get([inference(false)]).actions[0].label, '补充推理数据目录');
+  assert.equal(get([archive, draft, study, inference(true, false)]).stage, 'study_preview');
+  const tuning = get([archive, draft, study]);
+  assert.equal(tuning.stage, 'study_preview');
+  assert.deepEqual(tuning.actions[0], {label:'确认探索性寻优', prompt:'确认探索性寻优'});
+  const incomplete = get([archive, draft]);
+  assert.equal(incomplete.stage, 'training_draft_incomplete');
+  assert.equal(incomplete.note, '对齐波长并补测试集');
+  assert.ok(incomplete.actions.some(item => item.prompt === '采用波长建议 3'));
+  assert.ok(incomplete.actions.some(item => item.label === '指定测试集'));
+  assert.ok(incomplete.actions.some(item => item.prompt.includes('2 折')));
+  const training = get([archive, ready]);
+  assert.equal(training.stage, 'training_draft_ready');
+  assert.deepEqual(training.steps.map(item => item.status), ['done','done','current','upcoming','upcoming']);
+  assert.ok(training.actions.some(item => item.prompt.includes('3 折')));
+  const saved = get([intake, archive]);
+  assert.equal(saved.stage, 'archived_result');
+  assert.ok(saved.actions.some(item => item.prompt.includes('model-123')));
+  assert.equal(get([intake], {records: [record('ready')]}).stage, 'intake_active');
+  assert.equal(get([], {records: [record('need_annotation')]}).stage, 'awaiting_annotation');
+  const imported = {event:'done', data:{data_intake:{stage:'imported', imported_count:2, ready_count:0}}};
+  assert.match(get([imported], {records:[{}]}).note, /本次导入的数据尚未保存标注/);
+  const project = get([], {records: [record('need_preprocess'),record('need_annotation')]});
+  assert.equal(project.stage, 'ready_for_training');
+  assert.ok(project.actions.some(item => item.label.includes('尚未标注')));
+  assert.equal(get([{event: 'done', data: {data_intake: {stage:'imported', ready_count:1}}}], {catalogPhase:'loading'}).stage, 'ready_for_training');
+  assert.equal(get().stage, 'empty_project');
+});
+
+test('catalog loading or missing workflow status does not assert annotation counts', () => {
+  for (const options of [{catalogPhase:'loading', records: [record('need_annotation')]}, {records: [{}]}]) {
+    const result = get([], options);
+    assert.match(result.note, /待核对/);
+    assert.doesNotMatch(result.note, /0 个|尚未保存标注/);
+  }
+});
+
+test('historical or invalidated cards cannot reactivate, and verified task results use archive identifiers', () => {
+  for (const tool of ['run','inference_run','draft_cancelled','inference_draft_cancelled'])
+    assert.equal(guideCards([ready, step(tool)]).latestDraft, -1);
+  for (const invalidator of [step('run'), step('study'), step('study_preview_cancelled'),
+    step('draft_presentation', {study_preview_invalidated:true})])
+    assert.equal(guideCards([study, invalidator]).latestStudyPreview, -1);
+  assert.equal(guideCards([ready,step('run',{},'error')]).latestDraft, 0);
+  const run = step('run', {experiment_task_id:'task', status:'queued'});
+  assert.equal(get([ready, run]).steps[3].status, 'current');
+  const result = get([run], {}, {task:{status:'succeeded', experimentId:'archive-from-poll'}});
+  assert.equal(result.stage, 'archived_result');
+  assert.ok(result.actions.some(item => item.prompt.includes('archive-from-poll')));
+  const report = get([study,step('study',{study_id:'study'})], {}, {study:{status:'succeeded'}});
+  assert.equal(report.stage, 'archived_result');
+  assert.ok(report.actions.every(item => !item.prompt.includes('使用模型')));
+});
+
+test('the panel fills only the composer and preserves the original input across fills for undo', async () => {
+  const server = await createServer({server: {middlewareMode: true, watch: null, hmr:false}, appType:'custom'});
+  try {
+    const {default: S01} = await server.ssrLoadModule('/src/screens/S01.tsx');
+    const {default: useSession} = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
+    const {default: Panel, GuideActions} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
+    let session;
+    function Probe() {session = useSession({enabled:true, generation:1}); return null;}
+    renderToStaticMarkup(createElement(Probe));
+    const html = renderToStaticMarkup(createElement(S01, {session:{...session, ...initial, state:session.state,
+      projects:[{id:'project',name:'塑料'}]}}));
+    assert.match(html, /aria-pressed="true"[^>]*>引导与算子/);
+    assert.match(html, /data-drawer="compact"/);
+    assert.match(html, /<details class="guide-operators"><summary>全部已支持算子与模型速查/);
+    const render = (entries, pending, canSend) => renderToStaticMarkup(createElement(Panel, {
+      session:{...initial, content:'', canSend, state:{entries,pending}}, onFill() {},
+    }));
+    assert.match(render([ready], null, true), /aria-label="当前阶段可用算子与模型"/);
+    assert.doesNotMatch(render([ready], null, true), /class="guide-actions"><button[^>]*disabled/);
+    assert.match(render([ready], null, false), /class="guide-actions"><button[^>]*disabled/);
+    assert.match(render([ready], {}, true), /请先在对话区批准或拒绝确认卡/);
+
+    let input = '保留这段原稿', last = null;
+    const fill = prompt => {last = guideFill(input, prompt, last); input = prompt;};
+    const tree = GuideActions({items: get([ready]).actions, disabled:false, fill});
+    for (const button of tree.props.children) {
+      assert.equal(button.props.type, 'button');
+      button.props.onClick();
+    }
+    assert.match(input, /3 折/);
+    assert.equal(guideUndo(input, last), '保留这段原稿');
+    assert.equal(guideUndo('我又手改了', last), undefined);
+    input = guideUndo(input, last);
+    assert.equal(input, '保留这段原稿');
+  } finally {await server.close();}
+});

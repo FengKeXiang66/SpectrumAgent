@@ -63,6 +63,8 @@ def edit_preprocessing(document, edit):
     else:
         step = edit['step']
         previous = steps[index] if step['op'] == steps[index]['op'] else {}
+        if step['op'] == 'band_select' and previous.get('method') and step.get('method') not in (None, previous['method']):
+            previous = {}
         steps[index] = merge(previous, {key:value for key,value in step.items() if value is not None})
     return steps
 
@@ -272,6 +274,7 @@ def field_name(location):
              'neighborhood': '空间邻域大小', 'evaluation_unit': '评价单位', 'n_components': '潜变量或PCA分量数',
              'scale': '模型内部缩放', 'max_iter': '最大迭代次数', 'window': '窗口长度',
              'polyorder': '多项式阶数', 'derivative': '导数阶数', 'delta_nm': '波长步长（nm）',
+             'band_select': '特征波段选择', 'method': '波段选择方法', 'top_k': '保留波段数', 'threshold': 'VIP 阈值',
              'quality': '质量筛选', 'min_mean': '最小均值', 'min_std': '最小标准差',
              'max_zero_fraction': '最大零值比例', 'saturation': '饱和值或明确不筛选',
              'members': '原图与ROI配对', 'mapping_window_nm': '波长映射窗口（nm）',
@@ -903,8 +906,11 @@ class ExperimentDialogue:
         try:
             config = self._config(record)
         except ValidationError as error:
-            issues = [field_name(item['loc']) + '：' + ('尚未提供' if item['type'] == 'missing' else item['msg'].removeprefix('Value error, '))
-                      for item in error.errors(include_input=False, include_url=False)]
+            for item in error.errors(include_input=False, include_url=False):
+                detail = '尚未提供' if item['type'] == 'missing' else item['msg'].removeprefix('Value error, ')
+                if 'band_select' in item['loc']:
+                    detail = re.sub(r'\b(?:top_k|threshold|n_components)\b', lambda match: field_name((match[0],)), detail)
+                issues.append(field_name(item['loc']) + '：' + detail)
         except DraftIssue as error:
             issues = [str(error)]
         except (ValueError, OSError, KeyError, TypeError):

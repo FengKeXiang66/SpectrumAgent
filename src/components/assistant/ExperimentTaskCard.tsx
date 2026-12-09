@@ -3,13 +3,15 @@ import { useEffect, useState } from 'react';
 import { agent, type ExperimentTask } from './api';
 import ExperimentResults from './ExperimentResults';
 import type { OpenInferenceView } from './InferenceResultsView';
+import type { GuideTaskUpdate } from './workflow-guide';
 
 const phases = [['checking','检查输入'],['preparing','准备数据'],['training','预处理与训练'],['testing','测试评价'],['reporting','生成报告与核验']] as const;
 const labels = {queued:'等待执行',running:'正在执行',succeeded:'已完成',failed:'执行失败',cancelled:'已取消',interrupted:'已中断'};
 const terminal = new Set(['succeeded','failed','cancelled','interrupted']);
 
-export default function ExperimentTaskCard({taskId,sessionId,enabled,onInfer,onHistory,onAction,onInferenceView}: {
+export default function ExperimentTaskCard({taskId,sessionId,enabled,onInfer,onHistory,onAction,onInferenceView,onStatus}: {
   taskId:string;sessionId:string;enabled:boolean;onInfer?:(id:string)=>void;onHistory:()=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView;
+  onStatus?: GuideTaskUpdate;
 }) {
   const [task,setTask] = useState<ExperimentTask|null>(null);
   const [error,setError] = useState('');
@@ -26,12 +28,13 @@ export default function ExperimentTaskCard({taskId,sessionId,enabled,onInfer,onH
         if(disposed)return;
         if(value.task_id!==taskId||value.session_id!==sessionId||!Object.hasOwn(labels,value.status))throw new Error('任务身份不一致');
         setTask(value);
+        onStatus?.(sessionId, taskId, value.status, value.experiment_id);
         if(!terminal.has(value.status))timer=setTimeout(()=>void poll(),750);
       } catch { if(!disposed)setError('无法查询任务，当前状态未知。请重试；不会重新提交实验。'); }
     };
     void poll();
     return ()=>{disposed=true;clearTimeout(timer);};
-  },[taskId,sessionId,enabled,refresh]);
+  },[taskId,sessionId,enabled,refresh,onStatus]);
   return <section className="experiment-task-card" aria-label="实验任务">
     <h3>训练测试实验 · {task?labels[task.status]:'正在查询'}</h3>
     <p>任务 {taskId.slice(0,8)} · 已用时 {Math.floor(task?.elapsed_seconds??0)} 秒 · 已完成 {task?.completed_phases.length??0}/5 个阶段</p>

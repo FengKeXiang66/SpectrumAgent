@@ -24,6 +24,27 @@
 .work-panel dl { margin: 14px 0; }
 .work-panel dt { font-weight: 600; }
 .work-panel dd { margin: 4px 0 10px; }
+.workflow-guide { display: grid; gap: 14px; color: #243647; }
+.guide-progress { list-style: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding: 0; margin: 0; }
+.guide-progress li { display: grid; align-content: start; justify-items: center; gap: 4px; padding: 4px 1px; text-align: center; font-size: 10px; color: #546778; }
+.guide-progress li > span { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; background: #f1f4f7; }
+.guide-progress li[data-status="done"] > span { background: #e6f3ed; color: #286048; }
+.guide-progress li[data-status="current"] { background: #ebf5f9; border-radius: 6px; color: #0a5670; font-weight: 600; }
+.guide-progress li[data-status="current"] > span { background: #d6ecf3; }
+.guide-priority { padding: 10px; background: #f3f8fb; border: 1px solid #deebf1; border-radius: 8px; }
+.workflow-guide h3 { margin: 0 0 6px; font-size: 13px; }
+.guide-note { margin: 0 0 8px; font-size: 12px; color: #465b6d; line-height: 1.5; }
+.guide-actions { display: grid; gap: 6px; }
+.guide-actions button { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.guide-priority .guide-actions > button:first-child:enabled { color: #0a5670; border-color: #b9dbe6; background: #e7f3f7; }
+.guide-group { margin-top: 10px; }
+.guide-group h4 { font-size: 12px; margin: 0 0 5px; }
+.guide-group .guide-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.guide-group .guide-actions button { display: grid; align-content: start; justify-items: start; gap: 3px; padding: 5px; }
+.guide-actions small { padding: 1px 4px; background: #e9f2f6; border-radius: 4px; color: #395b6d; font-size: 10px; }
+.guide-fill-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px; border-radius: 6px; background: #eaf5ef; color: #295b45; font-size: 12px; }
+.guide-operators > summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.guide-operators > summary + .guide-note { margin-top: 6px; }
 .work-drawer-toggle { align-self: start; }
 .work-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 7px 0; }
 .work-actions input, .work-actions select { min-width: 0; max-width: 100%; padding: 6px 8px; border: 1px solid #d3dce5; border-radius: 6px; font: inherit; background: #fff; }

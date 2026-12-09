@@ -63,8 +63,8 @@ export function StudyHighlights({result,enabled,send}:{result:StudyResult;enable
   </section>;
 }
 
-export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:string;id:string;enabled:boolean;
-  send:SendAction;onView:(result:StudyResult)=>void}) {
+export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{sessionId:string;id:string;enabled:boolean;
+  send:SendAction;onView:(result:StudyResult)=>void;onStatus?:import('./workflow-guide').GuideTaskUpdate}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
   const [state,setState]=useState<StudyStatus|null>(null),[result,setResult]=useState<StudyResult|null>(null);
   const [choice,setChoice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
@@ -75,7 +75,9 @@ export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:
       try{
         const status=await agent.study(sessionId,id);
         if(!active)return;
+        if(status.study_id!==id)throw new Error('寻优任务身份不一致');
         setState(status);
+        onStatus?.(sessionId, id, status.status);
         if(status.status==='succeeded'){
           const saved=await agent.studyResult(sessionId,id);
           if(active){
@@ -88,7 +90,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView}:{sessionId:
     };
     setError('');void poll();
     return()=>{active=false;clearTimeout(timer);};
-  },[sessionId,id,enabled,revision]);
+  },[sessionId,id,enabled,revision,onStatus]);
   const candidates=result?compatibleCandidates(result):[];
   const available=hasPrecisionRecall(candidates);
   const sortKey=available?sort:'balanced';

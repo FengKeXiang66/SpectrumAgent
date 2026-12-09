@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import OperatorPromptTemplate from './OperatorPromptTemplate';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -30,6 +30,7 @@ import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
 import ProjectWelcome from './ProjectWelcome';
 import SpectralTablesPanel from './SpectralTablesPanel';
+import { guideCards, type GuideTaskUpdate } from './workflow-guide';
 
 function entryText(entry: ChatEntry): string {
   switch (entry.event) {
@@ -105,8 +106,10 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
 
 const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:'配对异常'} as const;
 
-export default function AssistantBar({session,onHistory,onViewer}:{
+export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus}:{
   session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
+  composerRef?: RefObject<HTMLTextAreaElement | null>;
+  onTaskStatus?: GuideTaskUpdate;
 }) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
@@ -123,7 +126,8 @@ export default function AssistantBar({session,onHistory,onViewer}:{
       setRegressionOpen(!!entry);
     }
   }, [session.active?.id, state.entries]);
-  const input = useRef<HTMLTextAreaElement>(null);
+  const localInput = useRef<HTMLTextAreaElement>(null);
+  const input = composerRef ?? localInput;
   const editDraft=(prompt:string)=>{setContent(prompt);input.current?.focus();};
   const prepareInference=(modelId:string)=>setContent('使用模型 '+modelId+' 进行推理，数据目录为');
   const sendAction=session.sendAction;
@@ -199,27 +203,13 @@ export default function AssistantBar({session,onHistory,onViewer}:{
       const tasks=taskPositions(state.entries,session.taskCards??[]);
       const legacy=(session.batchCards??[]).map(card=>({card,start:state.entries.findIndex(entry=>!!card.requestId&&entry.requestId===card.requestId)}))
         .filter(item=>item.start>=0).map(item=>({...item,anchor:replyPosition(state.entries,item.start)}));
-      const latestDraft = state.entries.reduce((last,entry,index)=>{
-        if(entry.event!=='step'||entry.data.status!=='ok') return last;
-        const tool = entry.data.tool;
-        if(tool==='experiments.draft_presentation'||tool==='experiments.inference_presentation') return index;
-        return ['experiments.run','experiments.inference_run','experiments.draft_cancelled',
-          'experiments.inference_draft_cancelled'].includes(tool) ? -1 : last;
-      },-1);
-      const latestIntake = state.entries.reduce((last, entry, index) => entry.event === 'done' && entry.data.data_intake ? index : last, -1);
+      const { latestDraft, latestIntake, latestStudyPreview } = guideCards(state.entries);
       let draftCard: Scalars|undefined;
       let inferCard: InferenceDraft|undefined;
       let draftIndex = -1;
       const retainedStudy = logs.find(entry=>entry.event==='step' && entry.data.status==='ok'
         && entry.data.tool==='experiments.study_preview_retained');
       const retainedStudyId = retainedStudy?.event==='step' ? retainedStudy.data.result_summary.retained_study_preview_id : undefined;
-      const latestStudyPreview = state.entries.reduce((last,entry,index)=>{
-        if(entry.event!=='step'||entry.data.status!=='ok')return last;
-        if(entry.data.tool==='experiments.study_preview')return index;
-        if(entry.data.result_summary.study_preview_invalidated===true||
-           ['experiments.study','experiments.study_preview_cancelled','experiments.run'].includes(entry.data.tool))return -1;
-        return last;
-      },-1);
       let studyPreview: Scalars|undefined;
       let studyIndex = -1;
       let pairedPreview: string|undefined;
@@ -314,7 +304,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
               <li key={`experiment:${entry.data.result_summary.experiment_task_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference}/>
+                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference} onStatus={onTaskStatus}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.result_summary.status==='succeeded'&&
               typeof entry.data.result_summary.archived_experiment_id==='string'&&session.active&&
@@ -327,7 +317,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.study_id===entry.data.result_summary.study_id)&&
               <li key={`study:${entry.data.result_summary.study_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} enabled={enabled&&!state.busy&&!state.pending} send={sendAction} onView={result=>onViewer({kind:'study',result})}/>
+                <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} enabled={enabled&&!state.busy&&!state.pending} send={sendAction} onView={result=>onViewer({kind:'study',result})} onStatus={onTaskStatus}/>
               </div></li>,
             entry.event==='step'&&entry.data.result_summary.foreground_probe===true&&session.active&&
               !state.entries.slice(index+1).some(next=>next.event==='step'&&next.data.result_summary.foreground_probe===true)&&

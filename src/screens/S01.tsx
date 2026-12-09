@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AssistantBar from '../components/assistant/AssistantBar';
 import type { AssistantSession } from '../components/assistant/useSession';
 import { displayName as datasetDisplayName } from '../components/datasets/types';
@@ -7,24 +7,36 @@ import SessionScope from '../components/assistant/SessionScope';
 import ProjectManager from '../components/assistant/ProjectManager';
 import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
+import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
+import type { GuideTaskStatuses, GuideTaskUpdate } from '../components/assistant/workflow-guide';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
-const tabs = {context:'上下文', history:'历史与模型', viewer:'查看器'} as const;
+const tabs = {guide:'引导与算子', context:'上下文', history:'历史与模型', viewer:'查看器'} as const;
 type WorkTab = keyof typeof tabs;
 const localTime = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 
 export default function S01({ session }: { session: AssistantSession }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
-  const [tab,setTab] = useState<WorkTab>('context');
+  const [tab,setTab] = useState<WorkTab>('guide');
   const [collapsed,setCollapsed] = useState(false);
   const [viewer,setViewer] = useState<{owner:string|undefined;target:ViewerTarget}|null>(null);
   const sessionId = session.active?.id;
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
+  const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
+    setTaskStatuses(previous => {
+      const tasks = previous.owner === owner ? previous.tasks : {};
+      const archive = experimentId ?? undefined;
+      return tasks[id]?.status === status && tasks[id]?.experimentId === archive
+        ? previous : {owner, tasks: {...tasks, [id]: {status, experimentId: archive}}};
+    });
+  }, []);
   const [confirmRemoval,setConfirmRemoval] = useState<string|null>(null);
   const previousSession = useRef(sessionId);
   useEffect(()=>{
     if (previousSession.current && previousSession.current!==sessionId) {
-      setViewer(null);setTab('context');setCollapsed(false);setConfirmRemoval(null);
+      setViewer(null);setTab('guide');setCollapsed(false);setConfirmRemoval(null);
     }
     previousSession.current=sessionId;
   },[sessionId]);
@@ -38,8 +50,18 @@ export default function S01({ session }: { session: AssistantSession }) {
     setViewer({owner:sessionId,target});
     openTab('viewer');
   }
+  function fillComposer(prompt: string) {
+    session.setContent(prompt);
+    const input = composerRef.current;
+    if (!input) return;
+    input.focus();
+    requestAnimationFrame(() => {
+      if (composerRef.current === input && input.value === prompt && input === document.activeElement)
+        input.setSelectionRange(prompt.length, prompt.length);
+    });
+  }
   const sampleRevisions = useMemo(() => sampleEvaluationRevisions(state.entries), [state.entries]);
-  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section className="assistant-s01" data-drawer={collapsed?'closed':tab==='context'?'compact':'expanded'} aria-label="S01 全屏助手">
+  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section className="assistant-s01" data-drawer={collapsed?'closed':tab==='context'||tab==='guide'?'compact':'expanded'} aria-label="S01 全屏助手">
     <aside className="assistant-s01-left" aria-label="会话">
       <ProjectManager session={session} />
       <SessionScope session={session} />
@@ -84,7 +106,7 @@ export default function S01({ session }: { session: AssistantSession }) {
         onClick={()=>void session.loadMoreSessions()}>加载更多</button>}
     </aside>
     <div className="assistant-s01-mid">
-      <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer}/>
+      <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}/>
     </div>
     {collapsed?<button className="work-drawer-toggle" aria-expanded={false} onClick={()=>setCollapsed(false)}>侧栏</button>:
       <aside className="assistant-s01-right" aria-label="工作侧栏">
@@ -94,6 +116,8 @@ export default function S01({ session }: { session: AssistantSession }) {
           <button aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button>
         </nav>
         <div className="work-panel">
+        {tab==='guide'&&<WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
+          tasks={taskStatuses.owner===sessionId?taskStatuses.tasks:undefined} onFill={fillComposer}/>}
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
           onInfer={modelId=>session.setContent('使用模型 '+modelId+' 进行推理，数据目录为')}
           onAction={session.sendAction}

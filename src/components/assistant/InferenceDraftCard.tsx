@@ -1,7 +1,7 @@
 import type { SendAction } from './ui-actions';
 import { useState } from 'react';
-import type { Scalars } from './sse';
 import InferenceAdjustmentForm from './InferenceAdjustmentForm';
+export { inferenceDraft } from './workflow-guide';
 
 export type InferenceDraft = {
   revision: number;
@@ -22,15 +22,6 @@ export type InferenceDraft = {
   checked_files?: number;
   excluded_files?: number;
 };
-
-export function inferenceDraft(summary: Scalars): InferenceDraft | undefined {
-  if (typeof summary.inference_card_json !== 'string') return;
-  try {
-    const value = JSON.parse(summary.inference_card_json) as InferenceDraft | null;
-    if (value && typeof value.revision === 'number' && typeof value.todo === 'string'
-      && Array.isArray(value.groups) && Array.isArray(value.changes)) return value;
-  } catch { /* Older or unreadable cards retain the plain text reply. */ }
-}
 
 export default function InferenceDraftCard({card, active, canAct, send}:{
   card: InferenceDraft;
