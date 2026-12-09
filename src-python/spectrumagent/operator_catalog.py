@@ -57,7 +57,7 @@ EXPERIMENT_KERNELS = (
 IMAGE_ADAPTERS = ('preprocess.image_run', 'preprocess.matrix',
                   'modeling.regression', 'modeling.classification')
 EXPERIMENT_ADAPTERS = ('experiments.pipeline', 'spectral_tables.preprocess', 'spectral_tables.modeling')
-ADAPTERS = IMAGE_ADAPTERS + EXPERIMENT_ADAPTERS
+ADAPTERS = IMAGE_ADAPTERS + EXPERIMENT_ADAPTERS + ('extraction.image',)
 CAPABILITIES = ('execute', 'plan', 'save_full_result', 'replay', 'modeling')
 
 
@@ -80,6 +80,10 @@ def _kernel(adapter, op):
 
 def identity(op, version, params=None, *, adapter='preprocess.image_run'):
     """Exact identities; absent selector/version is never replaced with latest."""
+    if adapter=='extraction.image':
+        if type(version) is not int or version!=1:raise KeyError((adapter,op,version))
+        from spectrumagent.extraction.kernel import identity as extraction_identity
+        return extraction_identity(op).model_dump()
     kernel = _kernel(adapter, op)
     if kernel is None or type(version) is not int or version != 1:
         raise KeyError((adapter, op, version))
@@ -109,6 +113,10 @@ def _variants(adapter, op):
 
 
 def parameter_model(adapter, op):
+    if adapter=='extraction.image':
+        from spectrumagent.contracts import schema_v3 as model
+        return {'specified_pixels':model.SpecifiedParams,'region_center':model.CenterParams,'stride':model.StrideParams,
+            'region_mean':model.MeanParams,'region_median':model.MedianParams,'eroded_mean':model.ErodedParams}[op]
     kernel = _kernel(adapter, op)
     if kernel is None:
         raise KeyError((adapter, op))
@@ -201,6 +209,9 @@ def _semantics(adapter, op, variant):
 
 def describe(adapter, op, params=None, *, version=1, context=None):
     """Metadata-only query; context is advisory facts, never source authority."""
+    if adapter=='extraction.image':
+        from spectrumagent.extraction.kernel import METHODS
+        if op in METHODS and type(version) is int and version==1:return extraction_description(op,version)
     from .operator_conditions import assess
     kernel = _kernel(adapter, op)
     if kernel is None or type(version) is not int or version != 1:
@@ -260,6 +271,10 @@ def catalog(adapter=None):
     """Include unopened bindings so implementation presence is not publication."""
     result = []
     for path in ADAPTERS if adapter is None else (adapter,):
+        if path=='extraction.image':
+            from spectrumagent.extraction.kernel import METHODS
+            result.extend(describe(path,m) for m in METHODS)
+            continue
         kernels = IMAGE_KERNELS if path in IMAGE_ADAPTERS else EXPERIMENT_KERNELS if path in EXPERIMENT_ADAPTERS else ()
         for kernel in kernels:
             for variant in _variants(path, kernel.op):
@@ -267,6 +282,20 @@ def catalog(adapter=None):
                 row['selector'] = variant
                 result.append(row)
     return result
+
+
+def extraction_description(method,version=1):
+    selected=identity(method,version,adapter='extraction.image');model=parameter_model('extraction.image',method)
+    caps={name:dict(available=name in ('execute','plan','save_full_result'),applicable=None if name in ('execute','plan','save_full_result') else False,
+        reasons=[] if name in ('execute','plan','save_full_result') else ['EXTRACTION_NOT_A_FITTED_TRANSFORM'],
+        pending=['FIXED_SAVED_ANNOTATION_RAW_SOURCE_AND_PARAMETERS'] if name in ('execute','plan','save_full_result') else []) for name in CAPABILITIES}
+    return dict(op=method,version=version,implemented=True,identity=selected,identities=[dict(selector={},**selected)],adapter='extraction.image.'+method,
+        implementation_version='1',version_source='N03 registered extraction.image version 1',selector={},
+        entrypoint='spectrumagent.extraction.kernel.compute',execution_entry='spectrumagent.extraction.service.ExtractionService.execute',replay_entry=None,
+        parameter_model=model.__module__+'.'+model.__name__,params_schema=model.model_json_schema(),
+        publication=dict(recipe_editor=False,agent=False,classification_editor=False),
+        path_requirements='固定已保存JSON及原影像；N02字段、真实输入和用户动作经N07a；CsvStore发布；目录不授权。',
+        input_conditions=[],semantics=dict(mathematics='N01六种最终有效区域原值提取；全局网格不保证配准，腐蚀不证明纯度。',fit_required=False),capabilities=caps)
 
 
 def editor_operators(kind):

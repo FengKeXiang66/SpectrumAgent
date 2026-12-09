@@ -37,6 +37,7 @@ def input_errors(function):
 
 
 class CsvIntake:
+    authorization_source='native_csv_user_action'
     def __init__(self, paths, protocol, *, fault=None):
         self.paths,self.protocol,self.database,self.drafts=paths,protocol,paths.database,protocol.drafts
         self.store=CsvStore(paths,fault=fault)
@@ -299,7 +300,7 @@ Only an explicit new_import_intent user action may create another root import.
             intent=self.protocol._snapshot(db,caller,row[0],review[0])
             if digest(intent)!=review[1]:fail('展示后意图或输入变化，请重新核对','CSV_REVIEW_STALE')
             if row[1] is not None and row[1]!=review[1]:fail('此用户执行引用已授权不同意图','CSV_OPERATION_CONFLICT')
-            grant=Authorization(execution_ref=reference,intent_sha256=review[1],caller=caller,source='native_csv_user_action',evidence='csv_intake_review:'+token)
+            grant=Authorization(execution_ref=reference,intent_sha256=review[1],caller=caller,source=self.authorization_source,evidence='csv_intake_review:'+token)
             if row[1] is None:
                 db.execute('UPDATE csv_user_operation SET authorized_sha256=?,authorization_json=? WHERE reference=?',(review[1],grant.model_dump_json(),reference))
             draft_id=row[0];revision=review[0]

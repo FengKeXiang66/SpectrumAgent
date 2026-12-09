@@ -5777,7 +5777,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Prepare"
+                "$ref": "#/components/schemas/spectrumagent__csv_store__models__Prepare"
               }
             }
           },
@@ -5816,7 +5816,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Prepare"
+                "$ref": "#/components/schemas/spectrumagent__csv_store__models__Prepare"
               }
             }
           },
@@ -6295,6 +6295,337 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Predict"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/methods": {
+      "get": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Methods",
+        "operationId": "methods_api_v1_agent_extractions_methods_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/prepare": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Prepare",
+        "operationId": "prepare_api_v1_agent_extractions_prepare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__extraction__models__Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/execute": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Execute",
+        "operationId": "execute_api_v1_agent_extractions_execute_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__extraction__models__Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/review": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Review",
+        "operationId": "review_api_v1_agent_extractions_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/accept-answer": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Accept",
+        "operationId": "accept_api_v1_agent_extractions_accept_answer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/commit": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Commit",
+        "operationId": "commit_api_v1_agent_extractions_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/cancel-draft": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_api_v1_agent_extractions_cancel_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/task": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Query",
+        "operationId": "query_api_v1_agent_extractions_task_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/reconcile": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Reconcile",
+        "operationId": "reconcile_api_v1_agent_extractions_reconcile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
               }
             }
           },
@@ -15711,64 +16042,6 @@
         ],
         "title": "PreflightRequest"
       },
-      "Prepare": {
-        "properties": {
-          "session_id": {
-            "type": "string",
-            "title": "Session Id"
-          },
-          "client_request_id": {
-            "type": "string",
-            "pattern": "^[0-9a-f-]{36}$",
-            "title": "Client Request Id"
-          },
-          "source": {
-            "$ref": "#/components/schemas/Source"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Name"
-          },
-          "mapping": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Mapping"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "ordinary_without_complete_batches": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ordinary Without Complete Batches"
-          },
-          "new_import_intent": {
-            "type": "boolean",
-            "title": "New Import Intent",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "session_id",
-          "client_request_id",
-          "source",
-          "name",
-          "mapping"
-        ],
-        "title": "Prepare"
-      },
       "PreprocessCompareRequest": {
         "properties": {
           "annotation_version_id": {
@@ -17128,6 +17401,31 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SaveRequest"
+      },
+      "SavedInput": {
+        "properties": {
+          "cube_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Cube Id"
+          },
+          "annotation_version_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Annotation Version Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube_id",
+          "annotation_version_id"
+        ],
+        "title": "SavedInput"
       },
       "SchemaField": {
         "properties": {
@@ -18836,6 +19134,137 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ExportRequest"
+      },
+      "spectrumagent__csv_store__models__Prepare": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}$",
+            "title": "Client Request Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ordinary_without_complete_batches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ordinary Without Complete Batches"
+          },
+          "new_import_intent": {
+            "type": "boolean",
+            "title": "New Import Intent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "source",
+          "name",
+          "mapping"
+        ],
+        "title": "Prepare"
+      },
+      "spectrumagent__extraction__models__Prepare": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f-]{36}$",
+            "title": "Client Request Id"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/SavedInput"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "specified_pixels",
+              "region_center",
+              "stride",
+              "region_mean",
+              "region_median",
+              "eroded_mean"
+            ],
+            "title": "Method"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Parameters"
+          },
+          "ordinary_without_complete_batches": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ordinary Without Complete Batches"
+          },
+          "new_import_intent": {
+            "type": "boolean",
+            "title": "New Import Intent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "inputs",
+          "method",
+          "name"
+        ],
+        "title": "Prepare"
       }
     }
   }

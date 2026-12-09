@@ -136,6 +136,10 @@ def create_app(paths, identity):
     app.state.task_protocol = TaskProtocol(paths, app.state.agent_tools.clarification_drafts)
     from spectrumagent.csv_store.intake import CsvIntake
     app.state.csv_intake = CsvIntake(paths, app.state.task_protocol)
+    from spectrumagent.extraction.service import ExtractionService
+    from spectrumagent.extraction.api import router as extraction_router
+    app.state.extraction = ExtractionService(app.state.annotation_sessions, app.state.csv_intake)
+    app.include_router(extraction_router(app.state.extraction))
     from spectrumagent import projects
     with projects.maintenance():
         app.state.task_protocol.recover()

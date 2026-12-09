@@ -368,13 +368,30 @@ class SessionStore:
             overwrite = latest is not None
             started = perf_counter()
             dataset, _ = self.registry.get(cube_id)
-            aggregates = aggregate_spectra(self.registry, cube_id, state.label_map,
-                                           block_size=32, segments=state.segments)
+            summary_error = None
+            try:
+                aggregates = aggregate_spectra(self.registry, cube_id, state.label_map,
+                                               block_size=32, segments=state.segments)
+            except DataError as error:
+                # Saved external ROI geometry/identity does not require a finite
+                # legacy reflectance summary. Keep segmentation/quality strict;
+                # extraction reads the original cube, never these mean arrays.
+                if not external or error.code != 'NON_FINITE_SPECTRA':
+                    raise
+                aggregates = Aggregates()
+                summary_error = error.as_dict()
+            if external:
+                state.params = {k:v for k,v in (state.params or {}).items() if k != 'legacy_spectral_summary'}
+                if summary_error:
+                    state.params['legacy_spectral_summary'] = dict(status='unavailable', error=summary_error)
             from .quality import validate
             quality = (dict(completeness=map_statistics(state.label_map, state.label_ids),
                             source='external_roi', not_applicable={'超像素检查': '外部标注直接接入，未生成超像素'})
                        if external else validate(self.registry, cube_id, state.label_map, state.segments,
                                                  state.label_ids, state.params, aggregates=aggregates))
+            if summary_error:
+                quality['not_applicable']['历史均值摘要'] = '源含非有限值；仅保存完整标注，未过滤、填补或生成历史训练均值'
+                quality['legacy_spectral_summary'] = dict(status='unavailable', error=summary_error)
             timestamp = now()
             version_id = latest[0] if overwrite else str(uuid4())
             version_no = latest[1] if overwrite else (latest[1] + 1 if latest else 1)
@@ -510,17 +527,22 @@ class SessionStore:
     @staticmethod
     def _aggregate_rows(cube_id, version_id, state, aggregates, sample_code, timestamp):
         # Region pointers are audit summaries. Pixel counts remain map-derived.
-        geometries = {i: [] for i in aggregates.labels}
+        # Audit pixel counts belong to the saved label map, even when external
+        # ROI's auxiliary legacy means are explicitly unavailable.
+        present = [int(i) for i in np.unique(state.label_map) if i >= 0]
+        geometries = {i: [] for i in present}
         for region in json.loads(state.document_json)["regions"]:
             if region["op"] == "add" and region["class_index"] in geometries:
                 geometries[region["class_index"]].append(region["region_id"])
         annotation_rows, spectrum_rows = [], []
-        for i, moments in aggregates.labels.items():
+        for i in present:
             count = int(np.count_nonzero(state.label_map == i))
             annotation_rows.append((str(uuid4()), cube_id, version_id, "sample", state.label_ids[i],
                                     json.dumps({"region_ids": geometries[i]}), count, "manual", timestamp))
-            spectrum_rows.append((str(uuid4()), cube_id, version_id, state.label_ids[i], sample_code,
-                                  moments.count, f"mean_{i}", f"std_{i}", timestamp))
+            if i in aggregates.labels:
+                moments = aggregates.labels[i]
+                spectrum_rows.append((str(uuid4()), cube_id, version_id, state.label_ids[i], sample_code,
+                                      moments.count, f"mean_{i}", f"std_{i}", timestamp))
         return annotation_rows, spectrum_rows
 
     def read_version(self, version_id):

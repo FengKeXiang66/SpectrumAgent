@@ -20,6 +20,8 @@ csv_publication csv_intake_source csv_user_operation csv_intake_review csv_intak
 
 
 def enforcement(path, function, sql):
+    if '/extraction/' in path:
+        return '可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取', 'test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对'
     if '/csv_store/' in path:
         return '可信原生用户操作/N02/N07a；项目及会话绑定；CSV+v3实际字节/声明/父项核验；原发布凭据、固定任务身份；缓存可弃，历史NPZ只读', 'test_csv_primary_store：共享11夹具/实际父项/缓存、独立进程并发及13退出窗口、原任务恢复、下载/隔离/只读'
     if '/tasks/' in path:
