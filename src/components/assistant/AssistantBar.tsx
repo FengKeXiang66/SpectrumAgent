@@ -30,10 +30,11 @@ import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
 import ProjectWelcome from './ProjectWelcome';
 import SpectralTablesPanel from './SpectralTablesPanel';
+import ExtractionPanel from './ExtractionPanel';
 
 function entryText(entry: ChatEntry): string {
   switch (entry.event) {
-    case 'user': return entry.data.content.startsWith('提交实物评价定义 ') ? '声明实物评价并生成报告' : entry.data.content.startsWith('应用推理参数 ') ? '应用推理参数微调' : regressionInputLabel(formInputLabel(labelCommandText(entry.data.content)));
+    case 'user': return entry.data.content.startsWith('提交实物评价定义 ') ? '声明实物评价并生成报告' : entry.data.content.startsWith('应用推理参数 ') ? '应用推理参数微调' : regressionInputLabel(formInputLabel(labelCommandText(entry.data.content.replace(/^草稿 [a-zA-Z0-9_.:-]+ 修订 [1-9]\d*[：:]\s*/,''))));
     case 'step': return `${entry.data.seq}. ${entry.data.tool} · ${entry.data.status} · ${scalarText(entry.data.result_summary)}`;
     case 'clarify': return entry.data.question;
     case 'human_check': return `${entry.data.reason} · ${entry.data.tool} · ${scalarText(entry.data.summary)}`;
@@ -158,6 +159,7 @@ export default function AssistantBar({session,onHistory,onViewer}:{
     </header>
     {session.projectId&&<SpectralTablesPanel key={session.projectId+':'+session.bootId} session={session}/>}
     <div className="assistant-content">
+    {session.projectId&&<ExtractionPanel key={'extraction:'+session.projectId+':'+session.bootId} session={session}/>}
     {!state.entries.length && !session.loading && <ProjectWelcome session={session}
       onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
     <div className="work-actions" aria-label="对话预处理配置">

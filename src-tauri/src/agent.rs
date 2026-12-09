@@ -217,6 +217,7 @@ pub struct SessionQuery {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
+    Extractions { action: String, #[serde(default)] body: Option<Value> },
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
     SpectralTables { action: String, #[serde(default)] body: Option<Value> },
     SpectralTableDownload { table_id: String, filename: String, destination: String },
@@ -346,6 +347,14 @@ fn page_limit(limit: &Option<u32>, maximum: u32) -> Result<(), ForwardError> {
 impl AgentRequest {
     fn validate(&self) -> Result<(), ForwardError> {
         match self {
+            Self::Extractions { action, body } => {
+                if action=="methods" && body.is_none() { return Ok(()); }
+                if !["inputs","current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"].contains(&action.as_str()) {return Err(invalid_request());}
+                let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
+                uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
+                if serde_json::to_vec(value).map_err(|_|invalid_request())?.len()>131072 {return Err(invalid_request());}
+                Ok(())
+            }
             Self::SpectralTableDownload { table_id, filename, destination } => {
                 uuid(table_id)?;
                 let path=std::path::Path::new(destination);
@@ -631,6 +640,7 @@ impl AgentRequest {
     pub fn destination(&self, port: u16) -> Result<(Url, Method, Option<Value>), ForwardError> {
         self.validate()?;
         let (path, method, body) = match self {
+            Self::Extractions { action, body } => (format!("/api/v1/agent/extractions/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::SpectralTableDownload { table_id, filename, .. } =>
                 (format!("/api/v1/agent/spectral-tables/{table_id}/files/{filename}"),Method::GET,None),
             Self::SpectralTables { action, body } => if action == "list" {
@@ -1613,6 +1623,28 @@ mod streaming_tests {
             json!({"op":"spectral_tables","action":"list","body":{}}),
             json!({"op":"spectral_tables","action":"inspect","body":[],"url":"http://other"})] {
             assert!(parse_request(request).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_routes_are_fixed_scoped_and_not_arbitrary_handlers() -> Result<(), ForwardError> {
+        let sid="00000000-0000-0000-0000-000000000001";
+        for action in ["inputs","current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"] {
+            let payload=json!({"session_id":sid,"operation_ref":"csv-ui:fixed"});
+            let request=parse_request(json!({"op":"extractions","action":action,"body":payload}))?;
+            let (url,method,body)=request.destination(1234)?;
+            assert_eq!(url.path(),format!("/api/v1/agent/extractions/{action}"));
+            assert_eq!(method,Method::POST);assert_eq!(body,Some(payload));
+        }
+        let (url,method,body)=parse_request(json!({"op":"extractions","action":"methods"}))?.destination(1234)?;
+        assert_eq!(url.path(),"/api/v1/agent/extractions/methods");assert_eq!(method,Method::GET);assert!(body.is_none());
+        for value in [json!({"op":"extractions","action":"../projects","body":{"session_id":sid}}),
+            json!({"op":"extractions","action":"prepare","body":{}}),json!({"op":"extractions","action":"execute"}),
+            json!({"op":"extractions","action":"methods","body":{"session_id":sid}}),
+            json!({"op":"extractions","action":"commit","body":{"session_id":"../bad"}}),
+            json!({"op":"extractions","action":"commit","body":{"session_id":sid},"url":"http://external"})] {
+            assert!(parse_request(value).is_err());
         }
         Ok(())
     }

@@ -39,22 +39,22 @@
 | `agent_step_plan` | 1 | 7 |
 | `annotation_sam_candidate` | 3 | 14 |
 | `annotation_sam_view` | 1 | 3 |
-| `business_operation` | 17 | 39 |
+| `business_operation` | 18 | 40 |
 | `business_operation_event` | 1 | 3 |
-| `business_operation_intent` | 9 | 16 |
+| `business_operation_intent` | 10 | 17 |
 | `business_submission` | 3 | 6 |
 | `classification_evaluation` | 3 | 6 |
 | `classification_export` | 4 | 4 |
 | `classification_model` | 3 | 9 |
 | `configuration_draft` | 3 | 7 |
-| `configuration_draft_active` | 4 | 13 |
+| `configuration_draft_active` | 4 | 14 |
 | `csv_intake_request` | 2 | 7 |
 | `csv_intake_review` | 1 | 6 |
-| `csv_intake_source` | 2 | 7 |
+| `csv_intake_source` | 2 | 8 |
 | `csv_publication` | 1 | 6 |
-| `csv_user_operation` | 3 | 17 |
+| `csv_user_operation` | 4 | 19 |
 | `dataset_intake` | 2 | 3 |
-| `dataset_registry` | 32 | 68 |
+| `dataset_registry` | 33 | 69 |
 | `experiment_dialogue` | 4 | 26 |
 | `inference_draft` | 3 | 17 |
 | `inference_foreground_probe` | 1 | 4 |
@@ -136,6 +136,7 @@
 | `src-python/spectrumagent/actions/service.py:486` · `reconcile` | business_operation | 写入 | 可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根 | test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据 | `UPDATE business_operation SET status='needs_reconciliation' WHERE operation_id=? AND status NOT IN ('succeeded','failed')` |
 | `src-python/spectrumagent/actions/service.py:493` · `recover` | operator_action | 编号读取/校验 | 可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根 | test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据 | `SELECT action_id FROM operator_action WHERE status NOT IN ('succeeded','failed')` |
 | `src-python/spectrumagent/agent/authorization.py:169` · `capture` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
+| `src-python/spectrumagent/agent/clarification_flow.py:57` · `generate` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT o.operation_id,o.status FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN busi` |
 | `src-python/spectrumagent/agent/data_intake.py:66` · `read` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
 | `src-python/spectrumagent/agent/data_intake.py:71` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
 | `src-python/spectrumagent/agent/data_intake.py:106` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
@@ -477,19 +478,21 @@
 | `src-python/spectrumagent/exports/run_table.py:27` · `export` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id,input_fingerprint,recipe_version_id FROM preprocess_run WHERE id=?` |
 | `src-python/spectrumagent/exports/run_table.py:74` · `check` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id,input_fingerprint,recipe_version_id FROM preprocess_run WHERE id=?` |
 | `src-python/spectrumagent/exports/service.py:105` · `cube` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT cube_id,status,annotation_version_id FROM preprocess_run WHERE id=?` |
-| `src-python/spectrumagent/extraction/service.py:82` · `_binding` | csv_intake_source | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT document_json,input_sha256 FROM csv_intake_source WHERE id=? AND project_id=? AND session_id=?` |
-| `src-python/spectrumagent/extraction/service.py:99` · `request_identity` | csv_intake_request | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT reference,request_sha256 FROM csv_intake_request WHERE project_id=? AND session_id=? AND client_request_id=?` |
-| `src-python/spectrumagent/extraction/service.py:109` · `prepare` | csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT draft_id FROM csv_user_operation WHERE reference=?` |
-| `src-python/spectrumagent/extraction/service.py:125` · `prepare` | csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT 1 FROM csv_user_operation WHERE reference=?` |
-| `src-python/spectrumagent/extraction/service.py:126` · `prepare` | configuration_draft_active | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
-| `src-python/spectrumagent/extraction/service.py:128` · `prepare` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN business_operation o ON o.` |
-| `src-python/spectrumagent/extraction/service.py:131` · `prepare` | configuration_draft_active | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
-| `src-python/spectrumagent/extraction/service.py:135` · `prepare` | csv_intake_source | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO csv_intake_source VALUES(?,?,?,?,?)` |
-| `src-python/spectrumagent/extraction/service.py:136` · `prepare` | configuration_draft | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO configuration_draft VALUES(?,?,?,?,?)` |
-| `src-python/spectrumagent/extraction/service.py:137` · `prepare` | configuration_draft_active | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO configuration_draft_active VALUES(?,?,?)` |
-| `src-python/spectrumagent/extraction/service.py:138` · `prepare` | csv_user_operation | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO csv_user_operation(reference,project_id,session_id,source_id,draft_id,request_sha256) VALUES(?,?,?,?,?,?)` |
-| `src-python/spectrumagent/extraction/service.py:140` · `prepare` | csv_intake_request | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO csv_intake_request VALUES(?,?,?,?,?)` |
-| `src-python/spectrumagent/extraction/service.py:153` · `prepare` | csv_intake_request | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT OR IGNORE INTO csv_intake_request VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:85` · `_binding` | csv_intake_source | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT document_json,input_sha256 FROM csv_intake_source WHERE id=? AND project_id=? AND session_id=?` |
+| `src-python/spectrumagent/extraction/service.py:102` · `request_identity` | csv_intake_request | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT reference,request_sha256 FROM csv_intake_request WHERE project_id=? AND session_id=? AND client_request_id=?` |
+| `src-python/spectrumagent/extraction/service.py:112` · `prepare` | csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT draft_id FROM csv_user_operation WHERE reference=?` |
+| `src-python/spectrumagent/extraction/service.py:128` · `prepare` | csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT 1 FROM csv_user_operation WHERE reference=?` |
+| `src-python/spectrumagent/extraction/service.py:129` · `prepare` | configuration_draft_active | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
+| `src-python/spectrumagent/extraction/service.py:131` · `prepare` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN business_operation o ON o.` |
+| `src-python/spectrumagent/extraction/service.py:134` · `prepare` | configuration_draft_active | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
+| `src-python/spectrumagent/extraction/service.py:138` · `prepare` | csv_intake_source | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO csv_intake_source VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:139` · `prepare` | configuration_draft | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO configuration_draft VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:140` · `prepare` | configuration_draft_active | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO configuration_draft_active VALUES(?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:141` · `prepare` | csv_user_operation | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO csv_user_operation(reference,project_id,session_id,source_id,draft_id,request_sha256) VALUES(?,?,?,?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:143` · `prepare` | csv_intake_request | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT INTO csv_intake_request VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:157` · `prepare` | csv_intake_request | 写入 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `INSERT OR IGNORE INTO csv_intake_request VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/extraction/service.py:163` · `inputs` | dataset_registry | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT d.id,a.id,a.created_at FROM dataset_registry d LEFT JOIN annotation_version a ON a.cube_id=d.id WHERE d.project_id=? ORDER ` |
+| `src-python/spectrumagent/extraction/service.py:171` · `current` | configuration_draft_active, csv_intake_source, csv_user_operation | 编号读取/校验 | 可信原生提取/N02修订/N07a原任务；固定保存标注与实际源部件；Windows写排除贯穿读取/发布；最终RegionMap及N04a统一发布，不自动重提取 | test_spectral_extraction：六方法独立预期/实际源、缺参确认、输入变化/跨域、独立进程写竞争、计算后与发布后原任务核对 | `SELECT u.reference FROM configuration_draft_active a JOIN csv_user_operation u ON u.draft_id=a.draft_id JOIN csv_intake_source s O` |
 | `src-python/spectrumagent/modeling/classification.py:43` · `load_data` | label | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id,code,name,color_hex,is_background,sort_order FROM label ORDER BY sort_order,code,id` |
 | `src-python/spectrumagent/modeling/classification.py:47` · `load_data` | label | 编号读取/校验 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id,code,name,color_hex,is_background FROM label ORDER BY sort_order,code,id` |
 | `src-python/spectrumagent/modeling/classification.py:315` · `train` | label, training_run | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `INSERT INTO training_run (id,cube_ids,annotation_version_ids,preprocess_run_ids,task,target,cv_strategy,cv_folds,seed,model_family` |

@@ -6341,6 +6341,84 @@
         }
       }
     },
+    "/api/v1/agent/extractions/inputs": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Inputs",
+        "operationId": "inputs_api_v1_agent_extractions_inputs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/extractions/current": {
+      "post": {
+        "tags": [
+          "extractions"
+        ],
+        "summary": "Current",
+        "operationId": "current_api_v1_agent_extractions_current_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/extractions/prepare": {
       "post": {
         "tags": [
@@ -6469,7 +6547,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Commit"
+                "$ref": "#/components/schemas/AcceptAnswer"
               }
             }
           },
@@ -10185,6 +10263,35 @@
           "op"
         ],
         "title": "Absorbance"
+      },
+      "AcceptAnswer": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "operation_ref": {
+            "type": "string",
+            "title": "Operation Ref"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "adopt_suggestions": {
+            "type": "boolean",
+            "title": "Adopt Suggestions",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_ref",
+          "review_token"
+        ],
+        "title": "AcceptAnswer"
       },
       "AcceptRequest": {
         "properties": {
@@ -17494,6 +17601,20 @@
           "schema"
         ],
         "title": "SchemaRequest"
+      },
+      "SessionQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionQuery"
       },
       "SessionSelection": {
         "properties": {

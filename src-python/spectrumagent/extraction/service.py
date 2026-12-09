@@ -25,7 +25,7 @@ from .models import Prepare
 from .result import bundle
 
 PROVIDER='spectral.extraction.'
-COMMON={'target_kind','regression_targets','target_unit','grouping_basis','grouping_scope_id','batches','precision'}
+COMMON={'method','target_kind','regression_targets','target_unit','grouping_basis','grouping_scope_id','batches','precision'}
 PARAMS={'specified_pixels':('coordinates',),'region_center':(),'stride':('step',),'region_mean':(),'region_median':(),
         'eroded_mean':('radius','minimum_retained_pixels','quality_filter')}
 
@@ -39,8 +39,10 @@ def input_errors(function):
     return checked
 
 
-def fields(method):
-    result=[Field('source_ids',list[v3.Id],'固定源身份需重新核验。',priority=-2),
+def fields(method,*,include_method=False):
+    result=[Field('method',Literal[*METHODS],'请明确希望使用的提取方法。',required=False,priority=-1,
+        validate=lambda v,_:None if v==method else '提示词的方法与所选方法不符，请切换方法后重新发送，不能按另一方法执行。'),
+        Field('source_ids',list[v3.Id],'固定源身份需重新核验。',priority=-2),
         Field('name',Annotated[str,Bound(min_length=1,max_length=100)],'请命名输出数据集。'),
         Field('target_kind',Literal['classification','regression','none'],'请选择分类标签、明确回归值或无目标。',priority=0),
         Field('regression_targets',dict[str,float|None],'请明确来源:区域到回归目标的映射；缺目标可明确为空。',
@@ -62,7 +64,7 @@ def fields(method):
         'quality_filter':(Annotated[v3.QualityDisabled|v3.QualityEnabled,Bound(discriminator='mode')],'请明确质量过滤规则。')}
     for name in PARAMS[method]:
         annotation,question=definitions[name];result.append(Field(name,annotation,question,priority=0,invalidate_on=frozenset({'inputs'})))
-    return tuple(result)
+    return tuple(result if include_method else result[1:])
 
 
 class ExtractionService(CsvIntake):
@@ -74,6 +76,7 @@ class ExtractionService(CsvIntake):
         self.fault=fault or (lambda _:None)
         for method in METHODS:
             self.drafts.registry.register(Provider(PROVIDER+method,1,fields(method)))
+            self.drafts.registry.register(Provider(PROVIDER+method,2,fields(method,include_method=True)))
             self.protocol.registry.register(Adapter(identity(method),'extraction.service.execute','1',self.verify_inputs,self.execute,self.verify_result,self.reconcile))
 
     def _binding(self,caller,identifier):
@@ -130,7 +133,7 @@ class ExtractionService(CsvIntake):
                     if not done:fail('会话已有草稿或未决任务，请继续或明确取消','DRAFT_ACTIVE_EXISTS')
                     db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?',(caller.project_id,caller.session_id))
                 scope=Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=str(uuid4()))
-                document=evaluate(Draft(scope=scope,provider_id=PROVIDER+body.method,field_version=1,operation=identity(body.method),
+                document=evaluate(Draft(scope=scope,provider_id=PROVIDER+body.method,field_version=2,operation=identity(body.method),
                     inputs=[InputRef(reference_id=identifier,kind='saved-annotation-source',content_sha256=digest(binding))]),self.drafts.registry)
                 db.execute('INSERT INTO csv_intake_source VALUES(?,?,?,?,?)',(identifier,caller.project_id,caller.session_id,digest(binding),submissions.encode(binding)))
                 db.execute('INSERT INTO configuration_draft VALUES(?,?,?,?,?)',(scope.draft_id,caller.project_id,caller.session_id,document.revision,self.drafts._raw(document)))
@@ -142,6 +145,7 @@ class ExtractionService(CsvIntake):
         defaults=dict(source_ids=[s.cube_id for s in body.inputs],name=body.name,target_unit=None,
             precision='float64' if body.method in ('region_mean','region_median','eroded_mean') else 'preserve',
             batches={s.cube_id:None for s in body.inputs})
+        if document.field_version>=2:defaults['method']=body.method
         if body.method=='eroded_mean':defaults['quality_filter']=dict(mode='disabled')
         deterministic={k:v for k,v in defaults.items() if k not in document.parameters and k not in body.parameters and k!='name'}
         if deterministic:document=self._patch(document,deterministic,source='deterministic',evidence='contract constants/resource defaults; absent verified batch remains null, no inferred identity')
@@ -152,6 +156,56 @@ class ExtractionService(CsvIntake):
         with connect_database(self.database) as db:
             db.execute('INSERT OR IGNORE INTO csv_intake_request VALUES(?,?,?,?,?)',(caller.project_id,caller.session_id,body.client_request_id,reference,request_sha))
         return self.review(caller,reference)
+
+    def inputs(self,caller):
+        with connect_database(self.database) as db:
+            self.protocol._scope(db,caller)
+            rows=db.execute('''SELECT d.id,a.id,a.created_at FROM dataset_registry d
+                LEFT JOIN annotation_version a ON a.cube_id=d.id WHERE d.project_id=? ORDER BY d.rowid''',(caller.project_id,)).fetchall()
+        names=self.sessions.registry.display_names()
+        return dict(inputs=[dict(cube_id=c,display_name=names[c],annotation_version_id=v,saved_at=t) for c,v,t in rows])
+
+    def current(self,caller):
+        with connect_database(self.database) as db:
+            self.protocol._scope(db,caller,writing=False)
+            row=db.execute('''SELECT u.reference FROM configuration_draft_active a JOIN csv_user_operation u ON u.draft_id=a.draft_id
+                JOIN csv_intake_source s ON s.id=u.source_id WHERE a.project_id=? AND a.session_id=?
+                AND json_extract(s.document_json,'$.kind')='spectral-extraction' ''',(caller.project_id,caller.session_id)).fetchone()
+        if row is None:return dict(current=None)
+        from spectrumagent.data import DataError
+        try:result=self.query(caller,row[0])
+        except DataError as error:
+            if error.code!='TASK_NOT_FOUND':raise
+            result=self.review(caller,row[0])
+        return dict(current=result)
+
+    def describe(self,caller,result):
+        from .presentation import present
+        source,draft_id,_,_=self._operation(caller,result['operation_ref'])
+        document=self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=draft_id))
+        binding,_=self._binding(caller,source);names=self.sessions.registry.display_names()
+        if result.get('task'):
+            from spectrumagent.tasks import ledger
+            with connect_database(self.database) as db:
+                history=ledger.events(db,result['task']['task_id'])
+            errors=[e['detail']['error'] for e in history if e['detail'].get('error')]
+            if errors:result={**result,'task':{**result['task'],'error':errors[-1]}}
+        return {**result,'session_id':caller.session_id,'method':document.operation.canonical_id.removeprefix('spectral.extract.'),
+            'inputs':[{**s,'display_name':names.get(s['cube_id'],'源影像')} for s in binding['selections']],
+            'draft':present(document,self.drafts.registry)}
+
+    def review(self,caller,reference):return self.describe(caller,super().review(caller,reference))
+
+    def accept_answer(self,caller,reference,token,*,adopt_suggestions=False):
+        result=super().accept_answer(caller,reference,token)
+        if adopt_suggestions:
+            _,draft_id,_,_=self._operation(caller,reference)
+            d=self.drafts.load(Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=draft_id))
+            if d.revision!=result['draft']['revision']:fail('参数展示已过期，请重新读取','CSV_REVIEW_STALE')
+            names=tuple(f['field'] for f in result['draft']['fields'] if f['verification']=='proposed')
+            if names:self.drafts.update(d.scope,d.revision,accept_defaults=names,evidence='native user explicitly adopted displayed extraction suggestions')
+            result=self.review(caller,reference)
+        return result
 
     def _plan(self,intent):
         caller=Caller.model_validate(intent['caller']);ref=intent['inputs'][0]
@@ -199,7 +253,7 @@ class ExtractionService(CsvIntake):
 
     def query(self,caller,reference):
         self._operation(caller,reference)
-        return super().query(caller,reference)
+        return self.describe(caller,super().query(caller,reference))
 
     def reconcile(self,context):
         # Shared final-directory verification only. Incomplete evidence never

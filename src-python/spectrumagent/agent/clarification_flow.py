@@ -41,10 +41,26 @@ def _tool(provider, fields):
 
 
 def route(machine, content, service, draft):
+    extraction=draft.provider_id.startswith('spectral.extraction.')
+    def present(document):
+        if extraction:
+            from spectrumagent.extraction.presentation import present as project
+            return project(document,service.registry)
+        return service.present(document)
     def generate():
         document = draft
         text = content.strip()
         try:
+            if extraction:
+                from backend.database import connect_database
+                with connect_database(service.database) as db:
+                    task=db.execute('''SELECT o.operation_id,o.status FROM csv_user_operation u
+                        JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN business_operation o ON o.operation_id=i.operation_id
+                        WHERE u.draft_id=? AND i.project_id=? AND i.session_id=?''',
+                        (draft.scope.draft_id,draft.scope.project_id,draft.scope.session_id)).fetchone()
+                if task:
+                    yield 'done',dict(content='原提取任务状态：'+task[1]+'。请在提取卡片查询或核对原任务；本条消息不会重新提取。',step_count=0)
+                    return
             control = getattr(machine, 'control', None)
             if control:
                 control.check()
@@ -62,7 +78,7 @@ def route(machine, content, service, draft):
                 document = service.update(draft.scope, int(match[2]), cancel=True)
             elif text in ('取消', '取消草稿', '取消当前草稿'):
                 yield 'clarify', {'question':'请核对要取消的草稿，回复“取消草稿 '+draft.scope.draft_id+' 修订 '+str(draft.revision)+'”。',
-                    'draft':service.present(draft), 'task_result':'needs_input', 'request_status':'finished','reply_status':'needs_input'}
+                    'draft':present(draft), 'task_result':'needs_input', 'request_status':'finished','reply_status':'needs_input'}
                 return
             elif match := re.fullmatch(r'确认草稿更新 ([a-zA-Z0-9_.:-]+) 修订 ([1-9]\d*)', text):
                 identity(match[1])
@@ -95,6 +111,8 @@ def route(machine, content, service, draft):
                         'parameters':_model_values(draft)}, ensure_ascii=False)},
                     {'role':'user', 'content':text}]
                 tools = [_tool(provider, fields)]
+                if extraction:
+                    messages.insert(1,{'role':'system','content':'当前为光谱提取阶段。method 是本轮请求的方法；若原话希望更换方法，必须提议修改 method，不能忽略矛盾。source_ids 为程序绑定，不能猜或更换。坐标必须属于绑定来源。批次未知时必须询问是否按普通数据保存，不可替用户确认。保留标注分类标签对应 target_kind=classification；无明确物件分组对应 grouping_basis=unknown。固定协议常量不用追问。'})
                 if control and hasattr(machine.llm, 'chat_cancellable'):
                     result = machine.llm.chat_cancellable(messages, tools, control)
                 else:
@@ -120,11 +138,11 @@ def route(machine, content, service, draft):
                         propose=Proposal(changes=changes, utterance=content))
                 else:
                     # Model prose is explanation only, not a semantic verdict or a state transition.
-                    yield 'clarify', {'question':result.content or service.present(document)['question'],
-                        'draft':service.present(document), 'task_result':'needs_input',
+                    yield 'clarify', {'question':result.content or present(document)['question'],
+                        'draft':present(document), 'task_result':'needs_input',
                         'request_status':'finished', 'reply_status':'needs_input'}
                     return
-            projection = service.present(document)
+            projection = present(document)
             clarify = document.status not in ('ready', 'cancelled')
             yield 'clarify' if clarify else 'done', {
                 'question' if clarify else 'content':projection['question'], 'draft':projection,

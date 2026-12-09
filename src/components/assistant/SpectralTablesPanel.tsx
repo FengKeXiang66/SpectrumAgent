@@ -64,6 +64,18 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
     else {setPending(result);setStatus(result.draft?.question||('原任务状态：'+result.task?.status+'；请查询或明确恢复原任务'));}
   }
   const mounted=useRef(true);
+  useEffect(()=>{
+    let active=true;
+    const changed=(event:Event)=>{
+      const detail=(event as CustomEvent<{projectId:string;id:string}>).detail;
+      if(detail.projectId!==session.projectId)return;
+      void spectralTables.call<{tables:SpectralTable[];runs:TableRun[]}>('list').then(page=>{
+        if(active){setTables(page.tables);setRuns(page.runs);setTableId(detail.id);}
+      }).catch(e=>{if(active)setError(requestError(e));});
+    };
+    window.addEventListener('spectrumagent:spectral-tables-changed',changed);
+    return()=>{active=false;window.removeEventListener('spectrumagent:spectral-tables-changed',changed);};
+  },[session.projectId]);
   const selected=tables.find(item=>item.id===tableId);
   const disabled=busy||!session.enabled||session.state.busy||session.loading;
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
