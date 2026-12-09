@@ -1,0 +1,380 @@
+{
+  "task": "N03+N07b",
+  "date": "2026-12-09",
+  "branch": "codex/n03-spectral-extraction",
+  "worktree": "E:\\SpectrumAgent\\.runtime\\n03-worktree",
+  "base": "416a5992fa985bd531a7b725cd709ff7f5b85329",
+  "implementation_commit": "a139130300b7e982e65a0d194a05d1e859ae756e",
+  "final_proof": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\final-proof.json",
+  "environment": {
+    "python": "E:\\SpectrumAgent\\.venv\\Scripts\\python.exe",
+    "version": "3.12.13 (main, May 10 2026, 19:35:37) [MSC v.1944 64 bit (AMD64)]",
+    "kernel": "E:\\SpectrumAgent\\.runtime\\n03-worktree\\src-python\\spectrumagent\\extraction\\kernel.py"
+  },
+  "env": {
+    "PYTHONPATH": "E:/SpectrumAgent/.runtime/n03-worktree/src-python;E:/SpectrumAgent/.runtime/n03-worktree",
+    "PYTHONUTF8": "1",
+    "SPECTRUMAGENT_TEST_PYTHON": "E:/SpectrumAgent/.venv/Scripts/python.exe"
+  },
+  "batches": [
+    {
+      "id": "final1",
+      "source_manifest": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\tested-source.json",
+      "cwd": "E:\\SpectrumAgent\\.runtime\\n03-worktree",
+      "command": [
+        "E:\\SpectrumAgent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "tests/test_contract_v2.py",
+        "tests/test_contract_v3.py",
+        "tests/test_clarification_drafts.py",
+        "tests/test_operator_catalog.py",
+        "tests/test_spectral_tables.py",
+        "tests/test_export_paths.py",
+        "tests/test_engine_startup.py",
+        "tests/test_export_v2.py::test_annotation_roundtrip_metadata_ids_and_precision",
+        "tests/test_export_v2.py::test_uint64_source_values_above_float_safe_range_are_not_rounded",
+        "tests/test_csv_primary_store.py::test_native_external_roundtrip_cache_download_and_real_grant",
+        "tests/test_csv_primary_store.py::test_http_real_user_import_retry_read_download_and_scope",
+        "tests/test_csv_primary_store.py::test_real_csv_provider_natural_answer_is_pending_until_native_accept",
+        "tests/test_task_protocol.py::test_fixed_intent_sources_and_no_tasks_from_preview",
+        "tests/test_task_protocol.py::test_same_request_receipt_replay_query_and_exact_effect",
+        "tests/test_task_protocol.py::test_project_move_archive_and_trash_preserve_pending_constraints",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-final1",
+        "--junitxml=E:/SpectrumAgent/.runtime/n03-evidence/final1.xml"
+      ],
+      "passed": 529,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 159.612,
+      "timestamp": "2026-12-09T09:35:13.446336+08:00",
+      "modules": {
+        "tests.test_spectral_extraction": 26,
+        "tests.test_contract_v2": 116,
+        "tests.test_contract_v3": 189,
+        "tests.test_clarification_drafts": 87,
+        "tests.test_operator_catalog": 68,
+        "tests.test_spectral_tables": 13,
+        "tests.test_export_paths": 15,
+        "tests.test_engine_startup": 1,
+        "tests.test_export_v2": 6,
+        "tests.test_csv_primary_store": 3,
+        "tests.test_task_protocol": 6
+      },
+      "failures": [
+        {
+          "test": "test_actual_raw_precision_nonfinite_statistics_and_canonical_download[nonfinite]",
+          "reason": "spectrumagent.data.errors.DataError: 超像素输入包含非有限光谱值"
+        }
+      ],
+      "log": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\final1.log"
+    },
+    {
+      "id": "final2",
+      "source_manifest": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\tested-source-final2.json",
+      "cwd": "E:\\SpectrumAgent\\.runtime\\n03-worktree",
+      "command": [
+        "E:\\SpectrumAgent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "tests/test_export_v2.py",
+        "tests/test_sam_annotation.py",
+        "tests/test_annotation_clicks.py",
+        "tests/test_annotation_memory.py",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-final2",
+        "--junitxml=E:/SpectrumAgent/.runtime/n03-evidence/final2.xml"
+      ],
+      "passed": 81,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 147.09,
+      "timestamp": "2026-12-09T09:42:12.063896+08:00",
+      "modules": {
+        "tests.test_spectral_extraction": 26,
+        "tests.test_export_v2": 44,
+        "tests.test_sam_annotation": 9,
+        "tests.test_annotation_clicks": 1,
+        "tests.test_annotation_memory": 2
+      },
+      "failures": [
+        {
+          "test": "test_actual_raw_precision_nonfinite_statistics_and_canonical_download[nonfinite]",
+          "reason": "KeyError: 'code'"
+        }
+      ],
+      "log": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\final2.log"
+    },
+    {
+      "id": "final3",
+      "source_manifest": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\tested-source-final3.json",
+      "cwd": "E:\\SpectrumAgent\\.runtime\\n03-worktree",
+      "command": [
+        "E:\\SpectrumAgent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-final3",
+        "--junitxml=E:/SpectrumAgent/.runtime/n03-evidence/final3.xml"
+      ],
+      "passed": 27,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 60.225,
+      "timestamp": "2026-12-09T09:45:40.405843+08:00",
+      "modules": {
+        "tests.test_spectral_extraction": 27
+      },
+      "failures": [],
+      "log": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\final3.log"
+    }
+  ],
+  "final_source": {
+    "base": "416a5992fa985bd531a7b725cd709ff7f5b85329",
+    "root": "E:\\SpectrumAgent\\.runtime\\n03-worktree",
+    "python": "E:\\SpectrumAgent\\.venv\\Scripts\\python.exe",
+    "version": "3.12.13 (main, May 10 2026, 19:35:37) [MSC v.1944 64 bit (AMD64)]",
+    "kernel": "E:\\SpectrumAgent\\.runtime\\n03-worktree\\src-python\\spectrumagent\\extraction\\kernel.py",
+    "files": {
+      "scripts/audit_project_resources.py": {
+        "sha256": "3acfe297095f352dfac5c930d1631e52c630f0e2a2fbde825f52ae5da5077bf7",
+        "git_blob": "332345566412d91ef213375ebbdc27f7b9d9a32d"
+      },
+      "src-python/spectrumagent/annotation/session.py": {
+        "sha256": "cd8da172433e61e5ad91410737b23e83f0287a5eb8be52a50c3a4014c41ac33f",
+        "git_blob": "cea6084c4d0aac9661576071ac3424591fe47b01"
+      },
+      "src-python/spectrumagent/api/openapi.json": {
+        "sha256": "9da03d3176a39f69ac1624d39b7be3af7c13d8a34327c7544f1edea243d7da91",
+        "git_blob": "5af5055bdb53817de79a175783733441adc04c4a"
+      },
+      "src-python/spectrumagent/app.py": {
+        "sha256": "cce90fc2cd451229fd01f1af11965dab8213049b61c8a6ab8af44f17c72433e3",
+        "git_blob": "ef7bd80cd55d01591740cef1eec65ea7a896fc56"
+      },
+      "src-python/spectrumagent/csv_store/intake.py": {
+        "sha256": "8b4ff013fea2b8eefc28be29e51a3d0556fcc980259dc014812b383186976477",
+        "git_blob": "1df596ae4c61368b72fd63ce4a1fc5c36a2cca6d"
+      },
+      "src-python/spectrumagent/extraction/__init__.py": {
+        "sha256": "f651dc8e68c7576580ac5dcd44aebfc707f79ebd9ff2f053c34c3bf8e5b9c44a",
+        "git_blob": "9aa3e52c961da4c5ea39bff83b8e11417583fcf8"
+      },
+      "src-python/spectrumagent/extraction/api.py": {
+        "sha256": "520fc408bfb931dc8cfcdce40a63fd47c834d785974bf3a29792d1b1da1e5a7f",
+        "git_blob": "4c55068a06cfaf5e1339322d788b4e39bd194270"
+      },
+      "src-python/spectrumagent/extraction/inputs.py": {
+        "sha256": "a3c940afb1689947dd5963400f76b117f2196086f95130c1fe5305206984a83d",
+        "git_blob": "7f9536610906cb397dc17161fdfd21a0bd4eae0c"
+      },
+      "src-python/spectrumagent/extraction/kernel.py": {
+        "sha256": "af851feebf03f8fc9e97e0e7aa1b25a42cea632cca17b3abb949d5f8c137fe52",
+        "git_blob": "cbbc0bd30a2859a96792f9f41c2b5e39dfb5d3c2"
+      },
+      "src-python/spectrumagent/extraction/models.py": {
+        "sha256": "ed2df36a785e40382692684abdfaccd426243a190e5ccd89d27fecd0af5d16ec",
+        "git_blob": "c136d4b75e31580d8d45c9844d10822cf62bfcc2"
+      },
+      "src-python/spectrumagent/extraction/result.py": {
+        "sha256": "ecc42e8a033632eb7e986554ec1f8ce1778e10049773ea3bec6df22a1d31e6eb",
+        "git_blob": "7e4443fedfe73fd27d7f089e4c35f10aeada1678"
+      },
+      "src-python/spectrumagent/extraction/service.py": {
+        "sha256": "c2c4b2c0bb91a9038c1e2fe686e5ffc6791992d497920b7fadfd4cbf4e9bd1d0",
+        "git_blob": "36f4644614939f19756729cf428e45783301673f"
+      },
+      "src-python/spectrumagent/operator_catalog.py": {
+        "sha256": "262b83467b477bdaef2d78ebb17fbd305a611181d3c99aaa00a9b40df2c6ab53",
+        "git_blob": "d64a5583e4b212b437abdf73944f6e7e0a23fc08"
+      },
+      "tests/test_spectral_extraction.py": {
+        "sha256": "530b05813020b77e1b98e65b6d72866eda86ba78ab8fac7b9010c7709f897696",
+        "git_blob": "ab2d990e035ef47df87e71f3e1cae5a571024880"
+      },
+      "tests/test_task_protocol.py": {
+        "sha256": "c48d1d9b522758b7b02e02d3cb8fe415f321ddae1cde0b1bf9a88a2c061e5a6e",
+        "git_blob": "7ab0c5ebb78ffed82aef561c2ab2ac44c8cd5cb7"
+      }
+    },
+    "changed_since_final2": [
+      "src-python/spectrumagent/extraction/inputs.py",
+      "tests/test_spectral_extraction.py"
+    ],
+    "scope": "final3 complete N03 specialty on stable final source; previous unchanged regressions retained separately"
+  },
+  "static_checks": {
+    "schema-check": {
+      "path": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\schema-check.log",
+      "sha256": "be8dfa1d9a5a3dc20edd296b9c5bbdaf9b25aca37fc0e2a6fcd41ef8c7339cf8",
+      "exit_code": 0
+    },
+    "audit": {
+      "path": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\audit.log",
+      "sha256": "1aa8a7d0e32aff9064423334616be3b69f8432f3682468baac05214c75148a94",
+      "exit_code": 0
+    },
+    "projection": {
+      "path": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\projection.log",
+      "sha256": "504ec964701ef2ab940a48afb6d85c297c45fd49dfbe2b97e8eb9b4336a6c9f5",
+      "exit_code": 0
+    }
+  },
+  "log_sha256": {
+    "audit.log": "1aa8a7d0e32aff9064423334616be3b69f8432f3682468baac05214c75148a94",
+    "dev1.log": "b43eca3924b8e7bcbb032f50370ade473e749d4b7bfddbfdee87a670e0efe358",
+    "dev2.log": "872b97ad296589099bcc5eaf4c44f70e13ee13aa429f1e80b7c4d840446a7176",
+    "dev3.log": "47fb70fb3aa5f7faf53d2c65dea7a1c6673f7aadf180376d4a28b289c940e111",
+    "dev4.log": "e76bd6fbe4bd8166a9eb93dd312eabf664c7a31f63bea4d0d6b7c2ac881fdd57",
+    "dev5.log": "3b2b633a7ee07282918389cabebca68e40a9b83ca1e5056e9021896da8439807",
+    "final1.log": "71e74f8017d649e65570bc391c4832b0411ee0f055d8f6bad8331198940bac49",
+    "final1.xml": "3c100e1ecc39ebe5e1639c6f473e3bc87c3b808b80db27b457d02d2a1449f622",
+    "final2.log": "9f57795d92d33d6434a5dd0d23eaae1d1a030ba7a5cf7416c889654d68035433",
+    "final2.xml": "b4d38e5f222c9f9f9a3df9671249e8b4e94e5f669afb3a4c8ef9ec000a01cb85",
+    "final3.log": "9c9cc422ce6a12c8b5361410b49b9eb5d63835f10de01d9a2156cde24378c377",
+    "final3.xml": "30563d51173caac0bf2623970668cdeda50b1360332a5dd26a7523cf5c158c3b",
+    "projection.log": "504ec964701ef2ab940a48afb6d85c297c45fd49dfbe2b97e8eb9b4336a6c9f5",
+    "schema-check.log": "be8dfa1d9a5a3dc20edd296b9c5bbdaf9b25aca37fc0e2a6fcd41ef8c7339cf8"
+  },
+  "preservation": {
+    "manifest": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\before.json",
+    "after": "E:\\SpectrumAgent\\.runtime\\n03-evidence\\preservation-after.json",
+    "worktrees": 11,
+    "protected_files": 41,
+    "preserved": true
+  },
+  "limitations": [
+    "Selected tests only; source batches are separate, not summed into one green run.",
+    "No full backend, Rust, Node, frontend type/production build, dependency recheck, real UI, external model, DPAPI or frozen-release verification.",
+    "Windows file-share locking; no privileged or pre-existing writable-mapping ABA guarantee.",
+    "Whole selection/Bundle storage; bounded raw reads and exact median workspace, not streaming large-table storage.",
+    "Original source and snapshot files remain necessary for strict subsequent verification.",
+    "Nonfinite external ROI stores geometry and explicitly unavailable legacy summary; segmentation/quality remain strict."
+  ],
+  "next": "Stop here; N06a may use the implemented service and opaque draft/review bindings.",
+  "development_runs": [
+    {
+      "id": "dev1",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-d1"
+      ],
+      "result": "8 passed / 6 setup errors: nonexistent fixture label API",
+      "source": "intermediate development source; not asserted equal to final commit",
+      "log": "E:/SpectrumAgent/.runtime/n03-evidence/dev1.log"
+    },
+    {
+      "id": "dev2",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-d2"
+      ],
+      "result": "8 passed / 6 failed: fixture label list API",
+      "source": "intermediate development source; not asserted equal to final commit",
+      "log": "E:/SpectrumAgent/.runtime/n03-evidence/dev2.log"
+    },
+    {
+      "id": "dev3",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-d3"
+      ],
+      "result": "8 passed / 6 setup errors: custom label schema requirement",
+      "source": "intermediate development source; not asserted equal to final commit",
+      "log": "E:/SpectrumAgent/.runtime/n03-evidence/dev3.log"
+    },
+    {
+      "id": "dev4",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "-k",
+        "real_saved",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-d4"
+      ],
+      "result": "6 passed / 8 deselected",
+      "source": "intermediate development source; not asserted equal to final commit",
+      "log": "E:/SpectrumAgent/.runtime/n03-evidence/dev4.log"
+    },
+    {
+      "id": "dev5",
+      "command": [
+        "E:/SpectrumAgent/.venv/Scripts/python.exe",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/test_spectral_extraction.py",
+        "-k",
+        "not real_saved and not shared",
+        "--tb=short",
+        "-ra",
+        "--basetemp=E:/SpectrumAgent/.tmp-n3-d5"
+      ],
+      "result": "11 passed / 12 deselected",
+      "source": "intermediate development source; not asserted equal to final commit",
+      "log": "E:/SpectrumAgent/.runtime/n03-evidence/dev5.log"
+    }
+  ],
+  "static_commands": [
+    [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "scripts/update_api_schema.py"
+    ],
+    [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "scripts/audit_project_resources.py",
+      "--write"
+    ],
+    [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "scripts/audit_project_resources.py",
+      "--check"
+    ],
+    [
+      "E:/SpectrumAgent/.venv/Scripts/python.exe",
+      "scripts/update_operator_surfaces.py",
+      "--check"
+    ],
+    [
+      "git",
+      "diff",
+      "--check"
+    ]
+  ]
+}
