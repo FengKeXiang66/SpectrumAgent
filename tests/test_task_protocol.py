@@ -95,6 +95,27 @@ def test_fixed_intent_sources_and_no_tasks_from_preview(env):
     assert not any('task_protocol' in str(t) for t in app.state.agent_tools.snapshot())
 
 
+def test_snapshot_uses_validated_numeric_types_without_rewriting_answers(env):
+    from spectrumagent.clarification import Field, Provider
+
+    _, service, caller, original, _, _ = env
+    service.drafts.registry.register(Provider('test-only.float', 1, (Field('factor', float, 'factor'),)))
+    service.drafts.update(original.scope, original.revision, cancel=True)
+    document = service.drafts.create(caller.project_id, caller.session_id,
+        provider_id='test-only.float', field_version=1, operation=OP, inputs=original.inputs)
+    document = service.drafts.update(document.scope, document.revision,
+        changes=Patch(scope=document.scope, expected_revision=document.revision,
+            changes=[Change(field='factor', action='set', value=1)]), evidence='user answered with JSON integer 1')
+    preview = service.preview(caller, document.scope.draft_id, document.revision)
+    assert type(preview['intent']['parameters']['factor']) is float
+    assert preview['intent']['parameters']['factor'] == 1.0
+    assert type(preview['intent']['parameter_sources']['factor']['value']) is int
+    assert type(service.drafts.load(document.scope).parameters['factor'].value) is int
+    assert service.preview(caller, document.scope.draft_id, document.revision) == preview
+    with connect_database(service.database) as db:
+        assert db.execute('SELECT COUNT(*) FROM business_operation_intent').fetchone()[0] == 0
+
+
 def test_same_request_receipt_replay_query_and_exact_effect(env):
     _,s,c,*_ = env
     first = submit(env)

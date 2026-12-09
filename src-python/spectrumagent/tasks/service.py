@@ -107,7 +107,9 @@ class TaskProtocol:
         if active is None or active[0] != draft_id or document.revision != revision:
             reject('TASK_DRAFT_STALE', '草稿身份或修订失效；请读取原草稿重新核验。')
         values = configuration_values(document, self.drafts.registry)
-        params = {name:document.parameters[name].value for name in values}
+        # Execute the registered, validated types used by stage preflight. Keep
+        # the user's original representation separately in parameter_sources.
+        params = values
         operation = document.operation.model_dump(mode='json')
         adapter = self.registry.resolve(operation)
         root = evidence.output_root(self.paths, caller.project_id)
