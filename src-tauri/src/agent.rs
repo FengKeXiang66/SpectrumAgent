@@ -217,6 +217,8 @@ pub struct SessionQuery {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
+    Prediction { action: String, body: Value },
+    PredictionDownload { session_id: String, run_id: String, filename: String, destination: String },
     CsvModeling { action: String, #[serde(default)] body: Option<Value> },
     CsvModelDownload { session_id: String, run_id: String, filename: String, destination: String },
     CsvPreprocessing { action: String, #[serde(default)] body: Option<Value> },
@@ -349,6 +351,18 @@ fn page_limit(limit: &Option<u32>, maximum: u32) -> Result<(), ForwardError> {
 impl AgentRequest {
     fn validate(&self) -> Result<(), ForwardError> {
         match self {
+            Self::Prediction { action, body } => {
+                if !["models","prepare","current","locate","history","review","accept-answer","commit","cancel-draft","cancel","task","reconcile","abandon","result"].contains(&action.as_str()) {return Err(invalid_request());}
+                uuid(body.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
+                Ok(())
+            }
+            Self::PredictionDownload { session_id, run_id, filename, destination } => {
+                uuid(session_id)?; uuid(run_id)?;
+                if !["predictions.csv","result.json","report.html","maps.zip"].contains(&filename.as_str())
+                    || !std::path::Path::new(destination).is_absolute() || destination.len()>4096
+                    || std::path::Path::new(destination).extension()!=std::path::Path::new(filename).extension() {return Err(invalid_request());}
+                Ok(())
+            }
             Self::CsvModeling { action, body } => {
                 if action=="methods" && body.is_none() { return Ok(()); }
                 if !["inputs","current","prepare","review","accept-answer","commit","task","reconcile","cancel-draft","result","abandon"].contains(&action.as_str()) {return Err(invalid_request());}
@@ -661,6 +675,9 @@ impl AgentRequest {
     pub fn destination(&self, port: u16) -> Result<(Url, Method, Option<Value>), ForwardError> {
         self.validate()?;
         let (path, method, body) = match self {
+            Self::Prediction { action, body } => (format!("/api/v1/agent/prediction/{action}"),Method::POST,Some(body.clone())),
+            Self::PredictionDownload { session_id, run_id, filename, .. } =>
+                (format!("/api/v1/agent/prediction/sessions/{session_id}/runs/{run_id}/files/{filename}"),Method::GET,None),
             Self::CsvModeling { action, body } => (format!("/api/v1/agent/csv-modeling/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::CsvModelDownload { session_id, run_id, filename, .. } =>
                 (format!("/api/v1/agent/csv-modeling/sessions/{session_id}/runs/{run_id}/files/{filename}"),Method::GET,None),
@@ -1070,7 +1087,7 @@ pub(crate) fn forward_http_scoped(
     // Native CSV workflows carry row metadata and may run over many source files.
     // Identity/structure checks still apply; dataset size is not a transport cap.
     let csv_workflow = ["/api/v1/agent/extractions/", "/api/v1/agent/spectral-tables/",
-        "/api/v1/agent/csv-preprocessing/", "/api/v1/agent/csv-modeling/"]
+        "/api/v1/agent/csv-preprocessing/", "/api/v1/agent/csv-modeling/", "/api/v1/agent/prediction/"]
         .iter().any(|prefix| url.path()==prefix.trim_end_matches('/') || url.path().starts_with(prefix));
     let client = crate::http_client::shared(if csv_workflow { "csv-workflow" } else { "agent" }, || {
         let builder = Client::builder()
@@ -1224,6 +1241,9 @@ fn save_experiment_export(identity: &Handshake, url: Url, destination: &str, lim
 
 pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
+    if let AgentRequest::PredictionDownload { destination, .. } = request {
+        return save_experiment_export(identity, url, destination, None);
+    }
     if let AgentRequest::CsvModelDownload { destination, .. } = request {
         return save_experiment_export(identity, url, destination, None);
     }
@@ -1764,6 +1784,31 @@ mod streaming_tests {
         assert_eq!(method,Method::POST);assert_eq!(body,Some(payload));
         for value in [json!({"op":"csv_modeling","action":"abandon","body":{"session_id":"../bad"}}),
             json!({"op":"csv_modeling","action":"abandon"})] {
+            assert!(parse_request(value).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prediction_routes_are_scoped_and_downloads_are_fixed() -> Result<(), ForwardError> {
+        let sid="11111111-1111-4111-8111-111111111111";
+        let run="22222222-2222-4222-8222-222222222222";
+        for action in ["models","prepare","current","locate","history","review","accept-answer","commit","cancel-draft","cancel","task","reconcile","abandon","result"] {
+            let r=parse_request(json!({"op":"prediction","action":action,"body":{"session_id":sid}}))?;
+            let (url,method,_)=r.destination(9000)?;
+            assert_eq!(url.path(),format!("/api/v1/agent/prediction/{action}"));
+            assert_eq!(method,Method::POST);
+        }
+        for name in ["predictions.csv","result.json","report.html","maps.zip"] {
+            let destination=format!("C:\\prediction-test\\{name}");
+            let r=parse_request(json!({"op":"prediction_download","session_id":sid,"run_id":run,"filename":name,"destination":destination}))?;
+            let (url,method,_)=r.destination(9000)?;
+            assert_eq!(url.path(),format!("/api/v1/agent/prediction/sessions/{sid}/runs/{run}/files/{name}"));
+            assert_eq!(method,Method::GET);
+        }
+        for value in [json!({"op":"prediction","action":"execute_any_handler","body":{"session_id":sid}}),
+            json!({"op":"prediction","action":"commit","body":{"session_id":"../foreign"}}),
+            json!({"op":"prediction_download","session_id":sid,"run_id":run,"filename":"../model.joblib","destination":"C:\\x.joblib"})] {
             assert!(parse_request(value).is_err());
         }
         Ok(())

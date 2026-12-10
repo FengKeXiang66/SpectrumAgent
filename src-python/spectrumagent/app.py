@@ -158,6 +158,10 @@ def create_app(paths, identity):
     from spectrumagent.csv_modeling.api import router as csv_modeling_router
     app.state.csv_modeling = ModelingService(app.state.csv_intake)
     app.include_router(csv_modeling_router(app.state.csv_modeling))
+    from spectrumagent.prediction.service import Prediction
+    from spectrumagent.prediction.api import router as prediction_router
+    app.state.prediction = Prediction(app.state.csv_intake, app.state.csv_modeling)
+    app.include_router(prediction_router(app.state.prediction))
     from spectrumagent import projects
     with projects.maintenance():
         app.state.task_protocol.recover()

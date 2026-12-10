@@ -121,7 +121,7 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
   const prepareInference=(modelId:string)=>setContent('使用模型 '+modelId+' 进行推理，数据目录为');
   const annotationAllowed=['import','annotation'].includes(csvWorkflow.stage);
   const showWorkflowMessage=!!session.projectId&&(!!csvWorkflow.binding||csvWorkflow.uncertain||!!csvWorkflow.error||!!csvWorkflow.notice||['annotation','csv','preprocessing','results'].includes(csvWorkflow.stage));
-  const workflowAnchor=workflowMessageAnchor(state.entries,csvWorkflow.binding?.review.draft?.draft_id);
+  const workflowAnchor=workflowMessageAnchor(state.entries,csvWorkflow.prediction?.binding?.draft?.draft_id??csvWorkflow.binding?.review.draft?.draft_id);
   const workflowMessage=showWorkflowMessage?<li key={'workflow:'+session.projectId+':'+session.selectionEpoch}
     className="agent-msg agent-msg-ai agent-workflow-message" data-event="workflow-review">
     <span className="agent-avatar" aria-hidden="true">AI</span>

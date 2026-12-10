@@ -20,6 +20,8 @@ csv_publication csv_intake_source csv_user_operation csv_intake_review csv_intak
 
 
 def enforcement(path, function, sql):
+    if '/prediction/' in path:
+        return '项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算', 'test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计'
     if '/csv_modeling/' in path:
         return '可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训', 'N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试'
     if '/extraction/' in path:
@@ -98,6 +100,7 @@ def document():
 | ExperimentService.get/folder / ExperimentArchive.folders | 新归档持久化 project_resource；无索引旧归档只归默认项目；原始产物不改写 | NPZ 归档隔离、跨会话、产物直取 |
 | Study.prepare / folder / submit | 草稿、归属及确认同事务提交；旧草稿/归档按可信会话补索引；默认项目也拒绝无归属编号；确认与结果读取均校验 | test_study_project_lifecycle：非默认项目、恢复、冲突、回滚；Study 评价回归 |
 | InferenceDialogue / inference_flow | 已执行及已关闭草稿只读；新请求经会话绑定暂存，修订号及令牌防旧按钮重放；明确新建才重置草稿 | test_inference_draft_lifecycle：新建、微调、历史文件不变；前端只读卡片 |
+| prediction / 原生 prediction API | 项目内只读复用已登记成功 CSV 模型，按原任务凭据核验文件/父链/依赖/冻结状态；新预测复用 N02/N07a，按发起对话独立授权及查询；固定文件下载、内容摘要和读取锁；不确定状态只核对原任务 | test_saved_prediction / test_prediction_images：三协议六模型数值参考、无标签输入、区域重放、跨项目/对话、重复/取消/恢复、产物变化；最终界面验收交人工 |
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | operator_catalog / operator_conditions / preprocessing-editor | 目录查询只读，不读取谱矩阵/文件/SQL、不签发授权；输入事实仅作适用性说明；HTTP 认证及项目中间件先处理，执行仍由原业务边界校验 | test_operator_catalog：认证、伪造项目拒绝、无执行/写入、Agent/方案/身份共源；既有跨项目回归 |
 | OperatorActions / actions.image / actions.evidence / operator-actions API | 卡片绑定项目会话、内容寻址输入、完整参数/修订/分支；DB 受理及业务父任务同事务，写证据后才认领；查询只核对原任务；文件证据按 SQLite 串行投影；对话只保留动作引用 | test_operator_actions：三动作真实业务、跨进程去重/认领及退出恢复、失败成员与旧成功不重复、指定位置、生命周期 |

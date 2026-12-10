@@ -51,7 +51,7 @@ export default function ModelingResults({runId,resultError}:{runId?:string;resul
   <p>这里只列出服务允许当前会话读取的 CSV 模型；刷新恢复的是活动草稿／任务，不代表完整任务历史。历史影像模型仍在原入口访问。</p>
   {unavailable&&<p role="alert">原任务回执保留，结果目前不可读：{extractionValue(resultError)}。请查询／核对原任务，不重新训练。</p>}
   {data&&run&&<>
-   <h4>{run.name} · {modelName}</h4>
+   <h4>{run.name} · {modelName}</h4><button type="button" disabled={busy||w.busy} onClick={()=>w.enterPrediction(run.id)}>使用该模型预测新数据</button>
    {data.search&&<CsvSearchResults report={data.search}/>}
    <p>输入 CSV：{w.tables.find(t=>t.id===run.table_id)?.name??run.table_id}；{run.task==='classification'?'闭集分类':'回归'}。原任务：{run.task_id}。</p>
    <p>训练 {data.split.train_row_ids.length} 条观测，测试 {data.split.test_row_ids.length} 条观测；{groupingName(data.split.grouping)}；{independenceName(data.split.independence)}。观测数不等同实物样品数。</p>
@@ -64,7 +64,7 @@ export default function ModelingResults({runId,resultError}:{runId?:string;resul
    <details><summary>输入、有效参数及训练内部拟合记录</summary><pre>{JSON.stringify({input:run.input,parameters:run.config,implementation:run.implementation,training:data.training,grouping_scope:data.split.grouping_scope,excluded:data.split.excluded},null,2)}</pre></details>
    <details><summary>只读冻结行清单</summary><pre>{JSON.stringify({train_row_ids:data.split.train_row_ids,test_row_ids:data.split.test_row_ids},null,2)}</pre></details>
    <div className="guide-actions">{data.files.map(filename=><button type="button" key={filename} disabled={busy||w.busy} onClick={()=>void download(filename)}>下载 {filename}</button>)}</div>
-   <p>下载模型用于保存产物；本轮不提供模型导入、新数据预测或旧预测流程适配。</p>
+   <p>下载模型用于保存产物；可在第七步使用已保存模型预测新数据；不重新训练。</p>
   </>}
   {busy&&<p role="status">正在读取／下载实际模型产物…</p>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">结果文件不可读：{error}。原任务状态不因此改写；请查询／核对，不重新训练。</p>}
  </section>;

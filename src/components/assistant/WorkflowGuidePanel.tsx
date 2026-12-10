@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {PredictionInputs} from './PredictionPanel';
 import type {AssistantSession} from './useSession';
 import {guideFill,guideUndo,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 import {useCsvWorkflow,csvOperators,csvStepLabel,type CsvOp} from './csv-workflow';
@@ -112,9 +113,9 @@ export function WorkflowGuidePanelView({session,onFill,onTables,workflow:w}:Guid
    <p>按来源保守分组不证明实物独立。逐行独立声明不默认接受；不能绕过已知重复样品或影像依赖。组比例不等同实际观测比例，执行前以服务端冻结划分为准。</p>
    <button type="button" disabled={modelUnavailable} onClick={()=>fill(w.prompt())}>将当前建模意图填入主输入框</button>
    <p>点击仅填写需求。接受参数、核对划分后，再明确训练。</p>
-   <details><summary>当前后端能力边界</summary><p>手动配置使用固定留出；自动寻优在训练折内比较预处理与模型参数。四项拟合步骤只用于模型内部，不导出全表拟合 CSV；VIP／SPA、填补、开放世界和新数据预测尚未接入。</p></details>
+   <details><summary>当前后端能力边界</summary><p>手动配置使用固定留出；自动寻优在训练折内比较预处理与模型参数。四项拟合步骤只用于模型内部，不导出全表拟合 CSV；VIP／SPA、填补、开放世界尚未接入。成功模型的新数据预测位于第七步。</p></details>
   </section>;
-   case 'results':return <section aria-label="模型结果操作"><h3>评价与导出</h3><p className="guide-note">流程已完成，在对话中的结果卡片查看评价与下载产物。</p></section>;
+   case 'results':return <section aria-label="模型结果操作"><PredictionInputs workflow={w}/></section>;
   }
  }
  return <div className="workflow-guide" data-stage={w.stage}>
@@ -122,6 +123,7 @@ export function WorkflowGuidePanelView({session,onFill,onTables,workflow:w}:Guid
   <ol className="guide-progress" aria-label="分析流程">{steps.map(s=><li key={s.label} data-status={s.status} aria-current={s.status==='current'?'step':undefined} title={s.status==='skipped'?'从 CSV 接入，此步已跳过':undefined}><span aria-hidden="true">{s.status==='done'?'✓':s.status==='current'?'●':s.status==='skipped'?'—':'○'}</span>{s.label}</li>)}</ol>
   <section className="guide-priority"><h3>当前阶段</h3><p className="guide-note">{note}</p></section>
   {session.content===lastFill?.prompt&&<div className="guide-fill-note"><span>已填入主输入框，可编辑后发送；未自动执行。</span>{previous!==undefined&&<button type="button" disabled={disabled} onClick={()=>{onFill(previous);setLastFill(null);}}>撤销</button>}</div>}
+  {w.stage!=='results'&&!!w.prediction?.models.length&&<button type="button" disabled={disabled||!!w.binding&&!['succeeded','failed'].includes(w.binding.review.task?.status??'')} onClick={()=>w.enterPrediction()}>查看项目模型并预测新数据</button>}
   {stageOperators()}
   {['extraction','preprocessing','modeling'].includes(w.stage)&&<p className="guide-note guide-stage-prompt">算子提示词：点击当前步骤的算子即可填入简短需求；缺参后续补充。</p>}
  </div>;

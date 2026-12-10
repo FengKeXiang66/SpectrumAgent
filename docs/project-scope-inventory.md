@@ -14,6 +14,7 @@
 | ExperimentService.get/folder / ExperimentArchive.folders | 新归档持久化 project_resource；无索引旧归档只归默认项目；原始产物不改写 | NPZ 归档隔离、跨会话、产物直取 |
 | Study.prepare / folder / submit | 草稿、归属及确认同事务提交；旧草稿/归档按可信会话补索引；默认项目也拒绝无归属编号；确认与结果读取均校验 | test_study_project_lifecycle：非默认项目、恢复、冲突、回滚；Study 评价回归 |
 | InferenceDialogue / inference_flow | 已执行及已关闭草稿只读；新请求经会话绑定暂存，修订号及令牌防旧按钮重放；明确新建才重置草稿 | test_inference_draft_lifecycle：新建、微调、历史文件不变；前端只读卡片 |
+| prediction / 原生 prediction API | 项目内只读复用已登记成功 CSV 模型，按原任务凭据核验文件/父链/依赖/冻结状态；新预测复用 N02/N07a，按发起对话独立授权及查询；固定文件下载、内容摘要和读取锁；不确定状态只核对原任务 | test_saved_prediction / test_prediction_images：三协议六模型数值参考、无标签输入、区域重放、跨项目/对话、重复/取消/恢复、产物变化；最终界面验收交人工 |
 | RecipeStore / recipe drafts | builtin 公共模板只读；自建配方按 project_recipe；重启不收编取消关联的配方 | 配方 UUID、重启、模板只读 |
 | operator_catalog / operator_conditions / preprocessing-editor | 目录查询只读，不读取谱矩阵/文件/SQL、不签发授权；输入事实仅作适用性说明；HTTP 认证及项目中间件先处理，执行仍由原业务边界校验 | test_operator_catalog：认证、伪造项目拒绝、无执行/写入、Agent/方案/身份共源；既有跨项目回归 |
 | OperatorActions / actions.image / actions.evidence / operator-actions API | 卡片绑定项目会话、内容寻址输入、完整参数/修订/分支；DB 受理及业务父任务同事务，写证据后才认领；查询只核对原任务；文件证据按 SQLite 串行投影；对话只保留动作引用 | test_operator_actions：三动作真实业务、跨进程去重/认领及退出恢复、失败成员与旧成功不重复、指定位置、生命周期 |
@@ -39,20 +40,20 @@
 | `agent_step_plan` | 1 | 7 |
 | `annotation_sam_candidate` | 3 | 14 |
 | `annotation_sam_view` | 1 | 3 |
-| `business_operation` | 19 | 42 |
+| `business_operation` | 20 | 44 |
 | `business_operation_event` | 1 | 3 |
-| `business_operation_intent` | 11 | 18 |
+| `business_operation_intent` | 13 | 21 |
 | `business_submission` | 3 | 6 |
 | `classification_evaluation` | 3 | 6 |
 | `classification_export` | 4 | 4 |
 | `classification_model` | 3 | 9 |
-| `configuration_draft` | 5 | 9 |
-| `configuration_draft_active` | 6 | 22 |
-| `csv_intake_request` | 4 | 11 |
+| `configuration_draft` | 6 | 10 |
+| `configuration_draft_active` | 7 | 26 |
+| `csv_intake_request` | 5 | 14 |
 | `csv_intake_review` | 3 | 8 |
-| `csv_intake_source` | 5 | 15 |
+| `csv_intake_source` | 6 | 19 |
 | `csv_publication` | 1 | 6 |
-| `csv_user_operation` | 6 | 27 |
+| `csv_user_operation` | 7 | 32 |
 | `dataset_intake` | 2 | 3 |
 | `dataset_registry` | 33 | 69 |
 | `experiment_dialogue` | 4 | 26 |
@@ -80,7 +81,7 @@
 | `sample_label` | 3 | 9 |
 | `sample_target` | 3 | 6 |
 | `spectral_table` | 4 | 12 |
-| `spectral_table_run` | 4 | 7 |
+| `spectral_table_run` | 5 | 9 |
 | `study_draft` | 3 | 8 |
 | `training_job` | 5 | 11 |
 | `training_run` | 12 | 27 |
@@ -136,7 +137,7 @@
 | `src-python/spectrumagent/actions/service.py:488` · `reconcile` | business_operation | 写入 | 可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根 | test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据 | `UPDATE business_operation SET status='needs_reconciliation' WHERE operation_id=? AND status NOT IN ('succeeded','failed')` |
 | `src-python/spectrumagent/actions/service.py:495` · `recover` | operator_action | 编号读取/校验 | 可信项目/会话、固定卡片与输入内容；原子幂等受理；成员沿父 submission；证据限服务端 UUID 及指定项目根 | test_operator_actions：三个真实动作、独立进程认领/崩溃恢复、过期/伪造/跨域、任务与文件证据 | `SELECT action_id FROM operator_action WHERE status NOT IN ('succeeded','failed')` |
 | `src-python/spectrumagent/agent/authorization.py:169` · `capture` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
-| `src-python/spectrumagent/agent/clarification_flow.py:65` · `generate` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT o.operation_id,o.status FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN busi` |
+| `src-python/spectrumagent/agent/clarification_flow.py:69` · `generate` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT o.operation_id,o.status FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN busi` |
 | `src-python/spectrumagent/agent/data_intake.py:66` · `read` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
 | `src-python/spectrumagent/agent/data_intake.py:71` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
 | `src-python/spectrumagent/agent/data_intake.py:106` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
@@ -358,8 +359,8 @@
 | `src-python/spectrumagent/clarification/store.py:109` · `update` | configuration_draft_active | 编号读取/校验 | 可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务 | test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启 | `SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
 | `src-python/spectrumagent/clarification/store.py:115` · `update` | configuration_draft | 写入 | 可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务 | test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启 | `UPDATE configuration_draft SET revision=?,document_json=? WHERE id=? AND project_id=? AND session_id=? AND revision=?` |
 | `src-python/spectrumagent/clarification/store.py:120` · `update` | configuration_draft_active | 写入 | 可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务 | test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启 | `DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?` |
-| `src-python/spectrumagent/csv_modeling/results.py:106` · `_verify` | spectral_table_run | 编号读取/校验 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `SELECT project_id,session_id,table_id,document FROM spectral_table_run WHERE id=?` |
-| `src-python/spectrumagent/csv_modeling/results.py:110` · `_verify` | spectral_table_run | 写入 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `INSERT INTO spectral_table_run VALUES(?,?,?,?,?,?)` |
+| `src-python/spectrumagent/csv_modeling/results.py:110` · `_verify` | spectral_table_run | 编号读取/校验 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `SELECT project_id,session_id,table_id,document FROM spectral_table_run WHERE id=?` |
+| `src-python/spectrumagent/csv_modeling/results.py:114` · `_verify` | spectral_table_run | 写入 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `INSERT INTO spectral_table_run VALUES(?,?,?,?,?,?)` |
 | `src-python/spectrumagent/csv_modeling/service.py:73` · `_binding` | csv_intake_source | 编号读取/校验 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `SELECT document_json,input_sha256 FROM csv_intake_source WHERE id=? AND project_id=? AND session_id=?` |
 | `src-python/spectrumagent/csv_modeling/service.py:114` · `prepare` | csv_intake_request | 编号读取/校验 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `SELECT reference,request_sha256 FROM csv_intake_request WHERE project_id=? AND session_id=? AND client_request_id=?` |
 | `src-python/spectrumagent/csv_modeling/service.py:117` · `prepare` | csv_user_operation | 编号读取/校验 | 可信会话/N02/N07a；实际 CSV/父链与冻结行划分；v1/v2固定分派；处理链仅训练侧fit、测试transform；状态与模型共同登记及凭据核验，恢复不重拟合/重训 | N05a/N04b2a 后续人工：旧产物/空链、四步顺序与训练隔离、状态/轴/下载、泄漏拒绝和原任务恢复；本轮未运行功能测试 | `SELECT draft_id FROM csv_user_operation WHERE reference=?` |
@@ -597,6 +598,24 @@
 | `src-python/spectrumagent/modeling/training_jobs.py:193` · `list` | training_job | 列表 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `SELECT id FROM training_job WHERE 1=1` |
 | `src-python/spectrumagent/modeling/training_jobs.py:248` · `event` | training_job | 写入 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `UPDATE training_job SET snapshot=? WHERE id=?` |
 | `src-python/spectrumagent/modeling/training_state.py:8` · `<module>` | training_job | 结构/维护 | cube/schema/run/model/evaluation 父链校验；列表按当前项目筛选 | 跨项目模型/run 拒绝；训练回归 | `CREATE TABLE IF NOT EXISTS training_job ( id TEXT PRIMARY KEY, boot_id TEXT NOT NULL, owner TEXT NOT NULL, request_key TEXT NOT NU` |
+| `src-python/spectrumagent/prediction/adapter.py:78` · `owner` | spectral_table_run | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT session_id,document FROM spectral_table_run WHERE id=? AND project_id=?` |
+| `src-python/spectrumagent/prediction/adapter.py:80` · `owner` | business_operation_intent | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT document_json FROM business_operation_intent WHERE operation_id=? AND project_id=?` |
+| `src-python/spectrumagent/prediction/adapter.py:176` · `discover` | spectral_table_run | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT id FROM spectral_table_run WHERE project_id=? ORDER BY created_at` |
+| `src-python/spectrumagent/prediction/service.py:31` · `model_requirements` | csv_intake_source, csv_user_operation | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT s.document_json FROM csv_user_operation u JOIN csv_intake_source s ON s.id=u.source_id WHERE u.draft_id=? AND u.project_id=` |
+| `src-python/spectrumagent/prediction/service.py:71` · `_binding` | csv_intake_source | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT document_json,input_sha256 FROM csv_intake_source WHERE id=? AND project_id=? AND session_id=?` |
+| `src-python/spectrumagent/prediction/service.py:88` · `prepare` | csv_intake_request | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT reference,request_sha256 FROM csv_intake_request WHERE project_id=? AND session_id=? AND client_request_id=?` |
+| `src-python/spectrumagent/prediction/service.py:91` · `prepare` | csv_user_operation | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT draft_id FROM csv_user_operation WHERE reference=?` |
+| `src-python/spectrumagent/prediction/service.py:93` · `prepare` | configuration_draft_active | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
+| `src-python/spectrumagent/prediction/service.py:95` · `prepare` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN business_operation o ON o.` |
+| `src-python/spectrumagent/prediction/service.py:98` · `prepare` | configuration_draft_active | 写入 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
+| `src-python/spectrumagent/prediction/service.py:103` · `prepare` | csv_intake_source | 写入 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `INSERT INTO csv_intake_source VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/prediction/service.py:104` · `prepare` | configuration_draft | 写入 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `INSERT INTO configuration_draft VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/prediction/service.py:105` · `prepare` | configuration_draft_active | 写入 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `INSERT INTO configuration_draft_active VALUES(?,?,?)` |
+| `src-python/spectrumagent/prediction/service.py:106` · `prepare` | csv_user_operation | 写入 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `INSERT INTO csv_user_operation(reference,project_id,session_id,source_id,draft_id,request_sha256) VALUES(?,?,?,?,?,?)` |
+| `src-python/spectrumagent/prediction/service.py:108` · `prepare` | csv_intake_request | 写入 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `INSERT OR IGNORE INTO csv_intake_request VALUES(?,?,?,?,?)` |
+| `src-python/spectrumagent/prediction/service.py:191` · `current` | configuration_draft_active, csv_intake_source, csv_user_operation | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT u.reference FROM configuration_draft_active a JOIN csv_user_operation u ON u.draft_id=a.draft_id JOIN csv_intake_source s O` |
+| `src-python/spectrumagent/prediction/service.py:205` · `locate` | csv_intake_request | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT reference FROM csv_intake_request WHERE project_id=? AND session_id=? AND client_request_id=?` |
+| `src-python/spectrumagent/prediction/service.py:219` · `history` | business_operation, business_operation_intent | 编号读取/校验 | 项目内模型只读能力经原训练任务/登记/全部摘要/冻结状态/实现和依赖核验；新任务按发起对话/N02/N07a绑定；输入锁、独立授权、取消及原凭据恢复，不重训/重算 | test_saved_prediction/test_prediction_images：三版六模型独立数值、跨对话/跨域、补参接受、重复/取消、原任务、真实文件和空间统计 | `SELECT i.execution_ref,o.operation_id,o.status FROM business_operation_intent i JOIN business_operation o ON o.operation_id=i.oper` |
 | `src-python/spectrumagent/preprocess/current.py:16` · `initialize` | preprocess_run | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TABLE IF NOT EXISTS current_run_input ( run_id TEXT PRIMARY KEY REFERENCES preprocess_run(id) ON DELETE CASCADE, annotation` |
 | `src-python/spectrumagent/preprocess/current.py:22` · `input_identity` | preprocess_recipe_version | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT c.document_sha256,h.sha256 FROM annotation_confirmation_state c JOIN recipe_pipeline_hash h ON h.recipe_version_id=? JOIN p` |
 | `src-python/spectrumagent/preprocess/current.py:49` · `state` | dataset_registry | 列表 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY id` |

@@ -10,6 +10,7 @@ import type {TrainingOp} from './csv-modeling-api';
 import {independentRowsReason,workflowNames} from './csv-workflow-state';
 import {csvHandoffIssue} from './pipeline-progress';
 import {chainLabel} from './csv-search';
+import PredictionPanel from './PredictionPanel';
 
 type DatasetView={metadata:{matrix:{shape:number[];precision:string};axis:{axis_kind:string;feature_count:number};missing:unknown;targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;batch_ids:(string|null)[]};csv:{feature_columns:string[]}};
  preview:{info:Record<string,string|number|null>;features:string[]}[]};
@@ -120,6 +121,7 @@ export function ExtractionPanelView({session,workflow:w}:{session:AssistantSessi
      <tbody>{data.preview.map((v,i)=><tr key={i}>{['row_id','source_id','region_id','sample_id','batch_id','group_id','row','col','y'].map(k=><td key={k}>{v.info[k]??'未知／空'}</td>)}{v.features.map((n,j)=><td key={j}>{n}</td>)}</tr>)}</tbody></table></div></>}
   </section>}
   {w.stage==='results'&&(w.modelRuns.length>0||r?.run||r?.task)&&<ModelingResults key={session.projectId+':'+session.selectionEpoch} runId={modeling?r?.run?.id:undefined} resultError={modeling?r?.result_error:undefined}/>}
+  {w.stage==='results'&&<PredictionPanel workflow={w}/>}
   {r?.task?.status==='failed'&&ownsStage&&<button type="button" disabled={disabled} onClick={w.retryStep}>重新配置本步</button>}
   <button type="button" disabled={disabled} onClick={()=>void w.refresh()}>刷新原配置／任务</button>
   {w.busy&&<p role="status">正在核验或处理…</p>}{w.notice&&<p role="status">{w.notice}</p>}{w.error&&<p role="alert">{w.error}</p>}{error&&<p role="alert">{error}</p>}

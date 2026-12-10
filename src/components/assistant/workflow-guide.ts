@@ -269,7 +269,7 @@ export function currentWorkflowGuide(facts:PipelineFacts){
     csv:'核对 CSV、标签和数据统计，确认后进入预处理。',
     preprocessing:'仅处理已确认的 CSV，完成本步后进入建模。',
     modeling:'使用上一步产物配置模型，核对划分后明确训练。',
-    results:'流程已完成，仅查看、解释和下载结果。',
+    results:'查看训练结果，或使用项目内已保存模型预测新数据；预测仍需独立核对和明确执行。',
   };
   return {stage,label:pipelineStageNames[stage],note:notes[stage],steps:pipelineLabels.map((label,index)=>({label,
     status:(csvEntry&&(index===1||index===2)&&progress>index?'skipped':index===progress?'current':index<progress?'done':'upcoming') as 'skipped'|'current'|'done'|'upcoming'}))};

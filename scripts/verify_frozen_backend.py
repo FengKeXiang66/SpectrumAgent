@@ -164,7 +164,7 @@ def verify_startup_log(path):
     return elapsed
 
 
-def verify_csv_search(request, source):
+def verify_csv_search(request, source, read_response):
     """Exercise packaged v3 adapters, all estimators and report recovery via HTTP."""
     import numpy as np
     methods = request('/api/v1/agent/csv-modeling/methods')
@@ -176,8 +176,8 @@ def verify_csv_search(request, source):
                   target_kind='classification', target_dtype='utf8', target_unit=None,
                   sample_column=None, batch_column=None, source_column='source',
                   grouping_basis='source', grouping_scope_id='frozen-smoke',
-                  axis=dict(axis_kind='unknown', feature_count=5, wavelengths=None, wavelength_unit=None,
-                            names=None, units=None, fingerprint_policy='definition_only', implementation=None, axis_sha256=None),
+                axis=dict(axis_kind='feature', feature_count=5, wavelengths=None, wavelength_unit=None,
+                          names=list('abcde'), units=['unitless']*5, fingerprint_policy='definition_only', implementation=None, axis_sha256=None),
                   values=dict(stage='unknown', quantity='unknown', unit=None, scale=None, offset=None,
                               declaration_source='user', warnings=[]), missing_tokens=[''])
     for task in ('classification', 'regression'):
@@ -218,7 +218,49 @@ def verify_csv_search(request, source):
         assert request(f'/api/v1/agent/csv-modeling/sessions/{owner}/runs/{identifier}/files/search.json') == report
         assert request('/api/v1/agent/csv-modeling/commit', grant)['task']['task_id'] == completed['task']['task_id']
         assert request('/api/v1/agent/csv-modeling/current', dict(session_id=owner))['current']['run']['id'] == identifier
+        verify_csv_prediction(request,read_response,source,owner,identifier,lines,config)
     return 'passed'
+
+
+def verify_csv_prediction(request,read_response,source,owner,identifier,lines,config):
+    """Actual frozen inference, publication, report download and independent replay."""
+    import sys
+    import csv
+    from io import StringIO
+    sys.path[:0]=[str(ROOT),str(ROOT/'src-python')]
+    import joblib
+    import numpy as np
+    from spectrumagent.experiments.classifiers import responses_for
+    # Reuse the model from a different chat without moving its original task.
+    sid=request(SESSIONS,{})['id']
+    models=request('/api/v1/agent/prediction/models',dict(session_id=sid))['models']
+    descriptor=next(m for m in models if m['id']==identifier)
+    matrix=np.asarray([[float(v) for v in line.split(',')[:5]] for line in lines[1:4]])
+    path=source/('new-'+descriptor['task']+'.csv')
+    path.write_text('a,b,c,d,e\n'+'\n'.join(','.join(map(str,row)) for row in matrix)+'\n','utf-8')
+    ready=request('/api/v1/agent/prediction/prepare',dict(session_id=sid,client_request_id=str(uuid4()),model_id=identifier,
+        name='Frozen saved model inference',source=dict(kind='csv',path=str(path)),
+        mapping=dict(feature_columns=list('abcde'),axis=config['axis'],values=config['values'],input_level='raw',transform_fingerprint=descriptor['raw_transform'])))
+    assert ready['review_token'],ready
+    grant=dict(session_id=sid,operation_ref=ready['operation_ref'],review_token=ready['review_token'])
+    done=request('/api/v1/agent/prediction/commit',grant);assert done['task']['status']=='succeeded',done
+    result=request('/api/v1/agent/prediction/result',dict(session_id=sid,run_id=done['task']['task_id']))
+    model=joblib.load(source.parent/'products'/descriptor['project_id']/'spectra'/'runs'/identifier/'model.joblib')
+    X=model['pipeline'].transform(matrix)
+    if model['task']=='classification':
+        scores=responses_for(model['estimator'],'plsda' if model['model']=='pls' else model['model'],X,np.arange(len(model['classes'])))
+        expected=model['label_encoder'].inverse_transform(np.argmax(scores,axis=1))
+        assert [r['prediction'] for r in result['preview']]==expected.tolist()
+        np.testing.assert_allclose([[float(r['score_'+str(i)]) for i in range(len(model['classes']))] for r in result['preview']],scores,rtol=1e-12,atol=1e-12)
+    else:
+        expected=np.asarray(model['estimator'].predict(X)).reshape(-1)
+        np.testing.assert_allclose([float(r['prediction']) for r in result['preview']],expected,rtol=1e-12,atol=1e-12)
+    assert result['record']['metrics'] is None and result['record']['fit_performed'] is False
+    assert request('/api/v1/agent/prediction/commit',grant)['task']['task_id']==done['task']['task_id']
+    base=f"/api/v1/agent/prediction/sessions/{sid}/runs/{done['task']['task_id']}/files/"
+    assert '未提供真值' in read_response(base+'report.html')
+    exported=list(csv.DictReader(StringIO(read_response(base+'predictions.csv').lstrip('\ufeff'))))
+    assert len(exported)==3 and all(not r['sample_id'] for r in exported)
 
 
 def verify(executable,output):
@@ -342,7 +384,8 @@ def verify(executable,output):
         split_owner = request(SESSIONS, {})['id']
         verify_milp(request, chat, split_owner, source, header)
         checks['frozen_group_split_milp'] = 'passed'
-        checks['frozen_csv_joint_search_classification_and_regression'] = verify_csv_search(request, source)
+        checks['frozen_csv_joint_search_classification_and_regression'] = verify_csv_search(request, source, read_response)
+        checks['frozen_saved_csv_prediction_classification_regression_report'] = 'passed'
     finally:
         process.terminate()
         try:process.wait(10)

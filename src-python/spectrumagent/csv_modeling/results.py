@@ -102,7 +102,11 @@ class Artifacts:
         self.service.verify_inputs(context['intent'])
         self.verify_state(context,record,folder)
         with connect_database(self.database,timeout=30) as db:
-            db.execute('BEGIN IMMEDIATE');self.service.protocol._record(db,caller,context['task_id'])
+            # Read verification also runs inside admission's write transaction.
+            # Only registration needs a second writer; requesting it for a read
+            # deadlocks the original task transaction on SQLite.
+            if register:db.execute('BEGIN IMMEDIATE')
+            self.service.protocol._record(db,caller,context['task_id'])
             old=db.execute('SELECT project_id,session_id,table_id,document FROM spectral_table_run WHERE id=?',(record['id'],)).fetchone()
             if old and (tuple(old[:3])!=(caller.project_id,caller.session_id,record['table_id']) or json_value(old[3].encode())!=record):
                 fail('已有模型登记与原任务凭据冲突','CSV_MODEL_RESULT_CHANGED')

@@ -44,7 +44,11 @@ def route(machine, content, service, draft):
     extraction=draft.provider_id.startswith('spectral.extraction.')
     csv_processing=draft.provider_id=='csv.preprocessing'
     csv_modeling=draft.provider_id=='csv.modeling'
+    prediction=draft.provider_id=='model.prediction'
     def present(document):
+        if prediction:
+            from spectrumagent.prediction.service import present as project
+            return project(document,service.registry)
         if extraction:
             from spectrumagent.extraction.presentation import present as project
             return project(document,service.registry)
@@ -59,7 +63,7 @@ def route(machine, content, service, draft):
         document = draft
         text = content.strip()
         try:
-            if extraction or csv_processing or csv_modeling:
+            if extraction or csv_processing or csv_modeling or prediction:
                 from backend.database import connect_database
                 with connect_database(service.database) as db:
                     task=db.execute('''SELECT o.operation_id,o.status FROM csv_user_operation u
@@ -123,6 +127,15 @@ def route(machine, content, service, draft):
                         'parameters':_model_values(draft)}, ensure_ascii=False)},
                     {'role':'user', 'content':text}]
                 tools = [_tool(provider, fields)]
+                if prediction:
+                    from spectrumagent.prediction.service import model_requirements
+                    from .llm import _egress_blocked
+                    facts=model_requirements(service.database,draft)
+                    # Keep the existing egress filter; a local feature name can
+                    # itself contain a path. No raw rows or geometry are sent.
+                    facts={k:v if not _egress_blocked(v) else '[local value withheld]' for k,v in facts.items()}
+                    messages.insert(1,{'role':'system','content':json.dumps({'known_model_requirements':facts},ensure_ascii=False)})
+                    messages.insert(1,{'role':'system','content':'当前为已保存模型的新数据预测。任务、类别、冻结处理链由可信模型固定，无需再次询问，不允许fit、寻优或划分。input_kind为服务端绑定事实，不得修改。只补mapping（CSV有序特征列、axis、values、input_level和transform_fingerprint）或头文件缺失的wavelength_unit。未知身份保持空，不要求y、样品或批次。mapping必须来自用户声明或展示的模型定义，不能假定新数据已处理。只形成待接受参数；接受不是执行授权。'})
                 if extraction:
                     messages.insert(1,{'role':'system','content':'当前为光谱提取阶段。method 是本轮请求的方法；若原话希望更换方法，必须提议修改 method，不能忽略矛盾。source_ids 为程序绑定，不能猜或更换。坐标必须属于绑定来源。批次未知时必须询问是否按普通数据保存，不可替用户确认。保留标注分类标签对应 target_kind=classification；无明确物件分组对应 grouping_basis=unknown。固定协议常量不用追问。'})
                 if csv_processing:

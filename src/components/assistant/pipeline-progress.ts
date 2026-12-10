@@ -24,6 +24,7 @@ export function savePipelineProgress(storage:Pick<Storage,'setItem'>,projectId:s
 
 export function pipelineCardActionAllowed(stage:PipelineStage,action:UiAction){
   if(action.kind==='experiment_explain'||action.kind==='inference_view_latest'||action.kind==='intake_view_issues'||action.kind==='split_action'&&action.action==='view')return true;
+  if(stage==='results'&&action.kind.startsWith('inference_'))return true;
   if(action.kind==='intake_start_training')return false;
   return ['import','annotation'].includes(stage)&&(action.kind.startsWith('intake_')||action.kind==='pairing_action'&&action.action!=='train');
 }

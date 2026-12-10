@@ -1,7 +1,7 @@
 # SpectrumAgent 光谱数据 AI-Agent
 
 Windows 桌面光谱分析工作台，采用 Tauri 2 + React + Python FastAPI。
-当前桌面产品版本为 **0.4.1**，以 `src-tauri/tauri.conf.json` 为准。
+当前桌面产品版本为 **0.4.2**，以 `src-tauri/tauri.conf.json` 为准。
 本目录保留运行源码、已有依赖、工具链、冻结后端和桌面构建产物；清理清单内的历史归档与测试已移除。
 
 源码仓库：[FengKeXiang66/SpectrumAgent](https://github.com/FengKeXiang66/SpectrumAgent)。Git 历史从当前精简版本重新开始。
@@ -253,7 +253,7 @@ pwsh -NoProfile -File '.\scripts\build_release.ps1'
 该发布入口要求仓库内已有 `.venv`、`.toolchains/node24.19.0-npm10.8.2`、完整 Cargo 离线缓存，以及 `src-tauri/target/.tauri/NSIS/Bin/makensis.exe` 等打包工具。它们不会随 Git 克隆提供，前面的开发安装步骤也不会自动准备全部离线打包缓存。
 资源暂存核对逐文件 SHA256，并把旧资源移入本次构建目录备份；禁止只替换 `app.exe` 或混用不同批次资源。
 生产外壳必须启用 `custom-protocol`；发布脚本已包含该特性及 Cargo `--locked --offline`。
-新的日志、备份和安装包写入 `artifacts/releases/0.4.1-<时间戳>/`，最终路径由 `SUCCESS:` 输出。
+新的日志、备份和安装包写入 `artifacts/releases/0.4.2-<时间戳>/`，最终路径由 `SUCCESS:` 输出。
 Cargo 离线模式不保证 WebView2 安装器封装完全离线，工具准备可能需要网络；失败时检查该批次日志。
 历史 Python 端到端、冻结冒烟及清单内测试已移除；打包完成仍需验证实际桌面启动、关键业务链路和安装行为。
 本次目录精简的 `npm run build` 检查不能替代重新冻结、安装包构建或安装态验收。

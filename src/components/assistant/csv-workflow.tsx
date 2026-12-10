@@ -11,6 +11,8 @@ import {currentWorkflowGuide,type PipelineFacts,type PipelineStage} from './work
 import {modelingPrompt,preprocessingPrompt} from './workflow-prompts';
 import {csvHandoffIssue,readPipelineProgress,savePipelineProgress,type PipelineProgress} from './pipeline-progress';
 
+import {usePrediction} from './usePrediction';
+
 export const csvOperators={snv:'SNV',l2:'L2 归一化',savgol:'SG 平滑／导数',absorbance:'吸光度',continuum:'连续统去除',crop:'波长裁剪',resample:'重采样'} as const;
 export type CsvOp=keyof typeof csvOperators;
 export type WorkflowMode='chat'|'extraction'|'csv'|'modeling';
@@ -24,7 +26,7 @@ type InputFacts={axis:{axis_kind:string;wavelengths:number[]|null;wavelength_uni
   matrix:{shape:number[];precision:string};targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;sample_ids:(string|null)[];source_ids:string[];batch_ids:(string|null)[]};missing:unknown;
   sources?:unknown[];extraction?:unknown;spatial?:{source_shapes?:Record<string,unknown>;rows?:(number|null)[]}};
 const processing={call:<T,>(action:string,body:Record<string,unknown>)=>invoke<T>('agent_forward',{request:{op:'csv_preprocessing',action,body}})};
-type Controls={stage:PipelineStage;guide:ReturnType<typeof currentWorkflowGuide>;bindingMatches:boolean;session:AssistantSession;sources:ExtractionInput[];selected:string[];select:(ids:string[])=>void;
+type Controls={prediction:ReturnType<typeof usePrediction>;enterPrediction:(modelId?:string)=>void;stage:PipelineStage;guide:ReturnType<typeof currentWorkflowGuide>;bindingMatches:boolean;session:AssistantSession;sources:ExtractionInput[];selected:string[];select:(ids:string[])=>void;
   tables:SpectralTable[];tableId:string;selectTable:(id:string)=>void;method:ExtractionMethod;chooseMethod:(m:ExtractionMethod)=>string;
   steps:Step[];addStep:(op:CsvOp,derivative?:number)=>string;changeSteps:(s:Step[])=>void;prompt:()=>string;binding:Bound|null;busy:boolean;error:string;notice:string;
   dirty:boolean;inputDirty:boolean;textDirty:boolean;uncertain:boolean;inputFacts:InputFacts|null;resume:()=>void;submit:()=>Promise<void>;action:(a:'accept-answer'|'commit'|'task'|'reconcile'|'cancel-draft'|'review'|'abandon')=>Promise<void>;
@@ -231,7 +233,11 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
   function addStep(op:CsvOp,derivative?:number){if(!canEdit('preprocessing'))return '';const next=[...steps,{op,params:derivative===undefined?{}:{derivative}}];edit(()=>{setSteps(next);setModeState('csv');},false);return preprocessingPrompt(next.map(csvStepLabel));}
   async function submit(){
     if(!session.content.trim()||!session.canSend||session.state.pending)return;
-    if(stage==='csv'||stage==='results'){setNotice(stage==='csv'?'请先核对 CSV 并确认进入预处理。':'流程已完成，请查看或下载结果。');return;}
+    if(stage==='results'){
+      if(prediction.modelId||prediction.binding){await prediction.submit();return;}
+      await run(async(_sid,current)=>{if(current())await owner.current.request({content:owner.current.content});});return;
+    }
+    if(stage==='csv'){setNotice('请先核对 CSV 并确认进入预处理。');return;}
     if(stage==='unknown'){setError('当前数据状态未知，请先刷新项目状态；原配置仍保留。');return;}
     if(stage==='preprocessing'&&preprocessingSearch){setNotice('请在对话卡片核对候选预处理链，确认后进入建模；寻优在训练折内执行。');return;}
     const continuing=!!binding&&!['succeeded','failed'].includes(binding.review.task?.status??'');
@@ -321,6 +327,12 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
     review:binding?{kind:binding.mode==='csv'?'preprocessing':binding.mode,status:binding.review.draft?.status,taskStatus:binding.review.task?.status,
       hasDataset:binding.review.dataset?.storage_kind==='csv_v3',hasModel:!!binding.review.run}:pendingPrepare.current?{kind:pendingPrepare.current.mode==='csv'?'preprocessing':pendingPrepare.current.mode}:null});
   const stage=guide.stage;
+  const prediction=usePrediction(session,stage==='results');
+  function enterPrediction(modelId?:string){
+    if(busy||uncertain||pendingPrepare.current||binding&&!['succeeded','failed'].includes(binding.review.task?.status??'')){setError('请先完成或取消当前草稿，未决任务须先核对。');return;}
+    checkpoint({version:1,...progressRef.current,stage:'results'});
+    if(modelId)prediction.choose(modelId);
+  }
   useEffect(()=>{
     if(binding||pendingPrepare.current||stage==='unknown')return;
     setModeState(stage==='extraction'?'extraction':stage==='preprocessing'?'csv':stage==='modeling'?'modeling':'chat');
@@ -373,8 +385,8 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
       setModelParameters(preprocessingSearch?{search_folds:3}:{});setNotice(preprocessingSearch?'候选链已固定交给建模。在训练折内选优后保存最佳模型，不另存全表拟合 CSV。':'预处理已确认为不添加处理。现在只配置建模。');
     });
   }
-  return <Context.Provider value={{stage,guide,bindingMatches:mode===binding?.mode,session,sources,selected,select:ids=>{if(!canEdit('extraction'))return;if(ids.length!==selected.length||ids.some((id,i)=>id!==selected[i]))edit(()=>setSelected(ids));},tables,tableId,selectTable:id=>{if(!canEdit('csv'))return;if(id!==tableId)edit(()=>{setInputFacts(null);setTableId(id);});},method,chooseMethod,steps,nextStep,
-    addStep,changeSteps:s=>{if(canEdit('preprocessing'))edit(()=>setSteps(s),false);},prompt,binding,busy,error,notice,dirty,inputDirty,textDirty,uncertain,inputFacts,resume,modelParameters,modelMethods,modelRuns,chooseModeling,trainingSteps:trainingStepsOf(modelParameters),changeTrainingSteps,submit,action,retryStep,completeAnnotation,confirmCsv,completePreprocessing,
+  return <Context.Provider value={{prediction,enterPrediction,stage,guide,bindingMatches:mode===binding?.mode,session,sources,selected,select:ids=>{if(!canEdit('extraction'))return;if(ids.length!==selected.length||ids.some((id,i)=>id!==selected[i]))edit(()=>setSelected(ids));},tables,tableId,selectTable:id=>{if(!canEdit('csv'))return;if(id!==tableId)edit(()=>{setInputFacts(null);setTableId(id);});},method,chooseMethod,steps,nextStep,
+    addStep,changeSteps:s=>{if(canEdit('preprocessing'))edit(()=>setSteps(s),false);},prompt,binding,busy:busy||prediction.busy,error,notice,dirty,inputDirty,textDirty,uncertain,inputFacts,resume,modelParameters,modelMethods,modelRuns,chooseModeling,trainingSteps:trainingStepsOf(modelParameters),changeTrainingSteps,submit,action,retryStep,completeAnnotation,confirmCsv,completePreprocessing,
     preprocessingSearch,preprocessingCandidates,choosePreprocessingMode,choosePreprocessingCandidates,modelSearch:modelParameters.search_model_mode!=='manual'&&modelParameters.search_models!==undefined,chooseModelingMode,
     refresh:()=>run(async(sid,current)=>{if(pendingPrepare.current){const p=pendingPrepare.current;const r=await api(p.mode).call<WorkflowReview>('prepare',p.body);if(current()){pendingPrepare.current=null;remember(p.mode,r);setModeState(p.mode);setDirty(false);}}else await load(sid,current,false);})}}>{children}</Context.Provider>;
 }
