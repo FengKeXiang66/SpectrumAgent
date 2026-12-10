@@ -17,7 +17,7 @@ test('assistant transport forwards typed actions without turning them into text'
 test('card handlers issue actions and keep separate draft composer affordances', async () => {
   const contracts = {
     DataIntakeCard: ['intake_select_mode','intake_create_labels'],
-    AssistantBar: ['wavelength_adopt','study_auto_start','experiment_confirm','study_confirm','pairing_action','split_action','center_action'],
+    AssistantBar: ['pipelineCardActionAllowed'],
     ExperimentResults: ['experiment_explain','study_from_archive'],
     StudyCard: ['study_adopt'],
     StudyLeaderboard: ['study_adopt'],

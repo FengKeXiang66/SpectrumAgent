@@ -20,8 +20,6 @@ from .training_split import validate
 from .training_models import config,compile_steps
 from .training_state import TrainingPipeline,snapshot,restore
 
-MAX_MODEL=64*1024*1024
-MAX_RESULT=32*1024*1024
 
 def fit(data,values,context):
     """Fit only the frozen training rows; transform test rows without refitting."""
@@ -97,6 +95,4 @@ def fit(data,values,context):
         input=plan['input'],axis=frozen['output_axis'],input_axis=frozen['input_axis'],split=plan,pipeline=pipeline,frozen_preprocessing=frozen,training=log),output,compress=3)
     files={'model.joblib':output.getvalue(),'split.json':json_bytes(plan),'evaluation.json':json_bytes(evaluation),
         'predictions.csv':stream.getvalue().encode('utf-8-sig'),'training.json':json_bytes(log),'preprocessing.json':json_bytes(frozen)}
-    if len(files['model.joblib'])>MAX_MODEL or any(len(v)>MAX_RESULT for k,v in files.items() if k!='model.joblib'):
-        fail('模型/结果超过64MiB/32MiB的发布上限','CSV_MODEL_RESOURCE_LIMIT')
     return files,evaluation,log

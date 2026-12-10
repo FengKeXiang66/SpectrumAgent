@@ -9,7 +9,7 @@ from spectrumagent.clarification.schema import Draft,Scope
 from spectrumagent.contracts.schema_v2 import OperationIdentity
 from spectrumagent.csv_preprocessing.service import CsvPreprocessing,content
 from spectrumagent.csv_store.intake import CsvIntake
-from spectrumagent.csv_store.store import fail,json_value,json_bytes
+from spectrumagent.csv_store.store import fail,json_value
 from spectrumagent.preprocess import submissions
 from spectrumagent.tasks import Adapter,Caller,InputEvidence
 from spectrumagent.tasks.service import digest
@@ -81,14 +81,13 @@ class CsvModeling(CsvPreprocessing):
         """Do not let a derived declaration erase fitted or image ancestry."""
         from spectrumagent.contracts.versions import parse_data_document
         from spectrumagent.exports.common import export_file
-        from spectrumagent.csv_store.store import bounded,MAX_META
+        from spectrumagent.csv_store.store import bounded
         pending=[data.metadata];seen=set();current=data.metadata.rows
         actual={rid:i for i,rid in enumerate(current.row_ids)}
         while pending:
             document=pending.pop();key=(document.schema_version,document.identity.artifact_id)
             if key in seen:continue
             seen.add(key)
-            if len(seen)>128:fail('模型输入父图超过128个文档上限','CSV_MODEL_RESOURCE_LIMIT')
             if document.processing.state!='known' or document.fitting.scope!='none' or any(s.fit_state!='not_required' for s in document.processing.steps):
                 fail('当前或上游存在未知/已拟合历史，不能包装成独立留出评价','CSV_MODEL_FIT_SCOPE')
             if grouping=='independent' and (document.schema_version!=3 or document.sources or document.extraction is not None or document.spatial.source_shapes or any(v is not None for v in document.spatial.rows)):
@@ -100,7 +99,7 @@ class CsvModeling(CsvPreprocessing):
             for parent in getattr(document,'parents',[]):
                 if parent.kind=='legacy_dataset':fail('历史载体缺少可验证的拟合范围，不能凭新声明消除未知历史','CSV_MODEL_FIT_SCOPE')
                 if parent.kind=='data_model_v3':pending.append(self.store.read(parent.artifact_id,cache=False).metadata)
-                else:pending.append(parse_data_document(bounded(export_file(self.paths,self.database,parent.artifact_id,'meta.json'),MAX_META)))
+                else:pending.append(parse_data_document(bounded(export_file(self.paths,self.database,parent.artifact_id,'meta.json'))))
 
     def prepare(self,caller,body):
         body=self.request_model.model_validate(body)
@@ -160,7 +159,6 @@ class CsvModeling(CsvPreprocessing):
         if old and old.verification not in ('stale','proposed') and old.source=='deterministic' and old.value.get('config_sha256')==digest(self.split_config(values)) and old.value.get('input')==content(data):
             self.validate_split(data,values,old.value);return document
         plan=self.freeze_split(data,values,old.value if old and old.source=='deterministic' else None)
-        if len(json_bytes(plan))>4*1024*1024:fail('冻结划分超过4MiB上限','CSV_MODEL_RESOURCE_LIMIT')
         return self._patch(document,dict(frozen_split=plan),source='deterministic',evidence=plan['profile']+' actual row IDs, group closure, batch/class checks; '+digest(plan))
 
     def review(self,caller,reference):
@@ -208,13 +206,7 @@ class CsvModeling(CsvPreprocessing):
         self._history(data,p['grouping'])
         if sha!=ref['content_sha256'] or intent['parameter_sources']['frozen_split']['source']!='deterministic':
             fail('输入证据或冻结划分来源不符','CSV_MODEL_INPUT_CHANGED')
-        train,_=self.validate_split(data,p,p['frozen_split'])
-        if len(train)>10000 or p['model']=='svm' and len(train)>3000 or p['model']=='rf' and len(train)*p['n_estimators']>2000000:
-            fail('超过本轮整体训练预算：最多1万训练行，SVM最多3000行，RF训练行×树数最多200万','CSV_MODEL_RESOURCE_LIMIT')
-        if p['task']=='classification':
-            classes=len({data.table.y[i] for i in train})
-            if classes>256 or classes*len(data.X)>2000000 or p['model']=='rf' and classes*len(train)*p['n_estimators']>4000000:
-                fail('超过分类资源预算：最多256类、200万行×类别分数、RF训练行×树数×类别最多400万','CSV_MODEL_RESOURCE_LIMIT')
+        self.validate_split(data,p,p['frozen_split'])
         return [InputEvidence(reference_id=ref['reference_id'],kind=ref['kind'],content_sha256=sha,verifier='csv-model:'+self.operation.implementation_version,
             size_bytes=len(self.store.download(data.record['id'],'data.csv')),evidence='actual CSV/metadata/evidence/parents, target and fit history, frozen row partition and leakage checks')]
 

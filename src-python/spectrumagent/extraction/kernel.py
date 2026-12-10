@@ -1,7 +1,9 @@
 """Bounded raw reads and deterministic selection over the final RegionMap."""
 from dataclasses import dataclass
+from contextlib import contextmanager
 import math
-from typing import Literal
+from pathlib import Path
+import tempfile
 
 import numpy as np
 from pydantic import TypeAdapter
@@ -13,9 +15,8 @@ from spectrumagent.exports import region_map
 from spectrumagent.annotation.raster import rasterize
 
 METHODS=('specified_pixels','region_center','stride','region_mean','region_median','eroded_mean')
-MAX_PIXELS=1_000_000
 BLOCK_BYTES=8*1024*1024
-MEDIAN_BYTES=64*1024*1024
+MEDIAN_MEMORY_BYTES=64*1024*1024  # Spill threshold, never an input-size limit.
 
 
 def fail(detail,code='EXTRACTION_INVALID'):
@@ -65,27 +66,22 @@ class Selection:
     aggregate:bool
 
 
-def selections(rasters, extraction, *, median_budget=MEDIAN_BYTES):
-    """No source spectral values read here. Bounds apply before numerical work."""
+def selections(rasters, extraction):
+    """Select exact final-region support without reading source spectral values."""
     method=extraction.method;params=extraction.params;groups=[];lookup={}
     dtype=None;axis=None;bands=None
     for source in rasters:
         ds=source.dataset;h,w,b=ds.shape
-        if h*w>MAX_PIXELS or b>4096:fail('区域图最多100万像元、4096特征','EXTRACTION_RESOURCE_LIMIT')
         key=(np.dtype(ds.dtype).name,ds.wavelengths,b)
         if dtype is not None and key!=(dtype,axis,bands):fail('多源 dtype、特征数量和轴必须完全相同，不能隐式对齐或转换')
         dtype,axis,bands=key
         snap=source.snapshot
         regions=snap.document['regions']
-        # Both frozen rasterizers visit the full image for each polygon/region.
-        work=sum(max(1,len(r['geometry'].get('points',[]))) for r in regions)*h*w
-        if len(regions)>1024 or work>32_000_000:
-            fail('最终区域重放超过1024操作或3200万栅格工作量预算','EXTRACTION_RESOURCE_LIMIT')
         actual=rasterize(snap.document,ds.shape)
         if not np.array_equal(actual,snap.label_map):fail('保存JSON与保存标签图不一致','EXTRACTION_SNAPSHOT_INVALID')
         owner,index=region_map.replay(snap.document,source.source_id,ds.shape)
         valid=(snap.label_map>=0)&(owner>=0)
-        lookup[source.source_id]=(owner,valid,index)
+        if method=='specified_pixels':lookup[source.source_id]=(owner,valid,index)
         by_id={r['region_id']:r for r in snap.document['regions'] if r['op']=='add'}
         for i,item in enumerate(index):
             pixels=np.argwhere(valid&(owner==i)).tolist()
@@ -100,7 +96,6 @@ def selections(rasters, extraction, *, median_budget=MEDIAN_BYTES):
             elif method=='eroded_mean':
                 if min(h,w)<2*params.radius+1:fail('腐蚀结构元大于来源，不能回退均值','EXTRACTION_INSUFFICIENT')
                 if params.quality_filter.mode=='enabled':
-                    if len(params.quality_filter.rules)>32:fail('质量规则最多32条','EXTRACTION_RESOURCE_LIMIT')
                     if any(r.kind=='band_range' and r.band_index>=b for r in params.quality_filter.rules):fail('质量过滤波段越界')
                 from scipy.ndimage import minimum_filter
                 mask=(valid&(owner==i)).astype(np.uint8)
@@ -122,20 +117,11 @@ def selections(rasters, extraction, *, median_budget=MEDIAN_BYTES):
             ordered.append(Selection(found.raster,found.region_id,found.class_index,found.original,[[p.row,p.col]],False))
         groups=ordered
     elif extraction.row_semantics=='pixel':
-        count=sum(len(g.pixels) for g in groups)
-        if count>50000 or count*bands>250000:
-            fail('像元输出超过CSV行数或25万特征值上限','EXTRACTION_RESOURCE_LIMIT')
         groups=[Selection(g.raster,g.region_id,g.class_index,g.original,[p],False) for g in groups for p in g.pixels]
         # Explicit coordinate order is preserved above; other pixel methods use source, row, col.
         order={s.source_id:i for i,s in enumerate(rasters)}
         groups.sort(key=lambda g:(order[g.raster.source_id],*g.pixels[0]))
     if not groups or not sum(len(g.pixels) for g in groups):fail('已保存标注或最终采样没有有效输出','EXTRACTION_EMPTY')
-    count=len(groups);support=sum(len(g.pixels) for g in groups)
-    if count>50000 or count*bands>250000:fail('输出超过CSV存储行数或25万特征值上限','EXTRACTION_RESOURCE_LIMIT')
-    if support*40+count*700+len(rasters)*10000>4*1024*1024:
-        fail('支持坐标/行元数据预计超过4MiB证据预算，不截断','EXTRACTION_RESOURCE_LIMIT')
-    if method=='region_median' and any(len(g.pixels)*(bands*np.dtype(dtype).itemsize*3+128)>median_budget for g in groups):
-        fail('精确整体中位数超过内存预算，不能改用近似或分块中位数','EXTRACTION_RESOURCE_LIMIT')
     return groups
 
 
@@ -169,10 +155,43 @@ def exact_median(array):
     return result
 
 
-def compute(groups, extraction, *, block_bytes=BLOCK_BYTES):
+@contextmanager
+def median_workspace(shape,dtype,*,memory_bytes,temporary_root):
+    """Large exact medians use disk-backed columns, without approximation."""
+    dtype=np.dtype(dtype)
+    if math.prod(shape)*dtype.itemsize<=memory_bytes:
+        yield np.empty(shape,dtype=dtype)
+        return
+    from spectrumagent.storage import guard as storage
+    if temporary_root is not None:
+        storage.mkdir(temporary_root,parents=True,exist_ok=True)
+        directory=storage.temporary_directory(prefix='median-',dir=temporary_root)
+    else:
+        directory=tempfile.TemporaryDirectory(prefix='spectrum-median-')
+    with directory as folder:
+        path=Path(folder)/'spectra.dat'
+        if temporary_root is not None:path=storage.resolve_write(path,kind='EXTRACTION_TEMPORARY')
+        matrix=np.memmap(path,mode='w+',dtype=dtype,shape=shape,order='F')
+        try:yield matrix
+        finally:
+            matrix._mmap.close()
+
+
+def compute(groups, extraction, *, block_bytes=BLOCK_BYTES,median_memory_bytes=MEDIAN_MEMORY_BYTES,temporary_root=None):
     X=[];supports=[]
     for group in groups:
         selected=[];n=0;acc=np.zeros(group.raster.dataset.shape[2],dtype=np.float64);matrix=[]
+        if extraction.method=='region_median':
+            with median_workspace((len(group.pixels),len(acc)),group.raster.dataset.dtype,
+                                  memory_bytes=median_memory_bytes,temporary_root=temporary_root) as values:
+                offset=0
+                for points,chunk in blocks(group,block_bytes=block_bytes):
+                    values[offset:offset+len(points)]=chunk;offset+=len(points)
+                # One contiguous band at a time also bounds sorting scratch memory.
+                row=[]
+                for band in range(values.shape[1]):row.extend(exact_median(values[:,band:band+1]))
+            X.append(row);supports.append(group.pixels)
+            continue
         for pixels,values in blocks(group,block_bytes=block_bytes):
             for point,value in zip(pixels,values):
                 if extraction.method=='eroded_mean' and extraction.params.quality_filter.mode=='enabled':
@@ -185,14 +204,12 @@ def compute(groups, extraction, *, block_bytes=BLOCK_BYTES):
                     if not keep:continue
                 selected.append(point);n+=1
                 if not group.aggregate:matrix.append(value.tolist())
-                elif extraction.method=='region_median':matrix.append(value.copy())
                 else:
                     with np.errstate(invalid='ignore',over='ignore'):np.add(acc,value,out=acc,casting='unsafe')
         if extraction.method=='eroded_mean' and n<extraction.params.minimum_retained_pixels:
             fail('实际质量过滤后像元不足，不能回退均值','EXTRACTION_INSUFFICIENT')
         if not n:fail('没有有效参与像元','EXTRACTION_EMPTY')
         if not group.aggregate:row=matrix[0]
-        elif extraction.method=='region_median':row=exact_median(np.asarray(matrix,dtype=group.raster.dataset.dtype))
         else:row=(acc/n).tolist()
         X.append(row);supports.append(selected)
     return X,supports

@@ -86,6 +86,11 @@ class TaskQuery(Closed):
     operation_ref: str
 
 
+class Abandon(TaskQuery):
+    """Explicit user retirement of an unrecoverable task; never an execution request."""
+    reason: Annotated[str, Field(max_length=2000)] = ''
+
+
 class Download(Closed):
     table_id: str
     filename: Literal['data.csv','metadata.json','evidence.json','original.csv','data.npz']

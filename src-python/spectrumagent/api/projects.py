@@ -60,15 +60,11 @@ def make_router(database):
     def deletion_preview(project_id: str):
         return service.deletion_preview(project_id)
 
-    @router.post('/{project_id}/trash')
+    @router.post('/{project_id}/delete')
     def delete(project_id: str, body: DeleteConfirmation, request: Request):
         def busy(_project, session_ids):
             return queued_work(request.app.state, session_ids)
         return service.delete(project_id, body.confirm_name, body.confirmation_token, is_busy=busy)
-
-    @router.post('/{project_id}/restore')
-    def restore(project_id: str):
-        return service.restore(project_id)
 
     return router
 

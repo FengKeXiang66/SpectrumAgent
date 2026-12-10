@@ -90,7 +90,8 @@ def test_fixed_intent_sources_and_no_tasks_from_preview(env):
         assert db.execute('SELECT COUNT(*) FROM business_operation_intent').fetchone()[0]==0
     production=list(app.state.task_protocol.registry._adapters.values())
     assert [a.operation.canonical_id for a in production]==['dataset.csv.publish',
-        *['spectral.extract.'+m for m in ('specified_pixels','region_center','stride','region_mean','region_median','eroded_mean')]]
+        *['spectral.extract.'+m for m in ('specified_pixels','region_center','stride','region_mean','region_median','eroded_mean')],
+        'dataset.csv.preprocess','dataset.csv.supervised_holdout','dataset.csv.supervised_holdout','dataset.csv.supervised_search']
     assert app.state.task_protocol.authorizer is not None  # Real native stages only; no test adapter.
     assert not any('task_protocol' in str(t) for t in app.state.agent_tools.snapshot())
 
@@ -283,6 +284,33 @@ def test_changed_adapter_and_bad_result_do_not_report_success(env):
     assert s.reconcile(c,first['task_id'])['status']=='needs_reconciliation'
 
 
+def test_abandon_retires_an_unrecoverable_task_without_recomputing(env):
+    app,s,c,*_=env
+    from dataclasses import replace
+    from spectrumagent.tasks import Registry
+    first=submit(env)
+    adapter=s.registry.resolve(OP.model_dump())
+    registry=Registry();registry.register(replace(adapter,verify_result=lambda *_:False));s.registry=registry
+    with denied('TASK_RESULT_UNVERIFIED'):s.dispatch(c,first['task_id'])
+    assert s.query(c,first['task_id'])['status']=='needs_reconciliation'
+    assert s.reconcile(c,first['task_id'])['status']=='needs_reconciliation'
+    with connect_database(s.database) as db:
+        assert projects.has_active_work(db,c.project_id)
+        assert not projects.has_active_work(db,c.project_id,include_unfinished=False)
+    retired=s.abandon(c,first['task_id'],'执行已停止，证据无法验证')
+    assert retired['status']=='failed' and retired['result']['failure']['code']=='TASK_ABANDONED'
+    assert s.abandon(c,first['task_id'])['status']=='failed'  # Repeating is a no-op.
+    assert app.state.agent_sessions.archive(c.session_id)=={'session_id':c.session_id,'archived':True}
+
+
+def test_abandon_rejects_tasks_that_are_not_waiting_for_reconciliation(env):
+    _,s,c,*_=env
+    first=submit(env)
+    with denied('TASK_NOT_ABANDONABLE'):
+        s.abandon(c,first['task_id'])
+    assert s.query(c,first['task_id'])['status']=='registered'
+
+
 def test_inactive_historical_parameters_not_in_execution(env):
     _,s,c,d,*_ = env
     d = s.drafts.update(d.scope,d.revision,changes=Patch(scope=d.scope,expected_revision=d.revision,
@@ -461,7 +489,8 @@ def test_corrupt_verified_result_requires_reconciliation(env):
 
 
 @pytest.mark.parametrize('state',['registered','running','needs_reconciliation','succeeded'])
-def test_project_move_archive_and_trash_preserve_pending_constraints(env,tmp_path,state):
+@pytest.mark.parametrize('archive_first',[False,True])
+def test_unfinished_receipts_block_move_but_allow_archive_and_delete(env,tmp_path,state,archive_first):
     app,s,c,*_=env
     first=submit(env)
     if state=='succeeded':s.dispatch(c,first['task_id'])
@@ -472,17 +501,55 @@ def test_project_move_archive_and_trash_preserve_pending_constraints(env,tmp_pat
     if state!='succeeded':
         with connect_database(s.database) as db:assert projects.has_active_work(db,c.project_id)
         with denied('PROJECT_BUSY'):set_project_paths(s.paths,c.project_id,'',str(tmp_path/'moved'))
-        with denied('SESSION_BUSY'):app.state.agent_sessions.archive(c.session_id)
-        manager=projects.Projects(s.database)
-        preview=manager.deletion_preview(c.project_id)
-        with denied('PROJECT_BUSY'):
-            manager.delete(c.project_id,confirm_name=preview['name'],confirmation_token=preview['confirmation_token'])
     else:
         set_project_paths(s.paths,c.project_id,'',str(tmp_path/'moved'))
         s.project(c,first['task_id'])
         assert json.loads((s.paths.product_root/first['evidence_directory']/'receipt.json').read_text('utf-8'))['status']=='succeeded'
+    original=s.query(c,first['task_id'])
+    if archive_first:
         assert app.state.agent_sessions.archive(c.session_id)['archived']
-        assert s.query(c,first['task_id'])['status']=='succeeded'
+        assert s.query(c,first['task_id'])==original
+        with denied('TASK_SCOPE_MISMATCH'):s.dispatch(c,first['task_id'])
+    manager=projects.Projects(s.database)
+    preview=manager.deletion_preview(c.project_id)
+    assert manager.delete(c.project_id,preview['name'],preview['confirmation_token'])['deleted']
+    with connect_database(s.database) as db:
+        assert not db.execute('SELECT 1 FROM business_operation WHERE operation_id=?',(first['task_id'],)).fetchone()
+        assert not db.execute('SELECT 1 FROM business_operation_intent WHERE operation_id=?',(first['task_id'],)).fetchone()
+        assert not db.execute('SELECT 1 FROM business_operation_event WHERE operation_id=?',(first['task_id'],)).fetchone()
+
+
+def test_live_native_executor_still_blocks_archive_and_delete(env):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Event
+    from spectrumagent.tasks import Registry
+
+    app,s,c,*_=env
+    first=submit(env)
+    started,release=Event(),Event()
+    adapter=s.registry.resolve(OP.model_dump())
+    def execute(context):
+        started.set()
+        assert release.wait(15)
+        return adapter.execute(context)
+    registry=Registry();registry.register(replace(adapter,execute=execute));s.registry=registry
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future=pool.submit(s.dispatch,c,first['task_id'])
+        try:
+            assert started.wait(10)
+            with denied('SESSION_BUSY'):app.state.agent_sessions.archive(c.session_id)
+            manager=projects.Projects(s.database)
+            preview=manager.deletion_preview(c.project_id)
+            with denied('PROJECT_BUSY'):manager.delete(c.project_id,preview['name'],preview['confirmation_token'])
+            # Other chats can still be hidden while this one is executing.
+            other=app.state.agent_sessions.create(project_id=c.project_id)['id']
+            assert app.state.agent_sessions.archive(other)['archived']
+            assert s.query(c,first['task_id'])['status']=='running' and count(env)==0
+        finally:
+            release.set()
+        assert future.result(timeout=10)['status']=='succeeded'
+    assert count(env)==1
 
 
 def test_append_only_immutable_intent_and_existing_migration(env):

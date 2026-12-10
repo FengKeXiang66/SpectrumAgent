@@ -83,7 +83,7 @@ cache/csv-v3/<task_uuid>/manifest.json
 
 缓存格式 `SA-CSV-NPZ-CACHE-1` 绑定 CSV 实际 SHA、metadata 原字节 SHA、data_fingerprint、shape、dtype；manifest 另存 NPZ 自身 SHA。安全 ZIP/NPY 布局、成员数、无 object/pickle、分配大小和逐字节 X 均核验。缓存缺失、损坏、过期或布局错误，只从已联合核验 CSV 重建；从不以缓存修复 CSV。缓存命中也先核验权威文件。缓存目录写入失败明确报错，可用 `read(cache=False)` 做无缓存读取；不切换默认目录。
 
-本版整体内存读取，不是流式大表：CSV/原副本各最多 16MiB，metadata/evidence 各 4MiB，最多 50000 行、4096 特征、250000 特征值；NPZ 压缩和解压各最多 32MiB，来源核验总量最多 2GiB/128 项，父深度最多 32。原生二进制下载上限 32MiB，诊断 JSON/base64 下载 5MiB。CSV 权威文件及缓存分开，缓存无需保存完整身份副本。
+CSV、元数据、证据、NPZ 缓存与来源核验不再设置固定行数、特征值数量、来源项数、文件体积或父深度门槛；父引用循环仍拒绝。来源摘要分块核验，同一路径在一次验证中只读取一次。NPZ 核对实际解压载荷、CRC、数组布局和非 object 类型，防止伪造尺寸导致错误分配。原生二进制下载不设固定体积上限；诊断 JSON/base64 入口仍只用于小文件，大文件使用原生二进制入口。表格及证据当前仍整体加载，实际容量受本机内存和磁盘影响。
 
 ## 外部及历史数据
 

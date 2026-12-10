@@ -55,7 +55,10 @@ def methods():
     from spectrumagent.operator_catalog import identity
     result=legacy_methods()
     return {**result,'protocol':'csv-model/2','implementation_version':'2','configuration_version':2,
-        'read_protocols':['csv-model/1','csv-model/2'],
+        'read_protocols':['csv-model/1','csv-model/2','csv-model/3'],
+        'search':{'configuration_version':3,'protocol':'csv-model/3','fit_scope':'train_fold','models':['pls','svm','rf'],
+            'preprocessing_presets':[{'label':'保留输入','steps':[]},{'label':'SNV','steps':[{'op':'snv','params':{}}]},
+                {'label':'L2 归一化','steps':[{'op':'l2','params':{}}]}]},
         'training_operators':{op:dict(label=label,**identity(op,1,adapter='experiments.pipeline'),
             fit_scope='train',parameters=model.model_json_schema())
             for (op,model),label in zip(MODELS.items(),['训练集均值中心化','训练集标准化','PCA','MSC'])},

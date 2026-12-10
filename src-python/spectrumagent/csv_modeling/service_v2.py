@@ -48,6 +48,8 @@ class ModelingService:
     def __init__(self,intake):
         self.legacy=CsvModeling(intake)
         self.fitted=CsvModelingV2(intake)
+        from .service_search import CsvModelingSearch
+        self.search=CsvModelingSearch(intake)
         self.database=intake.database
 
     def version(self,caller,reference):
@@ -59,17 +61,23 @@ class ModelingService:
         kind=json_value(row[0].encode()).get('kind')
         if kind=='csv-modeling':return self.legacy
         if kind=='csv-modeling-v2':return self.fitted
+        if kind=='csv-modeling-search':return self.search
         fail('不是已注册版本的 CSV 建模操作','CSV_MODEL_SCOPE')
 
     def prepare(self,caller,body):
+        from .search_models import PrepareSearch
+        if isinstance(body,PrepareSearch) or isinstance(body,dict) and body.get('configuration_version')==3:return self.search.prepare(caller,body)
         fitted=isinstance(body,PrepareV2) or isinstance(body,dict) and body.get('configuration_version')==2
         return (self.fitted if fitted else self.legacy).prepare(caller,body)
     def current(self,caller):
+        searched=self.search.current(caller)
+        if searched['current']:return searched
         new=self.fitted.current(caller)
         return new if new['current'] else self.legacy.current(caller)
     def discover(self,caller):
         result=self.legacy.discover(caller)
         result['models']+=self.fitted.discover(caller)['models']
+        result['models']+=self.search.discover(caller)['models']
         return result
     def review(self,caller,ref):return self.version(caller,ref).review(caller,ref)
     def accept_answer(self,caller,ref,token,**kwargs):return self.version(caller,ref).accept_answer(caller,ref,token,**kwargs)
@@ -77,10 +85,11 @@ class ModelingService:
     def cancel_draft(self,caller,ref,token):return self.version(caller,ref).cancel_draft(caller,ref,token)
     def query(self,caller,ref):return self.version(caller,ref).query(caller,ref)
     def resume(self,caller,ref):return self.version(caller,ref).resume(caller,ref)
+    def abandon(self,caller,ref,reason=''):return self.version(caller,ref).abandon(caller,ref,reason)
     def artifacts_for(self,caller,run_id):
         with connect_database(self.database) as db:
             record=self.legacy.protocol._record(db,caller,run_id)
             intent,_=self.legacy.protocol._fixed(record)
-        for service in (self.legacy,self.fitted):
+        for service in (self.legacy,self.fitted,self.search):
             if intent['operation']==service.operation.model_dump(mode='json'):return service.artifacts
         fail('模型执行版本不支持读取','CSV_MODEL_SCOPE')

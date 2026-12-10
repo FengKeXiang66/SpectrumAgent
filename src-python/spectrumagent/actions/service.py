@@ -321,6 +321,8 @@ class OperatorActions:
         def work():
             with connect_database(self.database) as db:
                 record=ledger.row(db,identifier)
+            if record is None:
+                return  # The project may have been deleted before this worker started.
             try:
                 with projects.bind(record['project_id']),projects.activity(self.database,record['project_id']):
                     self.dispatch(identifier)

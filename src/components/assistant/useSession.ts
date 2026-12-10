@@ -59,7 +59,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const [state, dispatch] = useReducer(reduceChat, initialChat);
   const [content, setContent] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
-  const [deletedProjects, setDeletedProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>('');
   const [projectError, setProjectError] = useState<string | null>(null);
   const projectRef = useRef('');
@@ -316,31 +315,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if(!receipt.deleted || receipt.project_id!==id) throw new Error('项目删除回执不一致');
       deleted=true;
       setProjects(rows=>rows.filter(row=>row.id!==id));
-      setDeletedProjects(rows=>[...rows.filter(row=>row.id!==id),{id,name}]);
       if(projectRef.current===id) await openProject(receipt.current_project_id);
       const page=await agent.listProjects();
-      setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);
+      setProjects(page.projects);
       if(!page.projects.some(project=>project.id===projectRef.current) && page.current_project_id!==(projectRef.current||null))
         await openProject(page.current_project_id);
     } catch(error) {setProjectError(requestError(error));}
     finally {setLoading(false);endSessionChange(operation);}
     return deleted;
-  };
-  const restoreProject = async (id:string) => {
-    const operation=beginSessionChange();
-    if(!operation) return false;
-    setLoading(true); setProjectError(null);
-    try {
-      const project=await agent.restoreProject(id);
-      setProjects(rows=>[...rows.filter(row=>row.id!==id),project]);
-      setDeletedProjects(rows=>rows.filter(row=>row.id!==id));
-      if(!projectRef.current) {
-        await agent.selectProject(project.id);
-        await openProject(project.id);
-      }
-      return true;
-    } catch(error) {setProjectError(requestError(error));return false;}
-    finally {setLoading(false);endSessionChange(operation);}
   };
   const createProject = async (name:string, outputRoot:string) => {
     const operation=beginSessionChange();
@@ -361,7 +343,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     setLoading(true); setProjectError(null);
     try {
       const page=await agent.listProjects();
-      setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);
+      setProjects(page.projects);
       if(!page.projects.some(project=>project.id===projectRef.current)) await openProject(page.current_project_id);
     } catch(error) {setProjectError(requestError(error));}
     finally {setLoading(false);endSessionChange(operation);}
@@ -445,7 +427,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const ticket=epoch.current;
     const listing=agent.listProjects().then(page=>{
       if(!currentTicket(ticket))return;
-      setProjects(page.projects);setDeletedProjects(page.deleted_projects??[]);setProjectId(page.current_project_id ?? '');projectRef.current=page.current_project_id ?? '';
+      setProjects(page.projects);setProjectId(page.current_project_id ?? '');projectRef.current=page.current_project_id ?? '';
       if (!projectRef.current) rememberSession(null);
       return refreshSessions();
     });
@@ -781,7 +763,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
     state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
-  return { projects, deletedProjects, projectId, projectError, changeProject, createProject, deleteProject, restoreProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
+  return { projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,

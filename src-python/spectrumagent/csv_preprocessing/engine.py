@@ -4,7 +4,7 @@ import numpy as np
 from spectrumagent.contracts import schema_v2 as v2,schema_v3 as v3
 from spectrumagent.contracts.csv_v3 import encode_csv,missing_statistics
 from spectrumagent.csv_store import Bundle
-from spectrumagent.csv_store.store import MAX_VALUES,fail,json_bytes,sha
+from spectrumagent.csv_store.store import fail,json_bytes,sha
 from spectrumagent.experiments.pipeline import SpectralPipeline
 from spectrumagent.preprocess.operators.crop import crop
 from spectrumagent.preprocess.operators.resample import resample
@@ -54,8 +54,6 @@ def compile_plan(document,parameters):
         if op=='absorbance' and (values.quantity!='reflectance' or values.stage not in ('reflectance','preprocessed') or
                 values.scale not in (None,1) or values.offset not in (None,0)):
             fail('吸光度需要明确的当前反射率数值；未知、已归一化或有未应用缩放的数据不能当作反射率','CSV_PREPROCESS_REFLECTANCE')
-        if n*next_axis.feature_count>MAX_VALUES or next_axis.feature_count>4096:
-            fail('输出超过 CSV 的250000特征值或4096特征上限','CSV_RESOURCE_LIMIT')
         next_values=values.model_dump()
         if op=='absorbance':next_values.update(stage='absorbance',quantity='absorbance',unit=None,scale=None,offset=None,declaration_source='processing')
         elif op not in ('crop','resample'):

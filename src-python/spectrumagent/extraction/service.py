@@ -231,14 +231,15 @@ class ExtractionService(CsvIntake):
             if extract.method=='specified_pixels' and len({(p.source_id,p.row,p.col) for p in extract.params.coordinates})!=len(extract.params.coordinates):fail('重复坐标')
         ref=intent['inputs'][0]
         return [InputEvidence(reference_id=ref['reference_id'],kind=ref['kind'],content_sha256=ref['content_sha256'],
-            verifier='extraction.image:1',evidence='fixed saved JSON, raw source parts, final RegionMap and resource bounds verified',
+            verifier='extraction.image:1',evidence='fixed saved JSON, raw source parts and final RegionMap verified',
             size_bytes=sum(len(submissions.encode(g.pixels)) for g in groups))]
 
     def execute(self,context):
         intent=context['intent'];binding,extract=self._plan(intent)
         with frozen(self.sessions,binding['selections'],binding['fixed']) as (rasters,_):
             groups=selections(rasters,extract);self.fault('before_raw_read')
-            result=bundle(rasters,groups,extract,intent['parameters'],intent['caller']['project_id'],context['task_id'])
+            result=bundle(rasters,groups,extract,intent['parameters'],intent['caller']['project_id'],context['task_id'],
+                          temporary_root=self.store.root()/'cache'/'extraction')
             self.fault('after_computation')
             # Recheck DB version refs before any publication side effects.
             from spectrumagent.exports import snapshots

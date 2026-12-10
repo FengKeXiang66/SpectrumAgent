@@ -27,7 +27,9 @@ hiddenimports = (collect_submodules("rasterio", filter=(lambda name: runtime_mod
                  + ["matplotlib.backends.backend_svg"])
 # Python modules and package data are separate collections. In particular the
 # catalog is read during database migration, before the readiness handshake.
-datas = collect_data_files("rasterio") + collect_data_files("spectrumagent")
+# Model provenance hashes the exact implementation sources at runtime. PYZ
+# bytecode alone cannot satisfy those reads in an installed application.
+datas = collect_data_files("rasterio") + collect_data_files("spectrumagent", include_py_files=True)
 if importlib.util.find_spec('sam2') is not None:
     hiddenimports += collect_submodules('sam2', filter=lambda name: not any(part in name for part in ('automatic_mask_generator', 'sam2_video_predictor')))
     hiddenimports += collect_submodules('hydra') + collect_submodules('omegaconf')

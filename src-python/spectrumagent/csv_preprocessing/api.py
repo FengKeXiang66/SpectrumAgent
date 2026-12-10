@@ -2,7 +2,7 @@
 from fastapi import APIRouter
 from spectrumagent import projects
 from spectrumagent.tasks import Caller
-from spectrumagent.csv_store.models import Commit,TaskQuery
+from spectrumagent.csv_store.models import Abandon,Commit,TaskQuery
 from .models import Prepare,AcceptAnswer,SessionQuery,MODELS
 from .engine import describe
 
@@ -32,4 +32,7 @@ def router(service):
     def query(body:TaskQuery):return service.query(caller(body.session_id),body.operation_ref)
     @api.post('/reconcile')
     def reconcile(body:TaskQuery):return service.resume(caller(body.session_id),body.operation_ref)
+    @api.post('/abandon')
+    def abandon(body:Abandon):
+        return service.abandon(caller(body.session_id),body.operation_ref,body.reason)
     return api

@@ -1,4 +1,4 @@
-"""Frozen saved versions, raw readers, bounded snapshots and write exclusion."""
+"""Frozen saved versions, raw readers and write exclusion."""
 from contextlib import contextmanager,ExitStack
 from pathlib import Path
 import os
@@ -6,8 +6,8 @@ from zipfile import BadZipFile
 
 from spectrumagent.exports import snapshots
 from spectrumagent.exports.common import safe_path,source_dtype,digest
-from spectrumagent.csv_store.store import MAX_SOURCE_BYTES,MAX_ARRAY_BYTES,bounded,safe_npz
-from .kernel import Raster,MAX_PIXELS,fail
+from spectrumagent.csv_store.store import safe_npz
+from .kernel import Raster,fail
 
 
 @contextmanager
@@ -31,21 +31,16 @@ def readonly_pin(path):
 @contextmanager
 def frozen(sessions,selections,expected=None):
     """Lock fixed versions, never current/latest. No spectral matrix materialization."""
-    total=0;rasters=[];binding=[];pixels=0
+    rasters=[];binding=[]
     with sessions._lock,snapshots.publication_lock(),ExitStack() as stack:
         for item in selections:
             cube=item['cube_id'];version=item['annotation_version_id']
             stored,_=sessions.registry.get(cube);source_dtype(stored)
-            pixels+=stored.shape[0]*stored.shape[1]
-            if pixels>MAX_PIXELS:fail('全部来源总区域图超过100万像元','EXTRACTION_RESOURCE_LIMIT')
             paths={'source/header':str(stored.header_path),'source/data':str(stored.data_path)}
             for p in paths.values():
                 path=Path(p)
                 if not path.is_file():fail('固定源文件不可用','EXTRACTION_SOURCE_CHANGED')
                 stack.enter_context(readonly_pin(path))
-                total+=path.stat().st_size
-                if total>MAX_SOURCE_BYTES:fail('实际来源总量超过2GiB','EXTRACTION_RESOURCE_LIMIT')
-            # Capture bounds before the existing all-parts snapshot reader.
             from backend.database import connect_database
             with connect_database(sessions.database) as db:
                 row=db.execute('SELECT snapshot_ref FROM annotation_version WHERE id=? AND cube_id=?',(version,cube)).fetchone()
@@ -53,25 +48,17 @@ def frozen(sessions,selections,expected=None):
             folder=safe_path(sessions.paths.snapshots,row[0])
             for name in snapshots.PARTS:
                 p=safe_path(folder,name)
-                maximum=(1 if name.endswith('.json') else 32)*1024*1024
-                if not p.is_file() or p.stat().st_size>maximum:fail('保存快照不可用或超过JSON 1MiB/NPZ 32MiB部件上限','EXTRACTION_RESOURCE_LIMIT')
+                if not p.is_file():fail('保存快照不可用','EXTRACTION_SNAPSHOT_INVALID')
                 stack.enter_context(readonly_pin(p))
-                if p.stat().st_size>maximum:fail('取得输入锁前快照增长超过部件上限','EXTRACTION_RESOURCE_LIMIT')
-                total+=p.stat().st_size
                 paths['annotation/'+name]=str(p)
-            # annotation is also independently verified as the annotation evidence.
-            total+=Path(paths['annotation/annotation.json']).stat().st_size
-            if total>MAX_SOURCE_BYTES:fail('来源与标注核验总量超过2GiB','EXTRACTION_RESOURCE_LIMIT')
-            # Bound compressed layout and NPY allocation before legacy capture
-            # opens the archive. A small compressed file can otherwise inflate.
+            # Verify real NPY payload and the trusted image layout before loading.
             try:
-                arrays=safe_npz(bounded(Path(paths['annotation/label_map.npz']),MAX_ARRAY_BYTES),{'label_map'})
+                arrays=safe_npz(Path(paths['annotation/label_map.npz']),{'label_map'},
+                                layouts={'label_map':(tuple(stored.shape[:2]),'int32')})
                 label=arrays['label_map']
-                if label.shape!=tuple(stored.shape[:2]) or label.dtype.name!='int32':raise ValueError('label layout')
             except (ValueError,KeyError,OSError,BadZipFile):
-                fail('保存标签图布局或解压资源无效','EXTRACTION_SNAPSHOT_INVALID')
-            del arrays,label
-            snap=snapshots.capture(sessions,cube,version)
+                fail('保存标签图布局或完整性无效','EXTRACTION_SNAPSHOT_INVALID')
+            snap=snapshots.capture(sessions,cube,version,label_map=label)
             if snap.snapshot_ref!=row[0]:fail('捕获期间指定标注被替换','EXTRACTION_SOURCE_CHANGED')
             dataset,_=sessions.registry.readable(cube,raw=True)
             parts={k:digest(p) for k,p in paths.items()}

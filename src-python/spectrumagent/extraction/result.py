@@ -9,8 +9,8 @@ from spectrumagent.exports import metadata
 from .kernel import compute,fail
 
 
-def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None):
-    X,participating=compute(groups,extraction,**({'block_bytes':block_bytes} if block_bytes else {}))
+def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None,temporary_root=None):
+    X,participating=compute(groups,extraction,temporary_root=temporary_root,**({'block_bytes':block_bytes} if block_bytes else {}))
     rows=[];support=[];support_rows=[];y=[];classes={}
     for g,pixels in zip(groups,participating):
         sid=g.raster.source_id

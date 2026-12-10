@@ -2,7 +2,7 @@
 
 真实入口为 `app.state.csv_preprocessing`（`CsvPreprocessing`）。复用 N02 DraftService、N07a business_operation/授权/认领/事件及 N04a CsvIntake 的用户操作记录、CsvStore；没有新账本、文件发布器或拟合框架。旧 `spectral_tables.preprocess/modeling` 保持关闭，旧 NPZ 保持只读。
 
-认证 HTTP 前缀 `/api/v1/agent/csv-preprocessing`：GET `methods`；POST `prepare/execute/current/review/accept-answer/commit/task/reconcile/cancel-draft`。Rust 固定传输 `op=csv_preprocessing`，仅上述路由；原生 POST 限128KiB。Caller 从真实会话归属和认证桌面作用域建立，不接受请求中的项目、授权、核验标志或摘要。
+认证 HTTP 前缀 `/api/v1/agent/csv-preprocessing`：GET `methods`；POST `prepare/execute/current/review/accept-answer/commit/task/reconcile/cancel-draft`。Rust 固定传输 `op=csv_preprocessing`，仅上述路由；不按固定请求体积拒绝合法配置。Caller 从真实会话归属和认证桌面作用域建立，不接受请求中的项目、授权、核验标志或摘要。
 
 `Prepare` 绑定已登记 `table_id`、名称、可缺项的有序 `steps=[{op,params}]`、precision、可空 reprocess_confirmed、原 client_request_id 及明确的新意图标记 new_processing_intent。`prepare` 不授权；`execute` 延用已有明确用户执行动作，完整配置直接受理，缺项返回草稿，不额外加一次批准。`commit` 使用原 review_token。查询和 current 不创建任务。N06b 应自动携带操作引用、草稿身份、修订和展示令牌；这些是传输绑定，不是要求用户手工填写 ID 或 JSON。
 
@@ -36,10 +36,14 @@ crop/resample 的公开参数模型不含 source，传入伪造 source 轴被拒
 
 输入已处理、拟合过或历史未知时，N02 要求明确 reprocess_confirmed；模型不能代替用户确认或改写已核验历史。相同作用域／请求意图复用原任务；换随机请求键不制造另一任务，同键不同意图冲突。再次有意运行相同输入／配置才使用新的明确新意图。执行开始后的异常依原协议保留待核对；reconcile 仅核验原完整发布凭据／目录并登记或找回结果，**不重新计算、不重建缺失 Bundle**。未发布或证据不完整则继续待核对。证明未开始的原 registered 任务可由用户明确 commit 继续。
 
-沿用 N04a 行／列／250000特征值、16MiB CSV、4MiB元数据／证据及父深度等限制；每个步骤提前检查预计输出列数／特征值，实际结果仍经完整发布校验。整体加载有界小表，不宣称流式大表。输出位置错误、文件改变、资源超限和算法失败保留真实分类，不变成缺参。
+不再按固定行数、特征数、特征值数量或 CSV／证据大小拒绝输入及输出。实际结果仍经完整发布校验，保留全部行、波段和来源信息。表格当前仍整体加载，容量由本机内存和磁盘决定；输出位置错误、文件改变和算法失败保留真实分类，不变成缺参。
 
 不接入中心化、全表标准化、PCA、MSC、VIP/SPA、填补、训练或 N06b 界面；影像、实验、旧结果读取、v2/v3 契约和身份规则不变。验证与限制见 [验收](../acceptance/n04b1-n07c-20261209.md)。
 
 ## N06b 侧栏接线
 
 现有 S01 引导侧栏选择指定 CSV、添加/删除/调整有序步骤，统一主输入框发送自然语言及补参；N02 提议需原生接受，ready 仍不授权。`current/review/task` 增加活动字段/来源、待接受更新与固定输入内容身份的可读投影。真实输入或步骤核验失败的 `input_error` 保留原错误，返回的草稿 token 仅用于回答接受/取消，不提供执行授权。任务与下载复用原服务；原请求重读/查询不更换幂等键或重算。界面实现和未运行的验证见 [N06b 记录](../acceptance/n06b-20261209.md)。
+
+### 自动寻优候选配置（2026-12-10）
+
+第5步新增“手动配置／自动寻优”。手动方式仍执行已确认链并另存CSV。自动方式在本步只固定候选链，可选保留输入、SNV、L2或当前手动链；对话中确认后，将原CSV与候选配置交给第6步。在训练集内比较后将最佳链与模型共同保存，不在全表上用标签选方案、不先拟合整个CSV、不另存全表拟合结果。交接配置按项目及对话保存，刷新保留，不允许回退改变上一步。详情见[CSV建模v3](csv-modeling.md)。

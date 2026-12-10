@@ -1,5 +1,6 @@
 """Exercise the frozen Windows engine through its loopback API in an isolated data root."""
 import argparse
+from hashlib import sha256
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -163,11 +164,72 @@ def verify_startup_log(path):
     return elapsed
 
 
+def verify_csv_search(request, source):
+    """Exercise packaged v3 adapters, all estimators and report recovery via HTTP."""
+    import numpy as np
+    methods = request('/api/v1/agent/csv-modeling/methods')
+    assert methods['search']['configuration_version'] == 3, methods
+    owner = request(SESSIONS, {})['id']
+    rng = np.random.default_rng(42)
+    config = dict(encoding='utf-8-sig', feature_columns=['a', 'b', 'c', 'd', 'e'],
+                  storage_dtype='float64', precision='preserve', target_column='y',
+                  target_kind='classification', target_dtype='utf8', target_unit=None,
+                  sample_column=None, batch_column=None, source_column='source',
+                  grouping_basis='source', grouping_scope_id='frozen-smoke',
+                  axis=dict(axis_kind='unknown', feature_count=5, wavelengths=None, wavelength_unit=None,
+                            names=None, units=None, fingerprint_policy='definition_only', implementation=None, axis_sha256=None),
+                  values=dict(stage='unknown', quantity='unknown', unit=None, scale=None, offset=None,
+                              declaration_source='user', warnings=[]), missing_tokens=[''])
+    for task in ('classification', 'regression'):
+        lines = ['a,b,c,d,e,y,source']
+        for group in range(12):
+            for label in range(2):
+                row = rng.normal(size=5) + label * np.array([1., 2., 0., -1., 2.])
+                y = str(label) if task == 'classification' else str(float(row[0] + 2 * row[1]))
+                lines.append(','.join([*(str(float(v)) for v in row), y, f'group-{group}']))
+        path = source / (task + '.csv')
+        raw = ('\n'.join(lines) + '\n').encode('utf-8')
+        path.write_bytes(raw)
+        mapping = {**config, 'target_kind': task, 'target_dtype': 'utf8' if task == 'classification' else 'float64'}
+        prepared = request('/api/v1/agent/spectral-tables/prepare', dict(session_id=owner,
+            client_request_id=str(uuid4()), source=dict(mode='external', path=str(path), source_sha256=sha256(raw).hexdigest()),
+            name='Frozen ' + task, mapping=mapping, ordinary_without_complete_batches=True))
+        assert prepared['review_token'], prepared
+        table = request('/api/v1/agent/spectral-tables/commit', dict(session_id=owner,
+            operation_ref=prepared['operation_ref'], review_token=prepared['review_token']))['dataset']
+        prepared = request('/api/v1/agent/csv-modeling/prepare', dict(configuration_version=3, session_id=owner,
+            client_request_id=str(uuid4()), table_id=table['id'], name='Frozen search ' + task,
+            parameters=dict(task=task, split_mode='holdout', grouping='source', seed=42, test_fraction=0.25,
+                training_order=['standard_scale'], search_model_mode='automatic', search_folds=3,
+                search_preprocessing=[[], [dict(op='snv', params={})]], search_models=['pls', 'svm', 'rf'],
+                search_components=[1], search_C=[1.0], search_trees=[5])))
+        assert prepared['review_token'], prepared
+        grant = dict(session_id=owner, operation_ref=prepared['operation_ref'], review_token=prepared['review_token'])
+        completed = request('/api/v1/agent/csv-modeling/commit', grant)
+        assert completed['task']['status'] == 'succeeded', completed
+        identifier = completed['run']['id']
+        result = request('/api/v1/agent/csv-modeling/result', dict(session_id=owner, run_id=identifier))
+        report = result['search']
+        assert len(report['candidates']) == 6 and all(c['error'] is None for c in report['candidates']), report
+        assert report['test_used_for_selection'] is False
+        test_rows = set(report['test_row_ids'])
+        for fold in report['folds']:
+            assert not (set(fold['train_row_ids']) | set(fold['validation_row_ids'])) & test_rows
+        assert request(f'/api/v1/agent/csv-modeling/sessions/{owner}/runs/{identifier}/files/search.json') == report
+        assert request('/api/v1/agent/csv-modeling/commit', grant)['task']['task_id'] == completed['task']['task_id']
+        assert request('/api/v1/agent/csv-modeling/current', dict(session_id=owner))['current']['run']['id'] == identifier
+    return 'passed'
+
+
 def verify(executable,output):
     output.mkdir(parents=True,exist_ok=False)
-    env={**os.environ,'SPECTRUMAGENT_DATA_ROOT':str(output/'app'),
-         'SPECTRUMAGENT_PERMANENT_ROOT':str(output/'app'), 'PYTHONIOENCODING':'utf-8'}
-    checks={}
+    # Release paths are deliberately descriptive. Keep synthetic runtime data
+    # short so immutable segmentation children remain within Win32 MAX_PATH.
+    runtime = ROOT / ('.tmp-frozen-' + uuid4().hex[:8])
+    runtime.mkdir(exist_ok=False)
+    env={**os.environ,'SPECTRUMAGENT_DATA_ROOT':str(runtime/'app'),
+         'SPECTRUMAGENT_PERMANENT_ROOT':str(runtime/'app'), 'PYTHONIOENCODING':'utf-8'}
+    checks={'synthetic_workspace':str(runtime)}
     for diagnostic in ('geotiff','worker'):
         result=subprocess.run([str(executable),'--selfcheck-'+diagnostic],env=env,capture_output=True,
                               text=True,encoding='utf-8',errors='replace',timeout=60)
@@ -181,11 +243,14 @@ def verify(executable,output):
     for original in resources:
         assert (package/original.relative_to(source_package)).read_bytes()==original.read_bytes()
     checks['package_json']='passed'
+    for original in source_package.rglob('*.py'):
+        assert (package/original.relative_to(source_package)).read_bytes()==original.read_bytes()
+    checks['implementation_sources']='passed'
     import numpy as np
     from spectral.io import envi
     from sklearn.cross_decomposition import PLSRegression
     from sklearn.preprocessing import StandardScaler
-    source=output/'source';source.mkdir()
+    source=runtime/'source';source.mkdir()
     waves=np.arange(1100,1145,5,dtype=float)
     rng=np.random.default_rng(123)
     rows={}
@@ -202,7 +267,7 @@ def verify(executable,output):
     started=time.perf_counter()
     process=subprocess.Popen([str(executable)],env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     try:
-        handshake=output/'app'/'run'/'handshake.json'
+        handshake=runtime/'app'/'run'/'handshake.json'
         deadline=time.perf_counter()+45
         while not handshake.exists():
             assert process.poll() is None,'frozen engine exited before handshake'
@@ -244,6 +309,8 @@ def verify(executable,output):
         checks['startup_logging'] = 'passed'
         assert request('/smoke')['bands'] == 8
         checks['deferred_smoke_sample'] = 'passed'
+        project = request('/api/v1/agent/projects', dict(name='Frozen smoke', output_root=str(runtime / 'products')))
+        request(f"/api/v1/agent/projects/{project['id']}/current", {}, method='PUT')
         owner = verify_sessions(request)
         checks['multi_session'] = 'passed'
         config={'name':'Frozen numerical check',**{role:{'kind':'npz','paths':[str(source/(role+'.npz'))],
@@ -258,7 +325,7 @@ def verify(executable,output):
         scaler=StandardScaler().fit(rows['train'][0])
         model.fit(scaler.transform(rows['train'][0]),(rows['train'][1][:,None]==[1,2]).astype(float))
         expected=model.predict(scaler.transform(rows['test'][0]))
-        folder=output/'app'/'experiments'/experiment['experiment_id']
+        folder=runtime/'products'/project['id']/'experiments'/experiment['experiment_id']
         with np.load(folder/'test_predictions.npz') as archive:
             np.testing.assert_allclose(archive['responses'],expected,rtol=1e-12,atol=1e-12)
         assert (folder/'report.html').is_file() and list(folder.glob('*.png'))
@@ -275,6 +342,7 @@ def verify(executable,output):
         split_owner = request(SESSIONS, {})['id']
         verify_milp(request, chat, split_owner, source, header)
         checks['frozen_group_split_milp'] = 'passed'
+        checks['frozen_csv_joint_search_classification_and_regression'] = verify_csv_search(request, source)
     finally:
         process.terminate()
         try:process.wait(10)

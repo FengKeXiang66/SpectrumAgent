@@ -92,21 +92,28 @@ test('the panel fills only the composer and preserves the original input across 
     const {default: S01} = await server.ssrLoadModule('/src/screens/S01.tsx');
     const {default: useSession} = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {default: Panel, GuideActions} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
+    const {CsvWorkflowProvider} = await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
     let session;
     function Probe() {session = useSession({enabled:true, generation:1}); return null;}
     renderToStaticMarkup(createElement(Probe));
     const html = renderToStaticMarkup(createElement(S01, {session:{...session, ...initial, state:session.state,
       projects:[{id:'project',name:'塑料'}]}}));
-    assert.match(html, /aria-pressed="true"[^>]*>引导与算子/);
+    assert.match(html, /aria-pressed="true"[^>]*>对话/);
     assert.match(html, /data-drawer="compact"/);
-    assert.match(html, /<details class="guide-operators"><summary>全部已支持算子与模型速查/);
-    const render = (entries, pending, canSend) => renderToStaticMarkup(createElement(Panel, {
-      session:{...initial, content:'', canSend, state:{entries,pending}}, onFill() {},
-    }));
-    assert.match(render([ready], null, true), /aria-label="当前阶段可用算子与模型"/);
-    assert.doesNotMatch(render([ready], null, true), /class="guide-actions"><button[^>]*disabled/);
-    assert.match(render([ready], null, false), /class="guide-actions"><button[^>]*disabled/);
-    assert.match(render([ready], {}, true), /请先在对话区批准或拒绝确认卡/);
+    const sidebar = html.slice(html.indexOf('<aside class="assistant-s01-right"'));
+    assert.match(sidebar, /aria-label="分析流程"/);
+    assert.doesNotMatch(sidebar, /class="spectral-tables"|当前 CSV 流程配置与结果|工作区视图/);
+    assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /class="spectral-tables"/);
+    assert.doesNotMatch(sidebar, /主输入框用途|aria-label="当前工作阶段"/);
+    assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /算子提示词模板/);
+    const render = (entries, pending, canSend) => {
+      const value = {...session, ...initial, content:'', canSend, state:{...session.state,entries,pending}};
+      return renderToStaticMarkup(createElement(CsvWorkflowProvider, {session:value},
+        createElement(Panel, {session:value, onFill() {}})));
+    };
+    assert.match(render([ready], null, true), /状态未知/);
+    assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*>刷新项目状态/);
+    assert.match(render([ready], {}, true), /<button[^>]*disabled=""[^>]*>刷新项目状态/);
 
     let input = '保留这段原稿', last = null;
     const fill = prompt => {last = guideFill(input, prompt, last); input = prompt;};

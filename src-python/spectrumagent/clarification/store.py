@@ -70,8 +70,6 @@ class DraftService:
     @staticmethod
     def _raw(document):
         raw = json.dumps(document.model_dump(mode='json'), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        if len(raw.encode('utf-8')) > 131072:
-            fail('DRAFT_LIMIT', '草稿超过128KiB；请减少参数或引用数量。')
         return raw
 
     def create(self, project_id, session_id, *, provider_id, field_version, operation, inputs):

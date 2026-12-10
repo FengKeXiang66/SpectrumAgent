@@ -109,7 +109,11 @@ class TaskProtocol:
         values = configuration_values(document, self.drafts.registry)
         # Execute the registered, validated types used by stage preflight. Keep
         # the user's original representation separately in parameter_sources.
-        params = values
+        _, definitions = self.drafts.registry.get(document.provider_id, document.field_version)
+        adapters = {field.name: field.adapter for field in definitions}
+        # Serialize validated values, including nested Pydantic field models,
+        # while retaining numeric coercions (e.g. an accepted int -> float).
+        params = {name: adapters[name].dump_python(value, mode='json') for name, value in values.items()}
         operation = document.operation.model_dump(mode='json')
         adapter = self.registry.resolve(operation)
         root = evidence.output_root(self.paths, caller.project_id)
@@ -350,6 +354,29 @@ class TaskProtocol:
         except Exception as error:
             self._uncertain(caller,identifier,error)
         return self.query(caller,identifier)
+
+    def abandon(self, caller, identifier, reason=''):
+        """Retire an unrecoverable task after explicit user confirmation.
+
+        Only ``needs_reconciliation`` is eligible: a live executor must never be
+        killed through this path, and an unstarted task is cancelled through its
+        draft instead. Nothing is executed, recomputed or repaired; the terminal
+        receipt records that the user accepted the missing evidence, so the
+        session and its project stop being blocked forever.
+        """
+        with connect_database(self.database) as db:
+            record = self._record(db, caller, identifier)
+        if record['status'] in ('succeeded', 'failed'):
+            return self.query(caller, identifier)
+        if record['status'] != 'needs_reconciliation':
+            reject('TASK_NOT_ABANDONABLE', '只有等待核对的任务可以确认放弃；请先查询原任务。', identifier)
+        self._complete(caller, identifier, Resolution(
+            state='failed',
+            evidence='用户确认放弃原任务：原执行者已停止且证据无法验证；不重算',
+            failure={'code': 'TASK_ABANDONED',
+                     'detail': str(reason or '').strip()[:2000] or '用户确认放弃原任务',
+                     'executor_id': record['executor_id']}))
+        return self.query(caller, identifier)
 
     def recover(self):
         """Conservative startup inspection, with no dispatch and no dependency on adapters."""

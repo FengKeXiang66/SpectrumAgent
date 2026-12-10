@@ -323,14 +323,14 @@ PREFIX_COLUMNS = ('row_id', 'source_id', 'region_id', 'sample_id', 'batch_id', '
 
 
 def feature_columns(count: int) -> list[str]:
-    if type(count) is not int or not 1 <= count <= 999999:
+    if type(count) is not int or count < 1:
         raise ValueError('CSV_FEATURE_COUNT_INVALID')
     return [f'f{i:06d}' for i in range(1, count + 1)]
 
 
 class CsvDescription(Contract):
     profile: Literal['SA-CSV-3']
-    feature_columns: Annotated[list[str], Field(min_length=1, max_length=999999)]
+    feature_columns: Annotated[list[str], Field(min_length=1)]
     sha256: Digest
 
 

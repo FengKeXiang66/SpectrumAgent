@@ -21,7 +21,7 @@ from spectrumagent.tasks.service import digest
 from spectrumagent.storage import guard
 from .convert import canonical_bundle, external_bundle, fragments
 from .models import Mapping, Prepare
-from .store import CsvStore, MAX_CSV, MAX_META, bounded, fail, json_bytes, json_value, sha
+from .store import CsvStore, bounded, fail, json_bytes, json_value, sha
 
 OP=OperationIdentity(canonical_id='dataset.csv.publish',adapter='csv.primary_store',implementation_version='1')
 PROVIDER='csv.primary_intake'
@@ -97,10 +97,10 @@ class CsvIntake:
             record,arrays=self.store.legacy(binding['legacy_id'])
             if record['sha256']!=binding['source_sha256']:fail('原历史载体变化','CSV_SOURCE_CHANGED')
             return binding,record,arrays
-        raw=bounded(binding['path'],MAX_CSV)
+        raw=bounded(binding['path'])
         if sha(raw)!=binding['source_sha256']:fail('固定原 CSV 内容变化','CSV_SOURCE_CHANGED')
         if binding['mode']=='canonical':
-            meta=bounded(binding['metadata_path'],MAX_META);evidence=bounded(binding['evidence_path'],MAX_META)
+            meta=bounded(binding['metadata_path']);evidence=bounded(binding['evidence_path'])
             if sha(meta)!=binding['metadata_sha256'] or sha(evidence)!=binding['evidence_sha256']:fail('原元数据或证据变化','CSV_SOURCE_CHANGED')
             return binding,raw,(meta,evidence)
         return binding,raw,None
@@ -139,7 +139,7 @@ class CsvIntake:
                 content_sha=record['sha256']
             else:
                 if binding['path'] is None or not Path(binding['path']).is_absolute():fail('需要原 CSV 绝对路径')
-                raw=bounded(binding['path'],MAX_CSV)
+                raw=bounded(binding['path'])
                 if sha(raw)!=binding['source_sha256']:fail('CSV 在预览后变化','CSV_SOURCE_CHANGED')
                 content_sha=sha(raw)
                 for key in ('path','metadata_path','evidence_path'):
@@ -150,7 +150,7 @@ class CsvIntake:
                         if not any(p.resolve().is_relative_to(root) for root in (storage.root,*storage.project_outputs.values())):
                             storage.add_sources([p])
                 if binding['mode']=='canonical':
-                    meta=bounded(binding['metadata_path'],MAX_META);ev=bounded(binding['evidence_path'],MAX_META)
+                    meta=bounded(binding['metadata_path']);ev=bounded(binding['evidence_path'])
                     binding.update(metadata_sha256=sha(meta),evidence_sha256=sha(ev))
                     content_sha=digest([sha(raw),sha(meta),sha(ev)])
             # Input and active-draft creation share the outer DB lock/transaction.

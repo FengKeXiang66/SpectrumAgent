@@ -57,6 +57,16 @@ def publish_agent_workflow(database, registry):
 def create_app(paths, identity):
     app = foundation_app(paths, identity)
     registry = DatasetRegistry(paths.database)
+    # Upgrading from the retired project recycle bin finishes those deletions
+    # before any request can observe a project that was already removed.
+    from spectrumagent.projects import purge_trash
+    try:
+        purged = purge_trash(paths.database)
+        if purged['purged'] or purged['failed']:
+            structlog.get_logger('spectrumagent.projects').warning(
+                'project_trash_purged', purged=len(purged['purged']), failed=len(purged['failed']))
+    except (DataError, OSError, ValueError):
+        structlog.get_logger('spectrumagent.projects').exception('project_trash_purge_failed')
     dataset_router = make_router(registry)
     app.include_router(dataset_router)
     app.state.dataset_registry = registry

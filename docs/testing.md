@@ -1,5 +1,9 @@
 # 本地回归固定命令
 
+批量光谱提取规模回归：`tests/test_extraction_scale.py` 覆盖19张来源合并、单张超过100万像元、4097波段、超过25万特征值的CSV读回及预处理、50001行、有效NPZ解压后超过32MiB、超过16MiB的文件、精确中位数磁盘暂存及异常清理、伪造NPY尺寸拒绝、完整105000像元区域支持以及超过一万条训练观测的真实模型。没有自动减少影像、像元、波段或训练样本。
+
+本轮所选9个后端模块442项通过，另补大区域和大训练集2项通过；前端95项、Rust库109项和生产构建通过。Rust新增用例覆盖大配置／大响应，以及超过原32MiB下载门槛后身份核验、完整写出和不覆盖已有文件。源码及构建验证不代表EXE已重新打包；当前CSV与证据仍整体加载，实际容量受本机资源影响。
+
 在仓库根目录、已激活项目 Python 虚拟环境的正常 Windows 用户终端执行：
 
 ```powershell
@@ -18,7 +22,7 @@ python scripts/audit_project_resources.py --check
 
 ## 项目、对话与数据的界面引导
 
-项目管理回归：`python -m pytest -q tests/test_project_lifecycle.py tests/test_first_project.py tests/test_project_scopes.py tests/test_session_management.py --basetemp=.tmp-project-lifecycle`，`node --test --test-concurrency=1 tests/first-project.test.mjs tests/project-management.test.mjs tests/project-guidance.test.mjs tests/project-scopes.test.mjs`。Rust 转发用例为 `project_operations_have_fixed_routes_and_session_identity`。覆盖可恢复删除、旧编号拒绝、恢复、全部删除后的空项目状态、回收站名称复用与同名恢复、并发删除与创建、预览过期、各类后台任务阻塞及删除后新会话归属。
+项目管理回归：`python -m pytest -q tests/test_project_lifecycle.py tests/test_first_project.py tests/test_project_scopes.py tests/test_session_management.py --basetemp=.tmp-project-lifecycle`，`node --test --test-concurrency=1 tests/first-project.test.mjs tests/project-management.test.mjs tests/project-guidance.test.mjs tests/project-scopes.test.mjs`。Rust 转发用例为 `project_operations_have_fixed_routes_and_session_identity`。覆盖永久删除后登记行与产物目录释放、同一文件可在其他项目重新导入、旧编号拒绝、全部删除后的空项目状态、删除后名称复用、并发删除与创建、预览过期、各类后台任务阻塞及删除后新会话归属。待核对任务的显式放弃由 `tests/test_task_protocol.py` 的 `test_abandon_retires_an_unrecoverable_task_and_unblocks_the_session` 与 `test_abandon_rejects_tasks_that_are_not_waiting_for_reconciliation` 覆盖；Rust 侧为 `csv_modeling_abandon_is_a_fixed_scoped_route` 与 `csv_preprocessing_routes_are_fixed_and_scoped`。
 
 本轮实测：项目生命周期与作用域/会话专项 27 项通过，前端全量 39 项通过，Rust 95 项通过，生产构建通过。受限进程中的完整后端回归为 **284 通过、1 跳过、1 失败**；失败为 `test_router_key_is_encrypted_restored_and_cleared_independently`，Windows `CryptProtectData` 返回 `WinError 2`，单独在同一受限上下文复跑仍失败。相同源码在正常 Windows 用户上下文下，单项通过，整个 `tests/test_router_settings.py` **8 项全部通过**。因此将该项定性为测试进程的 DPAPI 上下文限制，不是项目删除的回归；未跳过它、未改加密实现或保存明文。完整后端命令不应记作单次全绿。1 项原有跳过需配置显式本地发布数据路径。
 
@@ -142,3 +146,22 @@ T05 最终源码完整后端 840 通过、4 既有失败、1 既有跳过；前�
 ## N03＋N07b 六种原谱提取（2026-12-09）
 
 实现 `a139130300b7e982e65a0d194a05d1e859ae756e`。最终专项27通过；此前所选批次529通过/1外部标注非有限保存失败，修复后82项批次81通过/1新增测试载荷键错误；该断言及锁前尺寸边界修正后最终专项全过。受影响 v2 导出44、SAM标注9、点击1、内存2在保存修复后通过，此后保存源码未变。各源码批次分别记录、不累加、不刷新完整基线。671条SQL审计、目录投影、隔离OpenAPI比对通过。未重跑完整后端、Rust、Node、类型/生产构建、依赖、真实UI/外部模型/DPAPI/发行版。见 [提取接口](contracts/spectral-extraction.md)、[验收](acceptance/n03-n07b-20261209.md)、[机器结果](acceptance/n03-n07b-20261209-results.json)。停止于本单，未进入N06a、预处理或建模。
+
+
+## CSV 预处理与模型联合寻优（2026-12-10）
+
+新增严格配置版本3及独立寻优适配器，保留手动v1/v2。预处理步骤配置候选链，建模步骤仅在冻结训练行内进行分组交叉验证，选定后一次留出评价。确认与结果位于对话流，右侧只提供当前步骤模板。详见 [建模协议](contracts/csv-modeling.md)。
+
+所选8个后端模块共186个唯一用例最终通过（分批重跑，不重复计数）；其中寻优专项9项，覆盖分类/回归的PLS、SVM和随机森林、训练/测试隔离、冻结处理链重放、候选失败、不重算、提议接受与过期授权、HTTP版本分派和报告作用域。首次扩大批次发现子进程缺少模块路径及两处需随新增适配器/异常语义更新的测试断言；修正运行环境和断言后，失败用例分别16项和12项全部通过，专项最终9项再次通过。有效子进程环境须包含项目根目录，Windows示例 `PYTHONPATH=E:\SpectrumAgent;E:\SpectrumAgent\src-python;E:\SpectrumAgent\tests`；使用新的短临时目录覆盖pytest基目录。
+
+前端101项、Rust的CSV路由与下载5项、类型与生产构建、703条SQL资源清单及差异空白检查通过；OpenAPI在隔离目录重新生成。仅合成数据验证，没有操作实际项目训练数据，没有验收真实桌面点击或重新打包安装程序。不是完整后端或完整Rust回归。
+
+## CSV 寻优桌面交付补充复核（2026-12-10）
+
+发行构建支持本机 Visual Studio 与 Cargo 缓存，修复未安装专用工具目录时的定位，以及存在多个 Node 时误把多个路径当作一个程序的问题。构建记录保存 Git 修订、未提交状态和实际源文件摘要；不以 HEAD 单独代表本次工作树。
+
+首次冻结验收发现两个问题：测试运行目录过深触发既有 Win32 分割缓存路径保护，验证器改用仓库内独立短路径；实际 CSV 训练保存指纹时读取不到 PYZ 内的 `.py` 文件，打包规格现明确收集算法源码资源。当前冻结产物补入相同的255份源码，逐一与冻结前源文件清单核对，未更改已编译算法。原失败日志保留，修复后的 `frozen-final/checks.json` 全部通过，覆盖独立启动、GeoTIFF、子进程、资源、会话、PLS与图像报告、PCA/SLIC、ENVI推理、原有寻优、分组划分，以及新CSV分类/回归联合寻优和报告下载、重复确认与结果恢复。
+
+构建与验证记录位于 `artifacts/releases/0.4.1-20261210-011238-557`。Tauri直接下载工具曾被网络权限阻止，获准后的打包器下载仍超时；改用系统HTTPS下载官方NSIS及插件，并核对打包器内置摘要，WebView2离线运行时的微软签名为有效。所有训练使用隔离的合成数据，未安装覆盖用户程序、未进行真实桌面点击验收。
+
+最终生成 `SpectrumAgent_0.4.1_x64-setup.exe`（620050314字节，约591.33MiB），SHA256为 `eca2455f586093b8197c11da9e6c71bb4cdd053da2debaef407be41d63b07bd3`。独立bundle命令未同步展开的Release目录；该目录按已冻结清单补齐后，4338份资源及NSIS实际文件指令逐一通过核对，`bundle-verification/bundled-smoke/checks.json`再次全部通过。包含离线WebView2，安装包未签名；机器结果见 `release-result.json`。原仓库资源目录已恢复。

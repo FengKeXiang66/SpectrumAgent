@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw "CPython 3.12.13 with PyInstaller required: $py
 
 $node = @("$toolchains\node24.19.0-npm10.8.2\node.exe", "$toolchains\node-v24.19.0-win-x64\node.exe") |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if (-not $node) { $node = (Get-Command node.exe -CommandType Application).Source }
+if (-not $node) { $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source }
 $nodeDirectory = Split-Path -Parent $node
 $npmCommand = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $npmCandidates = @(
@@ -40,13 +40,24 @@ $npmVersion = & $node $npm --version
 if ($LASTEXITCODE -ne 0) { throw "npm-cli.js failed: $npm" }
 $env:PATH = "$nodeDirectory;$env:PATH"
 
-$env:CARGO_HOME = "$root\.cargo-home"
+if (Test-Path -LiteralPath "$root\.cargo-home\registry" -PathType Container) {
+    $env:CARGO_HOME = "$root\.cargo-home"
+} elseif (-not $env:CARGO_HOME) {
+    $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
+}
 $env:CARGO_TARGET_DIR = "$root\src-tauri\target"
 if (Test-Path -LiteralPath "$toolchains\rustup" -PathType Container) {
     $env:RUSTUP_HOME = "$toolchains\rustup"
     $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 }
 $vcvars = "$toolchains\VSBuildTools\VC\Auxiliary\Build\vcvars64.bat"
+if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($visualStudio) { $vcvars = Join-Path $visualStudio 'VC\Auxiliary\Build\vcvars64.bat' }
+    }
+}
 if ((-not (Get-Command cl.exe -ErrorAction SilentlyContinue) -or
      -not (Get-Command link.exe -ErrorAction SilentlyContinue)) -and (Test-Path -LiteralPath $vcvars -PathType Leaf)) {
     $vcEnvironment = & $env:ComSpec /d /c ('call "{0}" >nul && set' -f $vcvars)
@@ -147,6 +158,23 @@ $sourceCommit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Unable to record the Git source revision.' }
 $inputs = [ordered]@{version=$config.version;source_commit=$sourceCommit;build_root=$buildRoot;node=(& $node --version);npm=$npmVersion;python=(& $python --version);cargo=(cargo --version);cargo_offline=($cargoArgs -contains '--offline');features='custom-protocol';freeze_spec='scripts/backend.spec';slim_backend=($env:SPECTRUMAGENT_SLIM_BACKEND -eq '1');signed=$false}
 Write-Utf8 "$buildRoot\build-inputs.json" ($inputs | ConvertTo-Json)
+# A local release may include authorized, uncommitted work. Record the actual
+# bytes, including new source files, rather than identifying it only by HEAD.
+$sourceManifestScript = @'
+import hashlib, json, subprocess, sys
+from pathlib import Path
+root, output = map(Path, sys.argv[1:])
+names = subprocess.check_output(['git', 'ls-files', '-c', '-o', '--exclude-standard', '-z'], cwd=root).decode('utf-8').split('\0')
+entries = []
+for name in sorted(set(filter(None, names))):
+    path = root / name
+    if path.is_file():
+        entries.append({'path': name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+status = subprocess.check_output(['git', 'status', '--porcelain=v1'], cwd=root).decode('utf-8')
+output.write_text(json.dumps({'dirty': bool(status), 'status': status, 'files': entries}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+'@
+& $python -c $sourceManifestScript $root "$buildRoot\source-inventory.json"
+if ($LASTEXITCODE -ne 0) { throw 'Unable to record the release source inventory.' }
 Run-Step 'freeze' $python @('-m','PyInstaller','--noconfirm',"$root\scripts\backend.spec")
 $frozen = "$buildRoot\engine-dist\app"
 # Packaging needs resource staging even when the historical verification suite

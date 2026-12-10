@@ -1,8 +1,6 @@
 """Single-backend-process ABA protection, not a cross-process revision ledger."""
 from dataclasses import dataclass
 from contextlib import contextmanager
-from hashlib import sha256
-from io import BytesIO
 import json
 from threading import RLock
 from uuid import UUID
@@ -57,12 +55,12 @@ class AnnotationSnapshot:
     generation: int
     parts: dict
     document: dict
-    label_map: np.ndarray
+    label_map: np.ndarray | None
     label_index: dict
     explicit: bool
 
 
-def capture(sessions, cube, version_id=None):
+def capture(sessions, cube, version_id=None, *, label_map=None,load_label_map=True):
     cube = str(UUID(str(cube)))
     if version_id is not None:
         version_id = str(UUID(str(version_id)))
@@ -77,21 +75,23 @@ def capture(sessions, cube, version_id=None):
             raise DataError('VERSION_NOT_FOUND' if version_id else 'ANNOTATION_NOT_SAVED', '请先保存有效标注，再导出数据')
         directory = safe_path(sessions.paths.snapshots, row[1])
         try:
-            data = {name: (directory / name).read_bytes() for name in PARTS}
-            with np.load(BytesIO(data['label_map.npz']), allow_pickle=False) as arrays:
-                labels = arrays['label_map'].copy()
-            document = json.loads(data['annotation.json'])
-            index = json.loads(data['label_index.json'])
+            from .common import digest
+            parts={'annotation/'+name:digest(directory/name) for name in PARTS}
+            labels=label_map
+            if load_label_map and labels is None:
+                with np.load(directory/'label_map.npz',allow_pickle=False) as arrays:labels=arrays['label_map']
+            with (directory/'annotation.json').open('r',encoding='utf-8') as stream:document=json.load(stream)
+            with (directory/'label_index.json').open('r',encoding='utf-8') as stream:index=json.load(stream)
         except (OSError, ValueError, KeyError) as error:
             raise DataError('INVALID_SNAPSHOT_REF', '无法读取完整已保存快照') from error
         return AnnotationSnapshot(cube, row[0], row[1], generation(sessions.database, cube),
-                                  {'annotation/' + n: sha256(b).hexdigest() for n, b in data.items()},
+                                  parts,
                                   document, labels, index, version_id is not None)
 
 
 def check(sessions, snapshot):
     try:
-        current = capture(sessions, snapshot.cube_id, snapshot.version_id if snapshot.explicit else None)
+        current = capture(sessions, snapshot.cube_id, snapshot.version_id if snapshot.explicit else None,load_label_map=False)
     except (DataError, OSError):
         raise changed() from None
     if (current.version_id, current.snapshot_ref, current.generation, current.parts) != (

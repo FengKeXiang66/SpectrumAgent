@@ -45,6 +45,9 @@ def test_native_prompt_review_execution_read_and_both_downloads(saved,client):
     review=speak(saved,client,review,'提取区域均值，保留分类标签，无已确认分组，批次未知，暂按普通数据保存。',
         dict(target_kind='classification',grouping_basis='unknown',ordinary_without_complete_batches=True))
     assert review['draft']['status']=='pending_review' and review['review_token'] is None
+    assert '请选择分类标签' not in review['draft']['question']
+    assert '请明确按来源' not in review['draft']['question']
+    assert '接受以上回答与建议' in review['draft']['question']
     ready=accept(client,c.session_id,review)
     assert ready['draft']['status']=='ready' and ready['method']=='region_mean'
     with connect_database(s.database) as db:assert db.execute('SELECT COUNT(*) FROM business_operation_intent').fetchone()[0]==0

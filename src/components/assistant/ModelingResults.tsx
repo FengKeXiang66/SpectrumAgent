@@ -4,6 +4,7 @@ import {csvModeling,type ModelFile,type ModelingResult} from './csv-modeling-api
 import {useCsvWorkflow} from './csv-workflow';
 import {extractionValue} from './extraction-api';
 import {requestError} from './sse';
+import CsvSearchResults from './CsvSearchResults';
 
 const groupingNames:Record<string,string>={sample:'按已确认样品分组',source:'按来源保守分组',independent:'逐行留出'};
 const independenceNames:Record<string,string>={sample_mapping:'依据已确认样品映射',conservative_source_not_physical_independence:'按来源保守分组，不证明实物独立',explicit_row_declaration:'用户明确声明观测独立；后端仍检查已知依赖'};
@@ -18,7 +19,7 @@ export default function ModelingResults({runId,resultError}:{runId?:string;resul
  const [reload,setReload]=useState(0);
  const serial=useRef(0),flight=useRef<symbol|null>(null),selectedRef=useRef(selected);selectedRef.current=selected;
  const unavailable=selected===runId&&!!resultError;
- useEffect(()=>{setSelected(runId??'');},[runId,session.selectionEpoch,w.tableId,w.mode]);
+ useEffect(()=>{setSelected(runId??'');},[runId,session.selectionEpoch,w.tableId,w.stage]);
  useEffect(()=>{
   const ticket=++serial.current,epoch=session.currentEpoch();flight.current=null;setBusy(false);setData(null);setError('');setNotice('');
   const current=()=>ticket===serial.current&&session.isCurrentEpoch(epoch)&&selectedRef.current===selected;
@@ -30,7 +31,7 @@ export default function ModelingResults({runId,resultError}:{runId?:string;resul
    }catch(e){if(current())setError(requestError(e));}finally{if(current())setBusy(false);}})();
   }
   return()=>{serial.current++;};
- },[selected,unavailable,session.projectId,session.selectionEpoch,w.tableId,w.mode,reload]);
+ },[selected,unavailable,session.projectId,session.selectionEpoch,w.tableId,w.stage,reload]);
  async function download(filename:ModelFile){
   if(busy||flight.current||!data||unavailable)return;
   const lock=Symbol(),ticket=serial.current,epoch=session.currentEpoch(),id=selected;flight.current=lock;setBusy(true);setError('');setNotice('');
@@ -51,6 +52,7 @@ export default function ModelingResults({runId,resultError}:{runId?:string;resul
   {unavailable&&<p role="alert">原任务回执保留，结果目前不可读：{extractionValue(resultError)}。请查询／核对原任务，不重新训练。</p>}
   {data&&run&&<>
    <h4>{run.name} · {modelName}</h4>
+   {data.search&&<CsvSearchResults report={data.search}/>}
    <p>输入 CSV：{w.tables.find(t=>t.id===run.table_id)?.name??run.table_id}；{run.task==='classification'?'闭集分类':'回归'}。原任务：{run.task_id}。</p>
    <p>训练 {data.split.train_row_ids.length} 条观测，测试 {data.split.test_row_ids.length} 条观测；{groupingName(data.split.grouping)}；{independenceName(data.split.independence)}。观测数不等同实物样品数。</p>
    <p>规则：{data.split.rule}；随机种子：{data.split.seed}；划分文件 SHA256：{run.split_sha256}。</p>

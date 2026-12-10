@@ -9,7 +9,7 @@ Mode=Literal['holdout','batch']
 Grouping=Literal['sample','source','independent']
 Seed=Annotated[int,Field(ge=0,le=2147483647)]
 Fraction=Annotated[FiniteFloat,Field(gt=0,lt=1)]
-BatchList=Annotated[list[Id],Field(min_length=1,max_length=50000)]
+BatchList=Annotated[list[Id],Field(min_length=1)]
 
 class Parameters(Closed):
     task:Task|None=None

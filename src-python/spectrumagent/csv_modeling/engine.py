@@ -18,8 +18,6 @@ from spectrumagent.experiments.classifiers import make_estimator,fit_estimator,r
 from spectrumagent.csv_store.store import json_bytes,fail
 from .split import validate,config
 
-MAX_MODEL=64*1024*1024
-MAX_RESULT=32*1024*1024
 
 def fit(data,values):
     """No split RNG or additional preprocessing is allowed here."""
@@ -78,6 +76,4 @@ def fit(data,values):
         input=plan['input'],axis=data.metadata.axis.model_dump(mode='json'),split=plan,additional_preprocessing=[],training=log),output,compress=3)
     files={'model.joblib':output.getvalue(),'split.json':json_bytes(plan),'evaluation.json':json_bytes(evaluation),
         'predictions.csv':stream.getvalue().encode('utf-8-sig'),'training.json':json_bytes(log)}
-    if len(files['model.joblib'])>MAX_MODEL or any(len(v)>MAX_RESULT for k,v in files.items() if k!='model.joblib'):
-        fail('模型/结果超过64MiB/32MiB的发布上限','CSV_MODEL_RESOURCE_LIMIT')
     return files,evaluation,log

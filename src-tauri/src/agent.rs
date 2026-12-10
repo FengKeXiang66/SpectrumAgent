@@ -230,7 +230,6 @@ pub enum AgentRequest {
     SelectProject { project_id: String },
     ProjectDeletionPreview { project_id: String },
     DeleteProject { project_id: String, confirm_name: String, confirmation_token: String },
-    RestoreProject { project_id: String },
     ProjectMigrationPreview {},
     PreprocessingEditor { id: String, kind: String, cube_id: Option<String> },
     RegressionPlan { id: String },
@@ -352,25 +351,23 @@ impl AgentRequest {
         match self {
             Self::CsvModeling { action, body } => {
                 if action=="methods" && body.is_none() { return Ok(()); }
-                if !["inputs","current","prepare","review","accept-answer","commit","task","reconcile","cancel-draft","result"].contains(&action.as_str()) {return Err(invalid_request());}
+                if !["inputs","current","prepare","review","accept-answer","commit","task","reconcile","cancel-draft","result","abandon"].contains(&action.as_str()) {return Err(invalid_request());}
                 let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
                 uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
-                if serde_json::to_vec(value).map_err(|_|invalid_request())?.len()>131072 {return Err(invalid_request());}
                 Ok(())
             }
             Self::CsvModelDownload { session_id, run_id, filename, destination } => {
                 uuid(session_id)?; uuid(run_id)?;
-                if !["model.joblib","split.json","evaluation.json","predictions.csv","training.json","result.json","preprocessing.json"].contains(&filename.as_str())
+                if !["model.joblib","split.json","evaluation.json","predictions.csv","training.json","result.json","preprocessing.json","search.json"].contains(&filename.as_str())
                     || !std::path::Path::new(destination).is_absolute() || destination.len()>4096
                     || std::path::Path::new(destination).extension()!=std::path::Path::new(filename).extension() {return Err(invalid_request());}
                 Ok(())
             }
             Self::CsvPreprocessing { action, body } => {
                 if action=="methods" && body.is_none() { return Ok(()); }
-                if !["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"].contains(&action.as_str()) {return Err(invalid_request());}
+                if !["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft","abandon"].contains(&action.as_str()) {return Err(invalid_request());}
                 let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
                 uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
-                if serde_json::to_vec(value).map_err(|_|invalid_request())?.len()>131072 {return Err(invalid_request());}
                 Ok(())
             }
             Self::Extractions { action, body } => {
@@ -378,7 +375,6 @@ impl AgentRequest {
                 if !["inputs","current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"].contains(&action.as_str()) {return Err(invalid_request());}
                 let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
                 uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
-                if serde_json::to_vec(value).map_err(|_|invalid_request())?.len()>131072 {return Err(invalid_request());}
                 Ok(())
             }
             Self::SpectralTableDownload { table_id, filename, destination } => {
@@ -400,8 +396,7 @@ impl AgentRequest {
                 if !body.is_object() || serde_json::to_vec(body).map_err(|_| invalid_request())?.len() > 65536 { return Err(invalid_request()); }
                 Ok(())
             },
-            Self::SelectProject { project_id } | Self::ProjectDeletionPreview { project_id }
-            | Self::RestoreProject { project_id } => uuid(project_id),
+            Self::SelectProject { project_id } | Self::ProjectDeletionPreview { project_id } => uuid(project_id),
             Self::DeleteProject { project_id, confirm_name, confirmation_token } => {
                 uuid(project_id)?;
                 if confirm_name.is_empty() || confirm_name.chars().count() > 100
@@ -683,9 +678,8 @@ impl AgentRequest {
             Self::CreateProject { name, output_root } => ("/api/v1/agent/projects".into(), Method::POST, Some(json!({"name":name,"output_root":output_root}))),
             Self::SelectProject { project_id } => (format!("/api/v1/agent/projects/{project_id}/current"), Method::PUT, None),
             Self::ProjectDeletionPreview { project_id } => (format!("/api/v1/agent/projects/{project_id}/deletion-preview"), Method::GET, None),
-            Self::DeleteProject { project_id, confirm_name, confirmation_token } => (format!("/api/v1/agent/projects/{project_id}/trash"), Method::POST,
+            Self::DeleteProject { project_id, confirm_name, confirmation_token } => (format!("/api/v1/agent/projects/{project_id}/delete"), Method::POST,
                 Some(json!({"confirm_name":confirm_name,"confirmation_token":confirmation_token}))),
-            Self::RestoreProject { project_id } => (format!("/api/v1/agent/projects/{project_id}/restore"), Method::POST, None),
             Self::ProjectMigrationPreview {} => ("/api/v1/agent/projects/migration-preview".into(), Method::GET, None),
             Self::OperatorPrompts { id, action, prompt_id, body, .. } => {
                 let base = format!("/api/v1/agent/sessions/{id}/operator-prompts");
@@ -1073,12 +1067,18 @@ pub(crate) fn forward_http_scoped(
     protected: (&[&str], &[&str]),
 ) -> Result<Value, ForwardError> {
     let (secrets, error_secrets) = protected;
-    let client = crate::http_client::shared("agent", || Client::builder()
+    // Native CSV workflows carry row metadata and may run over many source files.
+    // Identity/structure checks still apply; dataset size is not a transport cap.
+    let csv_workflow = ["/api/v1/agent/extractions/", "/api/v1/agent/spectral-tables/",
+        "/api/v1/agent/csv-preprocessing/", "/api/v1/agent/csv-modeling/"]
+        .iter().any(|prefix| url.path()==prefix.trim_end_matches('/') || url.path().starts_with(prefix));
+    let client = crate::http_client::shared(if csv_workflow { "csv-workflow" } else { "agent" }, || {
+        let builder = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_millis(500))
-        // Reuse #05's bounded long-running operation timeout.
-        .timeout(Duration::from_secs(300)))
+        .connect_timeout(Duration::from_millis(500));
+        if csv_workflow { builder } else { builder.timeout(Duration::from_secs(300)) }
+    })
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
     if let Some(body) = body {
@@ -1097,7 +1097,7 @@ pub(crate) fn forward_http_scoped(
             "响应与本代引擎身份不匹配",
         ));
     }
-    if response
+    if !csv_workflow && response
         .content_length()
         .is_some_and(|n| n > MAX_RESPONSE_BYTES)
     {
@@ -1112,10 +1112,10 @@ pub(crate) fn forward_http_scoped(
     }
     let mut bytes = Vec::new();
     response
-        .take(MAX_RESPONSE_BYTES + 1)
+        .take(if csv_workflow { u64::MAX } else { MAX_RESPONSE_BYTES + 1 })
         .read_to_end(&mut bytes)
         .map_err(|_| ForwardError::new("TRANSPORT", "读取响应失败"))?;
-    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+    if !csv_workflow && bytes.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(ForwardError::new("RESPONSE_TOO_LARGE", "响应超过8MiB上限"));
     }
     let secrets: Vec<&str> = std::iter::once(identity.token())
@@ -1224,11 +1224,11 @@ fn save_experiment_export(identity: &Handshake, url: Url, destination: &str, lim
 
 pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
-    if let AgentRequest::CsvModelDownload { destination, filename, .. } = request {
-        return save_experiment_export(identity, url, destination, Some(if filename=="model.joblib" {64 * 1024 * 1024}else{32 * 1024 * 1024}));
+    if let AgentRequest::CsvModelDownload { destination, .. } = request {
+        return save_experiment_export(identity, url, destination, None);
     }
     if let AgentRequest::SpectralTableDownload { destination, .. } = request {
-        return save_experiment_export(identity, url, destination, Some(32 * 1024 * 1024));
+        return save_experiment_export(identity, url, destination, None);
     }
     if let AgentRequest::ExperimentExport { destination, kind, .. } | AgentRequest::ArchivedExperimentExport { destination, kind, .. } = request {
         let limit = (kind == "report").then_some(16 * 1024 * 1024);
@@ -1344,6 +1344,43 @@ fn stream_frames(
 #[cfg(test)]
 mod streaming_tests {
     #[test]
+    fn csv_workflow_keeps_large_requests_and_responses() -> Result<(), Box<dyn std::error::Error>> {
+        use std::{io::Write, net::TcpListener, thread};
+        let sid="00000000-0000-0000-0000-000000000001";
+        let coordinates: Vec<Value>=(0..10000).map(|row|json!({"source_id":sid,"row":row,"col":0})).collect();
+        let request=parse_request(json!({"op":"extractions","action":"prepare","body":{
+            "session_id":sid,"parameters":{"coordinates":coordinates}}}))?;
+        let (_,_,body)=request.destination(12345)?;
+        assert_eq!(body.as_ref().and_then(|b|b["parameters"]["coordinates"].as_array()).map(Vec::len),Some(10000));
+        assert!(serde_json::to_vec(&body)?.len()>131072);
+
+        let listener=TcpListener::bind(("127.0.0.1",0))?;
+        let identity=crate::handshake::parse(&serde_json::to_vec(&json!({
+            "boot_id":"1234abcd","pid":123,"port":listener.local_addr()?.port(),
+            "token":"0123456789abcdef0123456789abcdef","protocol":1,"version":"0.1.0",
+            "process_created_at":"2026-10-19T00:00:00.000Z","started_at":"2026-10-19T00:00:00.000Z"
+        }))?)?;
+        let server=thread::spawn(move || -> std::io::Result<()> {
+            let (mut socket,_)=listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut incoming=Vec::new();
+            while !incoming.ends_with(b"\r\n\r\n") {
+                let mut byte=[0];
+                if socket.read(&mut byte)?==0 {return Err(std::io::Error::other("incomplete request"));}
+                incoming.push(byte[0]);
+            }
+            let payload=serde_json::to_vec(&json!({"metadata":{"row_ids":["x".repeat(9*1024*1024)]}}))?;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nX-SpectrumAgent-Boot-Id: 1234abcd\r\nX-SpectrumAgent-Pid: 123\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",payload.len()).as_bytes())?;
+            socket.write_all(&payload)
+        });
+        let url=Url::parse(&format!("http://127.0.0.1:{}/api/v1/agent/spectral-tables",identity.port))?;
+        let result=forward_http(&identity,url,Method::GET,None,false,&[]);
+        server.join().map_err(|_|std::io::Error::other("stub thread failed"))??;
+        assert_eq!(result?["metadata"]["row_ids"][0].as_str().map(str::len),Some(9*1024*1024));
+        Ok(())
+    }
+
+    #[test]
     fn ui_action_forwards_fixed_message_route_without_losing_null_saturation() -> Result<(), super::ForwardError> {
         use super::{parse_request, Method};
         use serde_json::json;
@@ -1397,12 +1434,10 @@ mod streaming_tests {
         assert!(parse_request(json!({"op":"create_project","name":" ","url":"http://other"})).is_err());
         let (url, method, body) = parse_request(json!({"op":"delete_project","project_id":pid,
             "confirm_name":"蛋项目","confirmation_token":"a".repeat(64)}))?.destination(12345)?;
-        assert_eq!(url.path(), format!("/api/v1/agent/projects/{pid}/trash"));
+        assert_eq!(url.path(), format!("/api/v1/agent/projects/{pid}/delete"));
         assert_eq!(method, Method::POST);
         assert_eq!(body.unwrap()["confirm_name"], "蛋项目");
-        let (url, method, _) = parse_request(json!({"op":"restore_project","project_id":pid}))?.destination(12345)?;
-        assert_eq!(url.path(), format!("/api/v1/agent/projects/{pid}/restore"));
-        assert_eq!(method, Method::POST);
+        assert!(parse_request(json!({"op":"restore_project","project_id":pid})).is_err());
         assert!(parse_request(json!({"op":"delete_project","project_id":pid,
             "confirm_name":"蛋项目","confirmation_token":"bad"})).is_err());
         Ok(())
@@ -1685,7 +1720,7 @@ mod streaming_tests {
     #[test]
     fn csv_preprocessing_routes_are_fixed_and_scoped() -> Result<(), ForwardError> {
         let sid="00000000-0000-0000-0000-000000000001";
-        for action in ["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"] {
+        for action in ["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft","abandon"] {
             let payload=json!({"session_id":sid,"operation_ref":"csv-ui:fixed"});
             let request=parse_request(json!({"op":"csv_preprocessing","action":action,"body":payload}))?;
             let (url,method,body)=request.destination(1234)?;
@@ -1699,6 +1734,36 @@ mod streaming_tests {
             json!({"op":"csv_preprocessing","action":"methods","body":{"session_id":sid}}),
             json!({"op":"csv_preprocessing","action":"commit","body":{"session_id":"../bad"}}),
             json!({"op":"csv_preprocessing","action":"commit","body":{"session_id":sid},"handler":"arbitrary"})] {
+            assert!(parse_request(value).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_search_report_uses_the_scoped_model_download_route() -> Result<(), ForwardError> {
+        let sid="00000000-0000-0000-0000-000000000001";
+        let run="00000000-0000-0000-0000-000000000002";
+        let destination=std::env::temp_dir().join("search.json");
+        let request=parse_request(json!({"op":"csv_model_download","session_id":sid,"run_id":run,"filename":"search.json","destination":destination}))?;
+        let (url,method,body)=request.destination(1234)?;
+        assert_eq!(url.path(),format!("/api/v1/agent/csv-modeling/sessions/{sid}/runs/{run}/files/search.json"));
+        assert_eq!(method,Method::GET);assert!(body.is_none());
+        for filename in ["../search.json","arbitrary.json"] {
+            assert!(parse_request(json!({"op":"csv_model_download","session_id":sid,"run_id":run,"filename":filename,"destination":destination})).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn csv_modeling_abandon_is_a_fixed_scoped_route() -> Result<(), ForwardError> {
+        let sid="00000000-0000-0000-0000-000000000001";
+        let payload=json!({"session_id":sid,"operation_ref":"csv-ui:fixed","reason":"执行已停止"});
+        let request=parse_request(json!({"op":"csv_modeling","action":"abandon","body":payload}))?;
+        let (url,method,body)=request.destination(1234)?;
+        assert_eq!(url.path(),"/api/v1/agent/csv-modeling/abandon");
+        assert_eq!(method,Method::POST);assert_eq!(body,Some(payload));
+        for value in [json!({"op":"csv_modeling","action":"abandon","body":{"session_id":"../bad"}}),
+            json!({"op":"csv_modeling","action":"abandon"})] {
             assert!(parse_request(value).is_err());
         }
         Ok(())
@@ -1866,7 +1931,9 @@ mod streaming_tests {
                         incoming.push(byte[0]);
                     }
                     let boot=if valid_identity {"1234abcd"} else {"different"};
-                    socket.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nX-SpectrumAgent-Boot-Id: {boot}\r\nX-SpectrumAgent-Pid: 123\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\na,b\n1,2\n").as_bytes())?;
+                    let payload=if valid_identity { b"a,b\n1,2\n".repeat(4_194_305) } else { b"a,b\n1,2\n".to_vec() };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nX-SpectrumAgent-Boot-Id: {boot}\r\nX-SpectrumAgent-Pid: 123\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",payload.len()).as_bytes())?;
+                    socket.write_all(&payload)?;
                     Ok(String::from_utf8_lossy(&incoming).into_owned())
                 });
                 let result=forward(&identity,&request);
@@ -1875,9 +1942,12 @@ mod streaming_tests {
                 assert!(incoming.to_ascii_lowercase().contains("authorization: bearer 0123456789abcdef0123456789abcdef"));
                 if valid_identity {
                     assert_eq!(result?["saved"],true);
-                    assert_eq!(std::fs::read(&path)?,b"a,b\n1,2\n");
+                    let data=std::fs::read(&path)?;
+                    assert_eq!(data.len(),8*4_194_305);
+                    assert_eq!(&data[..8],b"a,b\n1,2\n");
+                    assert_eq!(&data[data.len()-8..],b"a,b\n1,2\n");
                     assert_eq!(forward(&identity,&request).err().map(|e|e.error),Some("EXPORT_DESTINATION_EXISTS".into()));
-                    assert_eq!(std::fs::read(&path)?,b"a,b\n1,2\n");
+                    assert!(std::fs::read(&path)?==data,"existing download was overwritten");
                 } else {
                     assert_eq!(result.err().map(|e|e.error),Some("SESSION_IDENTITY_MISMATCH".into()));
                     assert!(!path.exists());

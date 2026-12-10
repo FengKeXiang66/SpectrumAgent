@@ -6,6 +6,24 @@ LABELS=dict(method='提取方法',name='数据集名称',source_ids='所选源�
     grouping_basis='分组依据',grouping_scope_id='分组范围',batches='采集批次',ordinary_without_complete_batches='未知批次的普通保存确认',
     precision='精度',coordinates='指定坐标',step='采样步长',radius='腐蚀半径',minimum_retained_pixels='最少保留像元',quality_filter='质量过滤')
 
+def unanswered(document,issues):
+    """Display pending answers separately; never alter issues, status or authority."""
+    answered={c.field for c in document.proposal.changes if c.action in ('set','suggest')} if document.proposal else set()
+    blocked={i['field'] for i in issues if i['category'] in ('invalid','conflict','stale','ambiguous')}
+    return [i for i in issues if i['field']!='$proposal' and
+            not (i['category']=='missing' and i['field'] in answered-blocked)]
+
+
+def question(document,issues,*,pending,ready,cancelled,exclude=()):
+    remaining=[i for i in unanswered(document,issues) if i['field'] not in exclude]
+    text='\n'.join(i['label']+'：'+i['message'] for i in remaining)
+    if document.proposal:
+        return pending+('\n仍需补充：\n'+text if text else '')
+    if document.status=='ready':return ready
+    if document.status=='cancelled':return cancelled
+    return text
+
+
 def present(document,registry):
     p=view(document,registry)
     p['issues']=[{**i,'label':LABELS.get(i['field'],'输入' if i['field'].startswith('$') else i['field'])} for i in p['issues']]
@@ -22,8 +40,6 @@ def present(document,registry):
             except ValueError:pass
         if field.name!='source_ids':display.append(dict(field=field.name,label=LABELS.get(field.name,field.name),value=parameter.value,verification=parameter.verification,source=parameter.source))
     p['fields']=display
-    p['question']='\n'.join(i['label']+'：'+i['message'] for i in p['issues'] if i['field']!='$proposal')
-    if document.proposal:p['question']+='\n已整理本轮参数更新，请在光谱提取卡片核对并接受；尚未执行。'
-    elif document.status=='ready':p['question']='输入与参数已整理，请核对光谱提取卡片并明确执行。'
-    elif document.status=='cancelled':p['question']='本次配置已取消，没有执行提取。'
+    p['question']=question(document,p['issues'],pending='本轮回答已整理，请核对卡片中的更新并点击“接受以上回答与建议”。接受后才会更新配置，尚未执行。',
+        ready='输入与参数已整理，请核对光谱提取卡片并明确执行。',cancelled='本次配置已取消，没有执行提取。')
     return p

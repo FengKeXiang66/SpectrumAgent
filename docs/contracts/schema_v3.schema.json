@@ -319,7 +319,6 @@
           "items": {
             "type": "string"
           },
-          "maxItems": 999999,
           "minItems": 1,
           "title": "Feature Columns",
           "type": "array"

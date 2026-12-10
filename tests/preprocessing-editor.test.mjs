@@ -34,13 +34,14 @@ test('classification and recipe parameter contracts remain distinct', () => {
   assert.equal(recipeMemberStatus({ recipe_id: 'same', members: [{ cube_id: 'cube', recipe_id: 'same', status: 'ready' }] }, 'cube'), 'ready');
 });
 
-test('conversation exposes two form modes and serializes only a fixed read operation', async () => {
+test('conversation retains parameter forms without parallel workflow entries and serializes only a fixed read operation', async () => {
   const server = await createServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
   try {
     const { default: Fields } = await server.ssrLoadModule('/src/components/assistant/ClassificationPreprocessingFields.tsx');
     const { default: PipelineEditor } = await server.ssrLoadModule('/src/components/preprocess/PipelineEditor.tsx');
     const { agentClient } = await server.ssrLoadModule('/src/components/assistant/api.ts');
     const { default: AssistantBar } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+    const { CsvWorkflowProvider } = await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
     const { default: useSession } = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const calls = [];
     const client = agentClient(async (command, body) => { calls.push([command, body]); return { kind: 'recipe' }; });
@@ -55,9 +56,11 @@ test('conversation exposes two form modes and serializes only a fixed read opera
     assert.match(recipe, /sg_derivative/); assert.match(recipe, /order/);
     function Probe() {
       const session = useSession({ enabled: true, generation: 1 });
-      return createElement(AssistantBar, { session: {...session, projectId:'test-project', canSend:true}, onHistory() {}, onViewer() {} });
+      const value = {...session, projectId:'test-project', canSend:true};
+      return createElement(CsvWorkflowProvider, {session:value}, createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}}));
     }
     const html = renderToStaticMarkup(createElement(Probe));
-    assert.match(html, /分类预处理参数/); assert.match(html, /回归／高级配方参数/);
+    assert.doesNotMatch(html, /分类预处理参数|回归／高级配方参数|主输入框用途/);
+    assert.match(html, /当前阶段：/);
   } finally { await server.close(); }
 });

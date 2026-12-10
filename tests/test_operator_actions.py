@@ -545,12 +545,16 @@ def test_active_actions_block_lifecycle_and_completed_receipts_survive_move_and_
     service,sid,*_=actions
     app=actions[5]
     card,receipt=accepted(actions)
+    with connect_database(service.database) as db:
+        db.execute("UPDATE operator_action SET status='running',executor=? WHERE action_id=?",(service.executor,receipt['receipt_id']))
     denied('SESSION_BUSY',lambda:app.state.agent_sessions.archive(sid))
     with connect_database(service.database) as db:project=projects.current(db)
     manager=projects.Projects(service.database)
     preview=manager.deletion_preview(project)
     denied('PROJECT_BUSY',lambda:manager.delete(project,preview['name'],preview['confirmation_token']))
     denied('PROJECT_BUSY',lambda:set_project_paths(service.paths,project,'',str(tmp_path/'busy-move')))
+    with connect_database(service.database) as db:
+        db.execute("UPDATE operator_action SET status='accepted',executor=NULL WHERE action_id=?",(receipt['receipt_id'],))
     service.dispatch(receipt['receipt_id'])
     final=service.query(sid,receipt['receipt_id'])
     set_project_paths(service.paths,project,'',str(tmp_path/'moved'))
@@ -706,7 +710,7 @@ def test_action_execution_copy_is_read_only_and_original_recipe_stays_editable(a
     denied('ACTION_STALE',lambda:service.submit(sid,card['action']))
 
 
-def test_unknown_execution_is_still_busy_for_project_and_session_lifecycle(actions,tmp_path):
+def test_unknown_execution_allows_archive_and_delete_but_still_blocks_move(actions,tmp_path):
     service,sid,*_=actions
     app=actions[5]
     _,receipt=accepted(actions)
@@ -715,9 +719,33 @@ def test_unknown_execution_is_still_busy_for_project_and_session_lifecycle(actio
     service.fault=fault
     with pytest.raises(Crash):service.dispatch(receipt['receipt_id'])
     assert service.query(sid,receipt['receipt_id'])['status']=='needs_reconciliation'
-    denied('SESSION_BUSY',lambda:app.state.agent_sessions.archive(sid))
     with connect_database(service.database) as db:project=projects.current(db)
     denied('PROJECT_BUSY',lambda:set_project_paths(service.paths,project,'',str(tmp_path/'unknown-move')))
+    original=service.query(sid,receipt['receipt_id'])
+    assert app.state.agent_sessions.archive(sid)['archived']
+    assert service.query(sid,receipt['receipt_id'])==original
+    manager=projects.Projects(service.database)
+    preview=manager.deletion_preview(project)
+    assert manager.delete(project,preview['name'],preview['confirmation_token'])['deleted']
+
+
+def test_undispatched_action_does_not_block_removal_or_restart_after_deletion(actions):
+    service,sid,*_=actions
+    app=actions[5]
+    _,receipt=accepted(actions)
+    original=service.query(sid,receipt['receipt_id'])
+    assert app.state.agent_sessions.archive(sid)['archived']
+    assert service.query(sid,receipt['receipt_id'])==original
+    denied('ACTION_SCOPE_MISMATCH',lambda:service.dispatch(receipt['receipt_id']))
+    with connect_database(service.database) as db:project=projects.current(db)
+    manager=projects.Projects(service.database)
+    preview=manager.deletion_preview(project)
+    assert manager.delete(project,preview['name'],preview['confirmation_token'])['deleted']
+    worker=service.start(receipt['receipt_id'])
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    with connect_database(service.database) as db:
+        assert not db.execute('SELECT 1 FROM operator_action WHERE action_id=?',(receipt['receipt_id'],)).fetchone()
 
 
 def test_catalog_null_without_reasons_is_not_an_admission_grant(actions,monkeypatch):

@@ -1,6 +1,7 @@
 import type { CatalogRecord } from '../datasets/types';
 import type { InferenceDraft } from './InferenceDraftCard';
 import type { ChatEntry, Scalars } from './sse';
+import type {PipelineProgress} from './pipeline-progress';
 
 export function inferenceDraft(summary: Scalars): InferenceDraft | undefined {
   if (typeof summary.inference_card_json !== 'string') return;
@@ -108,7 +109,7 @@ const annotate = action('开始标注尚未标注的数据');
 const multistudy = operatorGroups[4].actions[0];
 const backToTraining = action('返回修改训练方案', '回到训练方案编辑');
 
-function deriveStage(records: readonly GuideRecord[], catalogPhase: string | undefined,
+function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string | undefined,
   entries: readonly ChatEntry[], tasks: GuideTaskStatuses): Guide {
   const cards = guideCards(entries, tasks);
   const draft = entries[cards.latestDraft];
@@ -191,7 +192,7 @@ export function workflowGuide({ projectId, records, catalogPhase, state }: {
   catalogPhase?: string;
   state: { entries: readonly ChatEntry[]; pending: unknown };
 }, tasks: GuideTaskStatuses = {}) {
-  const stage = projectId ? deriveStage(records, catalogPhase, state.entries, tasks)
+  const stage = projectId ? deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
   const steps = progressLabels.map((label, index) => ({
     label, status: index < stage.progress ? 'done' : index === stage.progress ? 'current' : 'upcoming',
@@ -212,15 +213,64 @@ export function guideUndo(current: string, last: GuideFill | null): string | und
   return current === last?.prompt ? last.previous : undefined;
 }
 
-// The CSV workflow uses current trusted projections, never old chat cards or
-// image workflow_status as evidence that a CSV training input is ready.
-export function currentWorkflowGuide(facts:{mode:'chat'|'extraction'|'csv'|'modeling';savedInput:boolean;csvInput:boolean;taskStatus?:string;ready?:boolean}){
-  const progress=facts.mode==='modeling'?(facts.taskStatus==='succeeded'?3:facts.taskStatus||facts.ready?2:facts.csvInput?1:0):facts.mode==='csv'?(facts.taskStatus==='succeeded'?3:2):facts.mode==='extraction'?(facts.taskStatus==='succeeded'?3:facts.savedInput?2:1):0;
-  const labels=facts.mode==='modeling'?['选择 CSV','核验输入与目标','配置、冻结划分与训练','评价与逐行结果','新数据预测（未适配）']:facts.mode==='csv'?['导入／选择 CSV','核验 CSV','有序预处理','新 CSV','基础分类／回归建模','结果（预测未适配）']:['导入','保存标注 JSON','光谱提取','CSV','可选预处理 → 新 CSV','基础分类／回归建模','结果（预测未适配）'];
-  const note=facts.taskStatus?`原任务状态：${facts.taskStatus}。请查询或核对原任务，不自动重新计算。`:
-    facts.mode==='modeling'?(facts.csvInput?'使用指定 CSV 当前特征建模。先补参并审阅服务端冻结划分，再明确训练；无需先执行预处理或影像 B01。':'请选择本项目已登记的规范 CSV；提取、预处理和合规外部 CSV 共用此入口。'):
-    facts.mode==='csv'?(facts.csvInput?'当前为指定 CSV 的无拟合预处理；原数据不覆盖。':'请选择本项目已登记的规范 CSV。外部 CSV 可直接从表格阶段接入，无需影像 B01。'):
-    facts.mode==='extraction'?(facts.savedInput?'从当前选定源影像和固定的已保存标注提取光谱，保存为 CSV。':'请选择源影像与已保存标注；没有保存标注时请先在标注工作台保存。'):
-    '普通对话与历史实验兼容入口。新流程可选择光谱提取、CSV 无拟合预处理或基础分类／回归建模；新数据预测尚未适配。';
-  return {note:note+(facts.ready?' 参数完整仍需核对并明确执行。':''),steps:labels.map((label,index)=>({label,status:index===progress?'current':index<progress?'done':'upcoming'}))};
+export type PipelineStage='unknown'|'import'|'annotation'|'extraction'|'csv'|'preprocessing'|'modeling'|'results';
+export type PipelineFacts={
+  phase:'loading'|'ready'|'error';
+  sources:readonly {cube_id:string;annotation_version_id:string|null}[];
+  tables:readonly {id:string;storage_kind:string;history?:readonly unknown[]}[];
+  modelRuns:readonly {id:string;table_id:string}[];
+  selectedTableId?:string;
+  progress?:PipelineProgress|null;
+  review?:{kind:'extraction'|'preprocessing'|'modeling';status?:string;taskStatus?:string;hasDataset?:boolean;hasModel?:boolean}|null;
+};
+export const pipelineLabels=['导入','保存标注','光谱提取','CSV','预处理','建模','结果'] as const;
+export const pipelineStageNames:Record<PipelineStage,string>={unknown:'状态未知',import:'导入',annotation:'保存标注',extraction:'光谱提取',csv:'CSV',preprocessing:'预处理',modeling:'建模',results:'结果'};
+const stageOrder:PipelineStage[]=['import','annotation','extraction','csv','preprocessing','modeling','results'];
+
+// An unfinished trusted draft/task owns the working stage. Historical chat
+// suggestions and a manually selected display mode are never evidence here.
+export function deriveStage(facts:PipelineFacts):PipelineStage {
+  if(facts.phase!=='ready')return 'unknown';
+  const r=facts.review,p=facts.progress;
+  if(p){
+    if(p.tableId&&!facts.tables.some(t=>t.id===p.tableId&&t.storage_kind==='csv_v3'))return 'unknown';
+    if(r&&r.status!=='cancelled'&&!['succeeded','failed'].includes(r.taskStatus??'')&&r.kind!==p.stage)return 'unknown';
+    switch(p.stage){
+      case 'results':return 'results';
+      case 'modeling':return r?.kind==='modeling'&&r.taskStatus==='succeeded'?'results':'modeling';
+      case 'preprocessing':return r?.kind==='preprocessing'&&r.taskStatus==='succeeded'&&r.hasDataset?'modeling':'preprocessing';
+      case 'csv':return 'csv';
+      case 'extraction':return r?.kind==='extraction'&&r.taskStatus==='succeeded'&&r.hasDataset?'csv':facts.sources.length?'extraction':'unknown';
+      case 'annotation':return facts.sources.length?'annotation':'unknown';
+      case 'import':if(facts.sources.length)return 'annotation';break;
+    }
+  }
+  if(r&&r.status!=='cancelled'){
+    if(r.taskStatus!=='succeeded')return r.kind;
+    if(r.kind==='modeling')return 'results';
+    if(r.kind==='preprocessing'&&r.hasDataset)return 'modeling';
+    return 'csv';
+  }
+  if(facts.modelRuns.length)return 'results';
+  if(facts.tables.length)return 'csv';
+  if(facts.sources.some(s=>s.annotation_version_id))return 'extraction';
+  if(facts.sources.length)return 'annotation';
+  return 'import';
+}
+
+export function currentWorkflowGuide(facts:PipelineFacts){
+  const stage=deriveStage(facts),progress=stageOrder.indexOf(stage);
+  const csvEntry=!facts.sources.length&&facts.tables.some(t=>t.storage_kind==='csv_v3');
+  const notes:Record<PipelineStage,string>={
+    unknown:facts.phase==='error'?'读取项目数据状态失败，请刷新核对后继续。原草稿和任务仍保留。':'正在核对影像、已保存标注、CSV 和模型结果，请稍候。',
+    import:'先导入影像；已有 CSV 可从 CSV 核对接入，再按顺序继续。',
+    annotation:'确认类别并保存区域标注，准备好后确认进入光谱提取。',
+    extraction:'从已保存标注提取光谱并保存为 CSV。只显示当前提取阶段的算子。',
+    csv:'核对 CSV、标签和数据统计，确认后进入预处理。',
+    preprocessing:'仅处理已确认的 CSV，完成本步后进入建模。',
+    modeling:'使用上一步产物配置模型，核对划分后明确训练。',
+    results:'流程已完成，仅查看、解释和下载结果。',
+  };
+  return {stage,label:pipelineStageNames[stage],note:notes[stage],steps:pipelineLabels.map((label,index)=>({label,
+    status:(csvEntry&&(index===1||index===2)&&progress>index?'skipped':index===progress?'current':index<progress?'done':'upcoming') as 'skipped'|'current'|'done'|'upcoming'}))};
 }

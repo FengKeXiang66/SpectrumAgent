@@ -20,7 +20,7 @@ export function extractionPrompt(method:ExtractionMethod){
   const verb={specified_pixels:'按我指定的原图坐标顺序提取有效像元光谱',region_center:'提取各区域中心实际像元的光谱',
     stride:'按固定步长提取有效区域内的像元光谱',region_mean:'提取各区域的均值光谱',region_median:'提取各区域的中位数光谱',
     eroded_mean:'腐蚀各有效区域后提取均值光谱'}[method];
-  return `请从所选源影像的已保存标注${verb}，保留标注分类标签，分组未知，保存为 CSV。缺少必要参数或批次信息时请询问我。`;
+  return `从所选影像的已保存标注${verb}，保留分类标签，分组未知，保存 CSV。缺参请询问。`;
 }
 export function boundExtractionAnswer(text:string,draft:{draft_id:string;revision:number}){
   return `草稿 ${draft.draft_id} 修订 ${draft.revision}：${text}`;

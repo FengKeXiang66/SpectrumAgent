@@ -9,19 +9,12 @@ PARTITION=('task','split_mode','grouping','seed','test_fraction','train_batches'
 def partition(values):return {k:values[k] for k in PARTITION if k in values}
 
 def preflight(data,values,n_train):
-    width=data.X.shape[1];state_bytes=0
+    width=data.X.shape[1]
     for step in compile_steps(values):
         if step.op=='pca':
             if step.n_components>min(n_train-1,width):
                 fail('PCA 分量数超过实际训练行数减一或当前特征数；不自动裁减','CSV_MODEL_PCA_CAPACITY')
-            if step.n_components*width*8>16*1024*1024:
-                fail('单步 PCA 分量状态超过16MiB预算','CSV_MODEL_RESOURCE_LIMIT')
-            if n_train*width*24+min(n_train,width)**2*8>256*1024*1024:
-                fail('PCA 稠密计算预算超过256MiB估计上限；不降级算法','CSV_MODEL_RESOURCE_LIMIT')
-            state_bytes+=(step.n_components*width+width+3*step.n_components)*8
             width=step.n_components
-        else:state_bytes+=width*(24 if step.op=='standard_scale' else 8)
-    if state_bytes>20*1024*1024:fail('训练处理链原始冻结数组合计超过20MiB预算','CSV_MODEL_RESOURCE_LIMIT')
     if values['model']=='pls' and values['n_components']>min(n_train-1,width):
         fail('PLS 潜变量超过变换后的训练特征容量；实际秩将在拟合后进一步核验','CSV_MODEL_COMPONENTS')
 

@@ -10,18 +10,16 @@ from spectrumagent.contracts.csv_v3 import encode_csv, missing_statistics, targe
 from spectrumagent.contracts import schema_v2 as v2
 from spectrumagent.contracts import schema_v3 as v3
 from .models import Mapping
-from .store import Bundle, MAX_VALUES, fail, json_bytes, json_value, sha
+from .store import Bundle, fail, json_bytes, json_value, sha
 
 
 def external_rows(raw, encoding):
     text=raw.decode(encoding)
     all_rows=list(csv.reader(StringIO(text,newline=''),strict=True))
-    if len(all_rows)>50001 or all_rows and len(all_rows[0])>4105:fail('外部 CSV 行列超过资源限制','CSV_RESOURCE_LIMIT')
     if len(all_rows)<2 or not all_rows[0] or len(set(all_rows[0]))!=len(all_rows[0]) or any(not c for c in all_rows[0]):
         fail('CSV 表头须非空且不重复；必须至少一行数据')
     header,rows=all_rows[0],all_rows[1:]
-    if any(len(row)!=len(header) for row in rows) or len(rows)*len(header)>MAX_VALUES+len(rows)*9:
-        fail('CSV 行列不整齐或超过内存限制','CSV_RESOURCE_LIMIT')
+    if any(len(row)!=len(header) for row in rows):fail('CSV 行列不整齐')
     return header,rows
 
 
@@ -48,7 +46,6 @@ def fragments(raw, mapping, source_id):
     header,rows=external_rows(raw,mapping.encoding)
     columns=[*mapping.feature_columns,*[v for v in (mapping.target_column,mapping.sample_column,mapping.batch_column,mapping.source_column) if v is not None]]
     if any(c not in header for c in columns):fail('映射列不在固定原文件中')
-    if len(rows)*len(mapping.feature_columns)>MAX_VALUES:fail('特征值数量超过250000','CSV_RESOURCE_LIMIT')
     index={key:header.index(key) for key in header}
     def column(name):return [r[index[name]] or None for r in rows] if name else [None]*len(rows)
     X=[[number(r[index[name]],mapping.storage_dtype,mapping.missing_tokens) for name in mapping.feature_columns] for r in rows]

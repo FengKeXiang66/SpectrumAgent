@@ -3,7 +3,7 @@ import {open,save} from '@tauri-apps/plugin-dialog';
 import type {AssistantSession} from './useSession';
 import {useCsvWorkflow} from './csv-workflow';
 import {requestError} from './sse';
-import {spectralTables,type CsvPreview,type SpectralTable,type TableRun,type TableStage,type TableStep} from './spectral-table-api';
+import {spectralTables,type CsvPreview,type SpectralTable,type TableRun,type TableStage} from './spectral-table-api';
 
 const stages:Record<TableStage,string>={raw_dn:'原始 DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
 const metricNames:Record<string,string>={accuracy:'准确率',macro_f1:'宏平均 F1',rmse:'RMSE',mae:'MAE',r2:'R²'};
@@ -33,12 +33,7 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
   const [path,setPath]=useState(''),[encoding,setEncoding]=useState('utf-8-sig'),[preview,setPreview]=useState<CsvPreview|null>(null);
   const [name,setName]=useState(''),[columns,setColumns]=useState<string[]>([]),[target,setTarget]=useState(''),[sample,setSample]=useState('');
   const [stage,setStage]=useState(''),[unit,setUnit]=useState('nm'),[waves,setWaves]=useState('');
-  const [tableId,setTableId]=useState(''),[modelId,setModelId]=useState('');
-  const [steps,setSteps]=useState<TableStep[]>([]);
-  const [task,setTask]=useState('classification'),[model,setModel]=useState('pls');
-  const [fraction,setFraction]=useState('0.2'),[seed,setSeed]=useState('42'),[components,setComponents]=useState('2');
-  const [C,setC]=useState('1'),[trees,setTrees]=useState('100');
-  const [independent,setIndependent]=useState(false),[repeat,setRepeat]=useState(false);
+  const [tableId,setTableId]=useState('');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
   const [expanded,setExpanded]=useState(false);
   const [axisKind,setAxisKind]=useState(''),[dtype,setDtype]=useState(''),[targetKind,setTargetKind]=useState(''),[targetDtype,setTargetDtype]=useState('');
@@ -52,6 +47,7 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
     if(destination){await spectralTables.download(table_id,filename,destination);setStatus('已保存经核验的原产物副本。');}
   }
   async function importCurrent(){
+    if(!['import','csv'].includes(workflow.stage))throw Error('只能在导入或 CSV 核对步骤导入表格。');
     const choices={client_request_id:requestId.current,axis_kind:axisKind,dtype,target_kind:targetKind,target_dtype:targetDtype,batch_column:batch,ordinary};
     if(!preview)throw Error('请先预览固定输入');
     const common:Record<string,unknown>=native?{client_request_id:requestId.current,name:name||preview.name,source:{mode:'canonical',path:path.trim(),source_sha256:preview.sha256,metadata_path:metaPath,evidence_path:evidencePath},mapping:null,ordinary_without_complete_batches:ordinary?true:null}
@@ -61,7 +57,9 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
     const session_id=await session.ensureSession();const ticket=session.currentEpoch();
     const result=await spectralTables.call<{dataset?:SpectralTable;operation_ref:string;draft_token?:string;review_token?:string;draft?:{question:string};task?:{status:string}}>('import',{...common,session_id});
     if(!mounted.current||!session.isCurrentEpoch(ticket))return;
-    if(result.dataset){setTables(rows=>rows.some(r=>r.id===result.dataset!.id)?rows:[...rows,result.dataset!]);setTableId(result.dataset.id);setPreview(null);setPending(null);setNewImport(false);requestId.current=crypto.randomUUID();setStatus('已保存 CSV 权威数据集：'+result.dataset.data_relative);await session.refreshProjects();}
+    if(result.dataset){setTables(rows=>rows.some(r=>r.id===result.dataset!.id)?rows:[...rows,result.dataset!]);setTableId(result.dataset.id);setPreview(null);setPending(null);setNewImport(false);requestId.current=crypto.randomUUID();setStatus('已保存 CSV 权威数据集：'+result.dataset.data_relative);
+      window.dispatchEvent(new CustomEvent('spectrumagent:spectral-tables-changed',{detail:{projectId:session.projectId,id:result.dataset.id}}));
+      await session.refreshProjects();}
     else {setPending(result);setStatus(result.draft?.question||('原任务状态：'+result.task?.status+'；请查询或明确恢复原任务'));}
   }
   const mounted=useRef(true);
@@ -89,7 +87,7 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
   useEffect(()=>{
     if(!session.enabled)return;
     let active=true;
-    void spectralTables.call<{tables:SpectralTable[];runs:TableRun[]}>('list').then(page=>{if(active){setTables(page.tables);setRuns(page.runs);setTableId(id=>id||page.tables.at(-1)?.id||'');setModelId(id=>id||page.runs.filter(row=>row.kind==='model').at(-1)?.id||'');}}).catch(e=>{if(active)setError(requestError(e));});
+    void spectralTables.call<{tables:SpectralTable[];runs:TableRun[]}>('list').then(page=>{if(active){setTables(page.tables);setRuns(page.runs);setTableId(id=>id||page.tables.at(-1)?.id||'');}}).catch(e=>{if(active)setError(requestError(e));});
     return()=>{active=false;};
   },[session.enabled]);
   async function perform(action:()=>Promise<void>){
@@ -97,29 +95,9 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
     try{await action();}catch(e){if(mounted.current&&session.isCurrentEpoch(ticket))setError(requestError(e));}
     finally{if(mounted.current)setBusy(false);}
   }
-  async function operate(action:'preprocess'|'train'|'predict'){
-    await perform(async()=>{
-      const session_id=await session.ensureSession();const ticket=session.currentEpoch();
-      const common={session_id,table_id:tableId,steps,allow_reprocess:repeat};
-      if(action==='preprocess'){
-        const result=await spectralTables.call<SpectralTable>(action,common);
-        if(!mounted.current||!session.isCurrentEpoch(ticket))return;
-        setTables(rows=>[...rows,result]);setTableId(result.id);setSteps([]);setRepeat(false);
-        setStatus('已保存预处理后的独立光谱表：'+result.data_relative);
-      }else{
-        const body=action==='train'?{...common,task,model,test_fraction:Number(fraction),seed:Number(seed),n_components:Number(components),C:Number(C),n_estimators:Number(trees),independent_rows:independent}
-          :{session_id,table_id:tableId,run_id:modelId};
-        const result=await spectralTables.call<TableRun>(action,body);
-        if(!mounted.current||!session.isCurrentEpoch(ticket))return;
-        setRuns(rows=>[...rows,result]);if(result.kind==='model')setModelId(result.id);
-        setStatus('已保存'+(result.kind==='model'?'模型、评价与逐样本预测':'预测结果')+'：'+result.output_relative);
-      }
-      await session.refreshProjects();
-    });
-  }
   return <details className="spectral-tables" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary>CSV 光谱表 · 保存、读取与历史结果（{tables.length}）</summary>
-    <p>每行是观测；样品身份与批次须明确声明。支持规范 CSV＋v3 或外部字段映射，无需进入图像标注。无拟合预处理和基础分类／回归建模请在现有右侧栏操作；新数据预测尚未适配。</p>
-    <fieldset disabled={disabled}><legend>导入光谱表</legend>
+    <p>导入外部 CSV，或查看、下载本项目光谱表。每行是一条观测，按右侧七步流程继续。</p>
+    {['import','csv'].includes(workflow.stage)&&<fieldset disabled={disabled}><legend>导入光谱表</legend>
       <label><input type="checkbox" checked={native} onChange={e=>{setNative(e.target.checked);setLegacyId('');setPending(null);requestId.current=crypto.randomUUID();}}/>原文件为 SA-CSV-3，并有完整 v3 元数据及证据</label>
       {native&&<><label>元数据 JSON 文件<input value={metaPath} onChange={e=>setMetaPath(e.target.value)}/></label><label>证据 JSON 文件<input value={evidencePath} onChange={e=>setEvidencePath(e.target.value)}/></label></>}
       <label>CSV 文件<input value={path} placeholder="选择或填写 CSV 文件路径" onChange={e=>{setPath(e.target.value);setPreview(null);}}/></label>
@@ -148,32 +126,16 @@ export default function SpectralTablesPanel({session}:{session:AssistantSession}
         {pending&&<><p>{pending.draft?.question}</p><button type="button" disabled={!pending.draft_token&&!pending.review_token} onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();await spectralTables.call('cancel-draft',{session_id,operation_ref:pending.operation_ref,review_token:pending.draft_token||pending.review_token});setPending(null);requestId.current=crypto.randomUUID();setStatus('配置草稿已取消，原记录保留。');})}>取消当前导入草稿</button><button type="button" onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<NonNullable<typeof pending>>('review',{session_id,operation_ref:pending.operation_ref});setPending(r);})}>读取当前追问草稿</button><button type="button" disabled={!pending.draft_token} onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<NonNullable<typeof pending>>('accept-answer',{session_id,operation_ref:pending.operation_ref,review_token:pending.draft_token});setPending(r);setStatus('回答已记录；配置完整后可确认导入。');})}>接受已展示的回答</button><button type="button" onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<{task:{status:string}}>('task',{session_id,operation_ref:pending.operation_ref});setStatus('原任务状态：'+r.task.status);})}>查询原任务</button><button type="button" onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<{task:{status:string}}>('resume',{session_id,operation_ref:pending.operation_ref});setStatus('原任务恢复状态：'+r.task.status);})}>明确恢复原保存任务</button></>}
 
       </>}
-    </fieldset>
-    {!!tables.length&&<fieldset disabled={disabled}><legend>从当前数据阶段继续处理</legend>
-      <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);setSteps([]);setRepeat(false);setIndependent(false);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
+    </fieldset>}
+    {!!tables.length&&<fieldset disabled={disabled}><legend>本项目 CSV 产物（只读）</legend>
+      <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
       {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
-      {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'CSV＋v3 为权威产物；缓存可丢弃。可在右侧栏进行无拟合预处理。'}</p>
+      {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'按右侧当前步骤继续预处理或建模。'}</p>
         <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
-        {selected.storage_kind==='csv_v3'&&<button type="button" disabled={workflow.busy} onClick={()=>workflow.useCsv(selected.id)}>使用该 CSV 进行预处理</button>}
-        {selected.storage_kind==='csv_v3'&&<button type="button" disabled={workflow.busy} onClick={()=>workflow.useModeling(selected.id)}>使用该 CSV 建模（无需预处理）</button>}
+        {selected.storage_kind==='csv_v3'&&workflow.stage==='csv'&&<button type="button" disabled={workflow.busy} onClick={()=>workflow.selectTable(selected.id)}>选作本步核对 CSV</button>}
         {selected.storage_kind==='csv_v3'&&['metadata.json','evidence.json'].map(filename=><button key={filename} type="button" onClick={()=>void perform(async()=>{await downloadCurrent(selected.id,filename);})}>下载 {filename}</button>)}
-        {selected.storage_kind==='legacy_readonly'&&<button type="button" onClick={()=>{setNative(false);setLegacyId(selected.id);setPreview({name:selected.name,sha256:selected.sha256,columns:['sample_id','target',...Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0'))],row_count:selected.n_samples,preview:[],suggested_spectra:[],suggested_sample:'',suggested_target:''});setName(selected.name+' · CSV');setColumns(Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0')));setSample('');setTarget(selected.has_target?'target':'');setStage('');setWaves(selected.wavelengths_nm.join(','));setOrdinary(false);requestId.current=crypto.randomUUID();}}>明确另存为 CSV（保留原 NPZ）</button>}
+        {selected.storage_kind==='legacy_readonly'&&workflow.stage==='csv'&&<button type="button" onClick={()=>{setNative(false);setLegacyId(selected.id);setPreview({name:selected.name,sha256:selected.sha256,columns:['sample_id','target',...Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0'))],row_count:selected.n_samples,preview:[],suggested_spectra:[],suggested_sample:'',suggested_target:''});setName(selected.name+' · CSV');setColumns(Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0')));setSample('');setTarget(selected.has_target?'target':'');setStage('');setWaves(selected.wavelengths_nm.join(','));setOrdinary(false);requestId.current=crypto.randomUUID();}}>明确另存为 CSV（保留原 NPZ）</button>}
       </>}
-      <p>有序无拟合预处理已接入右侧“引导与算子”；不在此处重复配置。</p>
-      <details><summary>历史计算配置（只读兼容；新 CSV 建模请使用右侧栏）</summary>
-      <label>建模任务<select value={task} onChange={e=>setTask(e.target.value)}><option value="classification">分类（标签可以是文本或数值类别）</option><option value="regression">回归（连续数值目标）</option></select></label>
-      <label>模型<select value={model} onChange={e=>setModel(e.target.value)}><option value="pls">{task==='classification'?'PLS-DA':'PLS 回归'}</option><option value="svm">{task==='classification'?'SVM':'SVR'}</option><option value="rf">随机森林</option></select></label>
-      {model==='pls'&&<label>潜变量数量<input type="number" min={1} value={components} onChange={e=>setComponents(e.target.value)}/></label>}
-      {model==='svm'&&<label>C<input type="number" min={0.001} step="any" value={C} onChange={e=>setC(e.target.value)}/></label>}
-      {model==='rf'&&<label>树数量<input type="number" min={1} max={500} value={trees} onChange={e=>setTrees(e.target.value)}/></label>}
-      <label>测试集比例<input type="number" min={0.01} max={0.59} step={0.01} value={fraction} onChange={e=>setFraction(e.target.value)}/></label>
-      <label>划分随机种子<input type="number" min={0} value={seed} onChange={e=>setSeed(e.target.value)}/></label>
-      {!selected?.sample_grouped&&<label><input type="checkbox" checked={independent} onChange={e=>setIndependent(e.target.checked)}/>确认每行是独立样品，不包含同一样品的重复测量</label>}
-      <p>此处保留历史配置与结果视图；CSV 计算适配未交付，执行按钮停用。</p>
-      <button type="button" disabled={true||!selected?.has_target||(!selected?.sample_grouped&&!independent)} onClick={()=>void operate('train')}>{busy?'正在执行…':'确认方案并建模'}</button>
-      {!!runs.filter(row=>row.kind==='model').length&&<><label>本项目已训练模型<select value={modelId} onChange={e=>setModelId(e.target.value)}>{runs.filter(row=>row.kind==='model').map(row=><option key={row.id} value={row.id}>{row.name} · {row.id.slice(0,8)}</option>)}</select></label>
-        <button type="button" disabled={true} onClick={()=>void operate('predict')}>使用所选模型预测当前光谱表</button></>}
-      </details>
     </fieldset>}
     {busy&&<p role="status">正在读取或保存，请稍候…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
     {!!runs.length&&<details><summary>本项目光谱表处理记录（{runs.length}）</summary>{[...runs].reverse().map(row=><section key={row.id}><strong>{row.name}</strong>

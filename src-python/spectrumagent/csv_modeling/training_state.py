@@ -1,4 +1,4 @@
-"""Explicit, bounded frozen-state encoding for SpectralPipeline; never fits on read."""
+"""Explicit frozen-state encoding for SpectralPipeline; never fits on read."""
 import base64
 from pathlib import Path
 from hashlib import sha256
@@ -7,12 +7,11 @@ import sklearn
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 from spectrumagent.experiments.pipeline import SpectralPipeline
-from spectrumagent.csv_store.store import fail,json_bytes
+from spectrumagent.csv_store.store import fail
 from spectrumagent.tasks.service import digest
 from spectrumagent.operator_catalog import identity
 
 PROFILE='csv-training-preprocessing/1'
-MAX_STATE=32*1024*1024
 SCALER_KEYS=('mean_','var_','scale_','n_samples_seen_','n_features_in_')
 PCA_KEYS=('mean_','components_','explained_variance_','explained_variance_ratio_','singular_values_','noise_variance_','n_components_','n_features_in_','n_samples_')
 
@@ -37,7 +36,7 @@ def decode(value):
     try:
         if set(value)!={'dtype','shape','encoding','data'} or value['encoding']!='base64-le':raise ValueError('array layout')
         dtype=np.dtype(value['dtype']);shape=value['shape'];raw=base64.b64decode(value['data'],validate=True)
-        if dtype.kind not in 'fiub' or dtype.byteorder=='>' or len(shape)>2 or any(type(n) is not int or n<0 for n in shape) or len(raw)>MAX_STATE:raise ValueError('array bounds')
+        if dtype.kind not in 'fiub' or dtype.byteorder=='>' or len(shape)>2 or any(type(n) is not int or n<0 for n in shape):raise ValueError('array layout')
         a=np.frombuffer(raw,dtype=dtype).reshape(shape).copy()
         if not np.isfinite(a).all():raise ValueError('nonfinite state')
         return a
@@ -69,7 +68,6 @@ def snapshot(pipeline,data,plan,context):
     value['state_sha256']=digest(value)
     value['transform_fingerprint']=digest(dict(profile=PROFILE,input=value['input'],split_id=value['split_id'],
         training_rows=value['train_row_ids_sha256'],state_sha256=value['state_sha256'],output_axis=axis))
-    if len(json_bytes(value))>MAX_STATE:fail('冻结处理状态超过32MiB上限','CSV_MODEL_RESOURCE_LIMIT')
     return value
 
 def restore(value):

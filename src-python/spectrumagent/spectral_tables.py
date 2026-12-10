@@ -29,11 +29,11 @@ def fail(message, code='SPECTRAL_TABLE_INVALID'):
 
 def csv_rows(path, encoding):
     from spectrumagent.csv_store.convert import external_rows
-    from spectrumagent.csv_store.store import bounded, MAX_CSV
+    from spectrumagent.csv_store.store import bounded
     path = Path(path)
     if not path.is_absolute() or path.suffix.lower() != '.csv':
         fail('请选择 CSV 文件绝对路径')
-    raw=bounded(path,MAX_CSV)
+    raw=bounded(path)
     try:header,rows = external_rows(raw,encoding)
     except (ValueError,UnicodeError,csv.Error) as error:
         fail('CSV 编码或结构不合法：'+str(error)[:300])

@@ -95,7 +95,7 @@ def test_precision_nonfinite_exact_median_and_real_quality_rules():
     extraction=params('specified_pixels',coordinates=[dict(source_id='image-A',row=0,col=1),dict(source_id='image-A',row=0,col=0)])
     assert compute(selections([large],extraction),extraction)[0]==[[9007199254740994],[9007199254740993]]
     assert compute(selections([large],params('region_median')),params('region_median'))[0]==[[9007199254740994.0]]
-    with pytest.raises(DataError,match='预算'):selections([large],params('region_median'),median_budget=1)
+    assert compute(selections([large],params('region_median')),params('region_median'),median_memory_bytes=1)[0]==[[9007199254740994.0]]
     X=np.arange(1,26,dtype=np.float64).reshape(5,5,1);X[2,2,0]=np.nan
     source=raster(X)
     disabled=params('eroded_mean');chosen=selections([source],disabled)
@@ -350,7 +350,7 @@ def test_actual_raw_precision_nonfinite_statistics_and_canonical_download(saved,
     np.testing.assert_array_equal(CsvStore(s.paths).read(data.record['id']).X,expected)
 
 
-def test_snapshot_size_growth_before_lock_is_rechecked(saved,monkeypatch):
+def test_valid_large_snapshot_is_pinned_and_later_changes_are_rejected(saved,monkeypatch):
     _,s,c,_,version,*_=saved
     from contextlib import contextmanager
     from spectrumagent.extraction import inputs
@@ -359,10 +359,15 @@ def test_snapshot_size_growth_before_lock_is_rechecked(saved,monkeypatch):
     path=s.sessions.paths.snapshots/ref/'annotation.json'
     @contextmanager
     def racing_pin(p):
-        if Path(p)==path:
+        if Path(p)==path and path.stat().st_size<1024*1024:
             with path.open('ab') as stream:stream.write(b' '*(1024*1024))
         with original(p):yield
     monkeypatch.setattr(inputs,'readonly_pin',racing_pin)
-    with pytest.raises(DataError) as error:s.prepare(c,body(saved))
-    assert error.value.code=='EXTRACTION_RESOURCE_LIMIT'
+    request=body(saved)
+    review=s.prepare(c,request)
+    assert review['draft']['status']=='ready'
+    monkeypatch.setattr(inputs,'readonly_pin',original)
+    with path.open('ab') as stream:stream.write(b' ')
+    with pytest.raises(DataError) as error:s.commit(c,review['operation_ref'],review['review_token'])
+    assert error.value.code=='EXTRACTION_SOURCE_CHANGED'
     with connect_database(s.database) as db:assert db.execute('SELECT COUNT(*) FROM business_operation_intent').fetchone()[0]==0

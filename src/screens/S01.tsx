@@ -8,12 +8,14 @@ import ProjectManager from '../components/assistant/ProjectManager';
 import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
 import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
+import SpectralTablesPanel from '../components/assistant/SpectralTablesPanel';
 import type { GuideTaskStatuses, GuideTaskUpdate } from '../components/assistant/workflow-guide';
 import { CsvWorkflowProvider } from '../components/assistant/csv-workflow';
+import { useSidebarResize } from '../components/assistant/useSidebarResize';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
-const tabs = {guide:'引导与算子', context:'上下文', history:'历史与模型', viewer:'查看器'} as const;
+const tabs = {guide:'对话', tables:'项目 CSV', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
 const localTime = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 
@@ -25,6 +27,7 @@ function S01Content({ session }: { session: AssistantSession }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>('guide');
   const [collapsed,setCollapsed] = useState(false);
+  const sidebarResize = useSidebarResize(collapsed);
   const [viewer,setViewer] = useState<{owner:string|undefined;target:ViewerTarget}|null>(null);
   const sessionId = session.active?.id;
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -56,17 +59,19 @@ function S01Content({ session }: { session: AssistantSession }) {
     openTab('viewer');
   }
   function fillComposer(prompt: string) {
+    setTab('guide');
     session.setContent(prompt);
     const input = composerRef.current;
     if (!input) return;
-    input.focus();
     requestAnimationFrame(() => {
-      if (composerRef.current === input && input.value === prompt && input === document.activeElement)
+      if (composerRef.current === input && input.value === prompt) {
+        input.focus();
         input.setSelectionRange(prompt.length, prompt.length);
+      }
     });
   }
   const sampleRevisions = useMemo(() => sampleEvaluationRevisions(state.entries), [state.entries]);
-  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section className="assistant-s01" data-drawer={collapsed?'closed':tab==='context'||tab==='guide'?'compact':'expanded'} aria-label="S01 全屏助手">
+  return <SampleEvaluationRevisions.Provider value={sampleRevisions}><section ref={sidebarResize.rootRef} style={sidebarResize.style} className="assistant-s01" data-drawer={collapsed?'closed':'compact'} data-resizing={sidebarResize.resizing||undefined} aria-label="S01 全屏助手">
     <aside className="assistant-s01-left" aria-label="会话">
       <ProjectManager session={session} />
       <SessionScope session={session} />
@@ -91,7 +96,7 @@ function S01Content({ session }: { session: AssistantSession }) {
                 </small>
               </button>
               {confirmRemoval===item.id?<div className="agent-session-remove">
-                <p>从列表隐藏，保留实验、模型和报告。</p>
+                <p>无需完成流程即可移除。仅从列表隐藏，保留项目数据、实验、模型和报告。</p>
                 <button type="button" disabled={sessionButtonsDisabled} onClick={()=>void session.archiveSession(item.id)
                   .then(removed=>{if(removed)setConfirmRemoval(null);})}>
                   {session.archivingSessionId===item.id?'正在移除…':'确认移除'}</button>
@@ -102,7 +107,7 @@ function S01Content({ session }: { session: AssistantSession }) {
           })}
         </ul>
         {session.sessionsLoading&&<p className="agent-side-hint" role="status">正在加载会话…</p>}
-        {!session.sessions.length&&!session.sessionsLoading&&!session.sessionsError&&<p className="agent-side-hint">{session.projectId ? '本项目还没有对话。可以直接在右侧发送消息。' : '创建项目后即可开始对话。'}</p>}
+        {!session.sessions.length&&!session.sessionsLoading&&!session.sessionsError&&<p className="agent-side-hint">{session.projectId ? '本项目还没有对话。可以直接发送消息。' : '创建项目后即可开始对话。'}</p>}
       </div>
       {session.sessionsError&&<div className="agent-session-error"><p role="alert">{session.sessionsError}</p>
         {!session.sessions.length&&<button type="button" disabled={sessionButtonsDisabled}
@@ -111,20 +116,17 @@ function S01Content({ session }: { session: AssistantSession }) {
         onClick={()=>void session.loadMoreSessions()}>加载更多</button>}
     </aside>
     <div className="assistant-s01-mid">
-      <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}/>
-    </div>
-    {collapsed?<button className="work-drawer-toggle" aria-expanded={false} onClick={()=>setCollapsed(false)}>侧栏</button>:
-      <aside className="assistant-s01-right" aria-label="工作侧栏">
-        <nav className="work-tabs" aria-label="工作侧栏视图">
+        <nav className="work-tabs" aria-label="工作区视图">
           {Object.entries(tabs).map(([key,title])=><button key={key} aria-pressed={tab===key}
             onClick={()=>openTab(key as WorkTab)}>{title}</button>)}
-          <button aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button>
         </nav>
-        <div className="work-panel">
-        {tab==='guide'&&<WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
-          tasks={taskStatuses.owner===sessionId?taskStatuses.tasks:undefined} onFill={fillComposer}/>}
+      <div className="assistant-chat-view" hidden={tab!=='guide'}>
+        <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}/>
+      </div>
+      {tab!=='guide'&&<div className="work-panel assistant-main-view">
+        {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.bootId} session={session}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
-          onInfer={modelId=>session.setContent('使用模型 '+modelId+' 进行推理，数据目录为')}
+          onInfer={modelId=>fillComposer('使用模型 '+modelId+' 进行推理，数据目录为')}
           onAction={session.sendAction}
           onInferenceView={(result,fileIndex)=>openViewer({kind:'inference',result,fileIndex})}/>
           :<p role="status">{session.loading?'正在打开历史实验…':'会话尚未就绪。'}</p>)}
@@ -150,7 +152,16 @@ function S01Content({ session }: { session: AssistantSession }) {
         </li>)}</ol>
       </section>}
         </>}
-        </div>
-      </aside>}
+        </div>}
+    </div>
+    {collapsed&&<button className="work-drawer-toggle" aria-expanded={false} onClick={()=>setCollapsed(false)}>算子模板</button>}
+    <div className="assistant-sidebar-frame" hidden={collapsed}>
+    {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
+    <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
+      <header className="work-tabs"><strong>引导与算子</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button></header>
+      <div className="work-panel"><WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
+        tasks={taskStatuses.owner===sessionId?taskStatuses.tasks:undefined} onFill={fillComposer} onTables={()=>openTab('tables')}/></div>
+    </aside>
+    </div>
   </section></SampleEvaluationRevisions.Provider>;
 }

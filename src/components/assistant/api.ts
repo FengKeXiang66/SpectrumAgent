@@ -95,7 +95,7 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
-  | {op:'restore_project';project_id:string} | {op:'project_migration_preview'} | ({ op: 'create_session' } & CreateSessionInput)
+  | {op:'project_migration_preview'} | ({ op: 'create_session' } & CreateSessionInput)
   | {op:'preprocessing_editor';id:string;kind:'classification'|'recipe';cube_id?:string}
   | {op:'regression_plan';id:string}
   | {op:'study';id:string;study_id:string;action:'get'|'result'|'cancel'}
@@ -127,8 +127,8 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | { op: 'get_history'; id: string; before?: number; after?: number; limit?: number }
   | { op: 'select_cube'; id: string; cube_id: string | null } | { op: 'get_steps'; id: string } | { op: 'get_runtime' } | { op: 'send_message'; id: string; body: MessageBody };
 export type Scope = { kind: 'global' };
-export type Project = {id:string;name:string;dataset_count?:number;table_count?:number;session_count?:number;deleted_at?:string|null};
-export type ProjectList = {projects:Project[];current_project_id:string|null;deleted_projects?:Project[]};
+export type Project = {id:string;name:string;dataset_count?:number;table_count?:number;session_count?:number};
+export type ProjectList = {projects:Project[];current_project_id:string|null};
 export type ProjectDeletionPreview = Project & {dataset_count:number;session_count:number;label_count:number;recipe_count:number;experiment_count:number;table_run_count?:number;confirmation_token:string};
 export type CreateSessionInput = { scope?: Scope; request_id?: string; project_id?:string };
 export type Availability = { available_members: number | null; total_members: number; availability_checked_at: string | null;
@@ -240,8 +240,7 @@ export function agentClient(send: InvokeAgent = invoke) {
     recordLocalExchange: (id:string,body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}) => forward<HistoryPage>({op:'local_exchange',id,body}),
     selectProject: (project_id:string) => forward<{current_project_id:string}>({op:'select_project',project_id}),
     projectDeletionPreview: (project_id:string) => forward<ProjectDeletionPreview>({op:'project_deletion_preview',project_id}),
-    deleteProject: (project_id:string,confirm_name:string,confirmation_token:string) => forward<{project_id:string;deleted:boolean;current_project_id:string|null}>({op:'delete_project',project_id,confirm_name,confirmation_token}),
-    restoreProject: (project_id:string) => forward<Project>({op:'restore_project',project_id}),
+    deleteProject: (project_id:string,confirm_name:string,confirmation_token:string) => forward<{project_id:string;deleted:boolean;permanent?:boolean;current_project_id:string|null}>({op:'delete_project',project_id,confirm_name,confirmation_token}),
     createSession: (body: CreateSessionInput = {}) => forward<Session>(requests.createSession(body)),
     getSession: (id: string) => forward<SessionDetail>(requests.getSession(id)),
     listSessions,

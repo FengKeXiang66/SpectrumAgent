@@ -14,12 +14,13 @@ export function ProjectDeletionReview({preview, name, disabled, onName, onConfir
   return <section className="project-delete-review" aria-label="确认删除项目">
     <strong>删除「{preview.name}」？</strong>
     <p>{preview.dataset_count} 个数据集 · {preview.session_count} 个对话 · {preview.label_count} 个标签 · {preview.recipe_count} 个配方 · {preview.experiment_count} 个实验／寻优记录</p>
-    {!!preview.table_count&&<p>另有 {preview.table_count} 个光谱表、{preview.table_run_count??0} 条建模／预测记录，将随项目移入回收站。</p>}
-    <p>项目及其内容将从正常列表移入回收站，可恢复。原始数据文件、标注、模型和结果文件保留，数据记录仍归属原项目。</p>
+    {!!preview.table_count&&<p>另有 {preview.table_count} 个光谱表、{preview.table_run_count??0} 条建模／预测记录，将随项目一并永久删除。</p>}
+    <p>项目及其全部内容将被永久删除，无法恢复。原始数据文件（ENVI 源文件）不会被删除。</p>
+    <p>无需走完分析流程。未执行配置和已中断任务会随项目一并删除。</p>
     <p>删除当前项目后，会切换到其他可用项目；如果全部删除，则回到创建项目界面。</p>
     <label>输入项目名称确认<input value={name} disabled={disabled} autoComplete="off" onChange={e => onName(e.target.value)} /></label>
     <div className="work-actions">
-      <button type="button" className="project-danger" disabled={disabled || name !== preview.name} onClick={onConfirm}>确认移入回收站</button>
+      <button type="button" className="project-danger" disabled={disabled || name !== preview.name} onClick={onConfirm}>永久删除项目</button>
       <button type="button" disabled={disabled} onClick={onCancel}>取消</button>
     </div>
   </section>;
@@ -45,7 +46,7 @@ export default function ProjectManager({session}: {session: AssistantSession}) {
   }, [session.projectId, session.enabled, session.state.busy, session.state.entries.length, pathsOpen]);
   const disabled = session.sessionControlsDisabled || !session.enabled || busy;
   const firstProject = !session.loading && !session.projectId && !session.projects.length;
-  const allProjects = [...session.projects, ...session.deletedProjects];
+  const allProjects = session.projects;
   async function review(id: string) {
     const ticket = ++previewTicket.current;
     const epoch = session.currentEpoch();
@@ -77,7 +78,6 @@ export default function ProjectManager({session}: {session: AssistantSession}) {
         catch(e) {setError(requestError(e));} finally {setBusy(false);}
       }}>浏览保存位置…</button>
       <p>在所选位置创建独立项目文件夹，保存标注 JSON、导出数据、处理产物和各对话上下文。创建后切换到新项目。</p>
-      {!!session.deletedProjects.length && <p>回收站中的项目不占用名称，可以重新创建同名项目；继续旧项目请在回收站恢复。</p>}
       {session.projectError && <p className="agent-session-error" role="alert">{session.projectError}</p>}
       <button type="button" disabled={disabled || !name.trim() || !outputRoot.trim()} onClick={async () => {
         setBusy(true);
@@ -87,21 +87,14 @@ export default function ProjectManager({session}: {session: AssistantSession}) {
       {!firstProject && <button type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button>}
     </div>}
     {managing && <div className="project-management-list">
-      <p>删除项目可在下方回收站恢复；运行中的项目须先结束任务。</p>
+      <p>项目无需完成流程即可删除，原始数据文件不受影响；正在执行或排队的任务请先停止或取消。</p>
       <button type="button" disabled={disabled} onClick={() => void session.refreshProjects()}>刷新项目列表</button>
       <ul aria-label="可用项目">{session.projects.map(project => <li key={project.id}>
         <strong>{displayProjectName(project, allProjects)}{project.id === session.projectId && '（当前）'}</strong>
         <button type="button" className="project-danger" aria-label={'删除项目 '+displayProjectName(project, allProjects)}
           disabled={disabled} onClick={() => void review(project.id)}>删除</button>
       </li>)}</ul>
-      {!session.projects.length && <p>暂无可用项目，可新建项目或从回收站恢复。</p>}
-      <details><summary>项目回收站（{session.deletedProjects.length}）</summary>
-        {!session.deletedProjects.length && <p>回收站为空。</p>}
-        <ul>{session.deletedProjects.map(project => <li key={project.id}>
-          <span>{displayProjectName(project, allProjects)}</span><button type="button" disabled={disabled} aria-label={'恢复项目 '+displayProjectName(project, allProjects)}
-            onClick={async () => {setBusy(true); try {await session.restoreProject(project.id);} finally {setBusy(false);}}}>恢复</button>
-        </li>)}</ul>
-      </details>
+      {!session.projects.length && <p>暂无项目，请先新建。</p>}
     </div>}
     {preview && <ProjectDeletionReview preview={preview} name={confirmation} disabled={disabled} onName={setConfirmation}
       onCancel={() => setPreview(null)} onConfirm={async () => {

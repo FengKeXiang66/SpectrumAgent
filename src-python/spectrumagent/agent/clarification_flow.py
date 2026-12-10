@@ -117,6 +117,7 @@ def route(machine, content, service, draft):
                 # Do not export input paths, identities, prior history or trusted provenance.
                 messages = [
                     {'role':'system', 'content':'将本轮自然语言转为局部字段提议；不猜科学参数。未知含义先询问。只能使用 draft.propose；所有提议待用户逐字段核对，不能声称已验证、授权或执行。'},
+                    {'role':'system', 'content':'面向用户只说明已理解的选择、真正还缺的信息和下一步按钮。parameters 中已有的有效取值无需再次追问，尤其是已生成的输出名称。不要向用户复述内部字段、工具限制或要求逐字段输入技术名称。用户可在卡片中点击“接受以上回答与建议”，配置完整后点击执行按钮；不能将本轮只整理参数的能力范围误说成整个应用无法训练。用户询问含义时解释即可，不额外提出与当前配置无关的问题。'},
                     {'role':'system', 'content':json.dumps({'revision':draft.revision,
                         'fields':[{ 'name':f.name, 'question':f.question, 'explanation':f.explanation} for f in fields],
                         'parameters':_model_values(draft)}, ensure_ascii=False)},
@@ -128,7 +129,9 @@ def route(machine, content, service, draft):
                     messages.insert(1,{'role':'system','content':'当前为指定CSV的无拟合预处理。order 保存有序算子；第i步参数名为 s{i}_{op}_{name}，从0计。只按用户原话补缺参数或提建议，不执行。crop.range 与 resample.target 单位均为nm，实际 source 轴由服务端读取，不向用户索要。SG delta_nm 须匹配当前实际波长间隔。requires_reprocess_confirmation 是服务端事实，不能修改；再次处理或未知历史须由用户明确确认，不能替用户确认。不支持的拟合步骤明确说明。'})
                 if csv_modeling:
                     chain=('training_order 为仅训练侧拟合的有序 center/standard_scale/pca/msc，可为空；第i步参数 t{i}_{op}_{name} 从0计。PCA 分量数是 t{i}_pca_n_components，模型 PLS 潜变量是 n_components，不能混用。MSC epsilon 默认由既有模型提供，不逐项追问固定默认。仅拟合训练行，测试只 transform；不接受全表/测试 fit、缺状态补 fit 或 train_fold/CV。' if draft.field_version==2 else '无附加预处理。')
-                    messages.insert(1,{'role':'system','content':'当前为指定CSV的固定留出监督建模。仅支持明确分类/回归与pls/svm/rf。'+chain+'不支持寻优或预测。询问缺失的任务/模型/分组/划分及必要参数；不能猜实物或批次独立性。独立逐行声明须用户明确作出，不能绕过已知依赖；冻结 row_id 划分由服务端生成，不能提议或修改 frozen_split。只形成待接受更新，不授权、不训练。'})
+                    if draft.field_version==3:
+                        chain='当前为CSV自动寻优：search_models 选择pls/svm/rf，search_components/search_C/search_trees 为相应参数候选列表，search_folds 为训练集内折数，search_preprocessing 是候选链列表，每链由 {op,params} 步骤组成，[] 表示不添加处理。无拟合候选仅支持snv/l2/savgol/absorbance/continuum/crop/resample，SG需要实际物理间距与窗口等参数。training_order 的center/standard_scale/pca/msc在每个训练折独立拟合，第i步拟合参数名 t{i}_{op}_{name} 从0计。选优不查看测试集，之后在完整训练集拟合最佳组合并做一次留出评价。不把拟合结果导出为全表CSV。'
+                    messages.insert(1,{'role':'system','content':'当前为指定CSV的监督建模。仅支持明确分类/回归与pls/svm/rf。'+chain+('不支持预测。' if draft.field_version==3 else '不支持寻优或预测。')+'询问缺失的任务/模型/分组/划分及必要参数；不能猜实物或批次独立性。独立逐行声明须用户明确作出，不能绕过已知依赖；冻结 row_id 划分由服务端生成，不能提议或修改 frozen_split。只形成待接受更新，不授权、不训练。'})
                 if control and hasattr(machine.llm, 'chat_cancellable'):
                     result = machine.llm.chat_cancellable(messages, tools, control)
                 else:

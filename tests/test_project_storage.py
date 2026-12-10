@@ -133,42 +133,36 @@ def test_independent_project_roots_and_copy_on_path_change(workspace, tmp_path):
     assert not (workspace.product_root/'exports'/cube_id).exists()
 
 
-def test_restart_preserves_trashed_legacy_products_without_copying_another_project(workspace, tmp_path, monkeypatch):
+def test_delete_removes_own_products_and_archives_but_not_another_project(workspace, tmp_path):
     app = create_app(workspace, EngineIdentity())
     service = projects.Projects(workspace.database)
-    original = service.list()['current_project_id']
+    original = make_project(app, workspace, tmp_path/'chosen', '甲')
+    with projects.bind(original):
+        folder = workspace.product_root
     cube_id, saved, _, _ = annotated(app, tmp_path, original)
     exported = Path(saved['export']['path'])
+    assert exported.is_file() and exported.is_relative_to(folder)
     other = make_project(app, workspace, tmp_path/'other', '其他项目')
     own_archive, foreign_archive = str(uuid4()), str(uuid4())
     for identifier, content in [(own_archive,b'old model'),(foreign_archive,b'foreign model')]:
-        folder = workspace.credential_root/'experiments'/identifier
-        folder.mkdir(parents=True)
-        (folder/'config.json').write_text('{}', encoding='utf-8')
-        (folder/'status.json').write_text('{"status":"succeeded"}', encoding='utf-8')
-        (folder/'model.bin').write_bytes(content)
+        directory = workspace.credential_root/'experiments'/identifier
+        directory.mkdir(parents=True)
+        (directory/'config.json').write_text('{}', encoding='utf-8')
+        (directory/'status.json').write_text('{"status":"succeeded"}', encoding='utf-8')
+        (directory/'model.bin').write_bytes(content)
+    with projects.bind(original), connect_database(workspace.database) as db:
+        projects.register(db, 'experiment', own_archive)
     with projects.bind(other), connect_database(workspace.database) as db:
         projects.register(db, 'experiment', foreign_archive)
-    for identifier in (original, other):
-        preview = service.deletion_preview(identifier)
-        service.delete(identifier, preview['name'], preview['confirmation_token'])
+    preview = service.deletion_preview(original)
+    result = service.delete(original, preview['name'], preview['confirmation_token'])
+    assert result['permanent'] is True and result['pending_directories'] == []
+    assert not folder.exists()
+    assert not (workspace.credential_root/'experiments'/own_archive).exists()
+    assert (workspace.credential_root/'experiments'/foreign_archive/'model.bin').read_bytes() == b'foreign model'
+    assert (tmp_path/'source'/'sample.dat').read_bytes()
     with connect_database(workspace.database) as db:
-        db.execute('INSERT INTO project_path_settings VALUES(?,?,?,?)', (original,'',str(tmp_path/'legacy-output'),'now'))
-    for instance in guard._guards.values():
-        instance.close()
-    monkeypatch.setattr(guard, '_guards', {})
-    monkeypatch.setattr(guard, '_current', None)
-    create_app(workspace, EngineIdentity())
-    page = service.list()
-    assert page['projects'] == [] and page['current_project_id'] is None
-    assert {p['id'] for p in page['deleted_projects']} == {original,other}
-    target = tmp_path/'legacy-output'/original
-    assert (target/'exports'/cube_id/exported.name).read_bytes() == exported.read_bytes()
-    assert (target/'experiments'/own_archive/'model.bin').read_bytes() == b'old model'
-    assert not (target/'experiments'/foreign_archive).exists()
-    with projects.bind(original), pytest.raises(DataError) as failure:
-        app.state.dataset_registry.get(cube_id)
-    assert failure.value.code == 'RESOURCE_NOT_FOUND'
+        assert not db.execute('SELECT 1 FROM dataset_registry WHERE id=?', (cube_id,)).fetchone()
 
 
 def test_existing_annotations_are_copied_and_bad_path_keeps_previous(workspace, tmp_path):

@@ -11,7 +11,7 @@ export default function ProjectWelcome({session, onImport, onImportFile, onEdit,
     <ol className="project-start-steps">
       <li><strong>确认项目</strong><span>左侧切换或新建项目，分别管理不同课题。</span></li>
       <li><strong>准备数据</strong><span>导入新数据，或查看本项目已有数据。</span></li>
-      <li><strong>说明目标</strong><span>告诉助手要标注、训练还是预测，再按方案卡逐步确认。</span></li>
+      <li><strong>按步骤继续</strong><span>按右侧当前步骤补充参数，核对后再进入下一步。</span></li>
     </ol>
     <div className="work-actions">
       <button type="button" disabled={disabled} onClick={onImport}>选择目录导入数据</button>
@@ -19,6 +19,6 @@ export default function ProjectWelcome({session, onImport, onImportFile, onEdit,
       <button type="button" disabled={disabled} onClick={() => onEdit('查看已导入的数据')}>查看项目数据</button>
       <button type="button" disabled={disabled} onClick={onHistory}>查看本项目模型与结果</button>
     </div>
-    <p className="project-welcome-note">前两个入口会填入对话，发送后执行。继续未完成的步骤，请打开左侧原对话。</p>
+    <p className="project-welcome-note">选择导入入口后，填写路径并发送。继续未完成的步骤，请打开左侧原对话。</p>
   </section>;
 }

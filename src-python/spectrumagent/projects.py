@@ -7,11 +7,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from functools import wraps
 import json
+import logging
+from pathlib import Path
 from uuid import UUID, uuid4
 from threading import RLock
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
+
+
+log = logging.getLogger(__name__)
 
 
 _identity = ContextVar('spectrum_project_identity', default=None)
@@ -27,13 +32,37 @@ def project_busy():
     return error
 
 
-def has_active_work(db, identifier):
+def has_running_stage_work(db, *, project_id=None, session_id=None):
+    """Unfinished receipts are not live writers or a requirement to finish a workflow.
+
+    Moving output folders still requires settling those receipts. Archiving a
+    chat or deleting its project only needs to exclude a running executor.
+    """
+    from spectrumagent.actions.service import process_alive
+
+    column, owner = ('project_id', project_id) if project_id is not None else ('session_id', session_id)
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if 'business_operation_intent' in tables and db.execute('''SELECT 1 FROM business_operation_intent i
+    if 'business_operation_intent' in tables:
+        executors = db.execute(f'''SELECT o.executor_id FROM business_operation_intent i
+            JOIN business_operation o USING(operation_id) WHERE i.{column}=? AND o.status='running' ''', (owner,))
+        if any(process_alive(row[0]) for row in executors):
+            return True
+    if 'operator_action' in tables:
+        executors = db.execute(f"SELECT executor FROM operator_action WHERE {column}=? AND status='running'", (owner,))
+        if any(process_alive(row[0]) for row in executors):
+            return True
+    return False
+
+
+def has_active_work(db, identifier, *, include_unfinished=True):
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if include_unfinished and 'business_operation_intent' in tables and db.execute('''SELECT 1 FROM business_operation_intent i
         JOIN business_operation o USING(operation_id) WHERE i.project_id=?
         AND o.status IN ('registered','running','needs_reconciliation') LIMIT 1''', (identifier,)).fetchone():
         return True
-    if 'operator_action' in tables and db.execute("SELECT 1 FROM operator_action WHERE project_id=? AND status IN ('accepted','running','needs_reconciliation') LIMIT 1", (identifier,)).fetchone():
+    if include_unfinished and 'operator_action' in tables and db.execute("SELECT 1 FROM operator_action WHERE project_id=? AND status IN ('accepted','running','needs_reconciliation') LIMIT 1", (identifier,)).fetchone():
+        return True
+    if not include_unfinished and has_running_stage_work(db, project_id=identifier):
         return True
     for table in ('agent_session_request', 'experiment_task'):
         if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN agent_session s ON s.id=r.session_id
@@ -119,10 +148,7 @@ def require_project(db, identifier):
         error = DataError('PROJECT_REQUIRED', '请先新建项目并选择保存位置')
         error.status_code = 409
         raise error
-    if not db.execute('SELECT 1 FROM project WHERE id=?', (identifier,)).fetchone() or (
-        not _maintenance.get() and db.execute("SELECT 1 FROM sqlite_master WHERE name='project_trash'").fetchone()
-        and db.execute('SELECT 1 FROM project_trash WHERE project_id=?', (identifier,)).fetchone()
-    ):
+    if not db.execute('SELECT 1 FROM project WHERE id=?', (identifier,)).fetchone():
         raise denied()
     return identifier
 
@@ -343,13 +369,16 @@ def initialize(db):
     db.execute('CREATE INDEX IF NOT EXISTS session_project_list ON agent_session(project_id,updated_at,id)')
     db.execute('''CREATE TABLE IF NOT EXISTS desktop_project (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), project_id TEXT NOT NULL REFERENCES project(id))''')
-    db.execute('''CREATE TABLE IF NOT EXISTS project_trash (
-        project_id TEXT PRIMARY KEY REFERENCES project(id), deleted_at TEXT NOT NULL)''')
+    # Project deletion is permanent; the retired recycle bin only survives long
+    # enough for purge_trash() to finish the deletions it recorded, because its
+    # rows kept those projects' dataset paths reserved forever.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='project_trash'").fetchone():
+        if not db.execute('SELECT 1 FROM project_trash LIMIT 1').fetchone():
+            db.execute('DROP TABLE IF EXISTS project_trash')
     db.execute('''CREATE TABLE IF NOT EXISTS project_resource (
         kind TEXT NOT NULL CHECK(kind IN ('experiment','study')), resource_id TEXT NOT NULL,
         project_id TEXT NOT NULL REFERENCES project(id), PRIMARY KEY(kind,resource_id))''')
-    selected = db.execute('''SELECT p.id FROM project p WHERE NOT EXISTS
-        (SELECT 1 FROM project_trash t WHERE t.project_id=p.id) ORDER BY p.created_at,p.id LIMIT 1''').fetchone()
+    selected = db.execute('SELECT id FROM project ORDER BY created_at,id LIMIT 1').fetchone()
     if selected:
         db.execute('INSERT OR IGNORE INTO desktop_project VALUES(1,?)', (selected[0],))
     # Existing unassociated custom recipes belong to the legacy project.
@@ -391,16 +420,15 @@ class Projects:
 
     def list(self):
         with connect_database(self.database) as db:
-            rows = [dict(zip(('id','name','deleted_at','dataset_count','session_count'), r)) for r in db.execute('''SELECT p.id,p.name,t.deleted_at,
+            rows = [dict(zip(('id','name','dataset_count','session_count'), r)) for r in db.execute('''SELECT p.id,p.name,
                 (SELECT COUNT(*) FROM dataset_registry d WHERE d.project_id=p.id) AS dataset_count,
                 (SELECT COUNT(*) FROM agent_session s WHERE s.project_id=p.id) AS session_count
-                FROM project p LEFT JOIN project_trash t ON t.project_id=p.id ORDER BY p.created_at,p.id''')]
+                FROM project p ORDER BY p.created_at,p.id''')]
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='spectral_table'").fetchone():
                 counts = dict(db.execute('SELECT project_id,COUNT(*) FROM spectral_table GROUP BY project_id'))
                 for row in rows:
                     row['table_count'] = counts.get(row['id'],0)
-            return {'current_project_id': current(db), 'projects': [r for r in rows if r['deleted_at'] is None],
-                    'deleted_projects': [r for r in rows if r['deleted_at'] is not None]}
+            return {'current_project_id': current(db), 'projects': rows}
 
     def create(self, name, *, output_root=None):
         from spectrumagent.annotation.labels import now
@@ -416,12 +444,8 @@ class Projects:
             initialize_settings(paths)
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            names_sql = 'SELECT name FROM project'
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='project_trash'").fetchone():
-                names_sql = '''SELECT p.name FROM project p
-                    WHERE NOT EXISTS(SELECT 1 FROM project_trash t WHERE t.project_id=p.id)'''
-            if any(r[0].casefold() == name.strip().casefold() for r in db.execute(names_sql)):
-                raise DataError('PROJECT_NAME_EXISTS', '已有同名可用项目，请选择其他名称或切换到该项目')
+            if any(r[0].casefold() == name.strip().casefold() for r in db.execute('SELECT name FROM project')):
+                raise DataError('PROJECT_NAME_EXISTS', '已有同名项目，请选择其他名称或切换到该项目')
             identifier = str(uuid4())
             db.execute('INSERT INTO project(id,name,created_at) VALUES(?,?,?)', (identifier, name.strip(), now()))
             db.execute("INSERT INTO label_schema(id,project_id,name,tree_path,field_type,created_at) VALUES(?,?,'材料','材料','enum',?)",
@@ -461,11 +485,16 @@ class Projects:
 
     def delete(self, identifier, confirm_name, confirmation_token, *, is_busy=None):
         with project_change(self.database, identifier):
-            return self._delete(identifier, confirm_name, confirmation_token, is_busy=is_busy)
+            return self._purge(identifier, confirm_name, confirmation_token, is_busy=is_busy)
 
-    def _delete(self, identifier, confirm_name, confirmation_token, *, is_busy=None):
-        """Reversible removal: never delete original files, audit rows or artifacts."""
-        from spectrumagent.annotation.labels import now
+    def _purge(self, identifier, confirm_name, confirmation_token, *, is_busy=None):
+        """Permanent removal: rows, sessions and owned product folders.
+
+        Original ENVI sources and audit rows are never touched. Dataset rows must
+        go as well: a surviving ``dataset_registry`` row keeps its header path
+        reserved for the deleted project, so importing the same file into another
+        project would be rejected as "resource not found or not in this project".
+        """
         def fail(code, message):
             error = DataError(code, message)
             error.status_code = 409
@@ -484,46 +513,152 @@ class Projects:
                 fail('PROJECT_DELETE_REVIEW_CHANGED', '项目名称或资源数量已变化，请重新查看删除说明并确认')
             if sessions != db.execute('SELECT id,updated_at FROM agent_session WHERE project_id=? ORDER BY id', (identifier,)).fetchall():
                 fail('PROJECT_BUSY', '项目刚有新的操作，请核对后重试')
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if has_active_work(db, identifier):
-                fail('PROJECT_BUSY', '项目仍有未决工作，请先核对原任务')
-            if 'operator_action' in tables and db.execute("SELECT 1 FROM operator_action WHERE project_id=? AND status IN ('accepted','running','needs_reconciliation') LIMIT 1", (identifier,)).fetchone():
-                fail('PROJECT_BUSY', '项目仍有已受理或运行的算子动作，请先核对原任务')
-            for table in ('agent_session_request', 'experiment_task'):
-                if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN agent_session s ON s.id=r.session_id
-                    WHERE s.project_id=? AND r.status IN ('queued','running') LIMIT 1''', (identifier,)).fetchone():
-                    fail('PROJECT_BUSY', '项目仍有运行或排队的任务，请先完成或取消任务')
-            for table in ('preprocess_run', 'inference_run'):
-                if table in tables and db.execute(f'''SELECT 1 FROM {table} r JOIN dataset_registry d ON d.id=r.cube_id
-                    WHERE d.project_id=? AND r.status IN ('pending','running') LIMIT 1''', (identifier,)).fetchone():
-                    fail('PROJECT_BUSY', '项目仍有预处理或推理任务，请先完成任务')
-            if 'training_run' in tables and db.execute('''SELECT 1 FROM training_run r,
-                json_each(r.cube_ids) c JOIN dataset_registry d ON d.id=c.value
-                WHERE d.project_id=? AND r.status IN ('pending','running') LIMIT 1''', (identifier,)).fetchone():
-                fail('PROJECT_BUSY', '项目仍有训练任务，请先完成任务')
-            if 'training_job' in tables and db.execute('''SELECT 1 FROM training_job j,
-                json_each(j.body,'$.cube_ids') c JOIN dataset_registry d ON d.id=c.value
-                WHERE d.project_id=? AND json_extract(j.snapshot,'$.status') IN ('queued','running') LIMIT 1''', (identifier,)).fetchone():
-                fail('PROJECT_BUSY', '项目仍有分类训练任务，请先完成或取消任务')
-            remaining = db.execute('''SELECT id FROM project p WHERE id<>?
-                AND NOT EXISTS(SELECT 1 FROM project_trash t WHERE t.project_id=p.id)
-                ORDER BY created_at,id LIMIT 1''', (identifier,)).fetchone()
-            db.execute('INSERT INTO project_trash(project_id,deleted_at) VALUES(?,?)', (identifier, now()))
+            if has_active_work(db, identifier, include_unfinished=False):
+                fail('PROJECT_BUSY', '项目有任务正在执行或排队，请停止或取消后删除；无需完成分析流程')
+        return self._purge_committed(identifier)
+
+    def _purge_committed(self, identifier):
+        """Remove rows first, then the folders this project owned.
+
+        A crash between the two phases leaves only unreferenced product folders,
+        never live rows pointing at missing files. Product folders are derived
+        from the guard binding, so a missing folder never blocks the deletion.
+        """
+        from backend.paths import AppPaths
+        from spectrumagent.storage import guard as storage
+        paths = AppPaths(Path(self.database).parent.parent)
+        guard = storage.for_database(self.database)
+        output = guard.project_outputs.get(identifier)
+        with connect_database(self.database) as db:
+            resources = [r[0] for r in db.execute(
+                "SELECT resource_id FROM project_resource WHERE project_id=? AND kind='experiment'",
+                (identifier,))] if db.execute("SELECT 1 FROM sqlite_master WHERE name='project_resource'").fetchone() else []
+            cubes = [r[0] for r in db.execute('SELECT id FROM dataset_registry WHERE project_id=?', (identifier,))]
+            if output is None and db.execute("SELECT 1 FROM sqlite_master WHERE name='project_path_settings'").fetchone():
+                row = db.execute('SELECT output_root FROM project_path_settings WHERE project_id=?', (identifier,)).fetchone()
+                if row and row[0]:
+                    # A project that is already gone from the desktop selection is
+                    # not bound to the guard; register its recorded folder only long
+                    # enough to remove it through the guarded rmtree.
+                    candidate = (Path(row[0]) / str(UUID(str(identifier)))).resolve()
+                    with guard.lock:
+                        if not any(owner != identifier and (candidate.is_relative_to(root) or root.is_relative_to(candidate))
+                                   for owner, root in guard.project_outputs.items()):
+                            guard.project_outputs[identifier] = candidate
+                            output = candidate
+        with connect_database(self.database, timeout=10) as db:
+            db.execute('BEGIN IMMEDIATE')
+            guards = self._drop_delete_guards(db)
+            self._purge_rows(db, identifier)
+            remaining = db.execute('SELECT id FROM project WHERE id<>? ORDER BY created_at,id LIMIT 1',
+                                   (identifier,)).fetchone()
             if remaining:
-                db.execute('UPDATE desktop_project SET project_id=? WHERE singleton=1 AND project_id=?', (remaining[0], identifier))
+                db.execute('UPDATE desktop_project SET project_id=? WHERE singleton=1 AND project_id=?',
+                           (remaining[0], identifier))
             else:
                 db.execute('DELETE FROM desktop_project WHERE singleton=1 AND project_id=?', (identifier,))
+            db.execute('DELETE FROM project WHERE id=?', (identifier,))
+            for _, statement in guards:
+                db.execute(statement)
             selected = db.execute('SELECT project_id FROM desktop_project WHERE singleton=1').fetchone()
-        return {'project_id': identifier, 'deleted': True, 'current_project_id': selected[0] if selected else None}
+        targets = [output] if output is not None else []
+        targets.extend(paths.credential_root / 'experiments' / str(resource) for resource in resources)
+        if output is None:
+            # Projects without a chosen folder keep products under the shared
+            # runtime root; remove the per-cube folders so nothing is orphaned.
+            for cube in cubes:
+                targets.extend(paths.root / category / str(cube)
+                               for category in ('annotations', 'exports', 'cache/segmentations/v1'))
+            targets.append(paths.root / 'preprocessed' / str(identifier))
+        targets = [target for target in targets if target.is_dir()]
+        # The guard only writes inside a known root and refuses to remove a root
+        # itself. The project folder stops being one now, so its parent carries
+        # the authorization for the duration of this removal only.
+        with guard.lock:
+            guard.project_outputs.pop(identifier, None)
+            restore = (guard.output_root, guard.output_root_available)
+            if output is not None:
+                guard.output_root = output.parent
+                guard.output_root_available = True
+        pending = []
+        try:
+            for target in targets:
+                try:
+                    if target.is_dir():
+                        storage.rmtree(target)
+                except (DataError, OSError, ValueError) as error:
+                    pending.append(str(target))
+                    log.warning('PROJECT_DELETE_PENDING project_id=%s path=%s reason=%s detail=%s',
+                                identifier, target, type(error).__name__, error)
+        finally:
+            with guard.lock:
+                guard.output_root, guard.output_root_available = restore
+        return {'project_id': identifier, 'deleted': True, 'permanent': True,
+                'current_project_id': selected[0] if selected else None, 'pending_directories': pending}
 
-    def restore(self, identifier):
-        with connect_database(self.database) as db:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT id,name FROM project WHERE id=?', (identifier,)).fetchone()
-            if not row:
-                raise denied()
-            db.execute('DELETE FROM project_trash WHERE project_id=?', (identifier,))
-            return dict(id=row[0], name=row[1])
+    @staticmethod
+    def _drop_delete_guards(db):
+        """Remove append-only delete guards for this transaction only.
+
+        Sessions, task evidence and execution intents are append-only during
+        normal work; deleting their project is the one sanctioned exception.
+        DDL is transactional, so a failure restores every trigger with the
+        rollback and no guard is ever missing outside this transaction.
+        """
+        guards = db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' "
+                            "AND sql IS NOT NULL AND upper(sql) LIKE '%BEFORE DELETE%'").fetchall()
+        for name, _ in guards:
+            db.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+        return guards
+
+    @staticmethod
+    def _purge_rows(db, identifier):
+        """Delete every row owned by one project, then any row left orphaned.
+
+        Ownership is spread over direct ``project_id``/``cube_id``/``session_id``
+        columns plus child tables that only reference a run, model or evaluation.
+        Foreign keys are deferred to COMMIT so the final state is what gets
+        validated; a table the sweep misses makes the commit fail instead of
+        leaving half-deleted data behind.
+        """
+        db.execute('PRAGMA defer_foreign_keys=ON')
+        tables = [r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        cubes = json.dumps([r[0] for r in db.execute('SELECT id FROM dataset_registry WHERE project_id=?', (identifier,))])
+        sessions = json.dumps([r[0] for r in db.execute('SELECT id FROM agent_session WHERE project_id=?', (identifier,))])
+        for table in tables:
+            # ``desktop_project`` is the global selection pointer, not a resource
+            # of the project it points at; ``project`` itself goes last.
+            if table in ('project', 'desktop_project'):
+                continue
+            columns = {r[1] for r in db.execute(f'PRAGMA table_info("{table}")')}
+            if 'project_id' in columns:
+                db.execute(f'DELETE FROM "{table}" WHERE project_id=?', (identifier,))
+            elif 'cube_id' in columns:
+                db.execute(f'DELETE FROM "{table}" WHERE cube_id IN (SELECT value FROM json_each(?))', (cubes,))
+            elif 'session_id' in columns:
+                db.execute(f'DELETE FROM "{table}" WHERE session_id IN (SELECT value FROM json_each(?))', (sessions,))
+            elif 'owner_session_id' in columns:
+                db.execute(f'DELETE FROM "{table}" WHERE owner_session_id IN (SELECT value FROM json_each(?))', (sessions,))
+        for _ in range(8):
+            removed = 0
+            for table in tables:
+                if table in ('project', 'desktop_project'):
+                    continue
+                for parent, child, key in ((r[2], r[3], r[4]) for r in db.execute(f'PRAGMA foreign_key_list("{table}")')):
+                    if parent == table or not child:
+                        continue
+                    removed += db.execute(
+                        f'DELETE FROM "{table}" WHERE "{child}" IS NOT NULL AND "{child}" NOT IN '
+                        f'(SELECT "{key}" FROM "{parent}")').rowcount
+            if not removed:
+                break
+        # Version ledgers carry no project column; keep the ones other projects share.
+        for version, member in (('dataset_version', 'dataset_version_item'),
+                                ('training_set_version', 'training_set_member')):
+            if version in tables and member in tables:
+                db.execute(f'DELETE FROM "{version}" WHERE NOT EXISTS '
+                           f'(SELECT 1 FROM "{member}" m WHERE m.version_id="{version}".id)')
 
     def migration_preview(self):
         """Read-only inventory: no guessing a target project from folder names."""
@@ -533,3 +668,29 @@ class Projects:
                 'sessions': [dict(id=r[0], project_id=r[1]) for r in db.execute('SELECT id,project_id FROM agent_session')],
                 'labels': [dict(id=r[0], project_id=r[1], code=r[2], name=r[3])
                     for r in db.execute('SELECT id,project_id,code,name FROM label WHERE deleted_at IS NULL')]}
+
+
+def purge_trash(database):
+    """Finish deletions recorded by the retired project recycle bin, then drop it.
+
+    Upgrading must not lose work that was only marked deleted: those projects are
+    still in ``project`` and their dataset rows still reserve header paths. Each
+    one is purged for real here; the table is dropped once nothing is left, so a
+    failure is retried on the next start instead of being forgotten.
+    """
+    with connect_database(database) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='project_trash'").fetchone():
+            return {'purged': [], 'failed': []}
+        pending = [r[0] for r in db.execute('SELECT project_id FROM project_trash ORDER BY deleted_at,project_id')]
+    service, purged, failed = Projects(database), [], []
+    for identifier in pending:
+        try:
+            service._purge_committed(identifier)
+            purged.append(identifier)
+        except (DataError, OSError, ValueError) as error:
+            failed.append(identifier)
+            log.warning('PROJECT_TRASH_PURGE_FAILED project_id=%s reason=%s', identifier, type(error).__name__)
+    with connect_database(database) as db:
+        if not failed:
+            db.execute('DROP TABLE IF EXISTS project_trash')
+    return {'purged': purged, 'failed': failed}

@@ -1,4 +1,4 @@
-"""Bounded immutable publication over the existing spectral_table registry.
+"""Immutable publication over the existing spectral_table registry.
 
 CSV + metadata are authoritative. The publication journal is resource evidence,
 not another task/status ledger; all execution remains in business_operation.
@@ -28,11 +28,6 @@ from spectrumagent.preprocess import submissions
 from spectrumagent.storage import guard
 from spectrumagent.tasks import Result, Output
 
-MAX_CSV = 16*1024*1024
-MAX_META = 4*1024*1024
-MAX_VALUES = 250_000
-MAX_ARRAY_BYTES = 32*1024*1024
-MAX_SOURCE_BYTES = 2*1024*1024*1024
 CACHE_VERSION = 'SA-CSV-NPZ-CACHE-1'
 
 
@@ -58,13 +53,15 @@ def json_value(raw):
     return json.loads(raw.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _:fail('JSON 非有限值非法'))
 
 
-def bounded(path, maximum):
+def bounded(path, maximum=None):
+    """Read a registered file. Optional bounds are only for explicitly bounded formats."""
     path=Path(path)
-    if not path.is_file() or path.stat().st_size>maximum:
-        fail('文件不可用或超过本轮资源上限','CSV_RESOURCE_LIMIT')
+    if not path.is_file():fail('文件不可用','CSV_SOURCE_CHANGED')
+    if maximum is not None and path.stat().st_size>maximum:
+        fail('文件超过指定格式大小','CSV_RESOURCE_LIMIT')
     with path.open('rb') as stream:
-        raw=stream.read(maximum+1)
-    if len(raw)>maximum:fail('文件超过本轮资源上限','CSV_RESOURCE_LIMIT')
+        raw=stream.read() if maximum is None else stream.read(maximum+1)
+    if maximum is not None and len(raw)>maximum:fail('文件超过指定格式大小','CSV_RESOURCE_LIMIT')
     return raw
 
 
@@ -135,13 +132,13 @@ class CsvStore:
                 loaded=self.read(parent.artifact_id,cache=False,_seen=seen)
                 target=safe_path(self.root(),loaded.record['metadata_relative'])
                 identity=loaded.metadata.identity
-                if (sha(bounded(target,MAX_META)),identity.snapshot_id,identity.data_fingerprint)!=(parent.content_sha256,parent.snapshot_id,parent.data_fingerprint):
+                if (sha(bounded(target)),identity.snapshot_id,identity.data_fingerprint)!=(parent.content_sha256,parent.snapshot_id,parent.data_fingerprint):
                     fail('v3 父文档、快照或数据指纹变化','CSV_PARENT_CHANGED')
             elif parent.kind=='legacy_dataset':
                 record,arrays=self.legacy(parent.artifact_id)
                 if record['sha256']!=parent.content_sha256:fail('历史父载体实际摘要不符','CSV_PARENT_CHANGED')
             else:
-                raw=bounded(export_file(self.paths,self.database,parent.artifact_id,'meta.json'),MAX_META)
+                raw=bounded(export_file(self.paths,self.database,parent.artifact_id,'meta.json'))
                 actual=parse_data_document(raw)
                 if (actual.schema_version!=2 or sha(raw)!=parent.content_sha256 or
                     actual.identity.project_id!=parent.project_id or actual.identity.artifact_id!=parent.artifact_id or actual.identity.snapshot_id!=parent.snapshot_id or
@@ -151,16 +148,12 @@ class CsvStore:
                     export_file(self.paths,self.database,parent.artifact_id,item['filename'])
 
     def validate(self, bundle, *, project=None, seen=()):
-        if len(bundle.csv)>MAX_CSV or max(len(bundle.metadata),len(bundle.evidence))>MAX_META or (bundle.original is not None and len(bundle.original)>MAX_CSV):
-            fail('CSV/元数据/证据超过内存读取上限','CSV_RESOURCE_LIMIT')
         document=parse_data_document(bundle.metadata)
         if not isinstance(document,DataModelV3):fail('新数据集必须是 v3')
         with connect_database(self.database) as db:
             actual_project=projects.require_project(db,projects.current(db))
         if document.identity.project_id!=(project or actual_project) or actual_project!=(project or actual_project):
             fail('CSV 数据集不属于当前可信项目','CSV_SCOPE_MISMATCH')
-        n,b=document.matrix.shape
-        if n*b>MAX_VALUES or n>50_000 or b>4096:fail('本版上限为50000行、4096列、250000个特征值','CSV_RESOURCE_LIMIT')
         table=decode_csv(bundle.csv,document)
         evidence=json_value(bundle.evidence)
         if not {'batch','support','protocol','sources','provenance'}<=set(evidence) or set(evidence)-{'batch','support','protocol','sources','provenance','states'}:
@@ -187,8 +180,7 @@ class CsvStore:
         for source in document.sources:
             expected.update({(source.source_id,'part:'+part):digest for part,digest in source.source_parts.items()})
             expected[source.source_id,'annotation']=source.annotation_sha256
-        observed={};source_bytes=0
-        if len(evidence['sources'])>128:fail('来源文件数量超过128','CSV_RESOURCE_LIMIT')
+        observed={};verified_files={}
         for item in evidence['sources']:
             if set(item)!={'source_id','part','profile','path','payload'}:fail('来源证据结构不符')
             key=item['source_id'],item['part']
@@ -198,14 +190,12 @@ class CsvStore:
             elif item['profile']=='bytes' and item['payload'] is None:
                 p=Path(item['path'])
                 if not p.is_absolute() or not p.is_file():fail('原始来源文件不可用','CSV_SOURCE_CHANGED')
-                if p.stat().st_size+source_bytes>MAX_SOURCE_BYTES:fail('来源核验总量超过2GiB','CSV_RESOURCE_LIMIT')
-                h=sha256()
-                with p.open('rb') as stream:
-                    for block in iter(lambda:stream.read(1024*1024),b''):
-                        source_bytes+=len(block)
-                        if source_bytes>MAX_SOURCE_BYTES:fail('核验期间来源超过2GiB','CSV_RESOURCE_LIMIT')
-                        h.update(block)
-                digest=h.hexdigest()
+                if p not in verified_files:
+                    h=sha256()
+                    with p.open('rb') as stream:
+                        for block in iter(lambda:stream.read(1024*1024),b''):h.update(block)
+                    verified_files[p]=h.hexdigest()
+                digest=verified_files[p]
             else:fail('来源证据摘要协议不符')
             observed[key]=digest
         if observed!=expected:fail('实际来源/标注内容与声明不符','CSV_SOURCE_CHANGED')
@@ -220,7 +210,7 @@ class CsvStore:
             fail('产物目录布局与原发布凭据不符','CSV_AUTHORITY_CHANGED')
         files={}
         for name,entry in plan['files'].items():
-            raw=bounded(safe_path(folder,name),MAX_CSV if name in ('data.csv','original.csv') else MAX_META)
+            raw=bounded(safe_path(folder,name))
             if len(raw)!=entry['bytes'] or sha(raw)!=entry['sha256']:fail('发布文件实际字节与凭据不符','CSV_AUTHORITY_CHANGED')
             files[name]=raw
         return Bundle(files['data.csv'],files['metadata.json'],files['evidence.json'],files.get('original.csv'))
@@ -271,7 +261,7 @@ class CsvStore:
                 guard.mkdir(staging,parents=True,exist_ok=True)
                 for filename,raw in bundle.files().items():
                     path=safe_path(staging,filename)
-                    existing=bounded(path,MAX_CSV if filename in ('data.csv','original.csv') else MAX_META) if path.exists() else b''
+                    existing=bounded(path) if path.exists() else b''
                     if existing!=raw[:len(existing)] or len(existing)>len(raw):
                         fail('原暂存文件内容冲突，保留现场','CSV_PUBLICATION_CONFLICT')
                     if len(existing)<len(raw):
@@ -323,7 +313,7 @@ class CsvStore:
             summary=dict(dataset_id=context['task_id'],data_fingerprint=loaded.metadata.identity.data_fingerprint))
 
     def read(self, identifier, *, cache=True, _seen=()):
-        if identifier in _seen or len(_seen)>=32:fail('父引用循环或超过32层','CSV_PARENT_CHANGED')
+        if identifier in _seen:fail('父引用循环','CSV_PARENT_CHANGED')
         record=self.record(identifier)
         if record.get('storage_kind')!='csv_v3':fail('历史 NPZ 只能只读检查或明确另存 CSV','CSV_LEGACY_READONLY')
         plan=self.plan(record['task_id'])
@@ -344,7 +334,7 @@ class CsvStore:
         binding=dict(format=CACHE_VERSION,csv_sha256=record['sha256'],metadata_sha256=record['metadata_sha256'],data_fingerprint=record['data_fingerprint'],
                      shape=list(expected.shape),dtype=expected.dtype.name)
         try:
-            manifest=json_value(bounded(folder/'manifest.json',MAX_META));raw=bounded(folder/'arrays.npz',MAX_ARRAY_BYTES)
+            manifest=json_value(bounded(folder/'manifest.json'));raw=bounded(folder/'arrays.npz')
             if manifest['binding']!=binding or manifest['npz_sha256']!=sha(raw):raise ValueError('cache binding')
             arrays=safe_npz(raw,{'X'})
             actual=arrays['X']
@@ -365,14 +355,14 @@ class CsvStore:
         if record.get('storage_kind')=='csv_v3':fail('此数据集不是历史 NPZ')
         # Only registered relative locations; never guess a newer carrier.
         path=safe_path(self.legacy_root(),record['data_relative'])
-        raw=bounded(path,MAX_ARRAY_BYTES)
+        raw=bounded(path)
         if sha(raw)!=record['sha256']:fail('历史 NPZ 原字节变化','CSV_PARENT_CHANGED')
         try:arrays=safe_npz(raw,{'X','y','sample_ids','wavelengths_nm'})
         except (ValueError,OSError,EOFError,TypeError,zipfile.BadZipFile) as error:
             fail('历史 NPZ 布局或完整性核验失败：'+type(error).__name__,'CSV_LEGACY_INVALID')
         X=arrays['X']
-        if X.ndim!=2 or X.size>MAX_VALUES or X.dtype.kind not in 'iuf' or list(X.shape)!=[record['n_samples'],record['n_bands']]:
-            fail('历史 NPZ 布局或资源大小不符')
+        if X.ndim!=2 or X.dtype.kind not in 'iuf' or list(X.shape)!=[record['n_samples'],record['n_bands']]:
+            fail('历史 NPZ 布局不符')
         if arrays['y'].shape not in ((0,),(len(X),)) or arrays['sample_ids'].shape!=(len(X),) or arrays['wavelengths_nm'].shape!=(X.shape[1],):
             fail('历史 NPZ 行列布局不符')
         return record,arrays
@@ -383,24 +373,27 @@ class CsvStore:
             self.read(identifier,cache=False)
             plan=self.plan(record['task_id'])
             if filename not in plan['files']:fail('下载文件未登记','CSV_DOWNLOAD_INVALID')
-            raw=bounded(safe_path(self.root(),f'spectra/{identifier}/{filename}'),MAX_CSV if filename in ('data.csv','original.csv') else MAX_META)
+            raw=bounded(safe_path(self.root(),f'spectra/{identifier}/{filename}'))
             entry=plan['files'][filename]
             if len(raw)!=entry['bytes'] or sha(raw)!=entry['sha256']:fail('下载期间权威文件变化','CSV_AUTHORITY_CHANGED')
             return raw
         if filename!='data.npz':fail('历史载体仅允许原 NPZ 下载','CSV_DOWNLOAD_INVALID')
         self.legacy(identifier)
-        raw=bounded(safe_path(self.legacy_root(),record['data_relative']),MAX_ARRAY_BYTES)
+        raw=bounded(safe_path(self.legacy_root(),record['data_relative']))
         if sha(raw)!=record['sha256']:fail('下载期间历史载体变化','CSV_PARENT_CHANGED')
         return raw
 
 
-def safe_npz(raw, expected):
-    """Bound compressed and uncompressed layout before numpy can allocate arrays."""
-    if len(raw)>MAX_ARRAY_BYTES:fail('NPZ 超过资源限制','CSV_RESOURCE_LIMIT')
-    with zipfile.ZipFile(BytesIO(raw)) as archive:
+def safe_npz(raw, expected, *, layouts=None):
+    """Check real payload lengths and optional trusted layouts before allocation.
+
+    Forged huge NPY headers and object arrays remain invalid regardless of size.
+    Valid compressed arrays have no artificial compressed/uncompressed byte cap.
+    """
+    def source():return BytesIO(raw) if isinstance(raw,bytes) else raw
+    with zipfile.ZipFile(source()) as archive:
         if {i.filename for i in archive.infolist()}!={name+'.npy' for name in expected} or len(archive.infolist())!=len(expected):
             raise ValueError('NPZ layout mismatch')
-        if sum(i.file_size for i in archive.infolist())>MAX_ARRAY_BYTES:raise ValueError('NPZ uncompressed limit')
         for item in archive.infolist():
             with archive.open(item) as stream:
                 version=np.lib.format.read_magic(stream)
@@ -409,7 +402,16 @@ def safe_npz(raw, expected):
                 else:raise ValueError('unsupported NPY header version')
                 count=1
                 for n in shape:count*=n
-                if dtype.hasobject or count>MAX_VALUES*10 or count*dtype.itemsize>MAX_ARRAY_BYTES:
-                    raise ValueError('NPZ allocation limit/object dtype')
-    with np.load(BytesIO(raw),allow_pickle=False) as arrays:
-        return {name:arrays[name].copy() for name in expected}
+                if dtype.hasobject or any(n<0 for n in shape) or count*dtype.itemsize!=item.file_size-stream.tell():
+                    raise ValueError('NPZ payload length/object dtype')
+                name=item.filename[:-4]
+                if layouts is not None and (shape,np.dtype(dtype))!=(tuple(layouts[name][0]),np.dtype(layouts[name][1])):
+                    raise ValueError('NPZ trusted layout mismatch')
+                # Validate the actual decompressed payload/CRC as well as ZIP's
+                # declared size. A forged central directory cannot authorize a
+                # huge allocation from a short/truncated NPY stream.
+                actual=0
+                for block in iter(lambda:stream.read(1024*1024),b''):actual+=len(block)
+                if actual!=count*dtype.itemsize:raise ValueError('NPZ actual payload length mismatch')
+    with np.load(source(),allow_pickle=False) as arrays:
+        return {name:arrays[name] for name in expected}

@@ -4,6 +4,7 @@ import type {AssistantSession} from './useSession';
 import {fieldValues,schemaValues,type PromptOptions,type PromptPurpose,type PromptRecord} from './operator-prompt-types';
 import {requestError} from './sse';
 import {displayName} from '../datasets/types';
+import './preprocessing-editor.css';
 
 export default function OperatorPromptTemplate({session,onClose}:{session:AssistantSession;onClose():void}) {
   const [options,setOptions]=useState<PromptOptions|null>(null),[cube,setCube]=useState(session.workspace.cube_id??'');
