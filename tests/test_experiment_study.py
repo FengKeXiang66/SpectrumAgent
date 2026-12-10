@@ -67,6 +67,58 @@ def chat(app, owner, text, *replies):
     return list(machine_for(app, owner, ScriptedModel(*replies)).message(content=text))
 
 
+@pytest.mark.parametrize('review', ['取消寻优', '查看当前训练方案', '请帮我重新审阅本次训练方案。'])
+def test_review_restores_training_confirmation(application,tmp_path,review):
+    base, owner, *_ = grouped_draft(application, tmp_path)
+    assert base.presented(owner, str(uuid4()))['can_run']
+    if review == '取消寻优':
+        base.study.prepare_structured(owner, str(uuid4()), dict(folds=2, profiles=['raw'],
+            normalizations=['none'], components_min=1, components_max=1), structured=True)
+        assert base.confirmation(owner)[0] == 'study'
+    else:
+        base.invalidate_review(owner)
+        assert not base.confirmation(owner)
+    events = chat(application, owner, review)
+    card = next(row['result_summary'] for event,row in events
+                if event == 'step' and row['tool'] == 'experiments.draft_presentation')
+    assert card['draft_ready'] and base.confirmation(owner)[0] == 'experiment'
+    events = chat(application, owner, '确认训练')
+    assert any(event == 'step' and row['tool'] == 'experiments.run' for event,row in events)
+    task = wait_task(base.tasks, owner, base.tasks.latest(owner))
+    assert task['status'] == 'succeeded', task
+    archived = chat(application, owner, '审阅当前训练方案')
+    assert not next(row['result_summary']['draft_ready'] for event,row in archived
+                    if event == 'step' and row['tool'] == 'experiments.draft_presentation')
+    assert not base.confirmation(owner)
+
+
+def test_large_scale_svm_is_bounded_and_only_converged_study_candidates_rank(tmp_path):
+    from spectrumagent.experiments.service import ExperimentModel
+
+    settings = dict(kind='svm', kernel='linear', C=10.)
+    config = ExperimentConfig.model_validate({**config_for(tmp_path), 'model':settings,
+        'preprocessing':[], 'wavelengths_nm':list(range(1100,1116))})
+    y = np.tile([1, 2],128)
+    noise = np.random.default_rng(72).normal(0,.1,(len(y),16))
+    X = (noise + 3 + (y[:,None]==2)*np.linspace(-.1,.1,16))*10_000
+    halves = [np.arange(128), np.arange(128,256)]
+    options = dict(model_kinds=['svm'],components=[], other_models=[dict(settings)],
+        preparations=[dict(name='原谱',steps=[]),dict(name='SNV',steps=[dict(op='snv')])])
+    result = study.evaluate(config, SimpleNamespace(X=X, y=y), [tuple(halves),tuple(halves[::-1])],
+                            options, lambda **_: None)
+    scaled, raw = result['candidates']
+    assert result['best'] == scaled['id'] == 2 and scaled['rank'] == 1
+    assert raw['error_code'] == 'svm_not_converged' and '20000' in raw['error']
+    assert '第 1 折' in raw['error'] and 'SNV' in raw['error'] and 'cv_f1' not in raw
+    model = ExperimentModel(config)
+    started = time.monotonic()
+    np.testing.assert_array_equal(model.fit(X,y), X)
+    assert time.monotonic() - started < 5
+    assert model.estimator.max_iter == config.model.max_iter == 20_000 and model.estimator.fit_status_ != 0
+    assert any('最大迭代次数' in message for message in model.fit_warnings)
+    assert ExperimentModel(config.model_copy(update={'model':config.model.model_copy(update={'max_iter':100})})).estimator.max_iter == 100
+
+
 def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp_path,monkeypatch):
     base,owner,training,test = grouped_draft(application,tmp_path)
     manager = base.study

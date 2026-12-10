@@ -191,7 +191,7 @@ def grid_hint(waves):
         return ('当前波长轴非严格等步长（步长范围 '
                 f'{steps.min():.5g}–{steps.max():.5g} nm，HDR 小数舍入也会造成这种情况）。'
                 '该轴不支持 SG 导数。要比较 SG1/SG2，请先在训练草稿设置等间隔目标波长网格'
-                '（起点、终点、间隔）及映射窗口、最近波长容差。')
+                '（起点、终点、间隔）。项目 CSV 可直接重采样；ROI 原图还需核对映射窗口和最近波长容差。')
     return ''
 
 
@@ -201,6 +201,7 @@ class SVMConfig(InputModel):
     C: Annotated[FiniteFloat, Field(gt=0)]
     gamma: Literal["scale", "auto"] | Annotated[FiniteFloat, Field(gt=0)] = "scale"
     class_weight: Literal["balanced"] | None = None
+    max_iter: Annotated[int, Field(ge=100, le=1_000_000)] = 20_000
 
 
 class RandomForestConfig(InputModel):

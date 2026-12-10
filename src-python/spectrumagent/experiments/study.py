@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import re
+import warnings
 from threading import Event, RLock, Thread
 from time import monotonic, time
 from uuid import UUID, uuid4
@@ -16,7 +17,7 @@ from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
 from .confirmation import command as confirmation_command
-from .classifiers import MODEL_NAMES, fit_estimator, make_estimator, responses_for
+from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning
 from .inputs import check_sources, load_input, sha256
 from .pipeline import SpectralPipeline
 from .sample_evaluation import FIXED_COHORT_SCORING
@@ -464,7 +465,17 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                 progress(candidate=row['id'],total=total,component=components,model_label=label,fold=index,folds=len(folds))
                 try:
                     model = make_estimator(kind, params)
-                    fit_estimator(model, kind, X, y, labels)
+                    if kind == 'svm':
+                        from sklearn.exceptions import ConvergenceWarning
+                        with warnings.catch_warnings():
+                            warnings.simplefilter('ignore', ConvergenceWarning)
+                            fit_estimator(model, kind, X, y, labels)
+                        if getattr(model, 'fit_status_', 0) != 0:
+                            row['error_code'] = 'svm_not_converged'
+                            row['error'] = f"第 {index} 折的 " + svm_convergence_warning(params.get('max_iter', SVM_MAX_ITER))
+                            break
+                    else:
+                        fit_estimator(model, kind, X, y, labels)
                     estimations = [labels[responses_for(model, kind, samples, labels).argmax(axis=1)] for samples in (X,V)]
                 except (ValueError, DataError, FloatingPointError, np.linalg.LinAlgError):
                     row['error'] = f'第 {index} 折的 {MODEL_NAMES[kind]} 拟合或预测无效'
@@ -509,7 +520,9 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                            cv_f1=float(means[2]),cv_accuracy=float(means[3]),cv_f1_sd=float(stds[2]),cv_accuracy_sd=float(stds[3]))
     valid = [row for row in rows if 'cv_f1' in row]
     if not valid:
-        if target!='sample': raise ValueError('没有能在全部折评测的候选，请调整范围')
+        if target!='sample':
+            warning = next((row['error'] for row in rows if row.get('error_code') == 'svm_not_converged'), '')
+            raise ValueError('没有能在全部折评测的候选，请调整范围' + ('。'+warning if warning else ''))
     ranked = sorted(valid,key=lambda row:(-row['cv_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))
     best = ranked[0] if ranked else None
     pixel_ranked=sorted((row for row in rows if 'pixel_oof_f1' in row),key=lambda row:(-row['pixel_oof_f1'] if target=='sample' else -row['pixel_fold_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))

@@ -104,6 +104,67 @@ def test_project_csv_split_modes(csv_env,tmp_path,method):
         assert covered(base._read(owner),'test')[:2] == (test,y_test)
 
 
+@pytest.mark.parametrize(('split_first','mode','interpolator'), [
+    (False,'numbers','linear'), (True,'ratio','linear'), (False,'table','spline'),
+])
+def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_first,mode,interpolator):
+    from spectrumagent.experiments.schema import grid_hint
+
+    app,worker,caller = csv_env
+    base,owner = app.state.agent_tools.experiment_dialogue,caller.session_id
+    axis = 1200 + np.r_[0.,np.cumsum(np.tile([4.18,4.19],12))]
+    table = publish(csv_env,tmp_path,group='source',axis=axis)
+    prepare_from_csv(base,worker.paths,owner,table)
+    assert grid_hint(axis)
+    if mode == 'table':
+        split = dict(test_table_id=publish(csv_env,tmp_path,group='source',seed=27,axis=axis))
+    else:
+        split = dict(test_fraction=.33) if mode == 'ratio' else dict(test_numbers=[5,6])
+    if split_first:
+        split_csv(base,worker.paths,owner,**split)
+    before = base._read(owner)
+    def edit_axis(**fields):
+        return base.update(owner,DraftUpdate(expected_revision=base._read(owner)['revision'],axis=fields))
+    bad = edit_axis(kind='grid',start_nm=1199.,stop_nm=1280.,step_nm=5.)
+    assert '禁止外推' in bad['unapplied_notes'] and base._read(owner) == before
+    edit_axis(kind='grid',start_nm=1210.,stop_nm=1280.,step_nm=5.,
+              **({'method':interpolator} if interpolator=='spline' else {}))
+    edit_axis(kind='crop',start_nm=1215.,stop_nm=1275.)
+    if split_first:
+        transformed = base._read(owner)
+    split_csv(base,worker.paths,owner,**split)
+    record = base._read(owner)
+    expected = np.arange(1215.,1280.,5.)
+    for role in ('train','test'):
+        np.testing.assert_array_equal(covered(record,role)[2],expected)
+        if split_first:
+            def spectra(snapshot):
+                source = snapshot['document'][role]['source_refs'][0]
+                with np.load(snapshot['sources'][source]) as stored:
+                    return stored['X']
+            np.testing.assert_array_equal(spectra(record), spectra(transformed))
+    rules = record['document']['csv_selection']['axis_operations']
+    train_ref = record['document']['train']['source_refs'][0]
+    manifest = json.loads(Path(record['sources'][train_ref]).with_name('manifest.json').read_bytes())
+    assert manifest['axis_operations'] == rules
+    assert [rule['kind'] for rule in rules] == ['resample','crop'] and rules[0]['method']==interpolator
+    assert not grid_hint(expected)
+    view = base.update(owner,DraftUpdate(expected_revision=record['revision'],
+        preprocessing=[dict(op='savgol',window=5,polyorder=2,derivative=1)]))
+    assert view['can_run'] and view['auto_delta_nm'] == 5.
+    preview = base.study.prepare_structured(owner,str(uuid4()),dict(folds=2,profiles=['sg1'],normalizations=['none'],
+        components_min=1,components_max=1,include_current_preprocessing=True),structured=True)[1]
+    study_task = base.study.submit_action(owner,str(uuid4()),preview['study_preview_id'])
+    state = until(base.study,owner,study_task['study_id'])
+    assert state['status']=='succeeded',state
+    assert base.study.result(owner,study_task['study_id'])['grouping']=='npz_group'
+    token = str(uuid4())
+    assert base.presented(owner,token)['can_run']
+    task = base.tasks.submit_action(owner,str(uuid4()),revision=base._read(owner)['revision'],review_token=token)
+    state = wait_task(base.tasks,owner,task['task_id'])
+    assert state['status']=='succeeded',state
+
+
 def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_path,monkeypatch):
     app,worker,caller = csv_env
     base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
@@ -252,3 +313,29 @@ def test_standalone_extraction_does_not_intercept_conversation(saved):
     assert all(item['function']['name']!='draft.propose' for item in model.requests[0][1])
     result = service.commit(caller,review['operation_ref'],review['review_token'])
     assert result['task']['status']=='succeeded' and result['dataset']['storage_kind']=='csv_v3'
+
+
+def test_readable_extraction_download_keeps_exact_spectra_and_authority(saved):
+    from fastapi.testclient import TestClient
+
+    app, service, caller, *_ = saved
+    request = extraction_body(saved,'stride',step=2)
+    review = service.prepare(caller,request)
+    result = service.commit(caller,review['operation_ref'],review['review_token'])
+    identifier = result['dataset']['id']
+    store = service.store
+    originals = {name:store.download(identifier,name) for name in ('data.csv','metadata.json','evidence.json')}
+    with TestClient(app) as client:
+        client.headers['Authorization'] = 'Bearer ' + app.state.testing_identity.token
+        root = f'/api/v1/agent/spectral-tables/{identifier}/files'
+        response = client.get(root+'/readable.csv')
+        assert response.status_code == 200 and response.content.startswith(b'\xef\xbb\xbf')
+        assert response.headers['x-content-sha256'] == sha256(response.content).hexdigest()
+        readable = list(csv.reader(StringIO(response.content.decode('utf-8-sig'))))
+        original = list(csv.reader(StringIO(originals['data.csv'].decode('utf-8'))))
+        assert readable[0] == ['source','region_id','label','1000','1010']
+        assert len(readable) == len(original)
+        for row, authority in zip(readable[1:],original[1:]):
+            assert row[0] == 'image' and row[1:] == [authority[2],*authority[8:]]
+        for name, raw in originals.items():
+            assert client.get(root+'/'+name).content == raw

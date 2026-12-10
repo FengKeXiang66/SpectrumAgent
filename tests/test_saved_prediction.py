@@ -52,6 +52,32 @@ def request(worker,caller,model_id,X,config,tmp_path):
             input_level='raw',transform_fingerprint=descriptor['raw_transform']))
 
 
+def test_saved_prediction_accepts_only_verified_pre_cap_classifiers(csv_env,tmp_path,monkeypatch):
+    from spectrumagent.csv_modeling.results import Artifacts
+
+    worker,caller,mid,saved,X,_ = trained(csv_env,tmp_path,version=1)
+    read = Artifacts._read
+    old_sha = '9dac7252fc0bdb6db2ac4eb31567c58e483d02a2dff8a7e5f656723094428c7b'
+
+    def historical(self, context):
+        detail = read(self,context)
+        # Substitute the implementation digest after artifact verification to
+        # simulate a verified archive produced before the fitting-only change.
+        detail['training']['implementation_sha256']['classifiers.py'] = old_sha
+        return detail
+
+    monkeypatch.setattr(Artifacts,'_read',historical)
+    with worker.models.locked(caller,mid) as loaded:
+        prediction, scores = loaded.predict(X[:3],'raw')
+        expected = responses_for(saved['estimator'],'svm',X[:3],np.arange(len(saved['classes'])))
+        np.testing.assert_array_equal(scores, expected)
+        np.testing.assert_array_equal(prediction, saved['label_encoder'].inverse_transform(expected.argmax(axis=1)))
+    old_sha = 'f'*64
+    with pytest.raises(DataError) as caught:
+        worker.models.describe(caller,mid)
+    assert caught.value.code == 'PREDICTION_IMPLEMENTATION'
+
+
 @pytest.mark.parametrize('version',[1,2,3])
 @pytest.mark.parametrize('task',['classification','regression'])
 @pytest.mark.parametrize('model',['pls','svm','rf'])

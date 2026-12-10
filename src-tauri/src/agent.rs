@@ -394,7 +394,7 @@ impl AgentRequest {
             Self::SpectralTableDownload { table_id, filename, destination } => {
                 uuid(table_id)?;
                 let path=std::path::Path::new(destination);
-                if !["data.csv","metadata.json","evidence.json","original.csv","data.npz"].contains(&filename.as_str())
+                if !["data.csv","metadata.json","evidence.json","original.csv","data.npz","readable.csv"].contains(&filename.as_str())
                     || !path.is_absolute() || destination.len()>4096
                     || path.extension()!=std::path::Path::new(filename).extension() { return Err(invalid_request()); }
                 Ok(())
@@ -1712,6 +1712,22 @@ mod streaming_tests {
             json!({"op":"spectral_tables","action":"inspect","body":[],"url":"http://other"})] {
             assert!(parse_request(request).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn readable_spectral_table_download_keeps_path_constraints() -> Result<(), ForwardError> {
+        let tid="00000000-0000-0000-0000-000000000001";
+        let dir=std::env::temp_dir();
+        let payload=|filename: &str, destination: std::path::PathBuf|
+            json!({"op":"spectral_table_download","table_id":tid,"filename":filename,"destination":destination});
+        let request=parse_request(payload("readable.csv",dir.join("table-wavelengths.csv")))?;
+        let (url,method,body)=request.destination(1234)?;
+        assert_eq!(url.path(),format!("/api/v1/agent/spectral-tables/{tid}/files/readable.csv"));
+        assert_eq!(method,Method::GET);
+        assert!(body.is_none());
+        assert!(parse_request(payload("readable.csv",dir.join("table.json"))).is_err());
+        assert!(parse_request(payload("../readable.csv",dir.join("table.csv"))).is_err());
         Ok(())
     }
 

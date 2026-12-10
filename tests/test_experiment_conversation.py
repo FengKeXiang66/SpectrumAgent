@@ -516,10 +516,18 @@ def test_classifier_switch_and_partial_edits_do_not_mix_parameter_blocks(applica
     assert not view["can_run"] and "核函数 待补充" in view["plan"] and "kernel" in view["question"]
     view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=2, model=dict(kernel="rbf"))))
     assert view["can_run"]
-    assert base._config(base._read(owner)).model.model_dump() == dict(kind="svm", kernel="rbf", C=2., gamma="scale", class_weight=None)
-    view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=3, model=dict(kind="rf", n_estimators=10,max_depth=3))))
+    assert base._config(base._read(owner)).model.model_dump() == dict(
+        kind="svm", kernel="rbf", C=2., gamma="scale", class_weight=None, max_iter=20_000)
+    view = base.update(owner,DraftUpdate(expected_revision=3, model={'max_iter':500}))
+    assert view['can_run'] and '最大迭代 500' in view['plan']
+    assert base._config(base._read(owner)).model.max_iter == 500
+    for method in ('linear', None):
+        with pytest.raises(DataError, match='只有项目 CSV'):
+            base.update(owner,DraftUpdate(expected_revision=4,axis=dict(kind='grid',
+                start_nm=1100.,stop_nm=1140.,step_nm=5.,method=method)))
+    view = base.update(owner,DraftUpdate.model_validate(dict(expected_revision=4, model=dict(kind="rf", n_estimators=10,max_depth=3))))
     assert view["can_run"] and "随机森林" in view["plan"]
-    base.update(owner,DraftUpdate.model_validate(dict(expected_revision=4, model=dict(max_depth=None))))
+    base.update(owner,DraftUpdate.model_validate(dict(expected_revision=5, model=dict(max_depth=None))))
     assert base._config(base._read(owner)).model.model_dump() == dict(
         kind="rf", n_estimators=10, max_depth=None, min_samples_leaf=1, class_weight=None, random_state=42)
 

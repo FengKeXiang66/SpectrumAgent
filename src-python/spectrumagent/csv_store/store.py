@@ -6,9 +6,11 @@ not another task/status ledger; all execution remains in business_operation.
 from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
+import csv
 import json
 import base64
+import math
 from pathlib import Path
 from uuid import UUID, uuid4
 import zipfile
@@ -19,9 +21,9 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.actions.evidence import output_root
 from spectrumagent.contracts.versions import parse_data_document
-from spectrumagent.contracts.schema_v2 import canonical_json, fingerprint
+from spectrumagent.contracts.schema_v2 import canonical_json, decimal_text, fingerprint
 from spectrumagent.contracts.schema_v3 import DataModelV3, verify_batch_declaration, verify_support, verify_protocol_reference
-from spectrumagent.contracts.csv_v3 import CsvTable, decode_csv
+from spectrumagent.contracts.csv_v3 import CsvTable, decode_csv, number_text, target_text
 from spectrumagent.data import DataError
 from spectrumagent.exports.common import safe_path, export_file
 from spectrumagent.preprocess import submissions
@@ -366,6 +368,40 @@ class CsvStore:
         if arrays['y'].shape not in ((0,),(len(X),)) or arrays['sample_ids'].shape!=(len(X),) or arrays['wavelengths_nm'].shape!=(X.shape[1],):
             fail('历史 NPZ 行列布局不符')
         return record,arrays
+
+    def export_readable_csv(self, identifier):
+        if self.record(identifier).get('storage_kind') != 'csv_v3':
+            fail('通用 CSV 导出仅支持 SA-CSV-3 光谱表。','CSV_DOWNLOAD_INVALID')
+        dataset = self.read(identifier, cache=False)
+        doc = dataset.metadata
+        sources = doc.rows.source_ids
+        names = {}
+        if any(sources):
+            from spectrumagent.api.registry import display_names
+            with connect_database(self.database) as db:
+                registered = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid',
+                                        (projects.current(db),))
+                names = display_names((key, json.loads(payload).get('name'), raw) for key,payload,raw in registered)
+        identifiers = [(name, values) for name, values in (
+            ('source', [names.get(source, source) for source in sources]),
+            ('sample_id', doc.rows.sample_ids), ('batch_id', doc.rows.batch_ids),
+            ('region_id', doc.rows.region_ids)) if any(values)]
+        target = {'classification':'label', 'regression':'target'}.get(doc.targets.kind)
+        features = ([decimal_text(wave) for wave in doc.axis.wavelengths] if doc.axis.axis_kind == 'wavelength'
+                    else doc.axis.names or doc.csv.feature_columns)
+        prefix = [name for name, _ in identifiers] + ([target] if target else [])
+        if set(prefix) & set(features):
+            features = doc.csv.feature_columns
+        stream = StringIO(newline='')
+        writer = csv.writer(stream, lineterminator='\r\n')
+        writer.writerow([*prefix, *features])
+        for i, row in enumerate(dataset.table.X):
+            fields = [values[i] for _, values in identifiers]
+            if target:
+                fields.append(target_text(dataset.table.y[i], doc.targets))
+            writer.writerow(fields + ['' if type(value) is float and math.isnan(value)
+                                      else number_text(value, doc.matrix.storage_dtype) for value in row])
+        return stream.getvalue().encode('utf-8-sig')
 
     def download(self, identifier, filename):
         record=self.record(identifier)

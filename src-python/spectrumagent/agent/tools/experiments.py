@@ -64,7 +64,7 @@ class ModelDraft(ToolInput):
     kind: Literal["plsda", "svm", "rf"] | None = None
     n_components: int | None = None
     scale: bool | None = None
-    max_iter: int | None = None
+    max_iter: int | None = Field(default=None, description='PLS-DA 的正整数迭代上限，或 SVM 的迭代上限（100–1000000，默认 20000）。')
     tol: FiniteFloat | None = None
 
     kernel: Literal["linear", "rbf"] | None = None
@@ -122,6 +122,7 @@ class GridAxis(ToolInput):
     start_nm: FiniteFloat
     stop_nm: FiniteFloat
     step_nm: Annotated[FiniteFloat, Field(gt=0)]
+    method: Literal['linear', 'spline'] | None = None
 
 
 class BandSelectDraft(ToolInput):

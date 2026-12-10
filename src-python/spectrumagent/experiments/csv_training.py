@@ -119,9 +119,72 @@ def _freeze(dialogue, document, axis, splits, manifest):
     with connect_database(dialogue.database) as db:
         project = projects.current(db)
     write_json(root/'manifest.json', {**manifest, 'project_id': project, 'wavelengths_nm': axis.tolist(),
+                                     'axis_operations': document['csv_selection'].get('axis_operations', []),
                                      'classes': document['classes'], 'files': fingerprints})
     document['csv_snapshot'] = dict(files=fingerprints, sha256=sha256(root/'manifest.json'))
     return sources
+
+
+def _axis_rule(axis, rule):
+    start, stop = rule['start_nm'], rule['stop_nm']
+    if rule['kind'] == 'crop':
+        columns = (axis >= start-1e-9) & (axis <= stop+1e-9)
+        if np.count_nonzero(columns) < 2:
+            raise DataError('CSV_WAVELENGTH_MISMATCH', '裁剪范围内至少需要两个已有物理波段。')
+        return axis[columns], columns
+
+    step, method = rule['step_nm'], rule['method']
+    if not np.isfinite([start, stop, step]).all() or not start < stop or step <= 0 or method not in ('linear', 'spline'):
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样须提供递增的波长范围、正数步长以及 linear 或 spline 方法。')
+    if start < axis[0]-1e-9 or stop > axis[-1]+1e-9:
+        raise DataError('CSV_WAVELENGTH_MISMATCH', f'重采样范围须在现有 {axis[0]:g}–{axis[-1]:g} nm 以内，禁止外推。')
+    start, stop = max(start, axis[0]), min(stop, axis[-1])
+    intervals = (stop-start)/step
+    if not 0 < intervals < 10_000:
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样网格须包含 2 至 10000 个波段。')
+    count = int(round(intervals)) if abs(intervals-round(intervals)) < 1e-9 else int(intervals)
+    if not 1 <= count <= 9999:
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样网格须包含 2 至 10000 个波段。')
+    target = start + np.arange(count+1)*step
+    if target[-1] > stop:
+        target[-1] = stop  # Snap floating-point endpoint noise without extrapolating.
+    from .schema import grid_hint
+    if np.any(np.diff(target) <= 0) or grid_hint(target):
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '该步长无法生成有效的等距波长网格，请调整步长。')
+    return target, None
+
+
+def _apply_rule(X, axis, target, columns, rule):
+    if columns is not None:
+        return X[:, columns]
+    from spectrumagent.preprocess.operators.resample import resample
+    result, _ = resample(X, {'source': axis, 'target': target, 'method': rule['method']})
+    if not np.isfinite(result).all():
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '重采样产生了非有限值，请检查光谱或改用线性插值。')
+    return result
+
+
+def _axis_replay(axis, expected, rules):
+    if not rules:
+        # Older snapshots only saved the resulting subset axis.
+        columns = np.isin(axis, expected)
+        if not np.array_equal(axis[columns], expected):
+            raise DataError('CSV_WAVELENGTH_MISMATCH', '当前裁剪波长与项目 CSV 的原始波段不一致。')
+        return [(axis, expected, columns, {})]
+    operations = []
+    for rule in rules:
+        target, columns = _axis_rule(axis, rule)
+        operations.append((axis, target, columns, rule))
+        axis = target
+    if not np.array_equal(axis, expected):
+        raise DataError('CSV_SNAPSHOT_CHANGED', '波长处理规则与已冻结的波长轴不一致，请重新选表。')
+    return operations
+
+
+def _replay_spectra(X, operations):
+    for axis, target, columns, rule in operations:
+        X = _apply_rule(X, axis, target, columns, rule)
+    return X
 
 
 def _read_manifest(document, sources, *, training_only=False):
@@ -314,18 +377,19 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     if any(manifest[key] != value for key, value in identity.items()):
         raise DataError('CSV_SNAPSHOT_CHANGED', '源 CSV 与首次选表时的摘要不同，请重新建立方案。')
     axis = np.asarray(document['wavelengths_nm'])
-    columns = np.isin(full_axis, axis)
-    if not np.array_equal(full_axis[columns], axis):
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '当前裁剪波长与项目 CSV 的原始波段不一致。')
+    rules = manifest.get('axis_operations', [])
+    operations = _axis_replay(full_axis, axis, rules)
+    if not rules and not np.array_equal(full_axis, axis):
+        selection['axis_operations'] = [dict(kind='crop', start_nm=float(axis[0]), stop_nm=float(axis[-1]))]
     kind = selection['group_kind']
     groups = _groups(data.metadata.rows, kind)
-    X, y = data.X[:, columns], _encode(data, classes)
+    X, y = _replay_spectra(data.X, operations), _encode(data, classes)
     manifest = {**identity, 'group_kind': kind}
     document['notes'] = GROUP_NAMES[kind]+'。'
     if test_table_id:
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
-        splits = dict(train=(X, y, groups), test=(test_X[:, columns], test_y, test_groups))
+        splits = dict(train=(X, y, groups), test=(_replay_spectra(test_X, operations), test_y, test_groups))
         manifest.update(test_table_id=test_table_id, test_source=_identity(test))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
     else:
@@ -342,17 +406,33 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
                 study_preview_invalidated=invalidated)
 
 
-def apply_crop(dialogue, document, sources, start, stop):
+def _apply_axis(dialogue, document, sources, rule):
     manifest = _read_manifest(document, sources)
     axis = np.asarray(document['wavelengths_nm'])
-    columns = (axis >= start-1e-9) & (axis <= stop+1e-9)
-    if np.count_nonzero(columns) < 2:
-        raise DataError('CSV_WAVELENGTH_MISMATCH', '裁剪范围内至少需要两个已有物理波段。')
+    target, columns = _axis_rule(axis, rule)
     splits = {}
     for role, item in manifest['files'].items():
         path = Path(sources[item['ref']])
         if sha256(path) != item['sha256']:
             raise DataError('CSV_SNAPSHOT_CHANGED', '训练用 CSV 冻结快照已变化，请重新选表。')
         with np.load(path, allow_pickle=False) as archive:
-            splits[role] = (archive['X'][:, columns], archive['y'], archive['groups'] if 'groups' in archive else None)
-    return _freeze(dialogue, document, axis[columns], splits, manifest)
+            parts = _apply_rule(archive['X'], axis, target, columns, rule)
+            splits[role] = (parts, archive['y'], archive['groups'] if 'groups' in archive else None)
+    previous = manifest.get('axis_operations')
+    if previous is None:
+        # Preserve the bounds of snapshots cropped before the operation log existed.
+        previous = [dict(kind='crop', start_nm=float(axis[0]), stop_nm=float(axis[-1]))]
+    updated = deepcopy(document)
+    updated['csv_selection']['axis_operations'] = [*previous, rule]
+    references = _freeze(dialogue, updated, target, splits, manifest)
+    document.update(updated)
+    return references
+
+
+def apply_crop(dialogue, document, sources, start, stop):
+    return _apply_axis(dialogue, document, sources, dict(kind='crop', start_nm=start, stop_nm=stop))
+
+
+def apply_resample(dialogue, document, sources, start_nm, stop_nm, step_nm, method='linear'):
+    return _apply_axis(dialogue, document, sources, dict(kind='resample', start_nm=start_nm, stop_nm=stop_nm,
+                                                       step_nm=step_nm, method=method))

@@ -18,7 +18,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.storage import guard as storage
 from .inputs import CheckedStream, check_sources, check_split, enforce_split, load_input, record_source, sha256, split_preflight
-from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for
+from .classifiers import SCORE_DEFINITIONS, fit_estimator, make_estimator, responses_for, svm_convergence_warning
 from .pipeline import SpectralPipeline
 from .report import curve_plot, html_report, importance_plot, metrics, representative_curves, wavelength_importance
 from .schema import ExperimentConfig, TrainingSampling
@@ -97,6 +97,8 @@ class ExperimentModel:
             warnings.simplefilter("always")
             fit_estimator(self.estimator, kind, features, y, self.classes_)
         self.fit_warnings = [str(item.message) for item in caught]
+        if kind == "svm" and getattr(self.estimator, "fit_status_", 0) != 0:
+            self.fit_warnings.append(svm_convergence_warning(self.estimator.max_iter) + '。')
         return features
 
     def decision_function(self, X, wavelengths_nm):

@@ -16,6 +16,18 @@ from spectrumagent.contracts.schema_v2 import axis_definition
 from spectrumagent.experiments.classifiers import responses_for
 
 
+# The SVM iteration cap affects fitting only. The saved-estimator response
+# path is unchanged across these exact classifier revisions (LF and CRLF).
+_CLASSIFIERS_BEFORE_SVM_CAP = frozenset({
+    '9dac7252fc0bdb6db2ac4eb31567c58e483d02a2dff8a7e5f656723094428c7b',
+    '2a5b1901665660a019d45c47bbd5ff1e88c2ef2f58790f8fb12d47abe1fbf607',
+})
+_CLASSIFIERS_WITH_SVM_CAP = frozenset({
+    '2aace02f549990f1fbfe29789c1331b26d15f9d526f658dbf03a26b602fe88b7',
+    '9c4c67acece5611c1d03e9e8d23b50c1bae98ea90a757e5f52c97dbb76deb761',
+})
+
+
 def same_axis(actual, expected):
     if actual.axis_kind == 'unknown' or expected.axis_kind == 'unknown':
         fail('轴定义未知，不能仅凭特征数量判定预测兼容', 'PREDICTION_AXIS_UNKNOWN')
@@ -109,7 +121,10 @@ class Models:
             sources={p.name:p for p in (package/'csv_modeling').glob('*.py')}
             sources.update({p.name:p for p in (package/'experiments').glob('*.py')})
             for name,expected in detail['training']['implementation_sha256'].items():
-                if name not in sources or sha256(sources[name].read_bytes()).hexdigest()!=expected:
+                current_sha = sha256(sources[name].read_bytes()).hexdigest() if name in sources else None
+                compatible = (name == 'classifiers.py' and expected in _CLASSIFIERS_BEFORE_SVM_CAP
+                              and current_sha in _CLASSIFIERS_WITH_SVM_CAP)
+                if current_sha is None or (current_sha != expected and not compatible):
                     fail('训练实现与当前后端不同，不能静默改变处理行为','PREDICTION_IMPLEMENTATION')
             model = joblib.load(BytesIO(bounded(folder/'model.joblib')))
             if (model.get('protocol') != record['protocol'] or model.get('task') != record['task']

@@ -3,7 +3,7 @@ import re
 from spectrumagent.experiments import group_split, pairing, pairing_intake, study, wavelength_proposal
 from spectrumagent.experiments.conversation import PATHS, CONFIRM, CANCEL
 from spectrumagent.experiments import inference_dialogue as infer
-from .experiment_flow import EXPERIMENT_LIST, RECENT_EXPERIMENT, RESUME_DRAFT, RETRAIN_CLARIFICATION, generate as experiment
+from .experiment_flow import EXPERIMENT_LIST, RECENT_EXPERIMENT, RESUME_DRAFT, RETRAIN_CLARIFICATION, REVIEW_DRAFT, generate as experiment
 from .inference_flow import generate as inference
 
 
@@ -14,9 +14,15 @@ def direct(machine, dialogue, content):
     text = content.strip()
     bare = text.strip(' 。！!')
     owner = machine.session_id
-    if (wavelength_proposal.ADOPT.fullmatch(text) or bare == '查看当前实验方案'
+    if (wavelength_proposal.ADOPT.fullmatch(text)
             or wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
         return experiment(machine,content,wavelength_action=True)
+    if REVIEW_DRAFT.fullmatch(text):
+        focus = dialogue.focus(owner)
+        if (dialogue._read(owner) or {}).get('document') or focus and focus[0] == 'experiment':
+            return experiment(machine, content)
+        if bare == '查看当前实验方案':
+            return experiment(machine, content, wavelength_action=True)
     if (wavelength_proposal.AUTO_STUDY.fullmatch(text) or study.SCORE_SHORTCUT.fullmatch(text) or study.ADOPT.fullmatch(text)
             or study.QUERY.fullmatch(text) or study.CONFIRM.fullmatch(text) or bare == '取消寻优'):
         return experiment(machine,content,study=True)

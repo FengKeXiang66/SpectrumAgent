@@ -22,11 +22,27 @@ export function CsvTableActions({table,disabled,send,onConversation,onPreview}:{
     <button type="button" onClick={onPreview}>查看数据集与统计</button>
   </div>;
 }
+export function parseWavelengthHeaders(columns: string[]) {
+  if (columns.length < 2) throw Error('请至少选择两列光谱。');
+  const values = columns.map(column => {
+    const value = Number(column);
+    if (column !== column.trim() || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(column)
+        || !Number.isFinite(value) || value <= 0) {
+      throw Error(`列名 ${JSON.stringify(column)} 须为有限的正数波长，请核对列名或手动填写。`);
+    }
+    return value;
+  });
+  if (values.some((value, i) => i > 0 && value <= values[i - 1])) {
+    throw Error('所选光谱列的波长须严格递增，请核对列顺序或手动填写。');
+  }
+  return values;
+}
+
 export function csvImportBody(preview:CsvPreview,path:string,encoding:string,name:string,columns:string[],target:string,sample:string,stage:string,unit:string,waves:string,choices:ImportChoices) {
   if(!stage) throw Error('请声明当前数据阶段');
   if(!columns.length) throw Error('请选择特征列');
   if(!choices.axis_kind||!choices.dtype) throw Error('请明确轴语义及存储数值类型');
-  if(target&&(!choices.target_kind||!choices.target_dtype)) throw Error('请明确分类／回归及目标类型');
+  if(target&&(!choices.target_kind||!choices.target_dtype)) throw Error('请明确目标类型（分类／回归）及目标值编码');
   const axis=choices.axis_kind==='wavelength'?waves.trim().split(/[,，\s]+/).filter(Boolean).map(Number):undefined;
   if(axis&&!['nm','um'].includes(unit)) throw Error('请明确选择波长单位。');
   if(axis&&(axis.length!==columns.length||axis.some(v=>!Number.isFinite(v)))) throw Error('波长列表须为与特征列逐一对应的数值');
@@ -56,9 +72,23 @@ export default function SpectralTablesPanel({session,openExtraction=false,onConv
   const requestId=useRef(crypto.randomUUID());
   const [newImport,setNewImport]=useState(false);
   const [pending,setPending]=useState<{operation_ref:string;draft_token?:string;review_token?:string;draft?:{question:string}}|null>(null);
-  async function downloadCurrent(table_id:string,filename:string){
-    const destination=await save({defaultPath:filename});
-    if(destination){await spectralTables.download(table_id,filename,destination);setStatus('已保存经核验的原产物副本。');}
+  async function downloadCurrent(table_id:string,filename:string,defaultPath=filename){
+    const destination=await save({defaultPath});
+    if(destination){
+      await spectralTables.download(table_id,filename,destination);
+      setStatus(filename==='readable.csv'?'已保存通用 CSV。':'已保存经核验的原产物副本。');
+    }
+  }
+  function fillWavelengthsFromHeaders(){
+    setError('');
+    setStatus('');
+    try {
+      setWaves(parseWavelengthHeaders(columns).join(', '));
+      if (!axisKind) setAxisKind('wavelength');
+      setStatus('已填入所选列名中的波长，请核对波长单位和数值。');
+    } catch (e) {
+      setError(requestError(e));
+    }
   }
   async function importCurrent(){
     const choices={client_request_id:requestId.current,axis_kind:axisKind,dtype,target_kind:targetKind,target_dtype:targetDtype,batch_column:batch,ordinary};
@@ -133,7 +163,8 @@ export default function SpectralTablesPanel({session,openExtraction=false,onConv
         <label><input type="checkbox" checked={ordinary} onChange={e=>setOrdinary(e.target.checked)}/>批次不完整时，明确暂按普通数据保存并保留未知批次</label>
         <label>数据阶段（必选）<select value={stage} onChange={e=>setStage(e.target.value)}><option value="">请选择当前数值含义</option>{Object.entries(stages).map(([value,title])=><option key={value} value={value}>{title}</option>)}</select></label>
         <label>明确波长列表的单位<select value={unit} onChange={e=>setUnit(e.target.value)}><option value="">请选择单位</option><option value="nm">nm</option><option value="um">μm</option></select></label>
-        <label>波长列表（选择波长轴时必填）<textarea rows={2} value={waves} onChange={e=>setWaves(e.target.value)} placeholder="按上述单位填写，与特征列逐一对应；不从列名推断"/></label>
+        <label>波长列表（选择波长轴时必填）<textarea rows={2} value={waves} onChange={e=>setWaves(e.target.value)} placeholder="按上述单位填写，与特征列逐一对应"/></label>
+        {!native&&<button type="button" onClick={fillWavelengthsFromHeaders}>按所选光谱列名一键填入</button>}
         <label><input type="checkbox" checked={newImport} onChange={e=>setNewImport(e.target.checked)}/>本次明确发起另一次独立导入（不用于请求重试）</label>
         <button type="button" onClick={()=>void perform(importCurrent)}>确认配置并导入</button>
         {pending&&<><p>{pending.draft?.question}</p><button type="button" disabled={!pending.draft_token&&!pending.review_token} onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();await spectralTables.call('cancel-draft',{session_id,operation_ref:pending.operation_ref,review_token:pending.draft_token||pending.review_token});setPending(null);requestId.current=crypto.randomUUID();setStatus('配置草稿已取消，原记录保留。');})}>取消当前导入草稿</button><button type="button" onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<NonNullable<typeof pending>>('review',{session_id,operation_ref:pending.operation_ref});setPending(r);})}>读取当前追问草稿</button><button type="button" disabled={!pending.draft_token} onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<NonNullable<typeof pending>>('accept-answer',{session_id,operation_ref:pending.operation_ref,review_token:pending.draft_token});setPending(r);setStatus('回答已记录；配置完整后可确认导入。');})}>接受已展示的回答</button><button type="button" onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<{task:{status:string}}>('task',{session_id,operation_ref:pending.operation_ref});setStatus('原任务状态：'+r.task.status);})}>查询原任务</button><button type="button" onClick={()=>void perform(async()=>{const session_id=await session.ensureSession();const r=await spectralTables.call<{task:{status:string}}>('resume',{session_id,operation_ref:pending.operation_ref});setStatus('原任务恢复状态：'+r.task.status);})}>明确恢复原保存任务</button></>}
@@ -145,6 +176,8 @@ export default function SpectralTablesPanel({session,openExtraction=false,onConv
       {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
       {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'选中此表后，可在对话中配置分类训练或推理。'}</p>
         <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
+        {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
+          ()=>downloadCurrent(selected.id,'readable.csv',`${selected.name}-wavelengths.csv`))}>下载通用 CSV（波长表头）</button>}
         {selected.storage_kind==='csv_v3'&&<CsvTableActions table={selected} disabled={!session.canSend||!!session.state.pending}
           send={session.sendAction} onConversation={onConversation} onPreview={()=>void perform(async()=>{
             const epoch=session.currentEpoch();

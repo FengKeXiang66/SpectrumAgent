@@ -15,6 +15,11 @@ SCORE_NOTES = {
     SCORE_DEFINITIONS["rf"]: "随机森林分数为各树叶节点类别频率的平均值，未经概率校准。",
 }
 MODEL_NAMES = {"plsda": "PLS-DA", "svm": "SVM", "rf": "随机森林"}
+SVM_MAX_ITER = 20_000
+
+
+def svm_convergence_warning(max_iter):
+    return f'SVM 达到最大迭代次数（{max_iter}）未收敛；建议先加入 SNV／标准化预处理、减小 C 或适当增大采样步长'
 
 
 def make_estimator(kind, parameters):
@@ -24,6 +29,7 @@ def make_estimator(kind, parameters):
         return PLSRegression(**parameters)
     if kind == "svm":
         from sklearn.svm import SVC
+        parameters.setdefault("max_iter", SVM_MAX_ITER)
         return SVC(**parameters, decision_function_shape="ovr", break_ties=True)
     from sklearn.ensemble import RandomForestClassifier
     return RandomForestClassifier(**parameters, n_jobs=1)

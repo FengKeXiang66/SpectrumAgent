@@ -575,7 +575,9 @@ def test_sampling_update_invalidates_study_and_submission_releases_kit(single_ap
         assert base.study._draft(sid, db) is None
     assert '请先审阅' in send(single_app, sid, '确认探索性寻优', Model())[-1][1]['question']
     base.study.prepare_structured(sid, str(uuid4()), spec)
-    assert '已取消待确认' in send(single_app, sid, '取消寻优', Model())[-1][1]['content']
+    cancelled = send(single_app, sid, '取消寻优', Model())
+    assert '已取消待确认' in cancelled[-1][1]['question']
+    assert card(cancelled, 'experiments.draft_presentation')['draft_revision'] == base._read(sid)['revision']
     assert base.study.draft_summary(sid) is None
     base.study.prepare_structured(sid, str(uuid4()), spec)
     events = send(single_app, sid, '确认探索性寻优', Model())

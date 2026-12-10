@@ -107,7 +107,7 @@ def prerequisite_hints(document, topic, *, proposal=None):
                 hints.append('待明确 SG 参数：'+'、'.join(missing))
                 if 'delta_nm' in missing:
                     hints.append('目标波长轴等间隔且已确定时，波长步长可自动填入')
-        else:
+        elif not document.get('csv_selection'):
             if train.get('kind') != 'roi_images':
                 hints.append('从 HDR 核验裁剪范围需要 ROI 原图输入')
             if not axis.get('step_nm') and not has_suggested_grid:
@@ -255,7 +255,10 @@ def describe(document):
     if kind == 'svm':
         kernel = model.get('kernel', '待补充')
         gamma = f"，gamma {model.get('gamma', 'scale')}" if kernel == 'rbf' else ''
-        lines.append(f"SVM：核函数 {kernel}，C {model.get('C', '待补充')}{gamma}，类别权重 {model.get('class_weight') or '无'}")
+        from .classifiers import SVM_MAX_ITER
+        limit = model.get('max_iter', SVM_MAX_ITER)
+        iterations = f'，最大迭代 {limit}' if limit != SVM_MAX_ITER else ''
+        lines.append(f"SVM：核函数 {kernel}，C {model.get('C', '待补充')}{gamma}，类别权重 {model.get('class_weight') or '无'}{iterations}")
     elif kind == 'rf':
         lines.append(f"随机森林：树数 {model.get('n_estimators', '待补充')}，最大深度 {model.get('max_depth') or '不限'}，"
                      f"叶节点最少样本 {model.get('min_samples_leaf', 1)}，类别权重 {model.get('class_weight') or '无'}，"
@@ -1249,8 +1252,15 @@ class ExperimentDialogue:
                                 (session_id, revision)).fetchone() if crop and not reset else None)
         self._check_update_revision(original, revision)
         record = self.focused_training(session_id, original) if resume_focused and not reset else original
-        if not reset and record['document'].get('csv_selection') and {'train','test','classes','axis'} & patch.keys():
-            raise DataError('CSV_TRAINING_INPUT_FIXED', '项目 CSV 决定波段与类别。请用 CSV 划分工具指定测试集，或裁剪现有波段。')
+        csv_grid = None
+        grid = patch.get('axis') or {}
+        if not reset and record['document'].get('csv_selection'):
+            if grid.get('kind') == 'grid':
+                csv_grid = patch.pop('axis')
+            if {'train','test','classes','axis'} & patch.keys():
+                raise DataError('CSV_TRAINING_INPUT_FIXED', '项目 CSV 决定来源和类别。请用 CSV 划分工具指定测试集，可裁剪或重采样波段。')
+        elif 'method' in grid:
+            raise DataError('TOOL_ARGS_INVALID', '只有项目 CSV 训练方案支持指定网格重采样方法。')
         if (not reset and patch.get('test_usage') == 'independent_test' and
                 (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
             from .csv_training import STUDY_OVERLAP
@@ -1304,13 +1314,22 @@ class ExperimentDialogue:
                 reason = (str(error) if isinstance(error, DraftIssue) else error.payload.detail
                           if isinstance(error, DataError) and document.get('csv_selection') else '原图或波长元数据无法核验，请核对来源与单位。')
                 unapplied.append(dict(topic='wavelength_crop', requested=f"裁剪 {crop['start_nm']:g}–{crop['stop_nm']:g} nm", reason=reason))
+        elif csv_grid:
+            from .csv_training import apply_resample
+            start, stop, step = (csv_grid[key] for key in ('start_nm', 'stop_nm', 'step_nm'))
+            try:
+                sources = apply_resample(self, document, sources, start, stop, step, csv_grid.get('method') or 'linear')
+            except (OSError, DataError, ValueError) as error:
+                reason = error.payload.detail if isinstance(error, DataError) else '无法完成重采样，请核对波长范围、步长和数据。'
+                unapplied.append(dict(topic='wavelength_grid', requested=f'重采样 {start:g}–{stop:g} nm，步长 {step:g} nm',
+                                      reason=reason))
         axis = document.get('axis') or {}
         if ('preprocessing' in patch and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths'])
                 and any(s['op'] == 'savgol' for s in document.get('preprocessing') or [])):
             document['preprocessing'] = [step for step in document['preprocessing'] if step['op'] != 'savgol']
             unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                   reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
-        auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch else None
+        auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch or csv_grid else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('sampling_stride', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))

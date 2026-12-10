@@ -141,6 +141,10 @@ def make_router(paths,service=None):
     def download_file(table_id:str,filename:str):
         # Validate the full authority before sending the frozen bounded bytes;
         # later filesystem edits cannot change an in-flight download.
+        if filename == 'readable.csv':
+            raw = service.csv_store.export_readable_csv(table_id)
+            return Response(raw, media_type='text/csv', headers={
+                'Content-Disposition':'attachment; filename="readable.csv"', 'X-Content-SHA256':sha(raw)})
         if filename not in ('data.csv','metadata.json','evidence.json','original.csv','data.npz'):
             raise DataError('CSV_DOWNLOAD_INVALID','下载文件不在登记白名单内')
         body=Download(table_id=table_id,filename=filename)

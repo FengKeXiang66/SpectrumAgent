@@ -19102,6 +19102,13 @@
               }
             ],
             "title": "Class Weight"
+          },
+          "max_iter": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 100.0,
+            "title": "Max Iter",
+            "default": 20000
           }
         },
         "additionalProperties": false,

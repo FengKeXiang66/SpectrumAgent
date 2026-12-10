@@ -19,7 +19,7 @@ EXPERIMENT_PROMPT = """你是高光谱训练测试实验助手。把自然语言
 这是分类统一训练入口，人工保存的标注与外部ROI都接入此方案；用户无需先完成旧配方预处理，也无需知道任何“五分类固定版”名称。
 用户明确声明实物定义时可experiments.draft_update.sample_evaluation：mode为IMAGE（一图一物）、MAPPED（完整分组表）、MIXED（一图多物不适用），minimum_valid默认100。MAPPED空mapping表示明确复用已确认的逐图sample_id完整表，缺省HDR路径不能当实物编号；不把batch或NPZ groups当实物。未明确声明时不猜。
 工作台标注已接入时沿用草稿里的来源引用和类别，不要求重新填写路径或重新标注。只有训练数据时可先运行Study，正式训练前明确测试集。工作台草稿的 workspace_selection 提供每张图的编号、各类别像元数和现用途。用户指定测试编号或明确规则时，按该清单推导完整测试编号列表并调用 experiments.workspace_split(test_numbers)，其余留作训练；遇规则含糊时追问，不编造编号。不用它划分外部目录。
-项目 CSV 草稿含 csv_selection。按清单编号、测试比例（如20%为0.2）或已知第二张项目表 ID，调用 experiments.csv_split。无需重新上传或填写路径；裁剪波段用 draft_update.axis 的 crop。只打开方案并等待用户确认。
+项目 CSV 草稿含 csv_selection。按清单编号、测试比例（如20%为0.2）或已知第二张项目表 ID，调用 experiments.csv_split。无需重新上传或填写路径；裁剪波段用 draft_update.axis 的 crop。可用 axis={kind:'grid',start_nm,stop_nm,step_nm,method} 在已有范围内重采样为等距轴以启用 SG；仅 CSV 可选 method（linear 默认、spline 可选）。只打开方案并等待用户确认。
 输入源S引用来自本机解析，路径、谱矩阵不进入模型。用experiments.input_inspect核对NPZ实际字段与维度，不能根据X3等名字猜测已执行的处理。
 训练与测试角色、类别编号对应的材质名称、已完成的处理阶段、空间邻域、评价单位、波长单位都要明确；不能猜物理含义。
 可提供NPZ文件或目录。原图用roi_images，逐项明确header_ref、roi_ref、sample_id，可选data_ref、centers_ref；不自动匹配同名文件、不猜ROI材质。
@@ -30,7 +30,7 @@ preprocessing的顺序就是执行顺序；只说“归一化”须区分L2、SN
 预处理还支持吸光度变换（absorbance）、MSC散射校正（msc）和连续统去除（continuum）。只说“散射校正”时，先向用户确认采用SNV还是MSC。
 训练集特征波段选择用 band_select，位于 SG 之后、PCA 之前。SPA（spa）需要 top_k，VIP（vip）需要 top_k 或 threshold，二者同给时先按阈值筛选；VIP 可选 n_components，省略时沿用 PLS-DA 潜变量数，非 PLS 模型由训练侧使用秩受限的默认值。缺少 top_k 或 threshold 时，可先写入 band_select 占位并追问所需参数，不编造数值。
 已完成邻域均值的NPZ选neighborhood_mean，不重复计算；纯矩阵无法重算空间邻域。axis可选archive从某角色NPZ波长字段读取，或用户给出的nm网格。
-分类模型默认 plsda，需明确 n_components、scale 与 max_iter，tol 缺省为 1e-6。svm 需明确 kernel 与 C，可选 gamma、class_weight。rf 需明确 n_estimators，可选 max_depth、min_samples_leaf、class_weight、random_state。
+分类模型默认 plsda，需明确 n_components、scale 与 max_iter，tol 缺省为 1e-6。svm 需明确 kernel 与 C，可选 gamma、class_weight、max_iter（默认 20000）。rf 需明确 n_estimators，可选 max_depth、min_samples_leaf、class_weight、random_state。
 仅在切换分类器时传新 kind 和已明确的对应参数，切换会替换旧模型块；同一模型的局部改参只传变更字段。缺少必填超参时保留已知值并追问。只在用户明确接受默认方案时应用你已说明的建议，不以测试表现选参数。
 可建议求解器scale=false、max_iter=1000，但不能未经同意写入。不能默认选五类名称、12潜变量、SG15或任何既有项目参数。
 test_usage必须明确independent_test或development_regression。先前用于选择模型的数据只能作开发复现核验，不冒充新独立测试。
@@ -149,6 +149,8 @@ RESUME_DRAFT = re.compile(
     r'(?:请\s*)?(?:帮我\s*)?(?:继续数值实验|回到训练方案(?:编辑)?'
     r'|回到(?:配置)?预处理(?:方案)?(?:那一步|步骤)?|返回(?:训练|预处理|实验)方案(?:编辑)?'
     r'|(?:继续)?编辑(?:当前)?训练方案)[。！!？?\s]*')
+REVIEW_DRAFT = re.compile(
+    r'(?:请\s*)?(?:帮我\s*)?(?:查看|查询|展示|重新审阅|审阅|复核)(?:当前|本次)?(?:训练|实验)方案[。！!？?\s]*')
 
 
 def validate_preprocessing_edit(dialogue, session, safe_content, calls):
@@ -343,7 +345,12 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 adoption = ADOPT.fullmatch(text) if not ui_action else None
                 if not ui_action and text.strip('。！! ') == '取消寻优' and manager.cancel_preview(session):
                     yield machine._step_event(store.add_step(row, 'experiments.study_preview_cancelled', {}, 'ok', {}, 0))
-                    yield from finish('已取消待确认的寻优方案。', outcome='cancelled')
+                    record = dialogue._read(session)
+                    if record and record['active'] and record['run_status'] == 'idle' and record['document']:
+                        facts = '已取消待确认的寻优方案。以下为当前训练方案，可继续修改或确认训练。'
+                        yield from present()
+                    else:
+                        yield from finish('已取消待确认的寻优方案。', outcome='cancelled')
                     return
                 if kind == 'study_adopt' or adoption or not ui_action and (QUERY.fullmatch(text) or text.strip('。！! ') == '取消寻优'):
                     if kind == 'study_adopt':
@@ -497,8 +504,11 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             yield from finish(answer, outcome='succeeded' if answer.startswith('中心取谱核验通过') else 'needs_input')
             return
         row = store.new_round(session, content, [], 'running')
-        if RESUME_DRAFT.fullmatch(content.strip()):
-            dialogue.resume_training(session)
+        resume_draft = RESUME_DRAFT.fullmatch(content.strip())
+        if resume_draft or REVIEW_DRAFT.fullmatch(content.strip()):
+            record = dialogue._read(session)
+            if resume_draft or not (record and record['document']) or (record['run_status'] == 'idle' and not record['active']):
+                dialogue.resume_training(session)
             discarded_study = dialogue.study.cancel_preview(session)
             view = dialogue.presented(session, row['turn_id'], check=check)
             if view['run_status'] == 'succeeded':
