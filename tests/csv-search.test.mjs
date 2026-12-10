@@ -43,7 +43,7 @@ test('candidate handoff survives refresh, stays conversation scoped and does not
 test('search templates remain stage specific while confirmation and results belong to conversation cards',async()=>{
  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
  try{
-  const {WorkflowGuidePanelView}=await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
+  const {PreprocessingSearchControls,ModelingSearchControls}=await server.ssrLoadModule('/src/components/assistant/SearchControls.tsx');
   const {ExtractionPanelView}=await server.ssrLoadModule('/src/components/assistant/ExtractionPanel.tsx');
   const {default:CsvSearchResults}=await server.ssrLoadModule('/src/components/assistant/CsvSearchResults.tsx');
   const session={projectId:'project',enabled:true,canSend:true,content:'',state:{pending:null},currentEpoch:()=>1};
@@ -54,16 +54,15 @@ test('search templates remain stage specific while confirmation and results belo
    preprocessingSearch:true,preprocessingCandidates:chains,modelSearch:true,
    nextStep:{title:'当前步骤'},modelMethods:{tasks:{classification:{pls:'PLS-DA',svm:'SVM',rf:'RF'}},split_modes:[],grouping:[],
     search:{models:['pls','svm','rf'],preprocessing_presets:[{label:'原谱',steps:[]},{label:'SNV',steps:chains[1]}]}}};
-  const sidebar=workflow=>renderToStaticMarkup(createElement(WorkflowGuidePanelView,{session,workflow,onFill(){}}));
-  const preprocessing=sidebar(w);
-  assert.match(preprocessing,/预处理方式/);assert.match(preprocessing,/自动寻优/);assert.match(preprocessing,/预处理寻优候选/);
+  const preprocessing=renderToStaticMarkup(createElement(PreprocessingSearchControls,{workflow:w,disabled:false}));
+  assert.match(preprocessing,/预处理寻优候选/);
   assert.doesNotMatch(preprocessing,/建模方式|明确寻优并训练|确认候选预处理链，进入建模/);
   const confirm=renderToStaticMarkup(createElement(ExtractionPanelView,{session,workflow:w}));
   assert.match(confirm,/<button[^>]*>确认候选预处理链，进入建模<\/button>/);
   const unsent=renderToStaticMarkup(createElement(ExtractionPanelView,{session:{...session,content:'未发送'},workflow:w}));
   assert.match(unsent,/<button[^>]*disabled=""[^>]*>确认候选预处理链，进入建模<\/button>/);
-  const modeling=sidebar({...w,stage:'modeling',guide:{...w.guide,label:'建模'}});
-  assert.match(modeling,/建模方式/);assert.match(modeling,/自动寻优范围/);
+  const modeling=renderToStaticMarkup(createElement(ModelingSearchControls,{workflow:w,disabled:false}));
+  assert.match(modeling,/自动寻优范围/);
   assert.doesNotMatch(modeling,/预处理方式|明确寻优并训练/);
   const report={metric:'macro_f1',best:0,folds:[{},{}],candidates:[{id:0,score:0.8,preprocessing:[],model_parameters:{model:'pls',n_components:2},error:null,warnings:[]},
    {id:1,score:null,preprocessing:chains[1],model_parameters:{model:'pls',n_components:200},error:{error:'CSV_MODEL_COMPONENTS'},warnings:[]}]};

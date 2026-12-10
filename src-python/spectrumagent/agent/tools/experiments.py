@@ -205,6 +205,25 @@ class WorkspaceSplit(ToolInput):
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)]
 
 
+class CsvSplit(ToolInput):
+    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = None
+    test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
+    seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
+    test_table_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
+
+    @model_validator(mode='after')
+    def one_method(self):
+        if sum(value is not None for value in (self.test_numbers, self.test_fraction, self.test_table_id)) != 1:
+            raise ValueError('请选择且仅选择测试分组、测试比例或第二张项目 CSV。')
+        return self
+
+
+def csv_split(dialogue, args):
+    from spectrumagent.experiments.csv_training import split_csv
+
+    return split_csv(dialogue, dialogue.service.paths, owner_session.get(), **args.model_dump())
+
+
 def workspace_split(dialogue, args):
     from spectrumagent.experiments.workspace_training import split
 
@@ -256,6 +275,9 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.workspace_split', WorkspaceSplit,
                       '按当前工作台草稿的图片清单编号设置完整测试集，其余图片留作训练。只改划分，不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
+    registry.register('experiments.csv_split', CsvSplit,
+                      '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',
+                      lambda args: csv_split(dialogue, args))
     registry.register('experiments.study_prepare', StudySpec,
                       '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
                       lambda args: study_prepare(dialogue, args))

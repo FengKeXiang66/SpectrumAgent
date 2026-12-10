@@ -1,0 +1,254 @@
+"""Project CSVs join the existing confirmation, Study and inference engines."""
+import csv
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import numpy as np
+import pytest
+
+from test_csv_primary_store import application, workspace, csv_env, commit, external, mapping
+from spectrumagent.agent.tools.experiments import DraftUpdate
+from spectrumagent.data import DataError
+from spectrumagent.experiments.csv_training import prepare_from_csv, split_csv
+from spectrumagent.experiments.inference import InferenceConfig
+from spectrumagent.experiments.schema import ExperimentConfig
+from test_experiment_conversation import ChatResult, ScriptedModel, machine_for, tool, wait_task
+from test_experiment_inference import wait
+from test_experiment_study import until
+from test_experiments import config_for
+from test_spectral_extraction import saved, body as extraction_body
+
+
+AXIS = np.arange(1200., 1690., 5.)
+
+
+def publish(env, tmp_path, *, kind='classification', group=None, seed=8, bad=None, unit='nm', axis=AXIS):
+    rng = np.random.default_rng(seed)
+    X = rng.uniform(.36, .48, size=(48, len(axis)))
+    X[1::2] += .07*np.sin(np.arange(len(axis))*.17)
+    labels = ['PE','PET']
+    features = [f'b{i}' for i in range(len(axis))]
+    config = mapping(target=kind)
+    config.update(feature_columns=features, sample_column='id' if group=='sample' else None,
+                  source_column='id' if group=='source' else None, batch_column='id' if group=='batch' else None)
+    config['values'].update(stage='reflectance',quantity='reflectance')
+    config['axis'].update(axis_kind='wavelength', feature_count=len(axis), wavelength_unit=unit,
+                          wavelengths=(axis/(1000 if unit=='um' else 1)).tolist())
+    stream = StringIO(newline='')
+    writer = csv.writer(stream, lineterminator='\n')
+    writer.writerow([*features,'y','id'])
+    for i, values in enumerate(X):
+        row = values.tolist()
+        if i == 0 and bad == 'nonfinite':
+            row[0] = ''
+        label = labels[i%2] if kind == 'classification' else i if kind == 'regression' else ''
+        if i == 0 and bad == 'missing':
+            label = ''
+        writer.writerow([*row,label,str(i//8) if group=='sample' else f'{seed}-{i//8}'])
+    body = external(env,tmp_path,raw=stream.getvalue().encode(),config=config)
+    return commit(env,body)['dataset']['id']
+
+
+def step(events, name):
+    return next(entry['result_summary'] for event, entry in events if event=='step' and entry['tool']==name)
+
+
+def actions(app, owner, **kwargs):
+    return list(machine_for(app,owner,ScriptedModel()).message(**kwargs))
+
+
+def covered(record, role):
+    source = record['document'][role]['source_refs'][0]
+    with np.load(record['sources'][source],allow_pickle=False) as data:
+        return set(data['groups'].tolist()) if 'groups' in data else set(), tuple(data['y']), data['wavelengths_nm']
+
+
+@pytest.mark.parametrize('method',['numbers','stratified','row','test_table'])
+def test_project_csv_split_modes(csv_env,tmp_path,method):
+    app,worker,caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    group = {'numbers':'sample','stratified':'source','row':None,'test_table':'batch'}[method]
+    table = publish(csv_env,tmp_path,group=group,unit='um')
+    card = step(actions(app,owner,ui_action={'kind':'csv_start_training','table_id':table}), 'experiments.draft_presentation')
+    assert card['input_kind']=='npz' and card['csv_selection'] and card['needs_test'] and not card['draft_ready']
+    draft = base._read(owner)['document']
+    assert [item['name'] for item in draft['classes']] == ['PE','PET']
+    np.testing.assert_allclose(draft['wavelengths_nm'], AXIS, rtol=0, atol=1e-9)
+    assert draft['csv_selection']['group_kind'] == {'sample':'confirmed_sample',None:'row'}.get(group,group)
+    params = {'numbers':dict(test_numbers=[2,4]),'stratified':dict(test_fraction=.33,seed=33),
+              'row':dict(test_fraction=.25,seed=33)}.get(method)
+    if method == 'test_table':
+        params = dict(test_table_id=publish(csv_env,tmp_path,group=group,unit='um',seed=29))
+    else:
+        # Exercise the structured main-loop tool and its receipt at least once.
+        events = list(machine_for(app,owner,ScriptedModel(tool('experiments.csv_split',params))).message(
+            content='设置当前 CSV 的测试集'))
+        assert step(events,'experiments.draft_presentation')['draft_ready'],events
+    record = base._read(owner)
+    if method == 'test_table':
+        report = split_csv(base,worker.paths,owner,**params)
+        assert (report['training_count'],report['test_count']) == (48,48)
+        record = base._read(owner)
+        with pytest.raises(DataError,match='数据内容一致'):
+            split_csv(base,worker.paths,owner,test_table_id=table)
+    train, y_train, _ = covered(record,'train')
+    test, y_test, _ = covered(record,'test')
+    assert not train & test and set(y_train)==set(y_test)=={1,2}
+    if method=='row':
+        assert len(y_test)==12 and '实物独立性未知' in record['document']['notes']
+    if method in ('stratified','row'):
+        split_csv(base,worker.paths,owner,**params)
+        assert covered(base._read(owner),'test')[:2] == (test,y_test)
+
+
+def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_path,monkeypatch):
+    app,worker,caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    table = publish(csv_env,tmp_path,group='source')
+    unlabelled = publish(csv_env,tmp_path,kind='none',seed=36)
+    prepare_from_csv(base,worker.paths,owner,table)
+    split_csv(base,worker.paths,owner,test_numbers=[5,6])
+    revision = base._read(owner)['revision']
+    result = base.update(owner,DraftUpdate(expected_revision=revision,
+        axis=dict(kind='crop',start_nm=1210.,stop_nm=1675.),preprocessing=[dict(op='absorbance'),
+        dict(op='savgol',window=7,polyorder=2,derivative=1),dict(op='band_select',method='vip',top_k=10)]))
+    assert result['can_run'] and result['auto_delta_nm']==5.
+    record = base._read(owner)
+    target = covered(record,'train')[2]
+    assert (target[0],target[-1])==(1210.,1675.)
+    assert np.array_equal(covered(record,'test')[2],target)
+    test_path = Path(record['sources'][record['document']['test']['source_refs'][0]])
+    original_load = np.load
+    def without_holdout(file,*args,**kwargs):
+        assert not isinstance(file,(str,Path)) or Path(file)!=test_path, 'Study opened holdout'
+        return original_load(file,*args,**kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(np,'load',without_holdout)
+        preview = base.study.prepare_structured(owner,str(uuid4()),dict(folds=2,profiles=['raw'],normalizations=['none'],
+            components_min=1,components_max=1,include_current_preprocessing=True),structured=True)[1]
+        task = base.study.submit_action(owner,str(uuid4()),preview['study_preview_id'])
+        state = until(base.study,owner,task['study_id'])
+        assert state['status']=='succeeded',state
+        result = base.study.result(owner,task['study_id'])
+        assert result['grouping']=='npz_group'
+        with original_load(base.study.folder(task['study_id'])/'training_cache.npz') as cache:
+            assert all(len(set(cache['fold_assignment'][cache['groups']==group]))==1 for group in set(cache['groups']))
+    revision = base._read(owner)['revision']
+    base.update(owner,DraftUpdate(expected_revision=revision,preprocessing=[dict(op='absorbance'),
+        dict(op='savgol',window=7,polyorder=2,derivative=1),dict(op='band_select',method='spa',top_k=10)]))
+    turn = str(uuid4())
+    assert base.presented(owner,turn)['can_run']
+    row = base.tasks.submit_action(owner,str(uuid4()),revision=base._read(owner)['revision'],review_token=turn)
+    state = wait_task(base.tasks,owner,row['task_id'])
+    assert state['status']=='succeeded',state
+    model_id = state['experiment_id']
+    assert base.service.get(model_id)['wavelength_importance']['method']=='plsda_vip'
+    card = step(actions(app,owner,ui_action={'kind':'inference_from_csv','table_id':unlabelled}), 'experiments.inference_presentation')
+    presentation = json.loads(card['inference_card_json'])
+    assert presentation['ready'] and not presentation['envi'] and 'CSV 光谱表' in card['inference_card_json']
+    action = dict(kind='inference_confirm',revision=presentation['revision'],review_token=presentation['review_token'])
+    events = actions(app,owner,ui_action=action)
+    run = step(events,'experiments.inference_run')['inference_run_id']
+    inference = base.inference.service
+    assert wait(inference,model_id,run)['status']=='succeeded'
+    result = inference.result(model_id,run)
+    assert result['kind']=='csv' and 'accuracy' not in result and result['files'][0]['classified']==48
+    with inference.artifact(model_id,run,'0.csv').open(encoding='utf-8-sig',newline='') as stream:
+        output = next(csv.DictReader(stream))
+    assert {'row_id','source_id','index','class_id','class_name','response_1','response_2'} <= output.keys()
+
+    external_bundle = tmp_path/'portable'
+    external_bundle.mkdir()
+    for name in ('data.csv','metadata.json'):
+        (external_bundle/name).write_bytes(worker.store.download(unlabelled,name))
+    canonical = InferenceConfig(model_id=model_id,input=dict(kind='csv',paths=[str(external_bundle)]))
+    reviewed = inference.inspect(canonical)
+    assert str(external_bundle/'metadata.json') in reviewed['sources']
+    portable_run = inference.submit(owner,canonical,reviewed)['inference_run_id']
+    assert wait(inference,model_id,portable_run)['status']=='succeeded'
+
+    file = tmp_path/'predict.csv'
+    columns = [f'band{i}' for i in range(len(target))]
+    file.write_text('row_id,sample_id,'+','.join(columns)+'\nrow-7,item-2,'+','.join(['0.46']*len(columns))+'\n','utf-8')
+    config = InferenceConfig(model_id=model_id,input=dict(kind='csv',paths=[str(file)],
+        spectral_columns=columns,wavelengths_nm=target.tolist()))
+    run = inference.submit(owner,config,inference.inspect(config))['inference_run_id']
+    assert wait(inference,model_id,run)['status']=='succeeded'
+    with inference.artifact(model_id,run,'0.csv').open(encoding='utf-8-sig',newline='') as stream:
+        row = next(csv.DictReader(stream))
+    assert row['row_id']=='row-7' and row['sample_id']=='item-2'
+    for patch, error in [(dict(wavelengths_nm=(target+.1).tolist()),'INFERENCE_AXIS_MISMATCH'),
+                         (dict(spectral_columns=None,wavelengths_nm=None),'INFERENCE_INPUT_INVALID')]:
+        invalid = config.model_copy(update={'input':config.input.model_copy(update=patch)})
+        with pytest.raises(DataError) as caught:
+            inference.inspect(invalid)
+        assert caught.value.code==error
+    prepare_from_csv(base,worker.paths,owner,table)
+    split_csv(base,worker.paths,owner,test_numbers=[5,6])
+    assert base._read(owner)['document']['test_usage']=='independent_test'
+    split_csv(base,worker.paths,owner,test_numbers=[2,3])
+    after = base._read(owner)
+    assert after['document']['test_usage']=='development_regression'
+    with pytest.raises(DataError,match='已参与此前'):
+        base.update(owner,DraftUpdate(expected_revision=after['revision'],test_usage='independent_test'))
+
+
+@pytest.mark.parametrize(('target','bad','code'),[
+    ('regression',None,'CSV_CLASSIFICATION_REQUIRED'),('none',None,'CSV_CLASSIFICATION_REQUIRED'),
+    ('classification','missing','CSV_MISSING_LABELS'),('classification','nonfinite','CSV_NONFINITE')])
+def test_invalid_csv_training_does_not_replace_draft(csv_env,tmp_path,target,bad,code):
+    app,worker,caller = csv_env
+    table = publish(csv_env,tmp_path,kind=target,bad=bad)
+    base = app.state.agent_tools.experiment_dialogue
+    with pytest.raises(DataError) as caught:
+        prepare_from_csv(base,worker.paths,caller.session_id,table)
+    assert caught.value.code==code
+    assert not (base._read(caller.session_id) or {}).get('document')
+
+
+@pytest.mark.parametrize('neighborhood',[1,3])
+def test_envi_models_accept_only_compatible_csv_spatial_input(csv_env,tmp_path,neighborhood):
+    app,_,caller = csv_env
+    body = config_for(tmp_path)
+    waves = body['wavelengths_nm']
+    for role, seed in (('train',17),('test',19)):
+        path = tmp_path/(role+'.hdr')
+        raw = np.random.default_rng(seed).integers(2500,12000,(9,10,len(waves)),dtype=np.uint16)
+        path.with_suffix('.img').write_bytes(raw.tobytes())
+        path.write_text('ENVI\nlines=9\nsamples=10\nbands=9\ndata type=12\ninterleave=bip\nbyte order=0\n'
+                        'reflectance scale factor=10000\nwavelength units=nm\nwavelength={'+','.join(map(str,waves))+'}\n','utf-8')
+        roi = path.with_suffix('.json')
+        roi.write_text(json.dumps(dict(imageHeight=9,imageWidth=10,material_confirmed=True,
+            source_signature=dict(hdr_sha256=sha256(path.read_bytes()).hexdigest()),shapes=[
+            dict(label=name,shape_type='rectangle',points=[[start,0],[stop,8]]) for name,start,stop in [('A',0,4),('B',5,9)]])),'utf-8')
+        body[role] = dict(kind='roi_images',members=[dict(header_path=str(path),roi_path=str(roi),sample_id=role)],
+            neighborhood=neighborhood,wavelength_unit='nm',mapping_window_nm=5.,nearest_tolerance_nm=0.,
+            quality=dict(min_mean=0.,min_std=0.,max_zero_fraction=1.,saturation=None))
+    trained = app.state.experiments.run(ExperimentConfig.model_validate(body))
+    model_id = trained['experiment_id']
+    table = publish(csv_env,tmp_path,kind='none',axis=np.asarray(waves))
+    service = app.state.agent_tools.experiment_dialogue.inference.service
+    config = InferenceConfig(model_id=model_id,input=dict(kind='csv',table_ids=[table]))
+    if neighborhood==3:
+        with pytest.raises(DataError) as caught:
+            service.inspect(config)
+        assert caught.value.code=='INFERENCE_STAGE_MISMATCH'
+    else:
+        run = service.submit(caller.session_id,config,service.inspect(config))['inference_run_id']
+        assert wait(service,model_id,run)['status']=='succeeded'
+
+
+def test_standalone_extraction_does_not_intercept_conversation(saved):
+    app,service,caller,*_ = saved
+    request = extraction_body(saved).model_copy(update={'standalone':True})
+    review = service.prepare(caller,request)
+    assert review['draft']['status']=='ready'
+    model = ScriptedModel(ChatResult(content='可以继续在对话里配置分类实验。',finish_reason='stop',tool_calls=[]))
+    events = list(machine_for(app,caller.session_id,model).message(content='请介绍塑料分类的步骤'))
+    assert events[-1][0]=='done' and '配置分类实验' in events[-1][1]['content']
+    assert all(item['function']['name']!='draft.propose' for item in model.requests[0][1])
+    result = service.commit(caller,review['operation_ref'],review['review_token'])
+    assert result['task']['status']=='succeeded' and result['dataset']['storage_kind']=='csv_v3'

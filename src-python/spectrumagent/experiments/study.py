@@ -355,7 +355,8 @@ def make_folds(data, kind, opts, config):
         from .study_metrics import physical_ids
         groups=physical_ids(config,data.origins)
     elif kind != 'exploratory':
-        key = 'batch' if kind == 'batch' else 'sample_id'
+        key = ('group_id' if kind == 'npz_group' and getattr(config.train,'csv_group_kind',None) in ('source', 'batch')
+               else 'batch' if kind == 'batch' else 'sample_id')
         groups = ([image_group(row['source'], row.get('sample_id')) for row in data.origins]
                   if kind=='image' else [row.get(key) for row in data.origins])
         if any(not value for value in groups):

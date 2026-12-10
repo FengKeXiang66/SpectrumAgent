@@ -20,6 +20,7 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
   let latestDraft = -1, latestStudyPreview = -1, latestIntake = -1;
   let experimentId: string | undefined, modelId: string | undefined, studyId: string | undefined;
   const running = new Set<string>();
+  const runningInference = new Set<string>();
   entries.forEach((entry, index) => {
     if (entry.event === 'done' && entry.data.data_intake) latestIntake = index;
     if (entry.event !== 'step' || entry.data.status !== 'ok') return;
@@ -33,6 +34,12 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     if (typeof summary.archived_experiment_id === 'string' && (summary.status === undefined || summary.status === 'succeeded')) {
       experimentId = summary.archived_experiment_id;
       modelId = typeof summary.model_id === 'string' ? summary.model_id : experimentId;
+    }
+    if (tool === 'experiments.inference_run' && typeof summary.inference_run_id === 'string') {
+      const id = summary.inference_run_id;
+      const status = tasks[id]?.status ?? summary.status;
+      if (status === 'queued' || status === 'running' || status === undefined) runningInference.add(id);
+      else runningInference.delete(id);
     }
     if (tool !== 'experiments.run' && tool !== 'experiments.study') return;
     const taskId = tool === 'experiments.run' ? summary.experiment_task_id : summary.study_id;
@@ -50,7 +57,8 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     }
     if (tool === 'experiments.study' && typeof taskId === 'string') studyId = taskId;
   });
-  return { latestDraft, latestStudyPreview, latestIntake, experimentId, modelId, studyId, running: running.size > 0 };
+  return { latestDraft, latestStudyPreview, latestIntake, experimentId, modelId, studyId,
+    running: running.size > 0, runningInference: runningInference.size > 0 };
 }
 
 export type GuideAction = { label: string; prompt: string; badge?: '即填即用' | '可追问参数' };
@@ -130,11 +138,19 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     return guide('study_preview', 3, firstLine(study_overview) || '请审阅当前寻优方案。', ...actions,
       action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, action('取消寻优'));
   }
+  if (cards.runningInference) return guide('inference_draft', 4, '请在推理任务卡查看进度和结果。');
   if (draft?.event === 'step' && draft.data.tool === 'experiments.draft_presentation') {
     const { draft_ready, draft_todo, draft_revision, wavelength_label, study_folds } = draft.data.result_summary;
     const todo = firstLine(draft_todo);
     const folds = typeof study_folds === 'number' ? study_folds : 3;
     const tune = action('在训练集内发起 ' + folds + ' 折交叉验证寻优', '在训练集内发起 ' + folds + ' 折交叉验证寻优');
+    if (draft.data.result_summary.csv_selection === true && draft.data.result_summary.needs_test === true) {
+      return guide('training_draft_incomplete', 2, todo || '项目 CSV 已接入，正式训练前请划分测试集。',
+        action('按 20% 划分测试集', '将当前项目 CSV 按 20% 划分测试集'),
+        ...(draft.data.result_summary.csv_grouped === true
+          ? [action('按分组编号划分测试集', '其余分组用于训练。用于测试的分组编号：')] : []),
+        action('发起 Study 寻优', '用当前项目 CSV 的训练数据发起 Study 寻优'));
+    }
     if (draft_ready === true) return guide('training_draft_ready', 2, todo || '方案已就绪，请审阅后确认。',
       action('确认执行训练', '确认训练'), tune);
     const suggestions: GuideAction[] = [];
@@ -194,13 +210,17 @@ export function workflowGuide({ projectId, records, catalogPhase, state }: {
 }, tasks: GuideTaskStatuses = {}) {
   const stage = projectId ? deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
+  const current = state.entries[guideCards(state.entries, tasks).latestDraft];
+  const table = current?.event === 'step' && current.data.tool === 'experiments.draft_presentation'
+    && (current.data.result_summary.csv_selection === true || current.data.result_summary.input_kind === 'npz');
   const steps = progressLabels.map((label, index) => ({
-    label, status: index < stage.progress ? 'done' : index === stage.progress ? 'current' : 'upcoming',
+    ...(index===1&&table?{label:'标注／选表'}:{label}),
+    status: index < stage.progress || index===1&&table ? 'done' : index === stage.progress ? 'current' : 'upcoming',
   }));
   if (projectId && state.pending) return {
-    ...guide('pending_approval', stage.progress, '请先在对话区批准或拒绝确认卡。'), steps,
+    ...guide('pending_approval', stage.progress, '请先在对话区批准或拒绝确认卡。'), steps, table,
   };
-  return { ...stage, steps };
+  return { ...stage, steps, table };
 }
 
 export type GuideFill = { prompt: string; previous?: string };

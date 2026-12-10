@@ -10,7 +10,7 @@ pub fn shared(profile: &'static str, builder: impl FnOnce() -> ClientBuilder) ->
     let mut clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
         .lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(client) = clients.get(profile) { return Ok(client.clone()); }
-    let client = builder().pool_idle_timeout(Duration::from_secs(15)).pool_max_idle_per_host(2).build()?;
+    let client = builder().pool_idle_timeout(Duration::from_secs(2)).pool_max_idle_per_host(2).build()?;
     clients.insert(profile, client.clone());
     Ok(client)
 }

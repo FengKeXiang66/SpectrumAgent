@@ -27,6 +27,7 @@ class Prepare(Closed):
     parameters:dict[str,JsonValue]=Field(default_factory=dict)
     ordinary_without_complete_batches:bool|None=None
     new_import_intent:bool=False
+    standalone:bool=False
 
     @model_validator(mode='after')
     def unique_sources(self):

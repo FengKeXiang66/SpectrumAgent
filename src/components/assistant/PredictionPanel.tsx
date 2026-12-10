@@ -3,6 +3,13 @@ import {open,save} from '@tauri-apps/plugin-dialog';
 import {useCsvWorkflow} from './csv-workflow';
 import {predictionApi,type PredictionFile} from './prediction-api';
 import {requestError} from './sse';
+import {extractionValue} from './extraction-api';
+
+function PredictionError({error,fallback}:{error:unknown;fallback:string}){
+ const detail=error&&typeof error==='object'&&'detail' in error&&typeof error.detail==='string'?error.detail:'';
+ return <><p role="alert">{detail||fallback}</p>
+  <details className="csv-missing-detail"><summary>查看原始错误详情</summary><pre>{JSON.stringify(error,null,2)}</pre></details></>;
+}
 
 export function PredictionInputs({workflow:w}:{workflow:ReturnType<typeof useCsvWorkflow>}){
  const p=w.prediction;
@@ -63,9 +70,11 @@ export default function PredictionPanel({workflow:w}:{workflow:ReturnType<typeof
   {!r&&<p>在右侧选择项目模型和新输入，将需求填入主输入框发送；预测不会重新训练。</p>}
   {r&&<><p>{r.model.name} · {r.model.task==='classification'?'闭集分类':'连续回归'} · {r.model.protocol}；输入：{r.source.kind}。</p>
    <details><summary>完整特征生成与冻结处理证据</summary><pre>{JSON.stringify({input:r.source,model:r.model},null,2)}</pre></details>
-   {d&&!r.task&&<><p>{d.question}</p>{d.proposal.length>0&&<pre>{JSON.stringify(d.proposal,null,2)}</pre>}
+   {d&&!r.task&&<><p>{d.question}</p>{d.proposal.length>0&&<section aria-label="本轮待接受更新">
+    <h4>本轮待接受更新</h4><ul>{d.proposal.map(p=><li key={p.field}><strong>{p.label}</strong>：{p.action==='clear'?'清除':extractionValue(p.value)}</li>)}</ul>
+   </section>}
     <details><summary>当前参数</summary><pre>{JSON.stringify(d.fields,null,2)}</pre></details>
-    {r.input_error&&<p role="alert">{JSON.stringify(r.input_error)}</p>}
+    {r.input_error&&<PredictionError error={r.input_error} fallback="无法核验预测输入，请检查当前配置。"/>}
     {p.textDirty&&<p>输入框修改尚未核验。请发送修改，或清空后重新核验；不会执行旧配置。</p>}
     <button type="button" disabled={editBlocked||!!w.session.content.trim()||p.textDirty||!pending||!r.draft_token} onClick={()=>void p.action('accept-answer')}>接受预测参数回答</button>
     <button type="button" disabled={editBlocked||!!w.session.content.trim()||p.textDirty||pending||!r.review_token||p.uncertain} onClick={()=>void p.action('commit')}>明确执行新数据预测</button>
@@ -77,7 +86,7 @@ export default function PredictionPanel({workflow:w}:{workflow:ReturnType<typeof
     {(p.busy||r.task?.status==='running')&&<button type="button" onClick={()=>void p.cancel()}>请求停止原预测</button>}
     {r.task?.status==='needs_reconciliation'&&<button type="button" disabled={p.busy} onClick={()=>void p.action('abandon')}>确认放弃无法核对的原预测</button>}
    </section>}
-   {r.result_error&&<p role="alert">{JSON.stringify(r.result_error)}；原回执保留，请核对，不自动重算。</p>}
+   {r.result_error&&<><PredictionError error={r.result_error} fallback="无法读取预测结果。"/><p>原回执保留，请核对，不自动重算。</p></>}
   </>}
   {result&&<><h4>预测完成：{result.record.observations} 条观测</h4><p>未提供真值，不计算评价指标。分数定义：{result.record.score_definition}；{result.record.score_note}</p>
    <div className="spectral-preview"><table><thead><tr>{Object.keys(result.preview[0]??{}).map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{result.preview.map((row,i)=><tr key={i}>{Object.entries(row).map(([k,v])=><td key={k}>{v||'未知／空'}</td>)}</tr>)}</tbody></table></div>

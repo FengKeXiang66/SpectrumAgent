@@ -39,6 +39,7 @@ class ArchiveInput(InputModel):
     labels_key: str = "y"
     wavelengths_key: str = "wavelengths_nm"
     groups_key: str | None = None
+    csv_group_kind: Literal['confirmed_sample', 'source', 'batch', 'row'] | None = None
     input_stage: Literal["spectra", "neighborhood_mean"]
     neighborhood: Annotated[int, Field(ge=1)]
     evaluation_unit: Literal["spectrum", "center_pixel"]

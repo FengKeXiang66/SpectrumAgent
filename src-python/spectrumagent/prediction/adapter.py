@@ -8,15 +8,11 @@ from io import BytesIO
 import platform
 import joblib
 import numpy as np
-import scipy
-import sklearn
 from backend.database import connect_database
 from spectrumagent.tasks import Caller
 from spectrumagent.tasks.service import digest
 from spectrumagent.csv_store.store import fail, json_value, bounded
 from spectrumagent.contracts.schema_v2 import axis_definition
-from spectrumagent.csv_modeling.training_state import restore
-from spectrumagent.csv_modeling.search_engine import apply_plan, preprocessing
 from spectrumagent.experiments.classifiers import responses_for
 
 
@@ -29,6 +25,8 @@ def same_axis(actual, expected):
 
 def ancestry(store, data):
     """A verified linear, stateless CSV chain, with each precision boundary kept."""
+    from spectrumagent.csv_modeling.search_engine import preprocessing
+
     chain = []; seen = set()
     while True:
         key = data.record['id']
@@ -88,6 +86,11 @@ class Models:
 
     @contextmanager
     def locked(self, caller, model_id):
+        import scipy
+        import sklearn
+        from spectrumagent.csv_modeling.training_state import restore
+        from spectrumagent.csv_modeling.search_engine import preprocessing
+
         owner = self.owner(caller, model_id)
         artifacts = self.modeling.artifacts_for(owner, model_id)
         context = artifacts.context(owner, model_id)
@@ -188,6 +191,8 @@ class Loaded:
         self.model,self.descriptor,self.upstream,self.selected,self.pipeline=model,descriptor,upstream,selected,pipeline
 
     def predict(self, X, level):
+        from spectrumagent.csv_modeling.search_engine import apply_plan
+
         X=np.asarray(X)
         if X.ndim!=2 or not len(X) or X.dtype.kind not in 'fiu' or not np.isfinite(X).all():
             fail('预测需要非空有限实数矩阵；不填补或删除观测', 'PREDICTION_NONFINITE')

@@ -26,7 +26,7 @@ type InputFacts={axis:{axis_kind:string;wavelengths:number[]|null;wavelength_uni
   matrix:{shape:number[];precision:string};targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;sample_ids:(string|null)[];source_ids:string[];batch_ids:(string|null)[]};missing:unknown;
   sources?:unknown[];extraction?:unknown;spatial?:{source_shapes?:Record<string,unknown>;rows?:(number|null)[]}};
 const processing={call:<T,>(action:string,body:Record<string,unknown>)=>invoke<T>('agent_forward',{request:{op:'csv_preprocessing',action,body}})};
-type Controls={prediction:ReturnType<typeof usePrediction>;enterPrediction:(modelId?:string)=>void;stage:PipelineStage;guide:ReturnType<typeof currentWorkflowGuide>;bindingMatches:boolean;session:AssistantSession;sources:ExtractionInput[];selected:string[];select:(ids:string[])=>void;
+type Controls={prediction:ReturnType<typeof usePrediction>;enterPrediction:(modelId?:string)=>void;enterExtraction:()=>void;enterCsv:(table:SpectralTable)=>void;progress:PipelineProgress|null;stage:PipelineStage;guide:ReturnType<typeof currentWorkflowGuide>;bindingMatches:boolean;session:AssistantSession;sources:ExtractionInput[];selected:string[];select:(ids:string[])=>void;
   tables:SpectralTable[];tableId:string;selectTable:(id:string)=>void;method:ExtractionMethod;chooseMethod:(m:ExtractionMethod)=>string;
   steps:Step[];addStep:(op:CsvOp,derivative?:number)=>string;changeSteps:(s:Step[])=>void;prompt:()=>string;binding:Bound|null;busy:boolean;error:string;notice:string;
   dirty:boolean;inputDirty:boolean;textDirty:boolean;uncertain:boolean;inputFacts:InputFacts|null;resume:()=>void;submit:()=>Promise<void>;action:(a:'accept-answer'|'commit'|'task'|'reconcile'|'cancel-draft'|'review'|'abandon')=>Promise<void>;
@@ -330,8 +330,38 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
   const prediction=usePrediction(session,stage==='results');
   function enterPrediction(modelId?:string){
     if(busy||uncertain||pendingPrepare.current||binding&&!['succeeded','failed'].includes(binding.review.task?.status??'')){setError('请先完成或取消当前草稿，未决任务须先核对。');return;}
+    if(modelId&&(prediction.uncertain||prediction.binding&&!['succeeded','failed'].includes(prediction.binding.task?.status??''))){
+      setError('请先完成或取消当前预测草稿，未决预测须先核对。');return;
+    }
     checkpoint({version:1,...progressRef.current,stage:'results'});
     if(modelId)prediction.choose(modelId);
+  }
+  function enterExtraction(){
+    if(busy||uncertain||pendingPrepare.current||binding||prediction.binding){
+      setError('当前 CSV 流程已有草稿或任务，请先在对话中核对。');return;
+    }
+    if(progressRef.current&&!['import','annotation','extraction'].includes(progressRef.current.stage)){
+      setError('当前 CSV 流程已进入后续步骤。若要重新提取光谱，请新建对话。');return;
+    }
+    if(!sources.some(source=>source.annotation_version_id))return;
+    setError('');
+    checkpoint({version:1,stage:'extraction'});
+  }
+  function enterCsv(table:SpectralTable){
+    if(table.storage_kind!=='csv_v3')return;
+    const id=table.id;
+    if(busy||uncertain||pendingPrepare.current||binding&&!['succeeded','failed'].includes(binding.review.task?.status??'')||
+       prediction.binding&&!['succeeded','failed'].includes(prediction.binding.task?.status??'')){
+      setError('请先完成或取消当前草稿，未决任务须先核对。');return;
+    }
+    if(progressRef.current&&!['import','annotation','extraction','csv'].includes(progressRef.current.stage)){
+      if(tableId!==id)setError('当前流程已有固定输入。请新建对话使用其他 CSV。');
+      return;
+    }
+    setBound(null);setDirty(false);setInputDirty(false);setTextDirty(false);setError('');
+    setTables(rows=>rows.some(row=>row.id===id)?rows:[...rows,table]);
+    request.current={id:crypto.randomUUID(),fresh:true};setTableId(id);
+    checkpoint({version:1,stage:'csv',tableId:id,csvTableId:id});
   }
   useEffect(()=>{
     if(binding||pendingPrepare.current||stage==='unknown')return;
@@ -342,12 +372,12 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
     ?{title:'下一步：'+guide.label,note:guide.note}:workflowNextStep({mode,binding,dirty,inputDirty,textDirty,hasText:!!session.content.trim(),uncertain,
     groupingReason:binding?.mode==='modeling'&&grouping==='independent'?independentRowsReason(inputFacts):''});
   useEffect(()=>{
-    if(stage==='unknown'||!workflowSession.current||!session.projectId)return;
+    if(stage==='unknown'||!workflowSession.current||!session.projectId||(!progressRef.current&&!binding))return;
     if(progressRef.current?.stage===stage)return;
     try{checkpoint({version:1,...progressRef.current,stage,...(['csv','preprocessing','modeling','results'].includes(stage)&&tableId?{tableId}:{}),
       ...(stage==='modeling'&&binding?.mode==='csv'&&binding.review.task?.status==='succeeded'?{preprocessing:'processed' as const}:{})});}
     catch(e){setDataPhase('error');setError(requestError(e));}
-  },[stage,tableId,session.projectId]);
+  },[stage,tableId,session.projectId,binding]);
   function canEdit(expected:PipelineStage){
     if(stage!==expected){setError('当前步骤仅处理'+guide.label+'，不能切换到其他步骤。');return false;}return true;
   }
@@ -385,7 +415,7 @@ export function CsvWorkflowProvider({session,children}:{session:AssistantSession
       setModelParameters(preprocessingSearch?{search_folds:3}:{});setNotice(preprocessingSearch?'候选链已固定交给建模。在训练折内选优后保存最佳模型，不另存全表拟合 CSV。':'预处理已确认为不添加处理。现在只配置建模。');
     });
   }
-  return <Context.Provider value={{prediction,enterPrediction,stage,guide,bindingMatches:mode===binding?.mode,session,sources,selected,select:ids=>{if(!canEdit('extraction'))return;if(ids.length!==selected.length||ids.some((id,i)=>id!==selected[i]))edit(()=>setSelected(ids));},tables,tableId,selectTable:id=>{if(!canEdit('csv'))return;if(id!==tableId)edit(()=>{setInputFacts(null);setTableId(id);});},method,chooseMethod,steps,nextStep,
+  return <Context.Provider value={{prediction,enterPrediction,enterExtraction,enterCsv,progress,stage,guide,bindingMatches:mode===binding?.mode,session,sources,selected,select:ids=>{if(!canEdit('extraction'))return;if(ids.length!==selected.length||ids.some((id,i)=>id!==selected[i]))edit(()=>setSelected(ids));},tables,tableId,selectTable:id=>{if(!canEdit('csv'))return;if(id!==tableId)edit(()=>{setInputFacts(null);setTableId(id);});},method,chooseMethod,steps,nextStep,
     addStep,changeSteps:s=>{if(canEdit('preprocessing'))edit(()=>setSteps(s),false);},prompt,binding,busy:busy||prediction.busy,error,notice,dirty,inputDirty,textDirty,uncertain,inputFacts,resume,modelParameters,modelMethods,modelRuns,chooseModeling,trainingSteps:trainingStepsOf(modelParameters),changeTrainingSteps,submit,action,retryStep,completeAnnotation,confirmCsv,completePreprocessing,
     preprocessingSearch,preprocessingCandidates,choosePreprocessingMode,choosePreprocessingCandidates,modelSearch:modelParameters.search_model_mode!=='manual'&&modelParameters.search_models!==undefined,chooseModelingMode,
     refresh:()=>run(async(sid,current)=>{if(pendingPrepare.current){const p=pendingPrepare.current;const r=await api(p.mode).call<WorkflowReview>('prepare',p.body);if(current()){pendingPrepare.current=null;remember(p.mode,r);setModeState(p.mode);setDirty(false);}}else await load(sid,current,false);})}}>{children}</Context.Provider>;

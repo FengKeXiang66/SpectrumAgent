@@ -3,7 +3,6 @@ import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './Infer
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
 import { readableText, parseBatchSummary, entryBusiness, batchExplanation, preprocessingBusiness } from './presentation.ts';
-import {pipelineCardActionAllowed} from './pipeline-progress';
 import type { SendAction } from './ui-actions';
 import type { AssistantSession } from './useSession';
 import './assistant.css';
@@ -28,9 +27,7 @@ import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
 import ProjectWelcome from './ProjectWelcome';
 import { guideCards, type GuideTaskUpdate } from './workflow-guide';
-import {ExtractionPanelView} from './ExtractionPanel';
-import { useCsvWorkflow } from './csv-workflow';
-import {workflowMessageAnchor} from './workflow-message';
+import PreprocessingEditorCard from './PreprocessingEditorCard';
 
 function entryText(entry: ChatEntry): string {
   switch (entry.event) {
@@ -94,7 +91,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
       {card.draft_ready===true&&typeof revision==='number'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:typeof card.draft_review_token==='string'?card.draft_review_token:undefined})}>
         {card.study_folds?'直接运行当前方案':'确认训练'}</button>}
     </div>}
-    {pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>图片清单与编号</summary>
+    {pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
     </details>}
@@ -107,34 +104,21 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
 const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:'配对异常'} as const;
 
 type AssistantBarProps={session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
-  composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate};
-export default function AssistantBar(props:AssistantBarProps){
-  return <AssistantBarView {...props} workflow={useCsvWorkflow()}/>;
-}
-export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskStatus,workflow:csvWorkflow}:AssistantBarProps&{workflow:ReturnType<typeof useCsvWorkflow>}) {
+  composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
+  onOpenExtraction?:()=>void};
+export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,onOpenExtraction}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
+  const [editorOpen,setEditorOpen] = useState<string|null>(null);
+  const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
   const editDraft=(prompt:string)=>{setContent(prompt);input.current?.focus();};
-  const prepareInference=(modelId:string)=>setContent('使用模型 '+modelId+' 进行推理，数据目录为');
-  const annotationAllowed=['import','annotation'].includes(csvWorkflow.stage);
-  const showWorkflowMessage=!!session.projectId&&(!!csvWorkflow.binding||csvWorkflow.uncertain||!!csvWorkflow.error||!!csvWorkflow.notice||['annotation','csv','preprocessing','results'].includes(csvWorkflow.stage));
-  const workflowAnchor=workflowMessageAnchor(state.entries,csvWorkflow.prediction?.binding?.draft?.draft_id??csvWorkflow.binding?.review.draft?.draft_id);
-  const workflowMessage=showWorkflowMessage?<li key={'workflow:'+session.projectId+':'+session.selectionEpoch}
-    className="agent-msg agent-msg-ai agent-workflow-message" data-event="workflow-review">
-    <span className="agent-avatar" aria-hidden="true">AI</span>
-    <div className="agent-bubble"><div className="agent-name">智能助手 · {csvWorkflow.guide.label}</div>
-      <ExtractionPanelView session={session} workflow={csvWorkflow}/></div>
-  </li>:null;
-  const sendAction:SendAction=action=>{
-    if(!pipelineCardActionAllowed(csvWorkflow.stage,action)){setPickerError('请按右侧当前步骤继续；历史影像方案只供查询。');return;}
-    return session.sendAction(action);
-  };
+  const prepareInference=(modelId:string)=>editDraft('使用模型 '+modelId+' 进行推理，数据目录为');
+  const sendAction:SendAction=session.sendAction;
   async function pickPath(directory:boolean, importing = false){
     setPickerError('');
-    if(!annotationAllowed){setPickerError('输入已由上一步固定，请在当前步骤补充参数。');return;}
     const ticket = session.currentEpoch();
     try{
       const selected=await open({title:directory?'选择数据目录':importing?'选择 ENVI 头文件（同目录保留对应数据文件）':'选择数据文件',directory,multiple:false,
@@ -147,7 +131,7 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
   const renderCheck = (state: { pending: PendingCheck; busy: boolean }) => <section className="agent-check" aria-label="人工确认">
     <span className="agent-check-icon" aria-hidden="true">!</span>
     <p>{readableText(`${state.pending.reason} · ${state.pending.tool} · ${scalarText(state.pending.summary)}`, choices, records)}</p>
-      <button disabled={!annotationAllowed || !enabled || state.busy || state.pending.blocked || state.pending.tool.startsWith('experiments.')} onClick={() => void request({ check_id: state.pending!.check_id, decision: 'approve' })}>批准</button>
+      <button disabled={!enabled || state.busy || state.pending.blocked} onClick={() => void request({ check_id: state.pending!.check_id, decision: 'approve' })}>批准</button>
       <button disabled={!enabled || state.busy} onClick={() => void request({ check_id: state.pending!.check_id, decision: 'reject' })}>拒绝</button>
   </section>;
   const pending=state.pending;
@@ -174,8 +158,10 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
     </div>
     </header>
     <div className="assistant-content">
-    {['import','unknown'].includes(csvWorkflow.stage) && !state.entries.length && !session.loading && <ProjectWelcome session={csvWorkflow.stage==='unknown'?{...session,canSend:false}:session}
+    {!state.entries.length && !session.loading && <ProjectWelcome session={session}
       onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
+    {editorOpen===editorOwner&&<PreprocessingEditorCard key={editorOwner} session={session}
+      kind="classification" onClose={()=>setEditorOpen(null)}/>}
     <button type="button" disabled={!enabled||session.loading} onClick={onHistory}>本项目历史与模型</button>
       {session.historyBefore!==null&&<button type="button" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
@@ -187,38 +173,43 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
       const tasks=taskPositions(state.entries,session.taskCards??[]);
       const legacy=(session.batchCards??[]).map(card=>({card,start:state.entries.findIndex(entry=>!!card.requestId&&entry.requestId===card.requestId)}))
         .filter(item=>item.start>=0).map(item=>({...item,anchor:replyPosition(state.entries,item.start)}));
-      const { latestIntake } = guideCards(state.entries);
+      const { latestIntake, latestDraft, latestStudyPreview } = guideCards(state.entries);
+      const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
+        entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       let draftCard: Scalars|undefined;
       let inferCard: InferenceDraft|undefined;
       let studyPreview: Scalars|undefined;
+      let draftIndex = -1, studyIndex = -1;
       let pairedPreview: string|undefined;
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
-          {!state.entries.length&&workflowMessage}
           {state.entries.map((entry, index) => {
-            if(entry.event==='user'){draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;}
+            if(entry.event==='user'){draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
               const summary = entry.data.result_summary;
               if(entry.data.tool==='experiments.draft_presentation'){
-                draftCard=summary;inferCard=undefined;
+                draftCard=summary;inferCard=undefined;draftIndex=index;
               }
               if(entry.data.tool==='experiments.inference_presentation'){
-                inferCard=inferenceDraft(summary);draftCard=undefined;
+                inferCard=inferenceDraft(summary);draftCard=undefined;draftIndex=index;
               }
-              if(entry.data.tool==='experiments.study_preview'){studyPreview=summary;}
+              if(entry.data.tool==='experiments.study_preview'){studyPreview=summary;studyIndex=index;}
               if(typeof summary.pairing_preview_id==='string')pairedPreview=summary.pairing_preview_id;
             }
             const reply = entry.event==='clarify'||entry.event==='done';
             const card = reply?draftCard:undefined;
             const inference = reply?inferCard:undefined;
-            const currentDraft = false; // Historical image plans cannot bypass the CSV pipeline.
+            const currentDraft = draftIndex>=0&&draftIndex===latestDraft;
             const draftTitle = inference ? '推理方案' : '训练方案';
             const ready = inference?.ready ?? card?.draft_ready===true;
             const revision = inference?.revision ?? card?.draft_revision;
             const preview = reply?pairedPreview:undefined;
             const study = reply?studyPreview:undefined;
-            if(reply){draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;}
             const current = index>=requestStart;
+            const retained = typeof retainedStudyId==='string'&&
+              (study?.study_preview_id===undefined||study.study_preview_id===retainedStudyId);
+            const studyActive = studyIndex===latestStudyPreview&&(current||retained);
+            if(reply){draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;
             const canAct = current&&actionsEnabled;
             const visible=index!==pendingAnchor&&!['step','error','workspace','progress'].includes(entry.event);
@@ -236,7 +227,7 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
               ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&actionsEnabled} send={sendAction}/>
               : card ? <DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
                     canAct={currentDraft&&actionsEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
-                    onPreprocess={() => setPickerError('历史影像方案只供查询。')}/> : null;
+                    onPreprocess={() => setEditorOpen(editorOwner)}/> : null;
             return [visible&&<li key={`message:${index}`} data-event={entry.event}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
@@ -255,6 +246,12 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
                       <details className="draft-details"><summary>查看寻优配置与评价口径</summary>
                         <p>{readableText(actualText,choices,records)}</p></details>
 
+                      {studyActive&&<div className="work-actions">
+                        <button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
+                          onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
+                        <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
+                        <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>
+                      </div>}
                     </section>
                     : draftContent ? currentDraft ? draftContent : <details className="draft-history">
                       <summary>{draftTitle} · 修订 {String(revision)}</summary>{draftContent}</details>
@@ -266,14 +263,14 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
               {entry.event === 'done' && entry.data.data_intake && <DataIntakeCard key={entry.data.data_intake.id} card={entry.data.data_intake}
                 projectId={session.active?.project_id === session.projectId ? session.projectId : undefined}
                 projectName={session.active?.project_id === session.projectId ? currentProjectName(session) : undefined}
-                sequential active={index === latestIntake} enabled={annotationAllowed && enabled && !state.busy && !session.loading}
-                send={sendAction} edit={editDraft} />}
+                active={index === latestIntake} enabled={enabled && !state.busy && !session.loading}
+                send={sendAction} edit={editDraft} onExtract={onOpenExtraction} />}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
             </div>
           </li>,entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='annotations.open'&&typeof entry.data.result_summary.cube_id==='string'&&
             <li key={`annotation-open:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble"><p>选择物体轮廓后，一键确认类别。</p>
-              <button disabled={!annotationAllowed||!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
+              <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
             </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
             <li key={`result:${index}`} className="agent-msg agent-msg-ai" data-event="local-result"><ResultCard summary={entry.data.result_summary}/></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
@@ -303,9 +300,9 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
               typeof entry.data.result_summary.model_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.inference_run_id===entry.data.result_summary.inference_run_id)&&
               <li key={`inference:${entry.data.result_summary.inference_run_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <InferenceTaskCard sessionId={session.active.id} modelId={entry.data.result_summary.model_id} runId={entry.data.result_summary.inference_run_id} enabled={enabled} onView={showInference}/>
+                <InferenceTaskCard sessionId={session.active.id} modelId={entry.data.result_summary.model_id} runId={entry.data.result_summary.inference_run_id} enabled={enabled} onView={showInference} onStatus={onTaskStatus}/>
               </div></li>,
-            choice&&annotationAllowed&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
+            choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
             <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><section aria-label="开始人工点选标注" className="batch-prepare-card">
               <p>选择 SAM 智能选物，或使用超像素点选。范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。</p>
@@ -342,17 +339,17 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
           </li>,...(tasks.get(index)??[]).map(card=><li key={`task:${card.taskId}`} className="agent-msg agent-msg-ai" data-event="annotation-task">
             <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><AsyncPrepareCard card={card} bootId={session.bootId}
-              actionsDisabled={!annotationAllowed||state.busy||!!state.pending||session.loading}
-              disabled={!annotationAllowed||!enabled||!session.taskActive(card)} onOpen={result=>session.openTask(card,result)}
+              actionsDisabled={state.busy||!!state.pending||session.loading}
+              disabled={!enabled||!session.taskActive(card)} onOpen={result=>session.openTask(card,result)}
               onRetry={(id,requestId,mode)=>session.retriedTask(card,id,requestId,mode)}/></div>
           </li>),...legacy.filter(item=>item.anchor===index).map(({card})=><li key={card.key} className="agent-msg agent-msg-ai" data-event="annotation-batch">
             <span className="agent-avatar" aria-hidden="true">AI</span><div className="agent-bubble">
               <BatchPrepareCard result={card.result}
-                disabled={!annotationAllowed || !enabled || state.busy || !session.isBatchActive(card)}
+                disabled={!enabled || state.busy || !session.isBatchActive(card)}
                 onOpen={() => session.openBatch(card)} onRetry={() => session.retryBatch(card)} />
 
             </div>
-          </li>),index===pendingAnchor&&pendingMessage,index===workflowAnchor&&workflowMessage];})}
+          </li>),index===pendingAnchor&&pendingMessage];})}
           {pendingAnchor<0&&pendingMessage}
         </ol>
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
@@ -381,18 +378,16 @@ export function AssistantBarView({session,onHistory,onViewer,composerRef,onTaskS
     {state.error && <p role="alert" className="agent-error">{state.error}</p>}
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
-    <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); if(state.pending) void request({ content }); else void csvWorkflow.submit(); }}>
-      <p className="assistant-hint">当前阶段：{csvWorkflow.guide.label}。{csvWorkflow.stage==='unknown'?'请先刷新核对项目状态。':'输入补充信息或修改要求，在对应的对话卡片中核对配置并确认执行。'}</p>
+    <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void request({content}); }}>
       <p className="assistant-project-destination">当前操作项目：<strong>{currentProjectName(session)}</strong> · 新导入的数据保存在此项目</p>
       <label htmlFor="assistant-message">对话</label>
       <MessageInput id="assistant-message" session={session} inputRef={input}/>
       {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
-      {!content.trim()&&!!csvWorkflow.binding&&!state.busy&&<p className="assistant-hint">{csvWorkflow.nextStep.title}。{csvWorkflow.nextStep.resume?'在对话卡片中返回当前配置。':''}</p>}
       <div className="assistant-compose-actions">
-      <button type="button" disabled={!enabled||!annotationAllowed} onClick={()=>void pickPath(true)}>选择目录</button>
-      <button type="button" disabled={!enabled||!annotationAllowed} onClick={()=>void pickPath(false)}>选择文件</button>
+      <button type="button" disabled={!enabled} onClick={()=>void pickPath(true)}>选择目录</button>
+      <button type="button" disabled={!enabled} onClick={()=>void pickPath(false)}>选择文件</button>
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止…':'停止'}</button>
-        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || csvWorkflow.busy || !content.trim()} title={session.sendBlockedReason??(!content.trim()?'请输入补充信息，或在对话卡片中接受参数更新':csvWorkflow.busy?'正在同步当前配置，请稍候':undefined)}>{csvWorkflow.busy?'正在同步配置…':'发送'}</button>}
+        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || !content.trim()} title={session.sendBlockedReason??(!content.trim()?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>
   </section>;

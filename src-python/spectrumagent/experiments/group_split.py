@@ -112,7 +112,7 @@ def scan(fields, custom=None):
     return rows, len(result['unused']), result['excluded']
 
 
-def physical_test(groups, classes, ratio, seed):
+def physical_test(groups, classes, ratio, seed, *, aggregated=False):
     # Binary group membership, missing-test indicators, absolute deviations.
     # First maximize test class coverage while retaining every training class.
     from scipy.optimize import Bounds, LinearConstraint, milp
@@ -143,7 +143,8 @@ def physical_test(groups, classes, ratio, seed):
     deviation(count, n*ratio, -1)
     for i, label in enumerate(classes):
         counts = np.zeros(size)
-        counts[:n] = [sum(label in row['labels'] for row in groups[g]) for g in keys]
+        counts[:n] = ([groups[g][label] for g in keys] if aggregated else
+                      [sum(label in row['labels'] for row in groups[g]) for g in keys])
         total = counts.sum()
         constraint(counts.copy(), 0, total-1)
         coverage = counts.copy()

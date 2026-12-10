@@ -9,8 +9,7 @@ import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
 import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
 import SpectralTablesPanel from '../components/assistant/SpectralTablesPanel';
-import type { GuideTaskStatuses, GuideTaskUpdate } from '../components/assistant/workflow-guide';
-import { CsvWorkflowProvider } from '../components/assistant/csv-workflow';
+import { type GuideTaskStatuses, type GuideTaskUpdate } from '../components/assistant/workflow-guide';
 import { useSidebarResize } from '../components/assistant/useSidebarResize';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
@@ -18,12 +17,7 @@ import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../compone
 const tabs = {guide:'对话', tables:'项目 CSV', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
 const localTime = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
-
 export default function S01({ session }: { session: AssistantSession }) {
-  return <CsvWorkflowProvider key={session.projectId+':'+session.bootId} session={session}><S01Content session={session}/></CsvWorkflowProvider>;
-}
-
-function S01Content({ session }: { session: AssistantSession }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>('guide');
   const [collapsed,setCollapsed] = useState(false);
@@ -32,6 +26,8 @@ function S01Content({ session }: { session: AssistantSession }) {
   const sessionId = session.active?.id;
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
+  const tasks = taskStatuses.owner === sessionId ? taskStatuses.tasks : undefined;
+  const [extractionOpen,setExtractionOpen] = useState(false);
   const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
     setTaskStatuses(previous => {
       const tasks = previous.owner === owner ? previous.tasks : {};
@@ -44,7 +40,7 @@ function S01Content({ session }: { session: AssistantSession }) {
   const previousSession = useRef(sessionId);
   useEffect(()=>{
     if (previousSession.current && previousSession.current!==sessionId) {
-      setViewer(null);setTab('guide');setCollapsed(false);setConfirmRemoval(null);
+      setViewer(null);setTab('guide');setCollapsed(false);setConfirmRemoval(null);setExtractionOpen(false);
     }
     previousSession.current=sessionId;
   },[sessionId]);
@@ -121,10 +117,12 @@ function S01Content({ session }: { session: AssistantSession }) {
             onClick={()=>openTab(key as WorkTab)}>{title}</button>)}
         </nav>
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
-        <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}/>
+        <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
+          onOpenExtraction={()=>{setExtractionOpen(true);openTab('tables');}}/>
       </div>
       {tab!=='guide'&&<div className="work-panel assistant-main-view">
-        {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.bootId} session={session}/>:<p>请先创建或选择项目。</p>)}
+        {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
+          session={session} openExtraction={extractionOpen} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
           onInfer={modelId=>fillComposer('使用模型 '+modelId+' 进行推理，数据目录为')}
           onAction={session.sendAction}
@@ -160,7 +158,7 @@ function S01Content({ session }: { session: AssistantSession }) {
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
       <header className="work-tabs"><strong>引导与算子</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button></header>
       <div className="work-panel"><WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
-        tasks={taskStatuses.owner===sessionId?taskStatuses.tasks:undefined} onFill={fillComposer} onTables={()=>openTab('tables')}/></div>
+        tasks={tasks} onFill={fillComposer} onTables={()=>openTab('tables')}/></div>
     </aside>
     </div>
   </section></SampleEvaluationRevisions.Provider>;

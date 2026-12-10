@@ -17,8 +17,6 @@ from spectrumagent.exports.common import safe_path
 from spectrumagent.extraction.inputs import readonly_pin
 from spectrumagent.data import DataError
 from .models import Prepare,Task,Model,Mode,Grouping,Seed,Fraction,BatchList
-from .split import freeze,validate,config
-from .engine import fit
 from .results import Artifacts
 
 PROVIDER='csv.modeling'
@@ -51,11 +49,27 @@ class CsvModeling(CsvPreprocessing):
     execution_path='csv_modeling.train'
     record_protocol='csv-model/1'
     field_definitions=staticmethod(fields)
-    split_config=staticmethod(config)
-    validate_split=staticmethod(validate)
+    @staticmethod
+    def split_config(values):
+        from .split import config
 
-    def freeze_split(self,data,values,previous=None):return freeze(data,values)
-    def train(self,data,values,context):return fit(data,values)
+        return config(values)
+
+    @staticmethod
+    def validate_split(data,values,plan):
+        from .split import validate
+
+        return validate(data,values,plan)
+
+    def freeze_split(self,data,values,previous=None):
+        from .split import freeze
+
+        return freeze(data,values)
+
+    def train(self,data,values,context):
+        from .engine import fit
+
+        return fit(data,values)
     def make_artifacts(self):return Artifacts(self)
 
     def __init__(self,intake,*,fault=None):

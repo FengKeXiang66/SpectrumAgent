@@ -18,6 +18,7 @@ PROMPT = """你是高光谱推理助手，仅用原生工具解释用户输入�
 model_id必须保留真实完整UUID；已有本机选定模型时不改写为短编号或“引用”名称。model_evaluation_unit和model_neighborhood为归档已知信息，无需再追问。
 模型只能来自归档实验；可用experiments.history_list查候选。用户指定模型/最近一次/已选模型时按其要求；不按准确率猜选。
 NPZ推理只读spectra_key、wavelengths_key，不需要标签。必须让用户明确input_stage是spectra还是neighborhood_mean，不能由X3名字猜已处理。
+CSV 输入使用 kind=csv。已有项目表传 table_ids；外部 CSV 传 path_refs，若无可核验 SA-CSV-3 元数据，须明确给出 spectral_columns 与对应 wavelengths_nm，不按列号猜测。不需要标签；普通 CSV 默认单谱，不能替空间邻域模型猜已做平均。
 neighborhood、evaluation_unit可继承模型记录，波长必须逐项相同；输入不能已做SG/中心化等模型内部步骤，否则会重复处理，应请用户提供模型入口阶段数据。
 ENVI输入可以是HDR或目录。不需要ROI。若训练记录有波长单位、映射窗口/最近容差、质量筛选则自动继承并展示，否则追问wavelength_unit、mapping_window_nm、nearest_tolerance_nm与quality四项。
 quality包含min_mean、min_std、max_zero_fraction和saturation（可明确null）。不替用户猜数值，不自行使用所谓五分类固定版参数。
@@ -62,6 +63,14 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
     try:
         prior_document = (dialogue.read(owner) or {}).get('document',{})
         row = store.new_round(owner,content,[],'running')
+        if kind == 'inference_from_csv':
+            control = getattr(machine,'control',None)
+            if control is not None:
+                control.begin('tool')
+            yield 'progress', {'phase':'tool', 'tool':'experiments.inference_inspect'}
+            dialogue.prepare_csv(owner, ui_action['table_id'], ui_action.get('model_id'), check=control.check if control else None)
+            yield from present()
+            return
         probe_text = content.strip(' 。！!') if not ui_action else ''
         if kind == 'inference_adjust' or probe_text.startswith(INLINE_PREFIX):
             try:

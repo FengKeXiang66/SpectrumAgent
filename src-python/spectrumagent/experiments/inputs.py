@@ -220,7 +220,8 @@ def archives(spec, target, check=None):
                         raise DataError('EXPERIMENT_GROUPS_INVALID', 'NPZ分组字段含空组')
             arrays.append(X)
             labels.append(y)
-            origins.extend({"source": str(path), "index": i, **({"sample_id":groups[i]} if groups is not None else {})}
+            group_key = 'group_id' if spec.csv_group_kind in ('source', 'batch') else 'sample_id'
+            origins.extend({"source": str(path), "index": i, **({group_key:groups[i]} if groups is not None else {})}
                            for i in range(len(y)))
     if not arrays:
         raise DataError("EXPERIMENT_INPUT_INVALID", "没有找到NPZ输入")

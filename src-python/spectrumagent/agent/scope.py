@@ -54,7 +54,7 @@ POLICIES.update({
     'modeling.regression_plan_get':'global', 'modeling.regression_plan_update':'global',
     'modeling.regression_plan_review':'global', 'modeling.regression_plan_execute':'global',
     'experiments.draft_get':'global', 'experiments.draft_update':'global', 'experiments.input_inspect':'global',
-    'experiments.workspace_split':'global', 'experiments.study_prepare':'global',
+    'experiments.workspace_split':'global', 'experiments.csv_split':'global', 'experiments.study_prepare':'global',
     'experiments.history_list':'global', 'experiments.history_select':'global', 'experiments.history_compare':'global',
     'experiments.inference_get':'global','experiments.inference_inspect':'global','experiments.inference_update':'global',
     'preprocess.runs':'global', 'preprocess.operators':'public','projects.paths_set':'public',

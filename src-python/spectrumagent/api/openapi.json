@@ -7629,6 +7629,618 @@
         }
       }
     },
+    "/api/v1/agent/prediction/models": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Models",
+        "operationId": "models_api_v1_agent_prediction_models_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__csv_modeling__models__SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/prepare": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Prepare",
+        "operationId": "prepare_api_v1_agent_prediction_prepare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__prediction__models__Prepare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/current": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Current",
+        "operationId": "current_api_v1_agent_prediction_current_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__csv_modeling__models__SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/locate": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Locate",
+        "operationId": "locate_api_v1_agent_prediction_locate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Locate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/history": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "History",
+        "operationId": "history_api_v1_agent_prediction_history_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/spectrumagent__csv_modeling__models__SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/review": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Review",
+        "operationId": "review_api_v1_agent_prediction_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/accept-answer": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Accept",
+        "operationId": "accept_api_v1_agent_prediction_accept_answer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/commit": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Commit",
+        "operationId": "commit_api_v1_agent_prediction_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/cancel-draft": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Cancel Draft",
+        "operationId": "cancel_draft_api_v1_agent_prediction_cancel_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/cancel": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_api_v1_agent_prediction_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/task": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Task",
+        "operationId": "task_api_v1_agent_prediction_task_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/reconcile": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Reconcile",
+        "operationId": "reconcile_api_v1_agent_prediction_reconcile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/abandon": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Abandon",
+        "operationId": "abandon_api_v1_agent_prediction_abandon_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Abandon"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/result": {
+      "post": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Result",
+        "operationId": "result_api_v1_agent_prediction_result_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResultQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/prediction/sessions/{session_id}/runs/{run_id}/files/{filename}": {
+      "get": {
+        "tags": [
+          "saved-model-prediction"
+        ],
+        "summary": "Download",
+        "operationId": "download_api_v1_agent_prediction_sessions__session_id__runs__run_id__files__filename__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "predictions.csv",
+                "result.json",
+                "report.html",
+                "maps.zip"
+              ],
+              "type": "string",
+              "title": "Filename"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/operator-prompts": {
       "get": {
         "tags": [
@@ -10757,6 +11369,61 @@
             "title": "WorkspaceSplit",
             "type": "object"
           },
+          "experiments.csv_split": {
+            "additionalProperties": false,
+            "properties": {
+              "test_numbers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Test Numbers"
+              },
+              "test_fraction": {
+                "anyOf": [
+                  {
+                    "exclusiveMaximum": 1,
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Test Fraction"
+              },
+              "seed": {
+                "default": 42,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "title": "Seed",
+                "type": "integer"
+              },
+              "test_table_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Test Table Id"
+              }
+            },
+            "title": "CsvSplit",
+            "type": "object"
+          },
           "experiments.study_prepare": {
             "additionalProperties": false,
             "properties": {
@@ -11544,6 +12211,12 @@
               },
               {
                 "$ref": "#/components/schemas/CenterAction"
+              },
+              {
+                "$ref": "#/components/schemas/CsvTrainingAction"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceFromCsvAction"
               }
             ],
             "title": "Ui Action",
@@ -11551,10 +12224,12 @@
               "propertyName": "kind",
               "mapping": {
                 "center_action": "#/components/schemas/CenterAction",
+                "csv_start_training": "#/components/schemas/CsvTrainingAction",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
                 "experiment_explain": "#/components/schemas/ArchiveAction",
                 "inference_adjust": "#/components/schemas/InferenceAdjustment",
                 "inference_confirm": "#/components/schemas/ConfirmAction",
+                "inference_from_csv": "#/components/schemas/InferenceFromCsvAction",
                 "inference_probe": "#/components/schemas/InferenceProbe",
                 "inference_restart": "#/components/schemas/InferenceRestart",
                 "inference_view_latest": "#/components/schemas/InferenceView",
@@ -12018,6 +12693,23 @@
               }
             ],
             "title": "Groups Key"
+          },
+          "csv_group_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "confirmed_sample",
+                  "source",
+                  "batch",
+                  "row"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Csv Group Kind"
           },
           "input_stage": {
             "type": "string",
@@ -13740,6 +14432,39 @@
         "type": "object",
         "title": "CreateSession"
       },
+      "CsvTrainingAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "csv_start_training",
+            "title": "Kind"
+          },
+          "table_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Table Id"
+          },
+          "test_table_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Table Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "table_id"
+        ],
+        "title": "CsvTrainingAction"
+      },
       "CustomRequest": {
         "properties": {
           "project_id": {
@@ -15280,6 +16005,39 @@
         ],
         "title": "InferenceAdjustment"
       },
+      "InferenceFromCsvAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_from_csv",
+            "title": "Kind"
+          },
+          "table_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Table Id"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "table_id"
+        ],
+        "title": "InferenceFromCsvAction"
+      },
       "InferenceProbe": {
         "properties": {
           "kind": {
@@ -16078,6 +16836,25 @@
         ],
         "title": "LocalExchange"
       },
+      "Locate": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id"
+        ],
+        "title": "Locate"
+      },
       "MSC": {
         "properties": {
           "op": {
@@ -16098,179 +16875,6 @@
           "op"
         ],
         "title": "MSC"
-      },
-      "Mapping": {
-        "properties": {
-          "encoding": {
-            "type": "string",
-            "enum": [
-              "utf-8-sig",
-              "gb18030"
-            ],
-            "title": "Encoding"
-          },
-          "feature_columns": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Feature Columns"
-          },
-          "storage_dtype": {
-            "type": "string",
-            "enum": [
-              "uint8",
-              "uint16",
-              "uint32",
-              "uint64",
-              "int8",
-              "int16",
-              "int32",
-              "int64",
-              "float64",
-              "float32"
-            ],
-            "title": "Storage Dtype"
-          },
-          "precision": {
-            "type": "string",
-            "enum": [
-              "preserve",
-              "float32_lossy"
-            ],
-            "title": "Precision"
-          },
-          "target_column": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Column"
-          },
-          "target_kind": {
-            "type": "string",
-            "enum": [
-              "classification",
-              "regression",
-              "none"
-            ],
-            "title": "Target Kind"
-          },
-          "target_dtype": {
-            "type": "string",
-            "enum": [
-              "integer",
-              "float64",
-              "utf8",
-              "none"
-            ],
-            "title": "Target Dtype"
-          },
-          "target_unit": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Unit"
-          },
-          "sample_column": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sample Column"
-          },
-          "batch_column": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Batch Column"
-          },
-          "source_column": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Column"
-          },
-          "grouping_basis": {
-            "type": "string",
-            "enum": [
-              "source",
-              "sample",
-              "batch",
-              "unknown"
-            ],
-            "title": "Grouping Basis"
-          },
-          "grouping_scope_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Grouping Scope Id"
-          },
-          "axis": {
-            "$ref": "#/components/schemas/Axis"
-          },
-          "values": {
-            "$ref": "#/components/schemas/ValueSemantics"
-          },
-          "missing_tokens": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Missing Tokens"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "encoding",
-          "feature_columns",
-          "storage_dtype",
-          "precision",
-          "target_column",
-          "target_kind",
-          "target_dtype",
-          "target_unit",
-          "sample_column",
-          "batch_column",
-          "source_column",
-          "grouping_basis",
-          "grouping_scope_id",
-          "axis",
-          "values",
-          "missing_tokens"
-        ],
-        "title": "Mapping"
       },
       "MeanSpectrum": {
         "properties": {
@@ -19521,76 +20125,6 @@
         "title": "SimpleLabelRequest",
         "description": "Minimal workbench creation: the user supplies only a name and a color.\n\nThe internal code and tree path are generated here so no structured\nregistration ever leaks into the annotation UI."
       },
-      "Source": {
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "external",
-              "canonical",
-              "legacy"
-            ],
-            "title": "Mode"
-          },
-          "path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Path"
-          },
-          "source_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Source Sha256"
-          },
-          "metadata_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Metadata Path"
-          },
-          "evidence_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Evidence Path"
-          },
-          "legacy_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Legacy Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "mode",
-          "path",
-          "source_sha256"
-        ],
-        "title": "Source"
-      },
       "SpectrumDataSet": {
         "properties": {
           "name": {
@@ -21755,6 +22289,179 @@
         ],
         "title": "SessionQuery"
       },
+      "spectrumagent__csv_store__models__Mapping": {
+        "properties": {
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8-sig",
+              "gb18030"
+            ],
+            "title": "Encoding"
+          },
+          "feature_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Feature Columns"
+          },
+          "storage_dtype": {
+            "type": "string",
+            "enum": [
+              "uint8",
+              "uint16",
+              "uint32",
+              "uint64",
+              "int8",
+              "int16",
+              "int32",
+              "int64",
+              "float64",
+              "float32"
+            ],
+            "title": "Storage Dtype"
+          },
+          "precision": {
+            "type": "string",
+            "enum": [
+              "preserve",
+              "float32_lossy"
+            ],
+            "title": "Precision"
+          },
+          "target_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Column"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression",
+              "none"
+            ],
+            "title": "Target Kind"
+          },
+          "target_dtype": {
+            "type": "string",
+            "enum": [
+              "integer",
+              "float64",
+              "utf8",
+              "none"
+            ],
+            "title": "Target Dtype"
+          },
+          "target_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Unit"
+          },
+          "sample_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Column"
+          },
+          "batch_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Column"
+          },
+          "source_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Column"
+          },
+          "grouping_basis": {
+            "type": "string",
+            "enum": [
+              "source",
+              "sample",
+              "batch",
+              "unknown"
+            ],
+            "title": "Grouping Basis"
+          },
+          "grouping_scope_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grouping Scope Id"
+          },
+          "axis": {
+            "$ref": "#/components/schemas/Axis"
+          },
+          "values": {
+            "$ref": "#/components/schemas/ValueSemantics"
+          },
+          "missing_tokens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Tokens"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "encoding",
+          "feature_columns",
+          "storage_dtype",
+          "precision",
+          "target_column",
+          "target_kind",
+          "target_dtype",
+          "target_unit",
+          "sample_column",
+          "batch_column",
+          "source_column",
+          "grouping_basis",
+          "grouping_scope_id",
+          "axis",
+          "values",
+          "missing_tokens"
+        ],
+        "title": "Mapping"
+      },
       "spectrumagent__csv_store__models__Prepare": {
         "properties": {
           "session_id": {
@@ -21767,7 +22474,7 @@
             "title": "Client Request Id"
           },
           "source": {
-            "$ref": "#/components/schemas/Source"
+            "$ref": "#/components/schemas/spectrumagent__csv_store__models__Source"
           },
           "name": {
             "type": "string",
@@ -21778,7 +22485,7 @@
           "mapping": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Mapping"
+                "$ref": "#/components/schemas/spectrumagent__csv_store__models__Mapping"
               },
               {
                 "type": "null"
@@ -21812,6 +22519,76 @@
           "mapping"
         ],
         "title": "Prepare"
+      },
+      "spectrumagent__csv_store__models__Source": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "external",
+              "canonical",
+              "legacy"
+            ],
+            "title": "Mode"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "source_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Sha256"
+          },
+          "metadata_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Path"
+          },
+          "evidence_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Path"
+          },
+          "legacy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legacy Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "path",
+          "source_sha256"
+        ],
+        "title": "Source"
       },
       "spectrumagent__extraction__models__Prepare": {
         "properties": {
@@ -21872,6 +22649,11 @@
             "type": "boolean",
             "title": "New Import Intent",
             "default": false
+          },
+          "standalone": {
+            "type": "boolean",
+            "title": "Standalone",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -21898,6 +22680,188 @@
           "session_id"
         ],
         "title": "SessionQuery"
+      },
+      "spectrumagent__prediction__models__Mapping": {
+        "properties": {
+          "feature_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Feature Columns"
+          },
+          "axis": {
+            "$ref": "#/components/schemas/Axis"
+          },
+          "values": {
+            "$ref": "#/components/schemas/ValueSemantics"
+          },
+          "input_level": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "model_entry"
+            ],
+            "title": "Input Level"
+          },
+          "transform_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transform Fingerprint"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8-sig",
+              "gb18030"
+            ],
+            "title": "Encoding",
+            "default": "utf-8-sig"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "feature_columns",
+          "axis",
+          "values",
+          "input_level",
+          "transform_fingerprint"
+        ],
+        "title": "Mapping"
+      },
+      "spectrumagent__prediction__models__Prepare": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "client_request_id": {
+            "type": "string",
+            "title": "Client Request Id"
+          },
+          "model_id": {
+            "type": "string",
+            "title": "Model Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/spectrumagent__prediction__models__Source"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/spectrumagent__prediction__models__Mapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wavelength_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "nm",
+                  "um",
+                  "µm",
+                  "μm"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Unit"
+          },
+          "new_prediction_intent": {
+            "type": "boolean",
+            "title": "New Prediction Intent",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "client_request_id",
+          "model_id",
+          "source",
+          "name"
+        ],
+        "title": "Prepare"
+      },
+      "spectrumagent__prediction__models__Source": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "table",
+              "envi"
+            ],
+            "title": "Kind"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "table_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Id"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Paths"
+          },
+          "regions_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regions Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Source"
       }
     }
   }

@@ -59,9 +59,9 @@ export type ExperimentHistory = {items:ArchivedExperiment[];total:number;offset:
 export type ExperimentComparison = {first:string;second:string;comparable:boolean;checks:Record<string,boolean>;
   metrics:Record<'train'|'test',ExperimentScore>[];note:string};
 export type InferenceStatus = {run_id:string;model_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
-  kind:'npz'|'envi';phase:string;checked_files?:number;completed_files:number;total_files:number;completed_rows:number;total_rows:number;elapsed_seconds:number;
+  kind:'npz'|'envi'|'csv';phase:string;checked_files?:number;completed_files:number;total_files:number;completed_rows:number;total_rows:number;elapsed_seconds:number;
   error:string|null;can_cancel:boolean;cancel_requested:boolean};
-export type InferenceResult = {run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi';classes:Record<string,string>;colors:Record<string,string>;
+export type InferenceResult = {run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi'|'csv';classes:Record<string,string>;colors:Record<string,string>;
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
   evaluation_unit:string;note:string;foreground?:{mode:string;[key:string]:unknown}|null;

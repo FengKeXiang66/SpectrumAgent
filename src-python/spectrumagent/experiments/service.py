@@ -280,6 +280,9 @@ class ExperimentService:
             elif path.parent.parent == (self.paths.exports/'workspace-training').resolve():
                 from .workspace_training import verified_output
                 item['annotation_snapshot_id'] = verified_output(path, item['sha256'])
+            elif path.parent.parent == (self.paths.exports/'csv-training').resolve():
+                from .csv_training import verified_output
+                item['csv_snapshot_id'] = verified_output(path, item['sha256'], self.paths.database)
             else:
                 external_sources.append(path)
         if external_sources:

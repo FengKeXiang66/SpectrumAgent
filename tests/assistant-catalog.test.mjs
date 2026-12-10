@@ -22,8 +22,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
     const { agent } = await server.ssrLoadModule('/src/components/assistant/api.ts');
     const { default: Dashboard } = await server.ssrLoadModule('/src/screens/S02.tsx');
     const { default: DataIntakeCard } = await server.ssrLoadModule('/src/components/assistant/DataIntakeCard.tsx');
-    const { default: AssistantBar, AssistantBarView } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
-    const { CsvWorkflowProvider } = await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
+    const { default: AssistantBar } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
     const id = '10000000-0000-4000-8000-000000000001';
     const detail = { id, title: 'test', created_at: '', updated_at: '', boot_id: 'boot',
       scope: { kind: 'global' }, pending: null, request: null, history_watermark: 0 };
@@ -188,7 +187,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       function Probe() {
         const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
         const value = { ...session, projectId: 'test-project', canSend: true, state: { ...session.state, entries } };
-        return createElement(CsvWorkflowProvider, {session:value}, createElement(AssistantBarView, {session:value, workflow:{stage:'annotation',guide:{label:'保存标注'},binding:null,busy:false,sources:[]}, onHistory() {}, onViewer() {}}));
+        return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
       }
       const html = renderToStaticMarkup(createElement(Probe));
       assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 1);
@@ -199,7 +198,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.equal((html.match(/历史导入记录/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);
     });
-    await t.test('historical image training drafts remain readable without bypassing the fixed CSV flow', () => {
+    await t.test('the current training draft stays usable and submitted cards remain historical', () => {
       const review = { draft_revision: 4, draft_ready: true, draft_review_token: id,
         draft_summary: '训练 11 幅 · 测试 1 幅\n测试用途：独立测试\n预处理：SNV',
         draft_changes: '测试输入已更新', draft_images: '第 1 张 · PE_01 · PE 32 像元' };
@@ -212,19 +211,22 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         function Probe() {
           const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
           const value = { ...session, projectId: 'test-project', canSend: true, state: { ...session.state, entries, busy } };
-          return createElement(CsvWorkflowProvider, {session:value}, createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}}));
+          return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
         }
         return renderToStaticMarkup(createElement(Probe));
       }
       const html = render(prefix);
-      assert.doesNotMatch(html, /<button[^>]*>确认训练<\/button>/);
+      assert.match(html, /<button class="draft-primary">确认训练<\/button>/);
+      assert.match(html, /编辑预处理参数/);
       assert.match(html, /<details class="draft-details"><summary>图片清单与编号<\/summary><pre>第 1 张/);
       assert.match(html, /本轮变更/);
-      assert.doesNotMatch(render(prefix, true), /<button[^>]*>确认训练<\/button>/);
+      assert.match(render(prefix, true), /<button class="draft-primary" disabled="">确认训练<\/button>/);
       for (const terminal of ['experiments.run', 'experiments.inference_run', 'experiments.draft_cancelled']) {
-        assert.doesNotMatch(render([...prefix, receipt(terminal)]), /<button[^>]*>确认训练<\/button>/);
+        const submitted=render([...prefix, receipt(terminal)]);
+        assert.match(submitted, /data-draft="history"/);
+        assert.doesNotMatch(submitted, /<button[^>]*>确认训练<\/button>/);
       }
-      assert.doesNotMatch(render([user('生成方案'), receipt('experiments.draft_presentation', {...review, study_folds:3}), reply]),
+      assert.match(render([user('生成方案'), receipt('experiments.draft_presentation', {...review, study_folds:3}), reply]),
         /<button class="draft-primary">直接运行当前方案<\/button>/);
     });
   } finally { await server.close(); }

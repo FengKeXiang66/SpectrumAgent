@@ -52,35 +52,18 @@ test('unreadable state stays unknown and does not claim completed steps',()=>{
  }
 });
 
-test('sidebar renders only stage operators; review gates use binding rather than display stage',async()=>{
+test('legacy review gate contract still requires the original binding',async()=>{
  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
  try{
-  const {WorkflowGuidePanelView}=await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
   const {ExtractionPanelView}=await server.ssrLoadModule('/src/components/assistant/ExtractionPanel.tsx');
   const session={projectId:'project',activeSessionId:'session',canSend:true,enabled:true,state:{entries:[],pending:null},
    content:'',selectionEpoch:1,workspace:{},records:[],currentEpoch:()=>1,openAnnotation(){}};
   const make=(facts,extra={})=>({session,guide:currentWorkflowGuide(facts),stage:currentWorkflowGuide(facts).stage,
    sources:facts.sources,tables:facts.tables,tableId:facts.selectedTableId??'',selected:[],steps:[],trainingSteps:[],
+   prediction:{models:[],unavailable:[],modelId:'',fixed:false,busy:false},
    modelParameters:{task:'classification',model:'pls'},modelMethods:{tasks:{classification:{pls:'PLS-DA'}},split_modes:[],grouping:[],limitations:[]},
    binding:null,bindingMatches:false,busy:false,dirty:false,inputDirty:false,textDirty:false,uncertain:false,inputFacts:null,modelRuns:facts.modelRuns,
    nextStep:{title:'下一步',note:'按当前数据继续'},...extra});
-  const regions=['导入数据','保存区域标注','提取输入与算子','CSV 产物核对','CSV 输入与有序预处理','CSV 建模输入与配置','模型结果操作'];
-  const cases=[[empty,regions[0]],[{...empty,sources:[image]},regions[1]],[{...empty,sources:[saved]},regions[2]],
-   [csv,regions[3]],[{...csv,progress:{version:1,stage:'preprocessing',tableId:'csv'}},regions[4]],[{...csv,progress:{version:1,stage:'modeling',tableId:'csv'}},regions[5]],
-   [{...csv,modelRuns:[{id:'model',table_id:'csv'}]},regions[6]]];
-  for(const [facts,expected] of cases){
-   const html=renderToStaticMarkup(createElement(WorkflowGuidePanelView,{session,workflow:make(facts),onFill(){}}));
-   assert.doesNotMatch(html,/主输入框用途|aria-label="当前工作阶段"/);
-   assert.equal((html.match(/aria-label="分析流程"/g)??[]).length,1);
-   const progress=html.match(/<ol class="guide-progress"[^>]*>(.*?)<\/ol>/s)[1];
-   assert.equal((progress.match(/<li /g)??[]).length,7);
-   for(const region of regions)assert.equal(html.includes(`aria-label="${region}"`),region===expected,expected+': '+region);
-   assert.doesNotMatch(html,/直接使用该 CSV 建模|使用当前 CSV 建立新模型|固定输入影像|意图用途/);
-   if(expected==='提取输入与算子'){
-    assert.match(html,/全选已保存标注的影像/);
-    assert.doesNotMatch(html,/1–8|最多.*8|数量上限/);
-   }
-  }
   const draft={draft_id:'draft',revision:3,status:'ready',question:'已核对',fields:[],issues:[],proposal:[],
    split_summary:{train_rows:16,test_rows:4,grouping:'source',independence:'conservative_source_not_physical_independence',sha256:'hash',excluded:[]}};
   const binding={mode:'modeling',review:{operation_ref:'original',input:{table_id:'csv'},draft_token:'draft-token',review_token:'review-token',draft}};

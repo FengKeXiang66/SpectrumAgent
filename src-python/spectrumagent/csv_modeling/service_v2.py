@@ -7,8 +7,6 @@ from spectrumagent.csv_store.intake import CsvIntake
 from spectrumagent.csv_store.store import fail,json_value
 from .service import CsvModeling
 from .training_models import PrepareV2,MODELS,Order,fields,key,config
-from .training_split import freeze,validate
-from .engine_v2 import fit
 from .results import ArtifactsV2
 
 class CsvModelingV2(CsvModeling):
@@ -20,11 +18,22 @@ class CsvModelingV2(CsvModeling):
     record_protocol='csv-model/2'
     field_definitions=staticmethod(fields)
     split_config=staticmethod(config)
-    validate_split=staticmethod(validate)
+    @staticmethod
+    def validate_split(data,values,plan):
+        from .training_split import validate
+
+        return validate(data,values,plan)
 
     def make_artifacts(self):return ArtifactsV2(self)
-    def freeze_split(self,data,values,previous=None):return freeze(data,values,previous)
-    def train(self,data,values,context):return fit(data,values,context)
+    def freeze_split(self,data,values,previous=None):
+        from .training_split import freeze
+
+        return freeze(data,values,previous)
+
+    def train(self,data,values,context):
+        from .engine_v2 import fit
+
+        return fit(data,values,context)
 
     def _freeze(self,caller,reference):
         _,identifier,_,_=self._operation(caller,reference)

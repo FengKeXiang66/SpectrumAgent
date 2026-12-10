@@ -4,76 +4,103 @@ import {createElement as h} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 
-test('fixed stage templates stay in the sidebar; confirmations, tasks and results stay in conversation',async()=>{
+test('a single conversation uses the five-step guide; CSV extraction and handoff live under Project CSV',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
-    const {AssistantBarView}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
-    const {CsvWorkflowProvider}=await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
+    const {default:AssistantBar}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
     const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {default:S01}=await server.ssrLoadModule('/src/screens/S01.tsx');
-    const {WorkflowGuidePanelView}=await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
+    const {default:SpectralTablesPanel,CsvTableActions}=await server.ssrLoadModule('/src/components/assistant/SpectralTablesPanel.tsx');
     let base;
     function Probe(){base=useSession({enabled:true,generation:1});return null;}
     renderToStaticMarkup(h(Probe));
     const session={...base,projectId:'project',canSend:true,projects:[{id:'project',name:'测试'}]};
-    const workflow={stage:'import',guide:{label:'导入',note:'准备数据',steps:[]},busy:false,dirty:false,textDirty:false,
-      uncertain:false,bindingMatches:true,tables:[],sources:[],steps:[],inputFacts:null,modelRuns:[],
-      nextStep:{title:'核对当前参数'}};
-    const render=(sessionPatch={},workflowPatch={})=>{
-      const value={...session,...sessionPatch};
-      return renderToStaticMarkup(h(CsvWorkflowProvider,{session:value},h(AssistantBarView,{
-        session:value,workflow:{...workflow,...workflowPatch},onHistory(){},onViewer(){}})));
-    };
+    const render=(patch={})=>renderToStaticMarkup(h(AssistantBar,{session:{...session,...patch},
+      onHistory(){},onViewer(){},onOpenExtraction(){}}));
     const welcome=render();
     assert.match(welcome,/在「测试」中开始/);
     assert.match(welcome,/<button[^>]*>选择目录导入数据<\/button>/);
     assert.match(welcome,/<button[^>]*>发送<\/button>/);
 
-    const review={operation_ref:'operation',input:{table_id:'table'},review_token:'token',draft_token:'draft-token',
-      draft:{draft_id:'model',revision:1,status:'ready',question:'请核对建模参数',fields:[],issues:[],proposal:[]},
-      input_error:{error:'CSV_MODEL_NONFINITE',detail:'这些模型要求有限特征'}};
-    const model=render({}, {stage:'modeling',guide:{label:'建模'},binding:{mode:'modeling',review}});
-    assert.match(model,/请核对建模参数/);
-    assert.match(model,/CSV_MODEL_NONFINITE/);
-    assert.match(model,/<button[^>]*disabled=""[^>]*>明确训练并保存模型与评价<\/button>/);
+    const intake={id:'intake',stage:'imported',image_count:2,image_names:[],annotation_names:[],classes:[],
+      paired_count:0,missing_count:0,issue_count:0,imported_count:2,ready_count:2};
+    const study={event:'step',data:{tool:'experiments.study_preview',status:'ok',result_summary:{
+      study_preview_id:'study',study_confirm:'确认探索性寻优',study_overview:'核对 Study 配置'}}};
+    const cards=[{event:'done',data:{data_intake:intake,content:'已导入'}},
+      {event:'user',data:{content:'发起寻优'}},study,{event:'clarify',data:{question:'请确认'}}];
+    const html=render({state:{...base.state,entries:cards}});
+    assert.match(html,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
+    assert.match(html,/提取为 CSV（6 种方法）/);
+    assert.match(html,/<button class="draft-primary">确认探索性寻优<\/button>/);
+    assert.match(html,/改为实物评分（需已声明定义）/);
+    assert.match(html,/改为观测评分/);
+    assert.doesNotMatch(html,/workflow-review|独立光谱提取导出/);
+    const retained=[...cards,{event:'user',data:{content:'不变'}},{event:'step',data:{
+      tool:'experiments.study_preview_retained',status:'ok',result_summary:{retained_study_preview_id:'study'}}},
+      {event:'done',data:{content:'继续使用上一份方案'}}];
+    assert.match(render({state:{...base.state,entries:retained}}),/<button class="draft-primary">确认探索性寻优<\/button>/);
 
-    const entries=[{event:'user',data:{content:'标注数据'}},
-      {event:'done',data:{content:'请选择标注方式',annotation_target_cube_ids:[]}}];
-    const annotation=render({state:{...base.state,entries}},
-      {stage:'annotation',guide:{label:'保存标注'},sources:[{cube_id:'cube',annotation_version_id:'saved'}]});
-    assert.match(annotation,/annotation-range-choice/);
-    assert.match(annotation,/<button[^>]*>标注已准备好，进入光谱提取<\/button>/);
-    const sidebar=renderToStaticMarkup(h(WorkflowGuidePanelView,{session,onFill(){},workflow:{...workflow,
-      stage:'annotation',guide:{label:'保存标注',note:'保存后继续',steps:[]},sources:[{cube_id:'cube',display_name:'影像'}]}}));
-    assert.match(sidebar,/标注 影像/);
-    assert.doesNotMatch(sidebar,/标注已准备好，进入光谱提取|当前 CSV 流程配置与结果/);
-
-    for(const pending of [{check_id:'check',tool:'datasets.import',reason:'确认接入',summary:{}},
+    for(const pending of [{check_id:'check',tool:'experiments.draft_update',reason:'核对实验参数',summary:{}},
       {plan_id:'plan',reason:'核对计划',steps:[]}]){
       const event='plan_id' in pending?'plan':'human_check';
       const timeline=[{event:'user',data:{content:'导入数据'}},{event,data:pending},
         {event:'user',data:{content:'后面的消息'}},{event:'done',data:{content:'后面的回复'}}];
-      const html=render({state:{...base.state,entries:timeline,pending}});
-      const position=html.indexOf('data-event="pending-action"');
-      assert.ok(position>html.indexOf('aria-label="对话记录"')&&position<html.indexOf('后面的消息'));
-      assert.equal((html.match(/data-event="pending-action"/g)??[]).length,1);
-      assert.match(html,/<button[^>]*>批准<\/button>/);
-      assert.match(html,/<button[^>]*>拒绝<\/button>/);
+      const check=render({state:{...base.state,entries:timeline,pending}});
+      const position=check.indexOf('data-event="pending-action"');
+      assert.ok(position>check.indexOf('aria-label="对话记录"')&&position<check.indexOf('后面的消息'));
+      assert.match(check,/<button(?![^>]*disabled)[^>]*>批准<\/button>/);
+      assert.match(check,/<button[^>]*>拒绝<\/button>/);
     }
-    const recovery=render({active:{id:'chat',project_id:'project',request:{status:'interrupted'}},
-      state:{...base.state,error:'连接中断'}});
-    assert.match(recovery,/<button[^>]*>核对并继续未完成<\/button>/);
-    assert.match(render({state:{...base.state,busy:true}}),/<button[^>]*>停止<\/button>/);
-    const results=render({}, {stage:'results',guide:{label:'结果'},modelRuns:[{id:'model'}]});
-    assert.ok(results.indexOf('aria-label="CSV 模型评价与产物"')>results.indexOf('data-event="workflow-review"'));
 
     const page=renderToStaticMarkup(h(S01,{session}));
-    const split=page.indexOf('<aside class="assistant-s01-right"');
-    const middle=page.slice(page.indexOf('<div class="assistant-s01-mid"'),split);
-    const right=page.slice(split);
-    assert.match(middle,/工作区视图/);
-    assert.match(middle,/选择目录导入数据/);
-    assert.match(right,/aria-label="分析流程"/);
-    assert.doesNotMatch(right,/发送与会话操作|当前对话操作|spectral-tables|工作区视图|明确训练并保存模型与评价/);
+    assert.match(page,/aria-label="工作区视图"/);
+    assert.match(page,/>对话<.*>项目 CSV<.*>历史与模型<.*>查看器<.*>上下文</s);
+    const right=page.slice(page.indexOf('<aside class="assistant-s01-right"'));
+    assert.match(right,/aria-label="工作进度"/);
+    assert.equal((right.match(/<li data-status=/g)??[]).length,5);
+    assert.doesNotMatch(right,/工作流模式|分析流程|独立光谱提取导出/);
+    const tables=renderToStaticMarkup(h(SpectralTablesPanel,{session,openExtraction:true}));
+    assert.match(tables,/独立光谱提取导出/);
+    for(const name of ['指定像元','区域中心像元','步长采样','区域均值','区域中位数','腐蚀后均值'])
+      assert.match(tables,new RegExp('>'+name+'<'));
+    const calls=[];
+    const actions=CsvTableActions({table:{id:'table',has_target:true},disabled:false,
+      send:action=>calls.push(action),onConversation:()=>calls.push('conversation'),onPreview(){}});
+    for(const button of actions.props.children.slice(0,2))button.props.onClick();
+    assert.deepEqual(calls,['conversation',{kind:'csv_start_training',table_id:'table'},
+      'conversation',{kind:'inference_from_csv',table_id:'table'}]);
+  }finally{await server.close();}
+});
+
+test('CSV preview keeps statistics and row identifiers readable, and prediction summarizes proposed changes',async()=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  try{
+    const {CsvDatasetPreview,csvMissingSummary}=await server.ssrLoadModule('/src/components/assistant/ExtractionPanel.tsx');
+    const {default:PredictionPanel}=await server.ssrLoadModule('/src/components/assistant/PredictionPanel.tsx');
+    const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
+    let session;
+    function Probe(){session=useSession({enabled:true,generation:1});return null;}
+    renderToStaticMarkup(h(Probe));
+    const source='486a7698-0090-4a6c-b8a1-30153ce87251';
+    const rowId='1f3a7a5b-b21d-4488-be65-31900a973127';
+    const missing={rows_with_missing:0,all_missing_columns:[],infinity_count:0,missing_per_column:Array(200).fill(0)};
+    const data={metadata:{missing,csv:{feature_columns:['1120 nm']}},preview:[{
+      info:{row_id:rowId,region_id:'ROI-1',source_id:source,y:'PE'},features:['0.123']}]};
+    const preview=renderToStaticMarkup(h(CsvDatasetPreview,{data,sourceNames:new Map([[source,'PE_01']])}));
+    assert.match(preview,/<p>缺失与异常统计：无缺失值（0 行缺失，0 列全缺失）<\/p>/);
+    assert.match(preview,/<details class="csv-missing-detail"><summary>查看原始缺失统计明细<\/summary><pre>.*0,\s+0,\s+0,/s);
+    assert.match(preview,/<th>来源<\/th><th>目标（y）<\/th><th>区域<\/th><th>1120 nm<\/th>/);
+    assert.ok(preview.includes(`<td title="${source}">PE_01</td>`));
+    assert.ok(preview.includes(`<td title="${rowId}">${rowId.slice(0,10)}…</td>`));
+    assert.match(csvMissingSummary({...missing,rows_with_missing:3,all_missing_columns:[1],infinity_count:2}),/3 行缺失，1 列全缺失，2 个无穷值/);
+    const prediction=renderToStaticMarkup(h(PredictionPanel,{workflow:{session,prediction:{busy:false,history:[],
+      binding:{model:{name:'RF 回归',task:'regression'},source:{kind:'csv'},
+        draft:{question:'请核对建议',proposal:[{field:'mapping',label:'目标列',action:'set',value:'浓度'},
+          {field:'previous',label:'旧列',action:'clear'}],fields:[]},
+        input_error:{detail:'预测输入缺少特征列'},result_error:{detail:'结果文件暂不可用'}}}}}));
+    assert.match(prediction,/<li><strong>目标列<\/strong>：浓度<\/li><li><strong>旧列<\/strong>：清除<\/li>/);
+    assert.doesNotMatch(prediction,/&quot;action&quot;.*&quot;set&quot;/s);
+    assert.match(prediction,/<p role="alert">预测输入缺少特征列<\/p>/);
+    assert.match(prediction,/<p role="alert">结果文件暂不可用<\/p>/);
   }finally{await server.close();}
 });

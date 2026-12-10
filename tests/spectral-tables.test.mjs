@@ -8,10 +8,9 @@ test('CSV entry supports explicit stages and column roles without an annotation 
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
     const {default:Panel,csvImportBody}=await server.ssrLoadModule('/src/components/assistant/SpectralTablesPanel.tsx');
-    const {CsvWorkflowProvider}=await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
     const session={enabled:true,loading:false,content:'',records:[],workspace:{},state:{busy:false,entries:[]},currentEpoch:()=>1,isCurrentEpoch:()=>true};
-    const html=renderToStaticMarkup(createElement(CsvWorkflowProvider,{session},createElement(Panel,{session})));
-    assert.match(html,/CSV 光谱表/);assert.match(html,/保存、读取/);assert.match(html,/导入外部 CSV/);
+    const html=renderToStaticMarkup(createElement(Panel,{session}));
+    assert.match(html,/项目 CSV 光谱表/);assert.match(html,/导入、查看或下载/);assert.match(html,/导入光谱表/);
     const preview={sha256:'a'.repeat(64)};
     assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['1000','1010'],'target','sample_id','','nm',''),/数据阶段/);
     const choices={client_request_id:'00000000-0000-0000-0000-000000000001',axis_kind:'unknown',dtype:'uint64',target_kind:'classification',target_dtype:'utf8',batch_column:'',ordinary:false};
@@ -22,7 +21,8 @@ test('CSV entry supports explicit stages and column roles without an annotation 
     assert.equal(body.ordinary_without_complete_batches,null);assert.equal(body.client_request_id,choices.client_request_id);
     assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','1000',{...choices,axis_kind:'wavelength'}),/逐一对应/);
     assert.deepEqual(csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','nm','1000,1010',{...choices,axis_kind:'wavelength',ordinary:true}).mapping.axis.wavelengths,[1000,1010]);
-    assert.match(html,/按右侧七步流程继续/);assert.match(html,/每行是一条观测/);
+    assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['a','b'],'','','raw_dn','','1000,1010',{...choices,axis_kind:'wavelength'}),/波长单位/);
+    assert.doesNotMatch(html,/七步流程/);assert.match(html,/每行是一条观测/);
 
   }finally{await server.close();}
 });

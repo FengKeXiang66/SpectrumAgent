@@ -94,6 +94,8 @@ class ExtractionService(CsvIntake):
 
     def request_identity(self,caller,body):
         raw=body.model_dump(mode='json');raw.pop('client_request_id');raw.pop('ordinary_without_complete_batches');raw.pop('new_import_intent')
+        if not raw['standalone']:
+            raw.pop('standalone')
         requested=digest(raw);nonce=str(UUID(body.client_request_id))
         value=digest([requested,nonce]) if body.new_import_intent else requested
         identifier=str(uuid5(NAMESPACE_URL,caller.project_id+':'+caller.session_id+':extraction:'+value));reference='csv-ui:'+identifier
@@ -123,6 +125,8 @@ class ExtractionService(CsvIntake):
             selected=[s.model_dump() for s in body.inputs]
             with frozen(self.sessions,selected) as (rasters,fixed):pass
             binding=dict(kind='spectral-extraction',selections=selected,fixed=fixed)
+            if body.standalone:
+                binding['standalone'] = True
             with connect_database(self.database,timeout=30) as db:
                 db.execute('BEGIN IMMEDIATE');self.protocol._scope(db,caller)
                 if db.execute('SELECT 1 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone():fail('原请求准备中，请重读原请求','CSV_PREPARE_CONFLICT')

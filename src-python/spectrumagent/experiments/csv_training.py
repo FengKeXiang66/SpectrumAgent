@@ -1,0 +1,358 @@
+"""Freeze project CSV data as immutable inputs to the existing experiment engine."""
+from collections import Counter
+from copy import deepcopy
+from hashlib import sha256 as digest
+import json
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import numpy as np
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.api.registry import display_names, safe_name
+from spectrumagent.csv_store.store import CsvStore
+from spectrumagent.data import DataError
+from spectrumagent.storage import guard
+from .inputs import file_snapshot, sha256
+from .service import read_json, save_arrays, write_json
+
+
+GROUP_NAMES = {'confirmed_sample': '按已确认实物分组', 'source': '按来源保守分组，实物独立性未知',
+               'batch': '按采集批次分组，实物独立性未知', 'row': '无分组字段，实物独立性未知'}
+STUDY_OVERLAP = '当前测试行可能已参与此前的寻优，按开发复现核验报告。'
+
+
+def wavelengths(axis, code='CSV_WAVELENGTH_REQUIRED'):
+    unit = axis.wavelength_unit
+    if axis.axis_kind == 'wavelength' and axis.wavelengths is not None and unit in ('nm', 'um', 'µm', 'μm'):
+        waves = np.asarray(axis.wavelengths, dtype=float) * (1 if unit == 'nm' else 1000)
+        if len(waves) >= 2 and np.isfinite(waves).all() and waves[0] > 0 and np.all(np.diff(waves) > 0):
+            return waves
+    raise DataError(code, '请使用已声明波长单位且至少有两个严格递增波段的 CSV；不会根据列名或位置猜测。')
+
+
+def confirmed_samples(rows):
+    return rows.sample_mapping_status == 'user_confirmed' and all(rows.sample_ids)
+
+
+def _checked(store, table_id):
+    data = store.read(table_id, cache=False)
+    targets = data.metadata.targets
+    if targets.kind != 'classification':
+        raise DataError('CSV_CLASSIFICATION_REQUIRED', '统一训练仅支持分类标签 CSV；当前表为回归数值或无目标。')
+    if targets.missing_count or any(label is None for label in data.table.y):
+        raise DataError('CSV_MISSING_LABELS', 'CSV 有缺失分类标签，请修正后重新导入。')
+    if not np.isfinite(data.X).all():
+        raise DataError('CSV_NONFINITE', 'CSV 有 NaN 或无穷值，请修正后重新导入。')
+    if data.X.dtype.kind in 'iu' and any(int(float(value)) != int(value) for value in data.X.flat):
+        raise DataError('CSV_PRECISION', 'CSV 整数特征无法精确转换为模型输入，请核对数值尺度。')
+    if data.metadata.fitting.scope != 'none' or data.metadata.processing.state != 'known':
+        raise DataError('CSV_FITTING_SCOPE', '该表已有拟合或处理历史未知；请使用未进行全表拟合的源 CSV。')
+    return data, wavelengths(data.metadata.axis)
+
+
+def _group_kind(rows):
+    if confirmed_samples(rows):
+        return 'confirmed_sample'
+    if len(set(filter(None, rows.source_ids))) >= 2:
+        return 'source'
+    if len(set(filter(None, rows.batch_ids))) >= 2:
+        return 'batch'
+    return 'row'
+
+
+def _groups(rows, kind):
+    if kind == 'row':
+        return None
+    field = {'confirmed_sample': 'sample_ids', 'source': 'source_ids', 'batch': 'batch_ids'}[kind]
+    # Keep every row with unknown identity together. Never promote row IDs to sample IDs.
+    return np.asarray(['known:'+value if value else 'unknown' for value in getattr(rows, field)])
+
+
+def _identity(data):
+    return {'table_id': data.record['id'], 'data_csv_sha256': data.record['sha256'],
+            'metadata_sha256': data.record['metadata_sha256']}
+
+
+def _selection(dialogue, data, kind, labels, groups):
+    names = {}
+    if kind == 'source':
+        with connect_database(dialogue.database) as db:
+            rows = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid',
+                              (projects.current(db),))
+            names = display_names((identifier, json.loads(payload).get('name'), raw) for identifier,payload,raw in rows)
+    rows = []
+    if groups is not None:
+        counts = {}
+        for group, label in zip(groups.tolist(), labels):
+            counts.setdefault(group, Counter())[label] += 1
+        for number, (key, values) in enumerate(counts.items(), 1):
+            actual = key.removeprefix('known:')
+            name = ('未提供编号（合并核验）' if key == 'unknown' else
+                    names.get(actual, f'来源组 {number}') if kind == 'source' else safe_name(actual))
+            rows.append(dict(number=number, id=key, name=name, counts=dict(values)))
+    return dict(table_id=data.record['id'], table_name=safe_name(data.record['name']), group_kind=kind,
+                total_rows=len(labels), class_counts=dict(Counter(labels)), groups=rows)
+
+
+def _archive_spec(ref, kind):
+    return dict(kind='npz', source_refs=[ref], spectra_key='X', labels_key='y', wavelengths_key='wavelengths_nm',
+                groups_key='groups' if kind != 'row' else None, csv_group_kind=kind, input_stage='spectra',
+                neighborhood=1, evaluation_unit='spectrum')
+
+
+def _freeze(dialogue, document, axis, splits, manifest):
+    root = dialogue.service.paths.exports/'csv-training'/str(uuid4())
+    guard.mkdir(root, parents=True)
+    sources, fingerprints = {}, {}
+    for role, (X, y, groups) in splits.items():
+        path = root/(role+'.npz')
+        save_arrays(path, X=X, y=y, wavelengths_nm=axis, **({'groups': groups} if groups is not None else {}))
+        ref = 'S'+str(len(sources)+1)
+        document[role] = _archive_spec(ref, document['csv_selection']['group_kind'] if groups is not None else 'row')
+        sources[ref] = str(path.resolve())
+        fingerprints[role] = dict(ref=ref, sha256=sha256(path), snapshot=file_snapshot(path))
+    document['axis'] = dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm')
+    document['wavelengths_nm'] = axis.tolist()
+    document['csv_selection']['split_counts'] = {role: len(values[1]) for role, values in splits.items()}
+    with connect_database(dialogue.database) as db:
+        project = projects.current(db)
+    write_json(root/'manifest.json', {**manifest, 'project_id': project, 'wavelengths_nm': axis.tolist(),
+                                     'classes': document['classes'], 'files': fingerprints})
+    document['csv_snapshot'] = dict(files=fingerprints, sha256=sha256(root/'manifest.json'))
+    return sources
+
+
+def _read_manifest(document, sources, *, training_only=False):
+    snapshot = document['csv_snapshot']
+    roles = ('train',) if training_only else tuple(snapshot['files'])
+    train = Path(sources[snapshot['files']['train']['ref']])
+    path = train.with_name('manifest.json')
+    try:
+        if sha256(path) != snapshot['sha256']:
+            raise ValueError
+        manifest = read_json(path)
+        for role in roles:
+            info = snapshot['files'][role]
+            source = Path(sources[info['ref']])
+            if source.parent != train.parent or info != manifest['files'][role] or file_snapshot(source) != info['snapshot']:
+                raise ValueError
+    except (OSError, KeyError, ValueError, DataError):
+        raise DataError('CSV_SNAPSHOT_CHANGED', '训练用 CSV 冻结快照发生变化，请从项目 CSV 重新建立方案。') from None
+    return manifest
+
+
+def verify_snapshot(document, sources, *, training_only=False):
+    if document.get('csv_snapshot'):
+        _read_manifest(document, sources, training_only=training_only)
+
+
+def verified_output(path, digest, database):
+    """Managed snapshots must match their creating project and immutable file entry."""
+    try:
+        identifier = str(UUID(path.parent.name))
+        manifest = read_json(path.with_name('manifest.json'))
+        with connect_database(database) as db:
+            project = projects.current(db)
+        if (identifier == path.parent.name and path.name in ('train.npz','test.npz')
+                and project == manifest['project_id'] and manifest['files'][path.stem]['sha256'] == digest):
+            return identifier
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    raise DataError('CSV_SNAPSHOT_CHANGED', 'CSV 训练快照内容或所属项目不一致，请重新选择项目表。')
+
+
+def _ensure_idle(dialogue, owner):
+    if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
+        raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再修改方案。')
+
+
+def _save(dialogue, owner, previous, document, sources):
+    _ensure_idle(dialogue, owner)
+    with connect_database(dialogue.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        current = dialogue._read(owner, db)
+        if current != previous:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请查看最新方案再操作。')
+        db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
+        db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
+                   "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,"
+                   "previous_document_json=?,base_experiment_id=NULL WHERE session_id=?",
+                   (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False),
+                    json.dumps(previous['document'], ensure_ascii=False) if previous else None, owner))
+        db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (owner,))
+        invalidated = dialogue.study.discard_preview(db, owner)
+        dialogue.clear_confirmation(db, owner)
+    return invalidated
+
+
+def _encode(data, classes):
+    ids = {entry['name']: entry['label'] for entry in classes}
+    try:
+        return np.asarray([ids[str(label)] for label in data.table.y], dtype=np.int64)
+    except KeyError:
+        raise DataError('CSV_TEST_CLASSES', '测试表包含训练表没有的类别。') from None
+
+
+def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=None):
+    selection = document['csv_selection']
+    selection.pop('holdout_study_overlap', None)
+    selection['test_partition_sha256'] = partition
+    for status_path in dialogue.study.root.glob('*/status.json'):
+        try:
+            folder = dialogue.study.folder(status_path.parent.name)
+            state = read_json(folder/'status.json')
+            if state['status'] != 'succeeded':
+                continue
+            plan = folder/'plan.json'
+            if state.get('plan_sha256') and sha256(plan) != state['plan_sha256']:
+                continue
+            prior = read_json(plan)['snapshot']['document'].get('csv_selection')
+            if not prior:
+                continue
+            if (test_table_id and prior['table_id'] == test_table_id or
+                    not test_table_id and prior['table_id'] == selection['table_id'] and
+                    partition != prior.get('test_partition_sha256')):
+                selection['holdout_study_overlap'] = True
+                document['test_usage'] = 'development_regression'
+                document['notes'] += ' '+STUDY_OVERLAP
+                return
+        except (DataError, OSError, ValueError, KeyError, TypeError):
+            continue
+
+
+def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
+    if train.record['sha256'] == test.record['sha256']:
+        raise DataError('CSV_SPLIT_OVERLAP', '训练与测试表的数据内容一致，请选择另一张表。')
+    if train_axis.shape != test_axis.shape or not np.allclose(train_axis, test_axis, rtol=0, atol=1e-6):
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '两张表的波长轴须逐项一致。')
+    train_rows, test_rows = train.metadata.rows, test.metadata.rows
+    if set(train_rows.row_ids) & set(test_rows.row_ids):
+        raise DataError('CSV_SPLIT_OVERLAP', '两张表包含相同的观测编号，请核对来源。')
+    if train_rows.sample_mapping_status == test_rows.sample_mapping_status == 'user_confirmed' and (
+            set(filter(None, train_rows.sample_ids)) & set(filter(None, test_rows.sample_ids))):
+        raise DataError('CSV_SPLIT_OVERLAP', '两张表包含相同的已确认实物编号。')
+    test_groups = None if kind == 'confirmed_sample' and not confirmed_samples(test_rows) else _groups(test_rows, kind)
+    if train_groups is not None and test_groups is not None and np.intersect1d(train_groups, test_groups).size:
+        raise DataError('CSV_SPLIT_OVERLAP', '两张表的当前分组有交叉，请核对实物、来源或批次。')
+    return test.X, _encode(test, classes), test_groups
+
+
+def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
+    _ensure_idle(dialogue, owner)
+    previous = dialogue._read(owner)
+    store = CsvStore(paths)
+    data, axis = _checked(store, table_id)
+    labels = [str(label) for label in data.table.y]
+    classes = [dict(label=index, name=name) for index, name in enumerate(sorted(set(labels)), 1)]
+    if len(classes) < 2:
+        raise DataError('INSUFFICIENT_CLASSES', '分类训练至少需要两种标签。')
+    kind = _group_kind(data.metadata.rows)
+    groups = _groups(data.metadata.rows, kind)
+    selection = _selection(dialogue, data, kind, labels, groups)
+    document = dict(name=selection['table_name']+' PLS-DA', csv_selection=selection, classes=classes,
+                    preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000),
+                    additional_metrics=['kappa'], test_usage='independent_test', notes=GROUP_NAMES[kind]+'。')
+    manifest = {**_identity(data), 'group_kind': kind}
+    splits = {'train': (data.X, _encode(data, classes), groups)}
+    if test_table_id:
+        test, test_axis = _checked(store, test_table_id)
+        splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
+        manifest.update(test_table_id=test_table_id, test_source=_identity(test))
+        _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
+    sources = _freeze(dialogue, document, axis, splits, manifest)
+    _save(dialogue, owner, previous, document, sources)
+
+
+def _split_mask(selection, y, groups, numbers, fraction, seed):
+    if numbers is not None:
+        by_number = {row['number']: row['id'] for row in selection['groups']}
+        if not numbers or not set(numbers) < set(by_number):
+            raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。')
+        mask = np.isin(groups, [by_number[number] for number in numbers])
+    elif groups is not None:
+        from .group_split import physical_test
+        # Aggregate by class and group before calling the shared stratified group solver.
+        grouped = {}
+        for group, label in zip(groups.tolist(), y.tolist()):
+            grouped.setdefault(group, Counter())[label] += 1
+        if min(sum(int(label in counts) for counts in grouped.values()) for label in np.unique(y)) < 2:
+            raise DataError('INVALID_SPLIT', '按比例划分要求每个类别至少出现在两个分组中。')
+        try:
+            chosen = physical_test(grouped, np.unique(y), fraction, seed, aggregated=True)
+        except ValueError as error:
+            raise DataError('INVALID_SPLIT', str(error)) from None
+        mask = np.isin(groups, list(chosen))
+    else:
+        # Stratify within each class and reserve at least one row on each side.
+        rng = np.random.default_rng(seed)
+        mask = np.zeros(len(y), dtype=bool)
+        for label in np.unique(y):
+            rows = rng.permutation(np.flatnonzero(y == label))
+            if len(rows) < 2:
+                raise DataError('INVALID_SPLIT', '按行分层划分要求每类至少有两条观测。')
+            mask[rows[:max(1, min(len(rows)-1, round(len(rows)*fraction)))]] = True
+    if not mask.any() or set(y[~mask]) != set(y) or (numbers is None and set(y[mask]) != set(y)):
+        raise DataError('INVALID_SPLIT', '该划分无法覆盖所需类别，请调整测试组或补充数据。')
+    return mask
+
+
+def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None):
+    _ensure_idle(dialogue, owner)
+    record = dialogue._read(owner)
+    if not record or record['run_status'] != 'idle' or not record['document'].get('csv_selection'):
+        raise DataError('INVALID_SPLIT', '请先在项目 CSV 选择一张表新建训练方案。')
+    if sum(value is not None for value in (test_numbers, test_fraction, test_table_id)) != 1:
+        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例或另一张测试表中的一种划分方式。')
+    document = deepcopy(record['document'])
+    selection, classes = document['csv_selection'], document['classes']
+    manifest = _read_manifest(document, record['sources'])
+    store = CsvStore(paths)
+    data, full_axis = _checked(store, selection['table_id'])
+    identity = _identity(data)
+    if any(manifest[key] != value for key, value in identity.items()):
+        raise DataError('CSV_SNAPSHOT_CHANGED', '源 CSV 与首次选表时的摘要不同，请重新建立方案。')
+    axis = np.asarray(document['wavelengths_nm'])
+    columns = np.isin(full_axis, axis)
+    if not np.array_equal(full_axis[columns], axis):
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '当前裁剪波长与项目 CSV 的原始波段不一致。')
+    kind = selection['group_kind']
+    groups = _groups(data.metadata.rows, kind)
+    X, y = data.X[:, columns], _encode(data, classes)
+    manifest = {**identity, 'group_kind': kind}
+    document['notes'] = GROUP_NAMES[kind]+'。'
+    if test_table_id:
+        test, test_axis = _checked(store, test_table_id)
+        test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
+        splits = dict(train=(X, y, groups), test=(test_X[:, columns], test_y, test_groups))
+        manifest.update(test_table_id=test_table_id, test_source=_identity(test))
+        _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
+    else:
+        mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed)
+        splits = {role: (X[rows], y[rows], groups[rows] if groups is not None else None)
+                  for role, rows in (('train', ~mask), ('test', mask))}
+        manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed)
+        if kind == 'row':
+            document['notes'] = '按行分层划分，实物独立性未知。'
+        _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+    sources = _freeze(dialogue, document, axis, splits, manifest)
+    invalidated = _save(dialogue, owner, record, document, sources)
+    return dict(training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
+                study_preview_invalidated=invalidated)
+
+
+def apply_crop(dialogue, document, sources, start, stop):
+    manifest = _read_manifest(document, sources)
+    axis = np.asarray(document['wavelengths_nm'])
+    columns = (axis >= start-1e-9) & (axis <= stop+1e-9)
+    if np.count_nonzero(columns) < 2:
+        raise DataError('CSV_WAVELENGTH_MISMATCH', '裁剪范围内至少需要两个已有物理波段。')
+    splits = {}
+    for role, item in manifest['files'].items():
+        path = Path(sources[item['ref']])
+        if sha256(path) != item['sha256']:
+            raise DataError('CSV_SNAPSHOT_CHANGED', '训练用 CSV 冻结快照已变化，请重新选表。')
+        with np.load(path, allow_pickle=False) as archive:
+            splits[role] = (archive['X'][:, columns], archive['y'], archive['groups'] if 'groups' in archive else None)
+    return _freeze(dialogue, document, axis[columns], splits, manifest)

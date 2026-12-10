@@ -1,5 +1,5 @@
 from typing import Annotated, Literal, Union
-from pydantic import Field
+from pydantic import Field, FiniteFloat, model_validator
 from . import ToolInput, Reference, NoArguments
 from .experiments import QualityDraft, InspectInput
 from ..tool_context import owner_session
@@ -28,6 +28,24 @@ class NPZDraft(ToolInput):
     evaluation_unit: Literal['spectrum','center_pixel'] | None = None
 
 
+class CsvDraft(ToolInput):
+    kind: Literal['csv']
+    table_ids: list[Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]] | None = None
+    path_refs: list[Reference] | None = None
+    spectral_columns: list[str] | None = None
+    wavelengths_nm: list[FiniteFloat] | None = None
+    encoding: Literal['utf-8-sig','gb18030'] | None = None
+    input_stage: Literal['spectra','neighborhood_mean'] | None = None
+    neighborhood: int | None = None
+    evaluation_unit: Literal['spectrum','center_pixel'] | None = None
+
+    @model_validator(mode='after')
+    def one_source_kind(self):
+        if self.table_ids and self.path_refs:
+            raise ValueError('项目 CSV 表和外部 CSV 引用须二选一')
+        return self
+
+
 class ExclusionDraft(ToolInput):
     name_fragments: list[str] | None = None
     prefixes: list[str] | None = None
@@ -49,7 +67,7 @@ class InferenceUpdate(ToolInput):
     expected_revision: Annotated[int,Field(ge=0)]
     reset: bool = False
     model_id: Reference | None = None
-    input: Annotated[Union[NPZDraft,ENVIDraft],Field(discriminator='kind')] | None = None
+    input: Annotated[Union[NPZDraft,ENVIDraft,CsvDraft],Field(discriminator='kind')] | None = None
 
 
 class InlineInferenceAdjustment(ToolInput):
@@ -61,7 +79,7 @@ class InlineInferenceAdjustment(ToolInput):
 def register_inference(registry, dialogue):
     registry.register('experiments.inference_get',NoArguments,'读取本会话推理草稿、修订号、模型与待补字段；不执行预测',
                       lambda args:dialogue.view(owner_session.get()))
-    registry.register('experiments.inference_inspect',InspectInput,'检查I输入源引用的NPZ字段及维度、NPZ/HDR数量，不返回谱值、标签或路径',
+    registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
                       lambda args:dialogue.inspect(owner_session.get(),args.source_ref))
     registry.register('experiments.inference_update',InferenceUpdate,
                       '只保存用户给出的推理输入定义，不启动计算；复用归档模型的已拟合预处理。未提及的可选字段省略，null不删除既有值（saturation除外）；评价单位和邻域自动继承。新推理用reset=true；SG等模型参数不能修改。',

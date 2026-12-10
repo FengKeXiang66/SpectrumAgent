@@ -61,6 +61,7 @@ test('conversation retains parameter forms without parallel workflow entries and
     }
     const html = renderToStaticMarkup(createElement(Probe));
     assert.doesNotMatch(html, /分类预处理参数|回归／高级配方参数|主输入框用途/);
-    assert.match(html, /当前阶段：/);
+    assert.doesNotMatch(html, /当前阶段：/);
+    assert.match(html, /选择目录导入数据/);
   } finally { await server.close(); }
 });

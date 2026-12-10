@@ -86,6 +86,18 @@ test('historical or invalidated cards cannot reactivate, and verified task resul
   assert.ok(report.actions.every(item => !item.prompt.includes('使用模型')));
 });
 
+test('the unified guide proposes CSV splitting and marks selection complete', () => {
+  const grouped = get([step('draft_presentation',{csv_selection:true,csv_grouped:true,input_kind:'npz',needs_test:true})]);
+  assert.equal(grouped.steps[1].label,'标注／选表');
+  assert.equal(grouped.steps[1].status,'done');
+  assert.deepEqual(grouped.actions.map(item=>item.label),['按 20% 划分测试集','按分组编号划分测试集','发起 Study 寻优']);
+  const rows = get([step('draft_presentation',{csv_selection:true,input_kind:'npz',needs_test:true})]);
+  assert.deepEqual(rows.actions.map(item=>item.label),['按 20% 划分测试集','发起 Study 寻优']);
+  assert.equal(get([step('draft_presentation',{input_kind:'npz',draft_ready:true})]).steps[1].label,'标注／选表');
+  assert.equal(get([ready]).steps[1].label,'标注');
+  assert.equal(get([step('inference_run',{inference_run_id:'run',status:'queued'})]).steps[4].status,'current');
+});
+
 test('the panel fills only the composer and preserves the original input across fills for undo', async () => {
   const server = await createServer({server: {middlewareMode: true, watch: null, hmr:false}, appType:'custom'});
   try {
@@ -101,7 +113,9 @@ test('the panel fills only the composer and preserves the original input across 
     assert.match(html, /aria-pressed="true"[^>]*>对话/);
     assert.match(html, /data-drawer="compact"/);
     const sidebar = html.slice(html.indexOf('<aside class="assistant-s01-right"'));
-    assert.match(sidebar, /aria-label="分析流程"/);
+    assert.doesNotMatch(sidebar, /工作流模式|CSV \/ 回归流程/);
+    const progress=sidebar.match(/<ol class="guide-progress" aria-label="工作进度">(.*?)<\/ol>/s)[1];
+    assert.equal((progress.match(/<li /g)??[]).length,5);
     assert.doesNotMatch(sidebar, /class="spectral-tables"|当前 CSV 流程配置与结果|工作区视图/);
     assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /class="spectral-tables"/);
     assert.doesNotMatch(sidebar, /主输入框用途|aria-label="当前工作阶段"/);
@@ -111,9 +125,11 @@ test('the panel fills only the composer and preserves the original input across 
       return renderToStaticMarkup(createElement(CsvWorkflowProvider, {session:value},
         createElement(Panel, {session:value, onFill() {}})));
     };
-    assert.match(render([ready], null, true), /状态未知/);
-    assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*>刷新项目状态/);
-    assert.match(render([ready], {}, true), /<button[^>]*disabled=""[^>]*>刷新项目状态/);
+    assert.match(render([ready], null, true), /当前阶段可用算子与模型/);
+    assert.match(render([ready], null, true), /波段与取谱.*预处理算子.*分类模型/s);
+    assert.match(render([ready], null, true), /即填即用.*可追问参数/s);
+    assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*><span>确认执行训练/);
+    assert.match(render([ready], {}, true), /请先在对话区批准或拒绝确认卡/);
 
     let input = '保留这段原稿', last = null;
     const fill = prompt => {last = guideFill(input, prompt, last); input = prompt;};

@@ -88,6 +88,16 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         preview_id: Option<String>,
     },
+    CsvStartTraining {
+        table_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        test_table_id: Option<String>,
+    },
+    InferenceFromCsv {
+        table_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -278,6 +288,36 @@ impl UiAction {
                         && safe_text(path, 32768)))
             }
             Self::SplitAction { split_id, .. } => optional_id(split_id.as_deref()),
+            Self::CsvStartTraining { table_id, test_table_id } => {
+                canonical_id(table_id)?;
+                optional_id(test_table_id.as_deref())
+            }
+            Self::InferenceFromCsv { table_id, model_id } => {
+                canonical_id(table_id)?;
+                optional_id(model_id.as_deref())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod csv_action_tests {
+    use super::UiAction;
+    use serde_json::json;
+
+    #[test]
+    fn csv_actions_keep_strict_ids_and_known_fields() {
+        let id = "43103baa-1c5d-4bcd-8263-27120be03fd0";
+        for (kind,optional) in [("csv_start_training","test_table_id"),("inference_from_csv","model_id")] {
+            let mut body = json!({"kind":kind,"table_id":id});
+            body[optional] = json!(id);
+            let action: UiAction = serde_json::from_value(body.clone()).unwrap();
+            assert!(action.validate().is_ok());
+            assert_eq!(serde_json::to_value(action).unwrap(),body);
+            body[optional] = json!("../local.csv");
+            assert!(serde_json::from_value::<UiAction>(body.clone()).unwrap().validate().is_err());
+            body["unexpected"] = json!(true);
+            assert!(serde_json::from_value::<UiAction>(body).is_err());
         }
     }
 }

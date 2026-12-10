@@ -218,9 +218,9 @@ def test_capture_is_explicit_and_current_recipe_is_not_replayed(image,monkeypatc
     # A different current recipe does not change the successful frozen run.
     runner.recipes.create('later-recipe','later recipe',None,{'steps':[step('snv')]})
     capture=snapshots.capture;seen=[]
-    def explicit(sessions,cube_id,version_id=None):
+    def explicit(sessions,cube_id,version_id=None,**kwargs):
         seen.append(version_id);assert version_id==version
-        return capture(sessions,cube_id,version_id)
+        return capture(sessions,cube_id,version_id,**kwargs)
     monkeypatch.setattr(snapshots,'capture',explicit)
     with connect_database(runner.database) as db: before=list(db.iterdump())
     result=export_run(runner,run,scope='table',format='npz')

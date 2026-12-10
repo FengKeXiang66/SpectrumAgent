@@ -389,14 +389,14 @@ class StateMachine:
         if any(value is not None for value in (plan_id, action, step_ref, reason)):
             raise _failure("INVALID_REQUEST", "消息形态不合法")
         if content is not None and check_id is None and decision is None:
-            from .clarification_flow import active, route
+            from .clarification_flow import active, route, routes_to_draft
             draft_service, draft = active(self)
             # Explicit composer mode only changes routing, never grants execution.
             # Keep the original draft/task persisted while chatting or accessing history.
             ordinary = content.startswith('切换到普通对话：')
             if ordinary:
                 content = content.removeprefix('切换到普通对话：')
-            if draft is not None and not ordinary:
+            if draft is not None and not ordinary and routes_to_draft(self, content, draft_service, draft):
                 # Ordinary draft answers, including vague confirmation words, never
                 # approve an unrelated legacy execution card. Explicit card APIs retain
                 # their existing authorization/confirmation checks below.

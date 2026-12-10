@@ -53,6 +53,10 @@ def merge(old, patch):
 def sync_default_model_name(document):
     model_name = MODEL_NAMES.get((document.get('model') or {}).get('kind', 'plsda'), 'PLS-DA')
     name = document.get('name') or ''
+    if table := (document.get('csv_selection') or {}).get('table_name'):
+        if name in {f'{table} {known}' for known in MODEL_NAMES.values()}:
+            document['name'] = f'{table} {model_name}'
+        return
     if re.fullmatch(r'当前标注 (?:PLS-DA|SVM|随机森林)', name):
         document['name'] = f'当前标注 {model_name}'
     elif match := re.fullmatch(r'(分组划分 |显式配对 )(?:PLS-DA|SVM|随机森林)( 基线 .+)', name):
@@ -479,12 +483,17 @@ class ExperimentDialogue:
             specs[role] = dict(kind='npz',source_refs=[reference],spectra_key='X3',labels_key='y',
                                wavelengths_key='wavelengths_nm',input_stage='neighborhood_mean',
                                neighborhood=3,evaluation_unit='center_pixel')
-        self.update(session_id,DraftUpdate(expected_revision=record['revision'],reset=True,
+        revision = record['revision']
+        preprocessing = DraftUpdate(expected_revision=revision,
+            preprocessing=[dict(op='savgol',window=15,polyorder=2,derivative=2,delta_nm=5.,mode='interp'),
+                           dict(op='l2'),dict(op='center')]).preprocessing
+        draft = DraftUpdate(expected_revision=revision,reset=True,
             name='五分类中心取谱复现 '+run.name[:8], **specs, axis=dict(kind='archive',role='train'),
             classes=[dict(label=k,name=v) for k,v in CLASSES.items()], test_usage='development_regression',
-            preprocessing=[dict(op='savgol',window=15,polyorder=2,derivative=2,delta_nm=5.,mode='interp'),
-                           dict(op='l2'),dict(op='center')],model=dict(n_components=12,scale=False,max_iter=1000),
-            additional_metrics=['kappa']))
+            model=dict(n_components=12,scale=False,max_iter=1000),additional_metrics=['kappa'])
+        # A verified replay seeds a fixed local baseline as one revision. Model
+        # tool calls still cannot combine reset with a preprocessing edit.
+        self.update(session_id,draft.model_copy(update={'preprocessing':preprocessing}))
         # A separate confirmation now belongs to the new training draft.
         with connect_database(self.database) as db:
             db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
@@ -580,6 +589,8 @@ class ExperimentDialogue:
                 raise DraftIssue('波长网格须递增、端点对齐，且为2至10000个波段')
             return axis['start_nm'] + np.arange(round(intervals) + 1) * axis['step_nm']
         if kind == 'saved_native':
+            if (document.get('train') or {}).get('kind') == 'npz' and axis.get('declared_unit') == 'nm':
+                return np.asarray(axis['wavelengths'])
             unit = (document.get('train') or {}).get('wavelength_unit')
             if not unit:
                 raise DraftIssue('部分 HDR 缺少波长单位，请确认原图波长使用 nm 还是 μm')
@@ -633,6 +644,13 @@ class ExperimentDialogue:
         with connect_database(self.database) as db:
             projects.check_document(db, record.get('document') or {})
         document = deepcopy(record['document'])
+        if document.pop('csv_selection', None):
+            from .csv_training import verify_snapshot
+            try:
+                verify_snapshot(document, record['sources'], training_only=training_only)
+            except DataError as error:
+                raise DraftIssue(error.payload.detail) from None
+            document.pop('csv_snapshot', None)
         selection = document.pop('workspace_selection', None)
         roles = ('train',) if training_only else ('train', 'test')
         if selection:
@@ -728,8 +746,9 @@ class ExperimentDialogue:
             document['wavelengths_nm'] = waves.tolist()
             if axis['kind'] == 'saved_native':
                 for role in roles:
-                    document[role].setdefault('mapping_window_nm', float(np.diff(waves).min()))
-                    document[role].setdefault('nearest_tolerance_nm', 0.)
+                    if document.get(role, {}).get('kind') == 'roi_images':
+                        document[role].setdefault('mapping_window_nm', float(np.diff(waves).min()))
+                        document[role].setdefault('nearest_tolerance_nm', 0.)
         # Required scientific choices remain missing; solver tolerances retain the numerical contract defaults.
         for role in roles:
             if document.get(role, {}).get('kind') == 'npz':
@@ -965,6 +984,9 @@ class ExperimentDialogue:
             if can_study and shown.get('workspace_selection') and not shown.get('test'):
                 question = ('尚未指定测试集，不能执行正式训练测试。可以先发起“训练集内自动寻优”；'
                             '正式训练前可按下方编号指定，例如“将第2、4张设为测试，其余用于训练”。')
+            if can_study and shown.get('csv_selection') and not shown.get('test'):
+                question = ('尚未划分测试集。建议先按比例、编号或另一张项目 CSV 留出测试集。也可先发起 Study，'
+                            '但随后从同一表划出的测试只作开发复现核验。')
             if shown.get('split_id') and not shown.get('axis'):
                 question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长、映射窗口及最近通道容差）。'
         else:
@@ -1009,13 +1031,22 @@ class ExperimentDialogue:
         summary = []
         pictures = []
         workspace_notes = ''
+        csv = document.get('csv_selection')
+        if csv:
+            sizes = csv['split_counts']
+            summary.append(f"项目 CSV：{csv['table_name']} · 训练 {sizes['train']} 行 · "+
+                           (f"测试 {sizes['test']} 行" if 'test' in sizes else '测试待划分'))
+            summary.append(document['notes'])
+            summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
+            pictures = [f"第 {item['number']} 组 · {item['name']} · " + '、'.join(
+                f'{name} {count} 行' for name,count in item['counts'].items()) for item in csv['groups']]
         if document.get('workspace_selection'):
             workspace_notes = document.get('notes', '')
             pictures = [f"第 {item['number']} 张 · {item['name']} · " + '、'.join(
                 f'{name} {count} 像元' for name, count in item['counts'].items()) for item in document['workspace_selection']]
         if counts:
             summary.append(f"训练 {counts['训练']} 幅 · 测试 {counts['测试']} 幅 · {len(document.get('classes', []))} 类 · 按中心像元评价")
-        else:
+        elif not csv:
             sizes = []
             for key, title in (('train','训练'), ('test','测试')):
                 spec = document.get(key) or {}
@@ -1055,6 +1086,9 @@ class ExperimentDialogue:
         result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes,
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
+        result.update(input_kind=(document.get('train') or {}).get('kind'), needs_test=not document.get('test'))
+        if csv:
+            result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
         if view['can_run'] and record['reviewed_revision'] == record['revision'] == view['revision']:
             result['draft_review_token'] = record['review_turn']
         if (not counts and not document.get('workspace_selection')) or record['revision'] != view['revision'] or record['run_status'] != 'idle':
@@ -1105,6 +1139,8 @@ class ExperimentDialogue:
 
     def can_crop_wavelength(self, session_id):
         record = self._read(session_id)
+        if record and record['run_status'] == 'idle' and record['document'].get('csv_selection'):
+            return True
         if not record or record['run_status'] != 'idle' or not (record['document'].get('split_id') or record['document'].get('workspace_selection')):
             return False
         if (record['document'].get('axis') or {}).get('kind') == 'grid':
@@ -1213,6 +1249,12 @@ class ExperimentDialogue:
                                 (session_id, revision)).fetchone() if crop and not reset else None)
         self._check_update_revision(original, revision)
         record = self.focused_training(session_id, original) if resume_focused and not reset else original
+        if not reset and record['document'].get('csv_selection') and {'train','test','classes','axis'} & patch.keys():
+            raise DataError('CSV_TRAINING_INPUT_FIXED', '项目 CSV 决定波段与类别。请用 CSV 划分工具指定测试集，或裁剪现有波段。')
+        if (not reset and patch.get('test_usage') == 'independent_test' and
+                (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
+            from .csv_training import STUDY_OVERLAP
+            raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
         if (record['document'].get('split_id') or record['document'].get('workspace_selection')) and not reset:
             extraction = {}
             sampling = {}
@@ -1250,11 +1292,17 @@ class ExperimentDialogue:
         if 'name' not in patch:
             sync_default_model_name(document)
         proposal = json.loads(saved[0]) if saved else None
+        sources = record['sources']
         if crop:
             try:
-                self._crop(session_id, document, record, crop, proposal, check)
+                if document.get('csv_selection'):
+                    from .csv_training import apply_crop
+                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'])
+                else:
+                    self._crop(session_id, document, record, crop, proposal, check)
             except (OSError, DataError, ValueError) as error:
-                reason = str(error) if isinstance(error, DraftIssue) else '原图或波长元数据无法核验，请核对来源与单位。'
+                reason = (str(error) if isinstance(error, DraftIssue) else error.payload.detail
+                          if isinstance(error, DataError) and document.get('csv_selection') else '原图或波长元数据无法核验，请核对来源与单位。')
                 unapplied.append(dict(topic='wavelength_crop', requested=f"裁剪 {crop['start_nm']:g}–{crop['stop_nm']:g} nm", reason=reason))
         axis = document.get('axis') or {}
         if ('preprocessing' in patch and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths'])
@@ -1281,10 +1329,11 @@ class ExperimentDialogue:
                 revision = record['revision']
                 current = record
             if document != record['document'] or reset:
-                db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
+                db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,reviewed_revision=NULL,"
                            "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
                            "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
                            (json.dumps(document, ensure_ascii=False, allow_nan=False),
+                            json.dumps(sources, ensure_ascii=False),
                             json.dumps(record['document'], ensure_ascii=False) if record['document'] else None,
                             None if reset else current['base_experiment_id'], session_id))
                 invalidated_study = self.study.discard_preview(db, session_id)

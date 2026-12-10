@@ -22,6 +22,39 @@ def active(machine):
     return service, service.active(project, machine.session_id)
 
 
+def routes_to_draft(machine, content, service, draft):
+    """Explicitly bound replies remain usable for the old local operation APIs."""
+    if re.match(r'\s*(?:草稿 |确认草稿更新(?: |$)|采用建议 .+ 草稿 |取消草稿 )', content):
+        return True
+    extraction = draft.provider_id.startswith('spectral.extraction.')
+    if not extraction and draft.provider_id not in ('csv.primary_intake','csv.preprocessing','csv.modeling','model.prediction'):
+        return True
+    dialogue = getattr(machine.tools, 'experiment_dialogue', None)
+    if dialogue:
+        record = dialogue._read(machine.session_id) or {}
+        inference = dialogue.inference.read(machine.session_id) or {}
+        if ((record.get('document') or {}).get('csv_selection') or
+                (inference.get('document') or {}).get('input', {}).get('kind') == 'csv'):
+            return False
+    from backend.database import connect_database
+    with connect_database(service.database) as db:
+        bound = db.execute('''SELECT json_extract(s.document_json,'$.standalone'), o.status
+            FROM csv_user_operation u JOIN csv_intake_source s ON s.id=u.source_id
+            LEFT JOIN business_operation_intent i ON i.execution_ref=u.reference
+            LEFT JOIN business_operation o ON o.operation_id=i.operation_id
+            WHERE u.draft_id=? AND u.project_id=? AND u.session_id=?''',
+            (draft.scope.draft_id,draft.scope.project_id,draft.scope.session_id)).fetchone()
+    if not bound:
+        return True
+    if bound[0]:
+        return False
+    if bound[1] in ('succeeded','failed'):
+        # Keep explicit legacy status/retry queries read-only; an old terminal
+        # receipt must not capture the next unrelated conversation.
+        return bool(re.fullmatch(r'(?:请)?(?:再试一次|重试|(?:查询|查看)(?:原)?任务(?:状态)?)[。！!\s]*', content))
+    return True
+
+
 def _tool(provider, fields):
     from .tools import _parameters
     options = []

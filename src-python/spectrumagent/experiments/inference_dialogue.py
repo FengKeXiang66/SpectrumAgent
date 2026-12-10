@@ -175,6 +175,11 @@ class InferenceDialogue:
     def inspect(self, owner, ref):
         row = self.read(owner)
         sources = (row or {}).get('sources', {})
+        if UUID.fullmatch(ref):
+            from spectrumagent.csv_store.store import CsvStore
+            data = CsvStore(self.base.service.paths).read(ref, cache=False)
+            return dict(source_ref=ref, csv_files=1, csv_rows=len(data.X), csv_has_metadata=True,
+                        csv_columns_json=json.dumps([self.redact(owner,column) for column in data.metadata.csv.feature_columns], ensure_ascii=False))
         path = Path(sources.get(ref, ''))
         try:
             return self._inspect_source(owner, ref, path)
@@ -188,6 +193,13 @@ class InferenceDialogue:
         npzs = sorted(path.rglob('*.npz')) if path.is_dir() else ([path] if path.suffix.lower()=='.npz' else [])
         headers = sorted(path.rglob('*.hdr')) if path.is_dir() else ([path] if path.suffix.lower()=='.hdr' else [])
         result = {'source_ref':ref,'npz_files':len(npzs),'envi_files':len(headers)}
+        csvs = sorted(path.rglob('*.csv')) if path.is_dir() else ([path] if path.suffix.lower()=='.csv' else [])
+        if csvs:
+            from .csv_inference import describe
+            info = describe(csvs[0])
+            columns = info.pop('csv_columns')
+            result.update(csv_files=len(csvs), csv_columns_json=json.dumps(
+                [self.redact(owner,column) for column in columns], ensure_ascii=False), **info)
         if npzs:
             with np.load(npzs[0],allow_pickle=False) as data:
                 for i,key in enumerate(data.files[:12],1):
@@ -231,8 +243,9 @@ class InferenceDialogue:
         row = self.read(owner)
         doc = provided(deepcopy(row['document'] if document is None else document))
         spec = doc.get('input',{})
-        refs = spec.pop('source_refs',[])
-        spec['paths'] = [row['sources'][ref] for ref in refs]
+        refs = spec.pop('path_refs' if spec.get('kind')=='csv' else 'source_refs',[])
+        if refs or spec.get('kind')!='csv':
+            spec['paths'] = [row['sources'][ref] for ref in refs]
         doc['input'] = spec
         if doc.get('model_id'):
             model = self.base.service.archive.model_metadata(doc['model_id'])
@@ -265,12 +278,57 @@ class InferenceDialogue:
     @staticmethod
     def _shown_config(config, document):
         shown = config.model_dump(mode='json')
-        shown['input'].pop('paths')
+        shown['input'].pop('paths',None)
         raw = document.get('input', {})
-        shown['input']['source_refs'] = raw.get('source_refs',[])
+        shown['input']['source_refs'] = raw.get('path_refs' if config.input.kind=='csv' else 'source_refs',[])
         if 'exclusions_ref' in raw:
             shown['input']['exclusions_ref'] = raw['exclusions_ref']
         return shown
+
+    def prepare_csv(self, owner, table_id, model_id=None, *, check=None):
+        from spectrumagent.csv_store.store import CsvStore
+        from .csv_inference import align_indices
+        from .csv_training import wavelengths
+
+        if self.service.has_active(owner):
+            raise DataError('EXPERIMENT_BUSY','本会话的推理仍在运行，请等待完成或取消。')
+        data = CsvStore(self.base.service.paths).read(table_id, cache=False)
+        axis = wavelengths(data.metadata.axis, 'INFERENCE_AXIS_MISMATCH')
+        archive = self.base.service.archive
+        if model_id:
+            archive.model_metadata(model_id,check=check)
+        else:
+            offset = 0
+            while True:
+                page = archive.list(offset=offset, limit=20)
+                for item in page['items']:
+                    if check:
+                        check()
+                    if not item.get('model_id'):
+                        continue
+                    try:
+                        model = archive.model_metadata(item['model_id'],check=check)
+                        if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images','spectra'):
+                            continue
+                        align_indices(axis, model['wavelengths_nm'])
+                    except (DataError,OSError,ValueError,KeyError):
+                        continue
+                    model_id = item['model_id']
+                    break
+                offset += len(page['items'])
+                if model_id or offset >= page['total'] or not page['items']:
+                    break
+        document = {'input': {'kind':'csv','table_ids':[table_id]}}
+        if model_id:
+            document['model_id'] = model_id
+        with self.lock, connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)',(owner,))
+            db.execute("UPDATE inference_draft SET previous_document_json=document_json,document_json=?,sources_json='{}',"
+                       "revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL,review_json=NULL,run_id=NULL WHERE session_id=?",
+                       (json.dumps(document,ensure_ascii=False),owner))
+            db.execute('DELETE FROM inference_restart_request WHERE session_id=?',(owner,))
+            self.base.clear_confirmation(db,owner)
 
     def _presentation(self, owner, row, config, model, preset, question, previous_document):
         document = provided(row['document'])
@@ -340,23 +398,32 @@ class InferenceDialogue:
             question = '请补充或明确：'+'；'.join(fields)+ '。NPZ须确认数据字段、波长字段与已完成的输入阶段；ENVI缺少的映射/质量参数需要明确。'
         except (KeyError, ValueError, OSError, DataError):
             question = '模型或输入源尚未明确或不可读，请选择归档模型并提供有效数据来源。'
+        csv = row['document'].get('input', {}).get('kind') == 'csv'
+        if csv and not row['document'].get('model_id'):
+            missing = []
+            question = '尚未选定兼容归档模型。可指定已有模型，或先训练与该表波段及输入阶段一致的模型。'
         plan = self.redact(owner,json.dumps(provided(row['document']),ensure_ascii=False,indent=2))
         if config:
             model = self.base.service.archive.model_metadata(config.model_id)
             shown = config.model_dump(mode='json')
-            shown['input']['paths'] = [next((ref for ref,p in row['sources'].items() if p==value),'输入源') for value in config.input.paths]
+            shown['input']['paths'] = [next((ref for ref,p in row['sources'].items() if p==value),'输入源') for value in (config.input.paths or [])]
             units={'center_pixel':'中心像元','spectrum':'光谱样本'}
-            neighborhood=config.input.neighborhood if config.input.kind=='npz' else model['neighborhood']
-            unit=config.input.evaluation_unit if config.input.kind=='npz' else model['evaluation_unit']
+            neighborhood=config.input.neighborhood if config.input.kind!='envi' else model['neighborhood']
+            unit=config.input.evaluation_unit if config.input.kind!='envi' else model['evaluation_unit']
+            if config.input.kind=='csv' and config.input.table_ids:
+                shown['input']['paths'] = ['项目 CSV '+table_id[:8] for table_id in config.input.table_ids]
+            unit_note = ('（模型训练按'+units[model['evaluation_unit']]+'评价）' if config.input.kind=='csv' else
+                         '（沿用归档模型）' if unit==model['evaluation_unit'] else
+                         '（与归档模型要求的'+units[model['evaluation_unit']]+'不同）')
             lines=['模型：'+model['name']+'（'+config.model_id+'）',
-                   '输入格式：'+('NPZ光谱矩阵' if config.input.kind=='npz' else 'ENVI原图'),
+                   '输入格式：'+{'npz':'NPZ光谱矩阵','envi':'ENVI原图','csv':'CSV 光谱表'}[config.input.kind],
                    '输入源：'+'、'.join(shown['input']['paths']),
                    '空间邻域：'+str(neighborhood)+'×'+str(neighborhood)+'（模型要求'+str(model['neighborhood'])+'×'+str(model['neighborhood'])+'）',
-                   '评价单位：'+units[unit]+('（沿用归档模型）' if unit==model['evaluation_unit'] else '（与归档模型要求的'+units[model['evaluation_unit']]+'不同）')]
+                   '评价单位：'+units[unit]+unit_note]
             if config.input.kind=='npz':
                 lines += ['光谱字段：'+config.input.spectra_key+'；波长字段：'+config.input.wavelengths_key,
                           '输入阶段：'+{'spectra':'未做空间平均的光谱矩阵','neighborhood_mean':'已完成邻域均值的光谱矩阵'}[config.input.input_stage]]
-            else:
+            elif config.input.kind=='envi':
                 lines += ['波长单位：'+config.input.wavelength_unit+'；映射窗口：'+str(config.input.mapping_window_nm)+' nm；最近通道容差：'+str(config.input.nearest_tolerance_nm)+' nm',
                           '质量筛选：'+json.dumps(config.input.quality.model_dump(),ensure_ascii=False)]
                 fg=config.input.foreground
@@ -365,6 +432,8 @@ class InferenceDialogue:
                 seed, _ = self.preset(config.model_id)
                 if seed:
                     lines.append(f'可继承上次已核验的 ENVI 预设（推理 {seed[:8]}）。以上显示本次实际生效值。')
+            else:
+                lines += ['按物理波长匹配已有波段；无真值时只输出分类与各类响应。']
             plan='\n'.join(lines)
             plan += '\n复用训练时已拟合预处理：'+json.dumps(model['preprocessing'],ensure_ascii=False)
             plan += '\n只执行推理，不重新训练。无真值标签，不输出准确率。'+SCORE_NOTES[model['score_definition']]
@@ -394,12 +463,15 @@ class InferenceDialogue:
                 pass
         if structured:
             labels = {'model_id':'归档模型','input':'推理数据及格式','paths':'输入文件或目录','spectra_key':'光谱字段',
+                      'table_ids':'项目 CSV','spectral_columns':'有序光谱列名',
                       'wavelengths_key':'波长字段','input_stage':'光谱输入阶段','evaluation_unit':'评价单位','neighborhood':'空间邻域',
                       'wavelength_unit':'波长单位','mapping_window_nm':'映射窗口','nearest_tolerance_nm':'最近通道容差',
                       'quality':'质量筛选','min_mean':'最低均值','min_std':'最低标准差','max_zero_fraction':'零值比例上限',
                       'saturation':'饱和上限','foreground':'前景筛选','threshold':'亮度阈值','wavelengths_nm':'亮度探测波段',
                       'left_min':'左侧最少屏蔽列数','right_min':'右侧最少屏蔽列数','edge_search_columns':'边缘探查列数',
                       'edge_low':'边缘亮度下限','edge_high':'边缘亮度上限','edge_bad_fraction':'边缘异常比例'}
+            if csv:
+                labels['wavelengths_nm'] = '对应光谱波长（nm）'
             todo = ('请补充或核对 '+ '、'.join(dict.fromkeys(labels.get(field,'输入设置') for field in missing))+'。'
                     if missing and not row['run_id'] else question)
             summary['presentation'] = self._presentation(owner,row,config,model,seed,todo,previous_document)
@@ -463,6 +535,13 @@ class InferenceDialogue:
             previous={} if reset else provided(row['document'])
             if reset and 'model_id' not in patch and row['document'].get('model_id'):
                 previous['model_id']=row['document']['model_id']
+            if patch.get('input',{}).get('kind') == 'csv':
+                current_input = previous.get('input', {})
+                if patch['input'].get('table_ids'):
+                    for key in ('path_refs','spectral_columns','wavelengths_nm','encoding'):
+                        current_input.pop(key,None)
+                elif patch['input'].get('path_refs'):
+                    current_input.pop('table_ids',None)
             fg=patch.get('input',{}).get('foreground')
             if fg and fg.get('mode')!=previous.get('input',{}).get('foreground',{}).get('mode'):
                 previous.get('input',{}).pop('foreground',None)

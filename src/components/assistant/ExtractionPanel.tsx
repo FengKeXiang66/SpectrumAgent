@@ -11,10 +11,44 @@ import {independentRowsReason,workflowNames} from './csv-workflow-state';
 import {csvHandoffIssue} from './pipeline-progress';
 import {chainLabel} from './csv-search';
 import PredictionPanel from './PredictionPanel';
+import {displayName} from '../datasets/types';
 
-type DatasetView={metadata:{matrix:{shape:number[];precision:string};axis:{axis_kind:string;feature_count:number};missing:unknown;targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;batch_ids:(string|null)[]};csv:{feature_columns:string[]}};
+export type DatasetView={metadata:{matrix:{shape:number[];precision:string};axis:{axis_kind:string;feature_count:number};missing:unknown;targets:{kind:string;missing_count:number};rows:{sample_mapping_status:string;batch_ids:(string|null)[]};csv:{feature_columns:string[]}};
  preview:{info:Record<string,string|number|null>;features:string[]}[]};
 const statuses:Record<string,string>={registered:'已受理，尚未开始',running:'执行中',needs_reconciliation:'结果待核对',succeeded:'已完成',failed:'执行失败'};
+
+export function csvMissingSummary(missing:unknown):string {
+ if(!missing||typeof missing!=='object')return '缺失与异常统计：待核对。';
+ const stats=missing as {rows_with_missing?:number|null;all_missing_columns?:unknown[]|null;infinity_count?:number|null};
+ const rows=stats.rows_with_missing, columns=Array.isArray(stats.all_missing_columns)?stats.all_missing_columns.length:null;
+ const infinity=stats.infinity_count;
+ if(rows===0&&columns===0&&infinity===0)return '缺失与异常统计：无缺失值（0 行缺失，0 列全缺失）';
+ const count=(value:number|null|undefined)=>typeof value==='number'?value:'未知';
+ return `缺失与异常统计：${count(rows)} 行缺失，${count(columns)} 列全缺失，${count(infinity)} 个无穷值`;
+}
+
+const primaryColumns=[['source_id','来源'],['y','目标（y）'],['region_id','区域']] as const;
+const otherColumns=[['row_id','观测'],['sample_id','样品'],['batch_id','批次'],['group_id','分组'],['row','行'],['col','列']] as const;
+export function CsvDatasetPreview({data,sourceNames}:{data:DatasetView;sourceNames:ReadonlyMap<string,string>}){
+ function cell(info:DatasetView['preview'][number]['info'],key:string){
+  const value=info[key];
+  const identifier=typeof value==='string'&&(key==='source_id'||key==='row_id');
+  const shown=identifier?(key==='source_id'?sourceNames.get(value)??value:value.length>10?value.slice(0,10)+'…':value):value;
+  return <td key={key} title={identifier?value:undefined}>{shown??'未知／空'}</td>;
+ }
+ return <>
+  <p>{csvMissingSummary(data.metadata.missing)}</p>
+  <details className="csv-missing-detail"><summary>查看原始缺失统计明细</summary><pre>{JSON.stringify(data.metadata.missing,null,2)}</pre></details>
+  <div className="spectral-preview"><table><caption>实际重读前 {data.preview.length} 条观测（保留数值字符串）</caption>
+   <thead><tr>{primaryColumns.map(([key,label])=><th key={key}>{label}</th>)}
+    {data.metadata.csv.feature_columns.map((name,i)=><th key={i}>{name}</th>)}
+    {otherColumns.map(([key,label])=><th key={key}>{label}</th>)}</tr></thead>
+   <tbody>{data.preview.map((row,i)=><tr key={i}>{primaryColumns.map(([key])=>cell(row.info,key))}
+    {row.features.map((value,j)=><td key={j}>{value}</td>)}
+    {otherColumns.map(([key])=>cell(row.info,key))}</tr>)}</tbody>
+  </table></div>
+ </>;
+}
 
 // Confirmations, reviews and results live in the conversation. Operator choices
 // stay in the sidebar; follow-up answers use the single main composer.
@@ -115,10 +149,8 @@ export function ExtractionPanelView({session,workflow:w}:{session:AssistantSessi
    <button type="button" disabled={disabled} onClick={()=>void resultAction('data.csv')}>下载 CSV</button>
    <button type="button" disabled={disabled} onClick={()=>void resultAction('metadata.json')}>下载元数据</button>
    {data&&<><p>轴：{data.metadata.axis.axis_kind} · {data.metadata.axis.feature_count} 特征；精度：{data.metadata.matrix.precision}；目标：{data.metadata.targets.kind}，缺目标 {data.metadata.targets.missing_count} 行；采集批次{data.metadata.rows.batch_ids.some(v=>v===null)?'含未知':'已声明'}；样品映射：{data.metadata.rows.sample_mapping_status}。</p>
-    <p>缺失及无穷统计：{extractionValue(data.metadata.missing)}</p>
-    <div className="spectral-preview"><table><caption>实际重读前 {data.preview.length} 条观测（保留数值字符串）</caption>
-     <thead><tr>{['观测','来源','区域','样品','批次','分组','行','列','目标',...data.metadata.csv.feature_columns].map(k=><th key={k}>{k}</th>)}</tr></thead>
-     <tbody>{data.preview.map((v,i)=><tr key={i}>{['row_id','source_id','region_id','sample_id','batch_id','group_id','row','col','y'].map(k=><td key={k}>{v.info[k]??'未知／空'}</td>)}{v.features.map((n,j)=><td key={j}>{n}</td>)}</tr>)}</tbody></table></div></>}
+    <CsvDatasetPreview data={data} sourceNames={new Map([...session.records.map(record=>[record.id,displayName(record)] as const),
+      ...w.sources.map(source=>[source.cube_id,source.display_name] as const)])}/></>}
   </section>}
   {w.stage==='results'&&(w.modelRuns.length>0||r?.run||r?.task)&&<ModelingResults key={session.projectId+':'+session.selectionEpoch} runId={modeling?r?.run?.id:undefined} resultError={modeling?r?.result_error:undefined}/>}
   {w.stage==='results'&&<PredictionPanel workflow={w}/>}

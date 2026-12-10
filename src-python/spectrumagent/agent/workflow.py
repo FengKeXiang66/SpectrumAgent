@@ -759,7 +759,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if not error and call['name'] == 'experiments.explain_result':
                         explanation = result['answer']
                     note = '\n\n'.join(filter(None, (explanation, model_note))) if call['name'] in {
-                        'experiments.draft_update', 'experiments.workspace_split', 'experiments.paired_training_prepare',
+                        'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
                         'experiments.workspace_training_prepare',
                     } else model_note
                     if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, note, check_request)):

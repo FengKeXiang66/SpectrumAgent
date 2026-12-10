@@ -33,8 +33,11 @@ def display_groups(document, model, waiting=False):
 
     field('模型与输入','归档模型',document,'model_id',
           lambda value:f"{model['name']} · {value[:8]}" if model else value[:8])
-    field('模型与输入','输入格式',spec,'kind',lambda value:{'npz':'NPZ 光谱','envi':'ENVI 原图'}.get(value,value))
-    field('模型与输入','输入源',spec,'source_refs','、'.join)
+    field('模型与输入','输入格式',spec,'kind',lambda value:{'npz':'NPZ 光谱','envi':'ENVI 原图','csv':'CSV 光谱表'}.get(value,value))
+    if spec.get('table_ids'):
+        field('模型与输入','输入源',spec,'table_ids',lambda ids:'、'.join(f'项目 CSV {identifier[:8]}' for identifier in ids))
+    else:
+        field('模型与输入','输入源',spec,'source_refs' if 'source_refs' in spec else 'path_refs','、'.join)
     unit = {'center_pixel':'中心像元','spectrum':'光谱样本'}
     common = {**model, **spec}
     field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')

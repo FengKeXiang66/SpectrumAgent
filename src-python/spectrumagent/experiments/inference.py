@@ -95,6 +95,32 @@ class NPZInference(InputModel):
     evaluation_unit: Literal['spectrum', 'center_pixel']
 
 
+class CsvInference(InputModel):
+    kind: Literal['csv']
+    table_ids: Annotated[list[Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]], Field(min_length=1)] | None = None
+    paths: Annotated[list[str], Field(min_length=1)] | None = None
+    spectral_columns: Annotated[list[str], Field(min_length=2)] | None = None
+    wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=2)] | None = None
+    encoding: Literal['utf-8-sig', 'gb18030'] = 'utf-8-sig'
+    input_stage: Literal['spectra', 'neighborhood_mean'] = 'spectra'
+    neighborhood: Annotated[int, Field(ge=1)] = 1
+    evaluation_unit: Literal['spectrum', 'center_pixel'] = 'spectrum'
+
+    @model_validator(mode='after')
+    def check_csv(self):
+        if bool(self.table_ids) == bool(self.paths):
+            raise ValueError('项目 CSV 表和外部 CSV 路径须二选一')
+        if self.neighborhood % 2 != 1 or (self.input_stage == 'spectra' and self.neighborhood != 1):
+            raise ValueError('须明确奇数空间邻域；未平均光谱只支持单谱')
+        if bool(self.spectral_columns) != bool(self.wavelengths_nm):
+            raise ValueError('外部 CSV 明确列名时须同时提供对应的 nm 波长')
+        if self.spectral_columns and (self.table_ids or len(set(self.spectral_columns)) != len(self.spectral_columns)
+                                      or len(self.spectral_columns) != len(self.wavelengths_nm)
+                                      or self.wavelengths_nm[0] <= 0 or any(np.diff(self.wavelengths_nm) <= 0)):
+            raise ValueError('仅外部 CSV 可声明互异列名；波长须严格递增且与列数一致')
+        return self
+
+
 class NoForeground(InputModel):
     mode: Literal['none']
 
@@ -130,11 +156,11 @@ class ENVIInference(InputModel):
 
 class InferenceConfig(InputModel):
     model_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
-    input: Annotated[Union[NPZInference, ENVIInference], Field(discriminator='kind')]
+    input: Annotated[Union[NPZInference, ENVIInference, CsvInference], Field(discriminator='kind')]
 
 
 def file_entries(spec, check=None):
-    extension = '.npz' if spec.kind == 'npz' else '.hdr'
+    extension = {'npz':'.npz', 'envi':'.hdr', 'csv':'.csv'}[spec.kind]
     files = []
     for value in spec.paths:
         path = Path(value).expanduser()
@@ -219,15 +245,21 @@ class InferenceService:
     def inspect(self, config, *, check=None, on_file=None, register=True):
         metadata = self.experiments.archive.model_metadata(config.model_id,check=check)
         spec = config.input
-        if spec.kind == 'npz':
+        if spec.kind in ('npz', 'csv'):
             stage = metadata['input_stage']
             expected_stage = ('neighborhood_mean' if metadata['neighborhood'] > 1 else 'spectra') if stage == 'roi_images' else stage
             if (spec.input_stage != expected_stage or spec.neighborhood != metadata['neighborhood']
-                    or spec.evaluation_unit != metadata['evaluation_unit']):
+                    or spec.kind == 'npz' and spec.evaluation_unit != metadata['evaluation_unit']):
                 raise DataError('INFERENCE_STAGE_MISMATCH', '输入阶段、邻域或评价单位与模型训练定义不同；不重复平均或重新拟合预处理')
         elif metadata['evaluation_unit'] != 'center_pixel':
             raise DataError('INFERENCE_STAGE_MISMATCH', '该模型按光谱样本训练，不能直接冒充整图像元分类模型')
-        files, excluded = filtered_files(spec, check)
+        csv_entries = {}
+        if spec.kind == 'csv':
+            from . import csv_inference
+            csv_entries = dict(csv_inference.inputs(self.experiments.paths, spec, check))
+            files, excluded = list(csv_entries), []
+        else:
+            files, excluded = filtered_files(spec, check)
         manifest, images = {}, {}
         for index,path in enumerate(files,1):
             if check:
@@ -235,6 +267,11 @@ class InferenceService:
             record_source(path, manifest, check)
             if spec.kind == 'npz':
                 npz_values(path, spec, metadata['wavelengths_nm'], check)
+            elif spec.kind == 'csv':
+                sidecar = path.with_name('metadata.json')
+                if sidecar.is_file():
+                    record_source(sidecar, manifest, check)
+                csv_inference.values(self.experiments.paths, path, csv_entries[path], spec, metadata['wavelengths_nm'], check)
             else:
                 dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'])
                 binary = Path(dataset.data_path).resolve()
@@ -254,7 +291,7 @@ class InferenceService:
                         raise DataError('INFERENCE_FOREGROUND_INVALID','前景规则的边缘宽度或探测波长与原图不兼容')
             if on_file:
                 on_file(index)
-        if register:
+        if register and not (spec.kind == 'csv' and spec.table_ids):
             sources = list(manifest) + [item['path'] for item in images.values()]
             storage.for_database(self.experiments.paths.database).add_sources(list(dict.fromkeys(sources)))
         return {'sources': manifest, 'images':images, 'model_sha256': metadata['sha256'], 'files': [str(p) for p in files],
@@ -383,13 +420,21 @@ class InferenceService:
             model.config = model.config.model_copy(update={'class_colors': model_colors(self.experiments.paths.database, model.config)})
             check()
             rows = []
-            relative = inference_report.relative_paths(current['files'],config.input.paths)
+            relative = inference_report.relative_paths(current['files'],config.input.paths or current['files'])
             with threadpool_limits(limits=2):
                 for index, value in enumerate(current['files']):
                     progress(phase='predicting', completed_files=index, completed_rows=0, total_rows=0)
                     path = Path(value)
-                    if config.input.kind == 'npz':
-                        X = npz_values(path, config.input, model.config.wavelengths_nm, check)
+                    name = path.name
+                    if config.input.kind != 'envi':
+                        identifiers, records = (), ()
+                        if config.input.kind == 'csv':
+                            from . import csv_inference
+                            table_id = config.input.table_ids[index] if config.input.table_ids else None
+                            X, records, identifiers, _, name = csv_inference.values(
+                                self.experiments.paths, path, table_id, config.input, model.config.wavelengths_nm, check)
+                        else:
+                            X = npz_values(path, config.input, model.config.wavelengths_nm, check)
                         responses = []
                         for start in range(0, len(X), 8192):
                             progress(completed_rows=start, total_rows=len(X))
@@ -399,8 +444,12 @@ class InferenceService:
                         save_arrays(folder / f'{index}.npz', check=check, prediction=prediction, responses=responses)
                         with storage.resolve_write(folder / f'{index}.csv', kind='INFERENCE_CSV').open('w', encoding='utf-8-sig', newline='') as stream:
                             writer = csv.writer(CheckedStream(stream,check))
-                            writer.writerow(['index', 'class_id', 'class_name'])
-                            writer.writerows((i, int(label), model.config.classes[int(label)]) for i, label in enumerate(prediction))
+                            scores = [f'response_{int(label)}' for label in model.classes_] if config.input.kind == 'csv' else []
+                            writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores])
+                            for i, label in enumerate(prediction):
+                                writer.writerow([*(records[i].get(key) for key in identifiers),
+                                                 i, int(label), model.config.classes[int(label)],
+                                                 *(responses[i] if scores else ())])
                         excluded, total = 0, len(prediction)
                     else:
                         info = images[value]
@@ -415,7 +464,7 @@ class InferenceService:
                         prediction, excluded, total, image_info = self._image(path, config.input, model, folder, index, progress, check)
                         verify_image(info,sources[binary]['sha256'])
                         check_sources({value:sources[value]},check)
-                    rows.append({'file_index': index, 'name': path.name, 'relative_path': relative[index], 'classified': len(prediction), 'excluded': excluded, 'total': total,
+                    rows.append({'file_index': index, 'name': name, 'relative_path': name if config.input.kind=='csv' and config.input.table_ids else relative[index], 'classified': len(prediction), 'excluded': excluded, 'total': total,
                                  'counts': {str(label): int((prediction == label).sum()) for label in model.classes_}})
                     if config.input.kind=='envi':
                         rows[-1].update(image_info)
@@ -429,19 +478,25 @@ class InferenceService:
                       'colors': {key:'#%02x%02x%02x' % color for key,color in class_palette(model.classes_, model.config.classes, model.config.class_colors).items()},
                       'background_colors': {key:'#%02x%02x%02x' % color for key,color in BACKGROUND_COLORS.items()}
                       if config.input.kind == 'envi' else None,
-                      'evaluation_unit': model.config.train.evaluation_unit, 'score_definition': score_definition,
+                      'evaluation_unit': config.input.evaluation_unit if config.input.kind=='csv' else model.config.train.evaluation_unit,
+                      'score_definition': score_definition,
                       'foreground': config.input.foreground.model_dump(mode='json') if config.input.kind=='envi' else None,
                       'excluded_files': current['excluded_files'],
                       'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
-                               +'未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。')}
+                               +('未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
+                                 if config.input.kind=='envi' else ''))}
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
                                    for path in folder.iterdir() if path.is_file() and path.name not in {'status.json', 'result.json'}}
             for info in images.values():
                 verify_image(info,sources[info['path']]['sha256'])
-            files, excluded = filtered_files(config.input,check)
+            if config.input.kind == 'csv':
+                files = [path for path, _ in csv_inference.inputs(self.experiments.paths, config.input, check)]
+                excluded = []
+            else:
+                files, excluded = filtered_files(config.input,check)
             if [str(path) for path in files]!=current['files'] or excluded!=current['excluded_files']:
                 raise DataError('INFERENCE_SOURCE_CHANGED', '推理期间输入目录成员发生变化。')
-            check_sources({key:sources[key] for key in current['files']},check)
+            check_sources(sources if config.input.kind=='csv' else {key:sources[key] for key in current['files']},check)
             self.experiments.artifact(config.model_id, 'model.joblib',check=check)
             check()
             if config.input.kind=='envi':

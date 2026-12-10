@@ -3,11 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { InferenceFileTable, InferenceSummary, type OpenInferenceView } from './InferenceResultsView';
 import { save } from '@tauri-apps/plugin-dialog';
 import { agent, type InferenceStatus, type InferenceResult } from './api';
+import type { GuideTaskUpdate } from './workflow-guide';
 
 const labels:Record<string,string>={queued:'等待执行',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const phases:Record<string,string>={checking:'核对输入与归档模型',preparing:'准备前景与输入预览',predicting:'预处理与分类预测',reporting:'保存结果与来源核验'};
 const terminal=new Set(['succeeded','failed','cancelled','interrupted']);
-export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onView}:{sessionId:string;modelId:string;runId:string;enabled:boolean;onView?:OpenInferenceView}) {
+export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onView,onStatus}:{sessionId:string;modelId:string;runId:string;enabled:boolean;onView?:OpenInferenceView;onStatus?:GuideTaskUpdate}) {
   const [status,setStatus]=useState<InferenceStatus|null>(null),[result,setResult]=useState<InferenceResult|null>(null);
   const [error,setError]=useState(''),[refresh,setRefresh]=useState(0);
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
@@ -21,6 +22,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         if(!active)return;
         if(value.run_id!==runId||value.model_id!==modelId)throw new Error('任务身份不一致');
         setStatus(value);
+        onStatus?.(sessionId,runId,value.status);
         if(value.status==='succeeded') {
           const saved=await agent.inferenceResult(sessionId,modelId,runId);
           if(active){if(saved.run_id!==runId||saved.model_id!==modelId)throw new Error('结果身份不一致');setResult(saved);}
@@ -28,7 +30,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
       } catch {if(active)setError('推理任务或结果读取失败，请重试；不会重复提交。');}
     };
     void poll();return()=>{active=false;clearTimeout(timer);};
-  },[sessionId,modelId,runId,enabled,refresh]);
+  },[sessionId,modelId,runId,enabled,refresh,onStatus]);
   async function openReport(){
     setSaving(true);setMessage('正在准备对比报告。历史结果首次打开需要复制配套图。');
     try{
@@ -76,7 +78,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         {result.kind==='envi'&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>打开对比报告（HTML）</button>}
       </div>
       <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
-      <p>{result.kind==='npz'?'包含逐光谱分类CSV和含逐类模型分数的NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
+      <p>{result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
     </>}
     {message&&<p role="status">{message}</p>}
     <p>停止对话不会取消推理。记录与结果跨重启保留；运行中退出后不自动续跑。</p>

@@ -5,12 +5,14 @@ from spectrumagent.tasks.service import digest
 from spectrumagent.clarification.schema import Scope
 from .service_v2 import CsvModelingV2
 from .results import ArtifactsV2
-from . import search_models,search_split,search_engine
+from . import search_models
 
 class SearchArtifacts(ArtifactsV2):
     files=(*ArtifactsV2.files,'search.json')
 
     def verify_state(self,context,record,folder):
+        from . import search_engine
+
         report=json_value(bounded(folder/'search.json'))
         if report.get('protocol')!='csv-search/1' or report.get('sha256')!=digest({k:v for k,v in report.items() if k!='sha256'}):
             fail('寻优报告身份不符','CSV_SEARCH_STATE')
@@ -40,7 +42,11 @@ class CsvModelingSearch(CsvModelingV2):
     record_protocol='csv-model/3'
     field_definitions=staticmethod(search_models.fields)
     split_config=staticmethod(search_models.config)
-    validate_split=staticmethod(search_split.validate)
+    @staticmethod
+    def validate_split(data,values,plan):
+        from . import search_split
+
+        return search_split.validate(data,values,plan)
 
     def make_artifacts(self):return SearchArtifacts(self)
     def _freeze(self,caller,reference):
@@ -50,6 +56,11 @@ class CsvModelingSearch(CsvModelingV2):
             self._patch(document,{'search_model_mode':'automatic'},source='deterministic',evidence='search UI strategy default; explicit candidate lists remain authoritative; not execution authorization')
         return super()._freeze(caller,reference)
     def freeze_split(self,data,values,previous=None):
+        from . import search_engine,search_split
+
         for chain in values['search_preprocessing']:search_engine.preprocessing(data.metadata,chain)
         return search_split.freeze(data,values,previous)
-    def train(self,data,values,context):return search_engine.fit(data,values,context)
+    def train(self,data,values,context):
+        from . import search_engine
+
+        return search_engine.fit(data,values,context)

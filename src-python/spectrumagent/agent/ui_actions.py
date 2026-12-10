@@ -147,10 +147,23 @@ class CenterAction(ToolInput):
     preview_id: Uuid | None = None
 
 
+class CsvTrainingAction(ToolInput):
+    kind: Literal['csv_start_training']
+    table_id: Uuid
+    test_table_id: Uuid | None = None
+
+
+class InferenceFromCsvAction(ToolInput):
+    kind: Literal['inference_from_csv']
+    table_id: Uuid
+    model_id: Uuid | None = None
+
+
 UiAction = Annotated[
     IntakeAction | IntakeSelect | IntakeLabels | ConfirmAction | WavelengthAdopt | PairingAction |
     ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
-    InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction,
+    InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
+    CsvTrainingAction | InferenceFromCsvAction,
     Field(discriminator='kind'),
 ]
 
@@ -167,6 +180,7 @@ LABELS = {
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
     'inference_adjust': '应用推理参数微调', 'sample_evaluation_submit': '声明实物评价并生成报告',
+    'csv_start_training': '用此 CSV 新建训练方案', 'inference_from_csv': '用已归档模型预测此表',
 }
 
 
@@ -198,6 +212,8 @@ def dispatch(machine, action):
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
+    if kind in {'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
+        raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
     content = label(action)
     if kind in INTAKE_COMMANDS:
         intake = machine.tools.data_intake
