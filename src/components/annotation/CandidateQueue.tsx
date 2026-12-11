@@ -2,8 +2,8 @@ import type { Label, Working } from './types.ts';
 import { candidateKey, statistics } from './working.ts';
 import { candidateWarnings } from './candidateWarnings.ts';
 type Props = { working: Working | null; labels: Label[]; selectedKey: string | null; disabled: boolean;
-  onSelect(key: string): void; onSave(): void; canSave: boolean; showCandidates?: boolean };
-export default function CandidateQueue({ working, labels, selectedKey, disabled, onSelect, onSave, canSave, showCandidates = true }: Props) {
+  onSelect(key: string): void; showCandidates?: boolean };
+export default function CandidateQueue({ working, labels, selectedKey, disabled, onSelect, showCandidates = true }: Props) {
   const stats = statistics(working);
   return <aside className="annotation-right" aria-label="候选与分布">
     {showCandidates && <section className="annotation-card">
@@ -34,9 +34,6 @@ export default function CandidateQueue({ working, labels, selectedKey, disabled,
         <li><span>不确定（-2）</span><b>{stats?.uncertain_pixels.toLocaleString() ?? '—'} px</b></li>
         <li><span>留白（-1）</span><b>{stats?.blank_pixels.toLocaleString() ?? '—'} px</b></li>
       </ul>
-      <button className="annotation-primary" disabled={disabled || !canSave} onClick={onSave}>保存并聚合</button>
-      <p className="annotation-hint">{canSave ? '保存当前标注与 JSON 文件；备注和校验见「保存与校验」。'
-        : '本图尚无已标注像素，请先确认至少一个标签；仅浏览时可点「下一张 →」直接切换。'}</p>
     </section>
   </aside>;
 }

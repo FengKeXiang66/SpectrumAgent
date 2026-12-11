@@ -163,14 +163,13 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         assert len(application.state.dataset_registry.catalog()['datasets']) == 11
         assert result['data_intake']['ready_count'] == 0
         assert '11 个样品未保存区域标注' in result['content']
-        assert 'SAM 智能选物' in result['content']
-        # The next step offers SAM and explicit SLIC modes for the actual scope,
-        # without silently starting a segmentation task.
+        assert '开始数据标注' in result['content']
+        # The entry resolves the exact scope without starting segmentation.
         selected = post(f'进入人工标注 {card["id"]}')
         targets = selected['annotation_target_cube_ids']
         assert targets == context['last_imported_cube_ids']
-        assert 'SAM 智能选物' in selected['content'] and '无需生成超像素' in selected['content']
-        assert '逐张' in selected['content'] and '提前生成全部超像素' in selected['content']
+        assert '开始数据标注' in selected['content'] and '工作台内选择标注等级和工具' in selected['content']
+        assert '逐张' not in selected['content'] and '提前生成全部超像素' not in selected['content']
         assert not selected.get('annotation_task_id')
         assert not application.state.agent_sessions.annotation_tasks.receipts
         assert not store.context(sid).get('pending_clarify')

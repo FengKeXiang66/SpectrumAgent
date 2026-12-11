@@ -23,12 +23,15 @@ import { createBlockEditQueue, type BlockEditQueue, type PendingBlockEdit } from
 import SamEdgeTrim from './SamEdgeTrim.tsx';
 import { DEFAULT_EDGE_TRIM, EDGE_TRIM_KEY, edgeTrimPreferences, edgeTrimRadius, type EdgeTrimPreferences } from './samEdgeTrim.ts';
 import AnnotationLevels from './AnnotationLevels.tsx';
+import AutomaticPanel, { type AutoReviewController, type AutoReviewState } from './AutomaticPanel.tsx';
+import BatchPreparation from './BatchPreparation.tsx';
+import { preparationRunning, type PreparationJob } from './preparation-api.ts';
 import { ASSISTED_METHODS, LEVELS, modeTools, modeToolName, type AnnotationLevel, type AnnotationMode, type AssistedMethod } from './annotationLevels.ts';
 
 type Props = { record: DatasetRecord; records: DatasetReference[]; datasets: DatasetTransport;
-  initialMethod?: 'sam' | 'superpixels';
-  api?: AnnotationApi; onNavigate(record: DatasetReference): void;
-  batch?: { datasetVersionId: string | null; memberCount: number; readyCubeIds: string[]; onDemand?:boolean }; onReturnToAssistant?(): void;
+  initialMethod?: AnnotationMode;
+  api?: AnnotationApi; onNavigate(record: DatasetReference, method?: AnnotationMode): void;
+  batch?: { datasetVersionId: string | null; memberCount: number; readyCubeIds: string[]; onDemand?:boolean }; onReturnToAssistant?(completedCubeIds?: string[]): void;
   prepareOnDemand?(id:string):Promise<void>;
   onCanvasFocus?(id:string,focused:boolean):Promise<void>;
   onNavigationGuardChange?(blocked:boolean):void;
@@ -48,7 +51,7 @@ function loadPreferences(): Preferences {
   return defaultPreferences();
 }
 
-export default function AnnotationWorkbench({ record, records, datasets, api = annotations, onNavigate,
+export default function AnnotationWorkbench({ record, records, datasets, api = annotations, onNavigate: navigateRecord,
   onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange, initialMethod = 'sam' }: Props) {
   const id = record.id;
   const [working, setWorking] = useState<Working | null>(null);
@@ -74,11 +77,19 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const [spectrumBusy, setSpectrumBusy] = useState(false), [spectrumError, setSpectrumError] = useState('');
   const spectrumTicket = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null), [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [tool, setTool] = useState<Tool>(initialMethod === 'sam' ? 'diffuse' : 'click'), [tab, setTab] = useState<AnnotationMode>(initialMethod);
+  const [tool, setTool] = useState<Tool>(initialMethod === 'manual' ? 'polygon' : initialMethod === 'superpixels' ? 'click' : 'diffuse'), [tab, setTab] = useState<AnnotationMode>(initialMethod);
+  const onNavigate = (next: DatasetReference, method: AnnotationMode = tab) => navigateRecord(next, method);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const assistedMethod = useRef<AssistedMethod>(initialMethod);
+  const assistedMethod = useRef<AssistedMethod>(initialMethod === 'manual' || initialMethod === 'automatic' ? 'sam' : initialMethod);
   const manualTool = useRef<Tool>('polygon');
-  const level: AnnotationLevel = tab === 'manual' ? 'L0' : 'L1';
+  const level: AnnotationLevel = tab === 'manual' ? 'L0' : tab === 'automatic' ? 'L2' : 'L1';
+  const [autoBusy, setAutoBusy] = useState(false), [autoPreview, setAutoPreview] = useState<import('./types.ts').ReviewPreview | null>(null);
+  const autoReview = useRef<AutoReviewController | null>(null);
+  const [autoState, setAutoState] = useState<AutoReviewState>({ pending: 0, accepted: 0, selected: false, status: 'empty' });
+  const [preparationJob, setPreparationJob] = useState<PreparationJob | null>(null);
+  const lastPrepared = useRef('');
+  const preparationActive = preparationRunning(preparationJob);
+  const preparedCurrent = preparationJob?.items.find(row => row.cube_id === id);
   const availableTools = modeTools(tab);
   const [samView, setSamView] = useState<{ view_ref: string; device: string } | null>(null);
   const [samError, setSamError] = useState(''), [samLoading, setSamLoading] = useState(false);
@@ -103,7 +114,8 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const [lastDiffusion, setLastDiffusion] = useState<{ min: number; enqueued: boolean; blocked: number } | null>(null);
   const [preferences, setPreferences] = useState(loadPreferences), [panHeld, setPanHeld] = useState(false);
   const [help, setHelp] = useState(() => { try { return localStorage.getItem(seenKey) !== 'yes'; } catch { return true; } });
-  const [busy, setBusy] = useState(true), [error, setError] = useState(''), [message, setMessage] = useState('正在读取工作态…');
+  const [workingBusy, setBusy] = useState(true), [error, setError] = useState(''), [message, setMessage] = useState('正在读取工作态…');
+  const busy = workingBusy || autoBusy;
   const [synchronized, setSynchronized] = useState(false);
   const guardCallback=useRef(onNavigationGuardChange);guardCallback.current=onNavigationGuardChange;
   useEffect(()=>{
@@ -111,6 +123,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     return()=>guardCallback.current?.(false);
   },[busy,draft]);
   const alive = useRef(true), busyRef = useRef(true);
+  busyRef.current = busy;
   const clickQueue = useRef<BlockEditQueue | null>(null), clickingRef = useRef(false);
   const [clicking, setClicking] = useState(false);
   const [pendingClicks, setPendingClicks] = useState<readonly PendingBlockEdit[]>([]);
@@ -125,14 +138,15 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const hasLabels = (stats?.labeled_pixels ?? 0) > 0;
   const navigationRecords = batch && !batch.onDemand ? batch.readyCubeIds.flatMap(cube => records.filter(item => item.id === cube)) : records;
   const position = navigationRecords.findIndex(item => item.id === id);
+  const isLastImage = position >= 0 && position === navigationRecords.length - 1;
   const dirty = !!working?.params && (['n_segments', 'compactness', 'pca_components'] as const).some(key => parameters[key] !== working.params![key]);
   const batchReady = !batch || !!working?.params && working.superpixel_count > 0
     && working.params.n_segments === 200 && working.params.compactness === .5 && working.params.pca_components === 5
     && working.params.k === 3 && working.params.block_size === 32 && working.params.feature_version === 'pca-global-zscore-clip3-unit-v1';
   const ready = !!working && synchronized;
   const superpixelsReady = ready && !!segments && !!working?.params && !dirty && batchReady;
-  const canvasReady = ready && (tool === 'click' || (tool === 'diffuse' && tab !== 'sam') ? superpixelsReady : true);
-  const canvasWorking = working ? { ...working, queue: working.queue.filter(c => tab !== 'manual'
+  const canvasReady = ready && (tab === 'automatic' || !(tool === 'click' || (tool === 'diffuse' && tab !== 'sam')) || superpixelsReady);
+  const canvasWorking = working ? { ...working, queue: working.queue.filter(c => tab !== 'manual' && tab !== 'automatic'
     && (tab === 'sam' ? c.method === 'sam' && c.view_ref === samView?.view_ref : c.method !== 'sam')) } : null;
   const selected = selectedCandidate(canvasWorking, selectedKey);
   const badge = annotationBadge(projectionStatus, Number(hasSaved));
@@ -162,7 +176,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   useEffect(() => {
     workspaceCallback.current?.({ cube_id: id, gesture_ref: lastGestureRef ?? undefined,
       candidate_ref: samSelected?.candidate_ref, view_ref: tab === 'sam' ? samView?.view_ref : undefined,
-      annotation_method: tab === 'manual' ? undefined : tab === 'sam' ? 'sam' : 'superpixels' });
+      annotation_method: tab === 'manual' || tab === 'automatic' ? undefined : tab === 'sam' ? 'sam' : 'superpixels' });
   }, [id, lastGestureRef, samSelected?.candidate_ref, samView?.view_ref, tab]);
 
   const applyWorking = (next: Working) => {
@@ -481,17 +495,19 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     if (updated) setEdgeTrim(next);
   };
   const save = async (): Promise<boolean> => {
-    if (!hasLabels) { setError('本图尚无已标注像素，请先确认标签后再保存并聚合。'); postSave.current = null; return false; }
-    if (Array.from(note).length > 2000) { setError('保存备注超过 2000 字符，请缩短后再保存并聚合。'); postSave.current = null; return false; }
-    if (!ready) { setError('工作态尚未成功读回，请先刷新后再保存并聚合。'); postSave.current = null; return false; }
+    if (!hasLabels) { setError('本图尚无已标注像素，请先确认标签后再保存。'); postSave.current = null; return false; }
+    if (Array.from(note).length > 2000) { setError('保存备注超过 2000 字符，请缩短后再保存。'); postSave.current = null; return false; }
+    if (!ready) { setError('工作态尚未成功读回，请先刷新后再保存。'); postSave.current = null; return false; }
+    let projectionSucceeded = false;
     const saved = await execute(async () => {
       const result = await api.save(id, { ...(note ? { note } : {}) });
+      projectionSucceeded = result.export.ok;
       if (alive.current) { setQuality(result.quality); setExportResult(result.export); setExportStale(false); }
     }, '当前标注已保存并聚合样本谱。', true);
     if (saved) setHasSaved(true);
     const after = postSave.current;
     postSave.current = null;
-    after?.(saved);
+    after?.(saved && projectionSucceeded);
     return saved;
   };
   const [exportFormat, setExportFormat] = useState<'csv'|'npz'|'mat'>('npz');
@@ -527,6 +543,16 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     };
     void save();
   };
+  const finishAnnotation = () => {
+    if (draft) { setError('请先确认或清除尚未提交的区域，再完成标注。'); return; }
+    if (busyRef.current || !ready || !synchronized || !hasLabels || !isLastImage || !onReturnToAssistant) return;
+    postSave.current = saved => {
+      if (!saved || !alive.current) return;
+      guardCallback.current?.(false);
+      onReturnToAssistant(navigationRecords.map(record => record.id));
+    };
+    void save();
+  };
   const leaveWorkbench=(leave?:()=>void)=>{
     if(busyRef.current)return;
     if(draft){setError('请先确认或清除尚未提交的区域，再离开工作台。');return;}
@@ -545,6 +571,11 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     if (busyRef.current || next === level) return;
     if (draft) { setError('请先确认或清除未确认选区，再切换标注等级。'); return; }
     if (next === 'L1') { chooseMethod(assistedMethod.current); return; }
+    if (next === 'L2') {
+      setTab('automatic'); setTool('diffuse'); setPrompt('point'); setReviewOpen(false);
+      setSelectedKey(null); setLastGestureRef(null);
+      setMessage('半自动标注：生成候选、核对类别、确认后保存。'); return;
+    }
     setTab('manual'); setTool(manualTool.current); setReviewOpen(false);
     setSelectedKey(null); setLastGestureRef(null);
     setMessage('手工标注：绘制区域，选择标签并确认；已有标注保持不变。');
@@ -557,6 +588,12 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     if (next === 'brush') setPrompt('doodle');
     else if (next === 'diffuse') setPrompt('point');
   };
+  const selectLabel = (labelId: string) => {
+    if (busyRef.current && !clickingRef.current) return;
+    setSelectedId(labelId);
+    if (tab === 'automatic') autoReview.current?.accept(labelId);
+    else if (samSelected) void edit('confirm', null, labelId);
+  };
   const undo = async () => { setQuality(null); setExportStale(true); if (await execute(() => api.undo(id), '已撤销一步；统计与工作图来自恢复后的 sidecar。')) setDraft(null); };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -565,12 +602,12 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       const editing = target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable="true"]');
       const action = resolveShortcut(event, labels, preferences, editing);
       if (!action || (busyRef.current && !clickingRef.current)) return;
-      if ('labelId' in action) { event.preventDefault(); setSelectedId(action.labelId); if (samSelected) void edit('confirm', null, action.labelId); return; }
+      if ('labelId' in action) { event.preventDefault(); selectLabel(action.labelId); return; }
       if (busyRef.current) return;
       if (event.repeat && action.command !== 'pan') return;
       event.preventDefault();
       switch (action.command) {
-        case 'confirm': void edit('confirm'); break;
+        case 'confirm': if (tab === 'automatic') { if (selectedId) autoReview.current?.accept(selectedId); } else void edit('confirm'); break;
         case 'undo': void undo(); break;
         case 'save': postSave.current = null; void save(); break;
         case 'previous': navigate(-1); break;
@@ -594,7 +631,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   };
   return <section className="annotation-workbench ui-page" aria-label="S05 标注工作台">
     <header className="annotation-heading">
-      <div><h2>标注工作台 <small>{displayName(record)}</small></h2><p>{projectName || '读取项目中…'} · {level} {level === 'L0' ? '手工标注' : '辅助标注'}</p></div>
+      <div><h2>标注工作台 <small>{displayName(record)}</small></h2><p>{projectName || '读取项目中…'} · {level} {level === 'L0' ? '手工标注' : level === 'L2' ? '半自动标注' : '辅助标注'}</p></div>
       {batch && <div className="annotation-hint" aria-label="临时标注批次">
         <p>本次范围 · 就绪 {batch.readyCubeIds.length} / {batch.memberCount} · 当前 {displayName(record)}</p>
         <button disabled={busy} onClick={()=>leaveWorkbench(onReturnToAssistant)}>返回助手</button>
@@ -606,14 +643,32 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       </div>}
       <AnnotationLevels value={level} disabled={busy} onChange={chooseLevel} />
     </header>
+    <BatchPreparation id={id} records={records} projectId={working?.project_id} level={level} view={samConfig}
+      labels={labels} disabled={busy || !ready} blocked={!!draft}
+      onJob={job => {
+        setPreparationJob(job);
+        const row = job.items.find(item => item.cube_id === id);
+        const key = `${job.job_ref}:${row?.status}:${row?.auto_job_ref ?? ''}`;
+        if (row?.status === 'ready' && lastPrepared.current !== key && !busyRef.current && !draft) {
+          lastPrepared.current = key;
+          if (job.method === 'superpixels') void refreshWorkState();
+        }
+      }}
+      onNavigate={(cube, method) => {
+        if (busyRef.current || draft) return;
+        const target = records.find(item => item.id === cube);
+        if (!target) return;
+        if (cube !== id) onNavigate(target, method === 'sam' ? 'automatic' : 'superpixels');
+        else if (method === 'sam') chooseLevel('L2'); else chooseMethod('superpixels');
+      }} />
     <div className={`annotation-json-status annotation-json-status-${badge.tone}`} role="status" aria-live="polite" aria-label="本图标注状态">
       <strong className="annotation-json-status-label">{badge.label}</strong>
       <span className="annotation-json-status-detail">{badge.detail}</span>
     </div>
     <p className="annotation-note">{LEVELS.find(item => item.id === level)?.description}</p>
-    <div className="annotation-status"><p role="status">{message}</p><button disabled={busy} onClick={() => { void refreshWorkState(); }}>刷新工作态</button><button onClick={() => setHelp(!help)}>快捷键 / 设置</button></div>
+    <div className="annotation-status"><p role="status">{tab === 'automatic' ? '点击左侧标签核对区域，完成后在画布下方保存并继续。' : message}</p><button disabled={busy} onClick={() => { void refreshWorkState(); }}>刷新工作态</button><button onClick={() => setHelp(!help)}>快捷键 / 设置</button></div>
     {error && <pre className="annotation-error" role="alert">{error}</pre>}
-    {batch && tab !== 'manual' && tab !== 'sam' && !busy && !batchReady && <p className="annotation-warning" role="alert">当前批次分割已失效或参数已变化，点选暂不可用。请返回助手重新核验，或按单图流程核查后重试。</p>}
+    {batch && tab !== 'manual' && tab !== 'sam' && tab !== 'automatic' && !busy && !batchReady && <p className="annotation-warning" role="alert">当前批次分割已失效或参数已变化，点选暂不可用。请返回助手重新核验，或按单图流程核查后重试。</p>}
     {help && <div className="annotation-shortcut-help" role="dialog" aria-label="标注快捷键，可查可改可关闭" aria-modal="false">
       <h3>快捷键与操作提示</h3><p>数字键选标签；L0 提供手绘和多边形，L1 提供辅助选区。工具快捷键仅在对应等级和标注方式下生效，键位保存在本机。</p>
       <label><input type="checkbox" checked={preferences.enabled} onChange={event => setPreferences({ ...preferences, enabled: event.target.checked })} />启用快捷键</label>
@@ -636,24 +691,34 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     <div className="annotation-columns">
       <aside className="annotation-left">
         {working && <LabelPanel labels={labels} selectedId={selectedId}
-          disabled={busy} allowSelection={clicking} onSelect={labelId => { setSelectedId(labelId); if (samSelected) void edit('confirm', null, labelId); }} onCreate={() => leaveWorkbench(onReturnToAssistant)} onDelete={deleteLabel} />}
-        <section className="annotation-card"><h3>{level} 工具</h3><div className="annotation-tools">{availableTools.map(next =>
-          <button key={next} disabled={busy} className={tool === next ? 'selected' : ''} aria-pressed={tool === next} onClick={() => chooseTool(next)}>{modeToolName(tab, next)} <kbd>{preferences.bindings[next]}</kbd></button>)}</div></section>
+          disabled={busy} allowSelection={clicking} onSelect={selectLabel} onCreate={() => leaveWorkbench(onReturnToAssistant)} onDelete={deleteLabel} />}
+        {level !== 'L2' && <section className="annotation-card"><h3>{level} 工具</h3><div className="annotation-tools">{availableTools.map(next =>
+          <button key={next} disabled={busy} className={tool === next ? 'selected' : ''} aria-pressed={tool === next} onClick={() => chooseTool(next)}>{modeToolName(tab, next)} <kbd>{preferences.bindings[next]}</kbd></button>)}</div></section>}
         <section className="annotation-card"><h3>本图统计</h3><dl className="annotation-statistics">
-          <dt>超像素数</dt><dd>{working?.superpixel_count ?? '—'}</dd><dt>已确认</dt><dd>{stats ? `${stats.labeled_percent.toFixed(2)}%` : '—'}</dd>
+          {level === 'L2' ? <><dt>待核对区域</dt><dd>{autoState.pending}</dd><dt>已确认区域</dt><dd>{autoState.accepted}</dd></> : <><dt>超像素数</dt><dd>{working?.superpixel_count ?? '—'}</dd></>}<dt>已确认</dt><dd>{stats ? `${stats.labeled_percent.toFixed(2)}%` : '—'}</dd>
           <dt>不确定</dt><dd>{stats ? `${stats.uncertain_percent.toFixed(2)}%` : '—'}</dd><dt>留白</dt><dd>{stats ? `${stats.blank_percent.toFixed(2)}%` : '—'}</dd>
           {level === 'L1' && <><dt>待确认（并集）</dt><dd>{stats?.pending_pixels.toLocaleString() ?? '—'} px</dd></>}
-        </dl>{stats && <div className="annotation-progress" role="progressbar" aria-label="已标注像素占比" aria-valuenow={Number(stats.labeled_percent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.max(0, Math.min(100, stats.labeled_percent))}%` }} /></div>}<p className="annotation-hint">统计来自 sidecar 当前工作态；未分割时为空态。</p>
+        </dl>{stats && <div className="annotation-progress" role="progressbar" aria-label="已标注像素占比" aria-valuenow={Number(stats.labeled_percent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.max(0, Math.min(100, stats.labeled_percent))}%` }} /></div>}
         </section>
       </aside>
       <div className="annotation-center">
         <section className="annotation-card">
-          <div className="annotation-mode-heading"><h3>{level === 'L0' ? '手工标注' : '辅助标注'}</h3>
+          <div className="annotation-mode-heading"><h3>{level === 'L0' ? '手工标注' : level === 'L2' ? '半自动标注' : '辅助标注'}</h3>
             <button disabled={busy || !ready} aria-pressed={reviewOpen} onClick={() => { setReviewOpen(!reviewOpen); if (!reviewOpen) void refreshReview(); }}>{reviewOpen ? '返回标注画布' : '谱线复核'}</button></div>
           {level === 'L1' && <div className="annotation-tabs" role="tablist" aria-label="L1 辅助标注方法">{ASSISTED_METHODS.map(method =>
             <button role="tab" key={method.id} aria-selected={tab === method.id} disabled={busy} onClick={() => chooseMethod(method.id)}>{method.name}</button>)}</div>}
           {reviewOpen ? <SpectrumReview quality={quality} labels={labels} bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths}
             disabled={busy || !ready} onRefresh={() => { void refreshReview(); }} onBlockErase={blockId => { void reviewBlockErase(blockId); }} /> : <>
+          {tab === 'automatic' && <AutomaticPanel key={id} id={id} projectId={working?.project_id} labels={labels} view={samConfig}
+            onController={value => { autoReview.current = value; }} onState={setAutoState}
+            reviewOnly refreshVersion={`${preparationJob?.job_ref ?? ''}:${preparedCurrent?.status ?? ''}:${preparedCurrent?.auto_job_ref ?? ''}`}
+            disabled={workingBusy || !ready} blocked={!!draft} onPreview={setAutoPreview} onBusy={setAutoBusy}
+            onApplied={async () => {
+              const current = await drafts.get(id);
+              const next = await readWorking(api, id);
+              if (!alive.current) return;
+              setDraftRevision(current.revision); applyWorking(next); setQuality(null); setExportStale(true);
+            }} />}
           {tab === 'sam' && <div role="status"><p>点击物体 → 选择备选轮廓 → 点击标签或按 Enter 确认。Shift+左键补充前景，右键排除区域；普通左键开始下一个物体。</p>
             <label>提示方式<select value={prompt === 'box' ? 'box' : 'point'} onChange={e => { setPrompt(e.target.value as PromptMode); setTool('diffuse'); }}><option value="point">点选物体</option><option value="box">框选物体</option></select></label>
             {samLoading && <p>正在加载 SAM 2.1 Tiny 并编码当前伪彩图；首次加载耗时较长…</p>}
@@ -669,7 +734,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
             <label>compactness<input type="number" min={0} step="any" disabled={busy} value={parameters.compactness} onChange={event => setParameters({ ...parameters, compactness: Number(event.target.value) })} /></label>
             <label>PCA 分量<select disabled={busy} value={parameters.pca_components} onChange={event => setParameters({ ...parameters, pca_components: Number(event.target.value) })}><option>3</option><option>5</option></select></label>
             <label><input type="checkbox" disabled={busy} checked={force} onChange={event => setForce(event.target.checked)} />强制重算</label>
-            <button className="annotation-primary" disabled={busy || !working || !parametersValid} onClick={() => { void generate(); }}>生成超像素</button>
+            <button className="annotation-primary" disabled={busy || preparationActive || !working || !parametersValid} onClick={() => { void generate(); }}>生成本图超像素</button>
           </div>
           <div className="annotation-parameters">
             <label>扩散阈值（默认 0.92）<input type="number" min={-1} max={1} step="any" value={threshold} disabled={busy} onFocus={() => { thresholdOnFocus.current = threshold; }} onChange={event => setThreshold(Number(event.target.value))} onBlur={() => { if (lastSeed && validThresholds && thresholdOnFocus.current !== threshold) void diffuse(lastSeed); }} /></label>
@@ -694,12 +759,14 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
             inspection={inspection} onInspection={setInspection} />
           {displayError && <p role="alert">{displayError}</p>}
           {base?.bands && <p>伪彩 {(['R', 'G', 'B'] as const).map((channel, i) => `${channel}${base.wavelengths?.[i] === undefined ? `#${base.bands![i]}` : `${base.wavelengths[i]} nm`}`).join(' / ')}{base.fallback ? '（自动退化）' : ''}</p>}
-          <AnnotationCanvas shape={record.dataset.shape} base={base} segmentation={tab === 'sam' || tab === 'manual' ? null : segmentation} segments={tab === 'manual' ? null : segments} labels={labels} working={canvasWorking} selectedKey={selectedKey}
+          <AnnotationCanvas shape={record.dataset.shape} base={base} segmentation={tab === 'sam' || tab === 'manual' || tab === 'automatic' ? null : segmentation} segments={tab === 'manual' || tab === 'automatic' ? null : segments} labels={labels} working={canvasWorking} selectedKey={selectedKey}
+            candidateOverlay={tab === 'automatic' ? autoPreview : null}
             manualStretch={displayStretch === 'manual'} lut={displayLut}
             inspection={inspection} onSpectrum={region => { void readSpectrum(region); }}
+            candidatePick={tab === 'automatic'} onCandidatePick={point => autoReview.current?.pick(point)}
             tool={tool} prompt={prompt} disabled={busy || !canvasReady || (tab === 'sam' && tool === 'diffuse' && (!samView || samLoading))} panHeld={panHeld} draft={draft} brushPrompt={tab === 'prompt'} samMode={tab === 'sam'}
             blockClicksEnabled={superpixelsReady && (!busy || clicking)} pendingClicks={pendingClicks}
-            onSeed={(seed, negative, additive) => { if (tab === 'sam') void segmentObject(seed, negative, additive); else if (tab !== 'manual') void diffuse(seed); }} onGeometry={value => { setDraft(value); setSelectedKey(null); setMessage('选区已绘制；选择标签后确认，或标记为不确定。'); }}
+            onSeed={(seed, negative, additive) => { if (tab === 'sam') void segmentObject(seed, negative, additive); else if (tab !== 'manual' && tab !== 'automatic') void diffuse(seed); }} onGeometry={value => { setDraft(value); setSelectedKey(null); setMessage('选区已绘制；选择标签后确认，或标记为不确定。'); }}
             onErase={value => { void edit('erase', value); }}
             onBlockClick={(blockId, uncertain) => editBlock(blockId, uncertain ? 'uncertain' : 'confirm')}
             onBlockErase={blockId => editBlock(blockId, 'erase')} />
@@ -707,19 +774,23 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           {spectrumBusy && <p role="status">正在读取光谱…</p>}{spectrumError && <p role="alert">{spectrumError}</p>}
           {spectrum && <SpectrumReadout spectrum={spectrum} wavelengths={record.dataset.wavelengths} />}
           <div className="annotation-actions">
-            <button className="annotation-primary" disabled={busy || !ready || (!geometry && !samSelected) || !selectedId || (!!samSelected && !samSelected.pixel_count)} onClick={() => { void edit('confirm'); }}>确认选中候选 / 区域</button>
+            {level !== 'L2' && <button className="annotation-primary" disabled={busy || !ready || (!geometry && !samSelected) || !selectedId || (!!samSelected && !samSelected.pixel_count)} onClick={() => { void edit('confirm'); }}>确认选中候选 / 区域</button>}
             {samSelected && <button disabled={busy} onClick={() => { void execute(() => api.samReject(id, samSelected.candidate_ref), '已取消该候选，草稿未修改。'); }}>取消此候选</button>}
+            {level === 'L2' && autoState.selected && <button disabled={busy} onClick={() => autoReview.current?.reject()}>拒绝当前区域</button>}
             {level === 'L1' && tab !== 'sam' && <button disabled={busy || !superpixelsReady || !lastSeed || !validThresholds} onClick={() => { if (lastSeed) void diffuse(lastSeed); }}>扩散到相似区域（按当前阈值）</button>}
             {draft && <button disabled={busy} onClick={() => setDraft(null)}>清除未确认选区</button>}
-            <button disabled={busy || !ready || !geometry} onClick={() => { void edit('uncertain'); }}>标记“不确定”</button>
+            {level !== 'L2' && <button disabled={busy || !ready || !geometry} onClick={() => { void edit('uncertain'); }}>标记“不确定”</button>}
             <button disabled={busy} onClick={() => { void undo(); }}>撤销一步</button>
           </div>
           <nav className="annotation-navigation" aria-label="切换数据集">
             <button disabled={busy || position <= 0} onClick={() => navigate(-1)}>← 上一张</button>
             <span>{batch ? '批内 ' : ''}{position + 1} / {navigationRecords.length} · {displayName(record)}</span>
             <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button disabled={busy || position < 0 || position >= navigationRecords.length - 1} onClick={() => navigate(1)}>下一张 →</button>
+              {isLastImage ? <button className="annotation-primary" disabled={busy || !ready || !hasLabels || !!draft || !synchronized || !onReturnToAssistant}
+                onClick={finishAnnotation}>完成</button> : <>
+              <button disabled={busy || position < 0} onClick={() => navigate(1)}>下一张 →</button>
               <button className="annotation-primary" disabled={busy || !ready || !hasLabels || !canNavigate(1)} onClick={() => saveAndNavigate(1)}>保存并下一张 →</button>
+              </>}
             </span>
           </nav>
           </>}
@@ -731,7 +802,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           </select></label>
           <button disabled={busy || !hasSaved} onClick={() => void exportData()}>导出已保存标注</button>
           <p>请先保存标注。导出当前已保存的已确认像素原值、区域归属、类别和 0 基行列坐标。数值含义未声明；权威说明为同目录 meta.json。</p>
-          {hasSaved && exportStale && <p className="annotation-hint">将导出上次保存的快照；未保存的修改不会包含在导出中，如需包含请先保存并聚合。</p>}
+          {hasSaved && exportStale && <p className="annotation-hint">将导出上次保存的快照；未保存的修改不会包含在导出中，如需包含请先保存标注。</p>}
           {dataExportPath && <label>导出文件<textarea readOnly rows={3} value={dataExportPath} onFocus={e => e.currentTarget.select()}/></label>}
           <details style={{ fontSize: 13 }}>
             <summary>保存与校验</summary>
@@ -749,8 +820,8 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
           </details>
         </section>
       </div>
-      <CandidateQueue working={canvasWorking} labels={labels} selectedKey={selectedKey} disabled={busy || !ready} canSave={hasLabels} showCandidates={level === 'L1'}
-        onSelect={key => { setSelectedKey(key); setDraft(null); }} onSave={() => { postSave.current = null; void save(); }} />
+      <CandidateQueue working={canvasWorking} labels={labels} selectedKey={selectedKey} disabled={busy || !ready} showCandidates={level === 'L1'}
+        onSelect={key => { setSelectedKey(key); setDraft(null); }} />
     </div>
   </section>;
 }

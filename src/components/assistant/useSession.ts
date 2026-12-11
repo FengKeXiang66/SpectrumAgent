@@ -655,6 +655,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       for (const preview of proposedCandidates(result.events)) onPreviewCandidate?.(preview.cube_id, preview.candidate_ref);
       const changed = changedCubes(result.events, requestWorkspace);
       if (changed.length) onDataChanged?.(changed);
+      // The intake button resolves its exact scope on the server, then opens
+      // the workbench directly. Opening never starts segmentation or a task.
+      const annotationEntry = 'ui_action' in body && body.ui_action.kind === 'intake_enter_annotation'
+        ? result.events.filter(event => event.event === 'done' && !!event.data.data_intake
+          && !!event.data.annotation_target_cube_ids?.length).at(-1) : undefined;
       const id=requestSessionId;
       try {
         const detail=await agent.getSession(id);
@@ -671,6 +676,19 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           // not turn its completed tools or reply into a failed submission.
           setRecoveryFailed(true);
           setSyncError('本次响应已保留，但会话状态刷新失败：'+requestError(error)+'。请核对会话状态，未自动重发。');
+        }
+      }
+      if (annotationEntry?.event === 'done' && currentTicket(requestEpoch)) {
+        const targets = annotationEntry.data.annotation_target_cube_ids!;
+        if (targets.some(cube => !records.some(record => record.id === cube))) {
+          setSyncError('本次标注范围的数据列表尚未读全，请刷新数据列表后重试。');
+        } else {
+          try {
+            await agent.selectCube(requestSessionId, targets[0]);
+            if (currentTicket(requestEpoch) && sessionId.current === requestSessionId) onAnnotationOpen?.(targets, 'sam');
+          } catch (error) {
+            if (currentTicket(requestEpoch)) setSyncError('工作台打开失败，请重试：'+requestError(error));
+          }
         }
       }
     } catch (error) {

@@ -5,6 +5,7 @@ share the same state transitions, including after a session is restored.
 """
 from collections import defaultdict
 import json
+from hashlib import sha256 as content_digest
 import os
 from pathlib import Path
 import re
@@ -27,7 +28,7 @@ COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配�
 UNLABELED = re.compile(r'未标注|尚未标注|没有标注|不带标注|不含标注|无标注|没有标签|不带标签')
 LABELED = re.compile(r'已有标注|带有标注|带标注|有标注|标注好|已标注|带标签|有标签')
 VIEW = re.compile(r'(?:请|帮我)?(?:查看|列出|显示)(?:全部|所有)?(?:已导入|已登记)(?:的)?(?:数据|数据集|样品)[。！!\s]*$')
-TRAIN_ACTIONS = {'统一训练', '配置预处理与训练', '进入预处理'}
+TRAIN_ACTIONS = {'统一训练', '配置预处理与训练', '进入预处理', '标注后配置'}
 DATASET_REF = re.compile(r'(?<![a-zA-Z0-9_-])D[0-9]+(?:\s*[-–—~～至到]\s*D?[0-9]+)?(?![a-zA-Z0-9_-])', re.I)
 IMPORTED_DIRECTORY = re.compile(r'已导入(?:的)?\s*([A-Za-z][A-Za-z0-9_-]*)\s*数据')
 CURRENT_TRAINING = re.compile(r'(?:请|帮我)?(?:使用|用|基于)(?:当前已导入数据|当前已标注数据|这批数据|当前项目数据)'
@@ -130,7 +131,7 @@ class DatasetIntake:
         if command:
             return self.generate(machine, content, command[1], state, command=command)
         if state and state['imported_ids'] and text in {'进入预处理', '开始预处理', '进入标注', '下一步进入标注',
-                '配置预处理与训练', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}:
+                '配置预处理与训练', '进入人工标注', '开始人工标注', '开始数据标注', '下一步进入人工标注', '下一步：超像素人工标注'}:
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if active and not new_request and not explicit_experiment and not discussion and (paths or choice or text in {'与原图同目录', '标注与原图同目录', '检查同目录标注', '取消数据导入'}):
             action = '检查同目录标注' if '同目录' in text else '取消数据导入' if text == '取消数据导入' else 'collect'
@@ -369,7 +370,7 @@ class DatasetIntake:
                        'source_path=excluded.source_path,source_sha256=excluded.source_sha256,header_sha256=excluded.header_sha256',
                        (cube, pair['annotation'], pair['annotation_sha256'], pair['header_sha256']))
 
-    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, label_payload=None, expected_id=None, label_names=None):
+    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, label_payload=None, expected_id=None, label_names=None, completed_cube_ids=None):
         sid, store = machine.session_id, machine.store
         row = store.new_round(sid, PATHS.sub('本地输入源', content), [], 'running')
         control = getattr(machine, 'control', None)
@@ -397,11 +398,23 @@ class DatasetIntake:
                 if (expected_id or command) and (not state or (expected_id or command[2]) != state['id']):
                     yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)
                     return
-                if state and state['stage'] == 'cancelled':
+                if state and state['stage'] == 'cancelled' and action != '标注后配置':
                     yield finish('本次导入已经取消，请重新发起导入。', card=False)
                     return
                 from spectrumagent.experiments.workspace_training import prepare
-                if state and state['imported_ids']:
+                if action == '标注后配置':
+                    targets = list(completed_cube_ids or [])
+                    if not targets or len(set(targets)) != len(targets):
+                        raise DataError('INVALID_REQUEST', '本次标注范围必须非空且不能重复')
+                    from spectrumagent.experiments.workspace_training import confirmed_cube_ids
+                    with connect_database(self.database) as db:
+                        from spectrumagent import projects
+                        for cube in targets: projects.require(db, 'cube', cube)
+                        confirmed = set(confirmed_cube_ids(db))
+                    missing = len(set(targets) - confirmed)
+                    if missing:
+                        raise DataError('ANNOTATION_REQUIRED', f'本次标注范围仍有 {missing} 张未保存或标注已修改，请保存后再配置预处理。')
+                elif state and state['imported_ids']:
                     self.refresh_annotations(state)
                     targets = state['ready_ids']
                     if not targets:
@@ -422,19 +435,39 @@ class DatasetIntake:
                 plan = read_plan(self.database, sid)
                 scope_text = content + ('\n'+plan['document']['preamble'] if plan and plan['step'] == 0 else '')
                 named = IMPORTED_DIRECTORY.search(scope_text)
-                if named:
+                if named and action != '标注后配置':
                     key = named[1].casefold()
                     targets = [cube for cube in targets if key in {p.casefold() for p in Path(self.registry.get(cube)[0].header_path).parts}]
                     if not targets:
                         raise DataError('DATASET_SCOPE_REQUIRED', '当前项目中没有唯一匹配的这批数据，请选择项目或明确样品范围；未建立方案。')
                 dialogue = machine.tools.experiment_dialogue
                 no_defaults = bool(plan and plan['document'].get('no_defaults') or re.search(r'不要.*默认|不用默认|不使用默认', content))
-                prepare(dialogue, self.registry, self.sessions, sid, targets, check, no_defaults=no_defaults)
+                reused = False
+                signature = None
+                if action == '标注后配置':
+                    # Annotation-only handoff receipt; the normal training entry remains unchanged.
+                    with connect_database(self.database) as db:
+                        db.execute('''CREATE TABLE IF NOT EXISTS annotation_handoff (
+                            session_id TEXT PRIMARY KEY REFERENCES agent_session(id) ON DELETE CASCADE,
+                            signature TEXT NOT NULL)''')
+                        rows = sorted(db.execute('SELECT cube_id,draft_revision,document_sha256 FROM annotation_confirmation_state WHERE cube_id=?', (cube,)).fetchone() for cube in targets)
+                        signature = content_digest(json.dumps(rows).encode()).hexdigest()
+                        prior = db.execute('SELECT signature FROM annotation_handoff WHERE session_id=?', (sid,)).fetchone()
+                    current = dialogue._read(sid)
+                    reused = bool(prior and prior[0] == signature and current and current['active'] and current['document']
+                                  and {r['cube_id'] for r in current['document'].get('workspace_selection', [])} == set(targets))
+                if not reused:
+                    prepare(dialogue, self.registry, self.sessions, sid, targets, check, no_defaults=no_defaults)
+                    if signature:
+                        with connect_database(self.database) as db:
+                            db.execute('INSERT INTO annotation_handoff VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET signature=excluded.signature', (sid, signature))
                 view = dialogue.presented(sid, row['turn_id'], check=check)
                 card = dialogue.draft_presentation(sid, view, check)
                 yield step('experiments.draft_presentation', card)
-                omitted = len(state['imported_ids'])-len(targets) if state and state['imported_ids'] else 0
+                omitted = len(state['imported_ids'])-len(targets) if state and state['imported_ids'] and action != '标注后配置' else 0
                 counts = f"已建立分类草稿：{len(targets)} 张，已保存标注 {len(targets)}/{len(targets)}；类别："+'、'.join(c['name'] for c in dialogue._read(sid)['document']['classes'])+'；尚未确认训练/测试划分。\n'
+                if action == '标注后配置':
+                    counts = f'本次 {len(targets)} 张标注已保存，'+('已恢复当前预处理与训练配置，保留已修改的参数。' if reused else '已打开预处理与训练配置。')+'\n'
                 yield finish(counts+'仅保存方案，没有执行预处理或训练。\n'
                              + (f'本批 {omitted} 张未保存标注的图片未纳入方案。\n' if omitted else '')
                              + view['plan']+'\n'+view['question'], card=False)
@@ -526,8 +559,8 @@ class DatasetIntake:
                     **{f'label_{i}_name': label['name'] for i, label in enumerate(labels, 1)}})
                 if state['imported_ids']:
                     remaining = len(state['imported_ids']) - len(state['ready_ids'])
-                    next_step = (f'标签类别已就绪，尚有 {remaining} 个样品未保存区域标注。下一步进入人工标注，'
-                                 '推荐选择“SAM 智能选物”，点击物体后再点击标签确认；也可显式选择逐张或提前生成全部超像素。' if remaining else
+                    next_step = (f'标签类别已就绪，尚有 {remaining} 个样品未保存区域标注。点击“开始数据标注”进入工作台，'
+                                 '在工作台内选择标注等级和工具，核对区域与类别后保存。' if remaining else
                                  '本批样品已有可用区域标注，下一步可在对话中配置预处理与训练；也可调整区域。')
                 else:
                     next_step = '导入图片后即可使用这些标签进行标注。'
@@ -540,16 +573,16 @@ class DatasetIntake:
                 if not targets:
                     yield finish('本次尚无可进入该步骤的样品，请先完成数据接入。')
                     return
-                # Selecting annotation is a choice of scope, not permission
-                # to segment. Use the existing explicit mode/task flow next.
+                # Opening the workbench resolves scope only; no segmentation
+                # or annotation preparation is started by this action.
                 context = store.context(sid)
                 machine.tools.select_annotation_targets(targets, context)
                 store.save_context(sid, context)
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
-                answer = finish(f'下一步：为本次导入的 {len(targets)} 个样品进行人工标注。'
-                    '推荐在下方选择“SAM 智能选物”：点击物体生成轮廓，再点击标签确认，无需生成超像素。'
-                    '也可选择逐张或提前生成全部超像素。创建标签本身不会产生区域标注。')
+                answer = finish(f'开始数据标注：本次范围为已导入的 {len(targets)} 个样品。'
+                    '请在工作台内选择标注等级和工具。'
+                    '创建标签本身不会产生区域标注，核对区域与类别后请保存。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return

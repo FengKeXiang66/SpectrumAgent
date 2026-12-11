@@ -165,7 +165,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const html = render(card);
       assert.match(html, /标签类别已就绪：PP、PET、PE/);
       assert.match(html, /已保存区域标注 0 个 · 待标注 11 个/);
-      assert.match(html, /class="draft-primary"[^>]*>下一步：选择标注方式/);
+      assert.match(html, /class="draft-primary"[^>]*>开始数据标注/);
+      assert.doesNotMatch(html, /下一步：选择标注方式|请选择标注方式/);
       assert.match(html, /点选区域并保存后，才计入已保存区域标注/);
       assert.doesNotMatch(html, /<button[^>]*>进入预处理<\/button>/);
       assert.doesNotMatch(html, /aria-label="批量创建标签"/);
@@ -173,7 +174,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.doesNotMatch(render({ ...card, label_form_open: true }, false), /<textarea/);
       assert.match(render({ ...card, stage: 'need_annotations' }), /返回人工标注/);
     });
-    await t.test('the annotation next step renders working mode choices for the intake batch', () => {
+    await t.test('the intake batch has one active annotation entry without a second mode-choice card', () => {
       const card = { id, stage: 'imported', mode: 'unlabeled', image_names: ['plastic'], annotation_names: [], classes: [],
         image_count: 11, paired_count: 0, missing_count: 0, issue_count: 0, imported_count: 11, ready_count: 0,
         labels: [{ id: 'label', name: 'PP', code: 'L001', color_hex: '#123456', existing: true }] };
@@ -190,13 +191,46 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
       }
       const html = renderToStaticMarkup(createElement(Probe));
-      assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 1);
-      assert.match(html, /本次已确定的数据，共 11 张/);
-      assert.match(html, /<button>SAM 智能选物（推荐）<\/button>/);
-      assert.match(html, /<button>逐张生成超像素<\/button>/);
-      assert.match(html, /<button>提前生成全部<\/button>/);
+      assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 0);
+      assert.equal((html.match(/<button class="draft-primary">开始数据标注<\/button>/g) ?? []).length, 1);
+      assert.doesNotMatch(html, /<button[^>]*>(?:SAM 智能选物（推荐）|逐张生成超像素|提前生成全部)<\/button>/);
       assert.equal((html.match(/历史导入记录/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);
+    });
+    await t.test('a direct annotation request offers one start button and preserves its exact scope', () => {
+      const entries = [{event:'user',data:{content:'标注 D1–D3'}},
+        {event:'done',data:{content:'进入工作台选择工具',step_count:0,annotation_target_cube_ids:rows.slice(0,3).map(r=>r.id)}}];
+      function Probe(){
+        const session=useSession({enabled:true,generation:1,bootId:'boot',records:rows});
+        return createElement(AssistantBar,{session:{...session,projectId:'test-project',canSend:true,enabled:true,loading:false,state:{...session.state,entries}},onHistory(){},onViewer(){}});
+      }
+      const html=renderToStaticMarkup(createElement(Probe));
+      assert.equal((html.match(/<button>开始数据标注<\/button>/g)??[]).length,1);
+      assert.match(html,/本次已确定的数据，共 3 张/);
+      assert.doesNotMatch(html,/请选择标注方式|逐张生成超像素|提前生成全部|SAM 智能选物（推荐）/);
+    });
+    await t.test('one intake button resolves server scope and opens the workbench without preparing segmentation', async () => {
+      let session, opened, selected;
+      const targetIds=rows.slice(2,5).map(r=>r.id);
+      function Probe(){
+        session=useSession({enabled:true,generation:1,bootId:'boot',records:rows,
+          onAnnotationOpen:(ids,method)=>{opened={ids,method};}});return null;
+      }
+      renderToStaticMarkup(createElement(Probe));
+      await session.changeProject('test-project');
+      agent.sendMessage=async()=>({events:[{event:'done',data:{content:'开始数据标注',step_count:0,
+        data_intake:{id,stage:'imported'},annotation_target_cube_ids:targetIds}}]});
+      agent.selectCube=async(_sid,cube)=>{selected=cube;return {};};
+      agent.startAnnotation=async()=>{throw Error('Opening must not start segmentation');};
+      await session.sendAction({kind:'intake_enter_annotation',intake_id:id});
+      assert.equal(selected,targetIds[0]);assert.deepEqual(opened,{ids:targetIds,method:'sam'});
+      opened=undefined;selected=undefined;
+      await session.request({content:'看看当前数据'}); // An unrelated reply/history never auto-opens the workbench.
+      assert.equal(opened,undefined);assert.equal(selected,undefined);
+      agent.sendMessage=async()=>({events:[{event:'done',data:{content:'开始数据标注',step_count:0,
+        data_intake:{id,stage:'imported'},annotation_target_cube_ids:['10000000-0000-4000-8000-000000000099']}}]});
+      await session.sendAction({kind:'intake_enter_annotation',intake_id:id});
+      assert.equal(opened,undefined);assert.equal(selected,undefined);
     });
     await t.test('the current training draft stays usable and submitted cards remain historical', () => {
       const review = { draft_revision: 4, draft_ready: true, draft_review_token: id,

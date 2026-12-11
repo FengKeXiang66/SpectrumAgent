@@ -304,36 +304,27 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               </div></li>,
             choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
             <span className="agent-avatar" aria-hidden="true">AI</span>
-            <div className="agent-bubble"><section aria-label="开始人工点选标注" className="batch-prepare-card">
-              <p>选择 SAM 智能选物，或使用超像素点选。范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。</p>
+            <div className="agent-bubble"><section aria-label="开始数据标注" className="batch-prepare-card">
+              <p>标注范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。进入工作台后选择标注等级和工具。</p>
               {choice.selected?<p>已选择{choice.selected==='per_image'?'逐张生成':'提前生成全部'}。</p>:!scope.cubeIds.length?
                 choice.active?<form className="annotation-range-choice" onSubmit={event=>{
                   event.preventDefault();
                   const input=event.currentTarget.elements.namedItem('annotation-range') as HTMLInputElement;
-                  const mode=((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement|null)?.value;
                   const range=choiceScope(input.value,records,choices,session.workspace?.cube_id,true);
                   if(!range?.cubeIds.length){input.setCustomValidity('请选择全部已导入数据，或填写有效范围，例如 D1–D5');input.reportValidity();return;}
-                  if(mode==='per_image'||mode==='all')void session.startAnnotation(mode,range.cubeIds);
-                  if(mode==='sam')void session.openAnnotation(range.cubeIds, 'sam');
+                  void session.openAnnotation(range.cubeIds);
                 }}>
-                  <p>先选择标注范围，再选择标注方式：</p>
+                  <p>请选择需要标注的数据范围：</p>
                   <label>数据范围<input name="annotation-range" aria-label="标注数据范围" required placeholder="全部已导入数据或 D1–D5"
                     disabled={!enabled||state.busy||!!state.pending} onInput={event=>event.currentTarget.setCustomValidity('')}/></label>
                   <button type="button" disabled={!enabled||state.busy||!!state.pending||!records.length} onClick={event=>{
                     const input=event.currentTarget.form?.elements.namedItem('annotation-range') as HTMLInputElement|null;
                     if(input){input.value='全部已导入数据';input.setCustomValidity('');input.focus();}
                   }}>全部已导入数据（{records.length} 张）</button>
-                  <button type="submit" name="annotation-mode" value="sam" disabled={!enabled||state.busy||!!state.pending||!records.length}>SAM 智能选物（推荐）</button>
-                  <button type="submit" name="annotation-mode" value="per_image" disabled={!enabled||state.busy||!!state.pending||!records.length}>逐张生成超像素</button>
-                  <button type="submit" name="annotation-mode" value="all" disabled={!enabled||state.busy||!!state.pending||!records.length}>提前生成全部</button>
+                  <button type="submit" disabled={!enabled||state.busy||!!state.pending||!records.length}>开始数据标注</button>
                 </form>:<p>本轮未选择范围，可在后续对话中继续。</p>:<>
-                <p>请选择标注方式：</p>
                 <button disabled={!choice.active||!enabled||state.busy||!!state.pending||!scope.cubeIds.length}
-                  onClick={()=>void session.openAnnotation(scope.cubeIds, 'sam')}>SAM 智能选物（推荐）</button>
-                <button disabled={!choice.active||!enabled||state.busy||!!state.pending||!scope.cubeIds.length}
-                  onClick={()=>void session.startAnnotation('per_image',scope.cubeIds)}>逐张生成超像素</button>
-                <button disabled={!choice.active||!enabled||state.busy||!!state.pending||!scope.cubeIds.length}
-                  onClick={()=>void session.startAnnotation('all',scope.cubeIds)}>提前生成全部</button>
+                  onClick={()=>void session.openAnnotation(scope.cubeIds)}>开始数据标注</button>
               </>}
             </section></div>
           </li>,...(tasks.get(index)??[]).map(card=><li key={`task:${card.taskId}`} className="agent-msg agent-msg-ai" data-event="annotation-task">
