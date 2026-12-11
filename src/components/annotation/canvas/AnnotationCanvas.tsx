@@ -7,6 +7,7 @@ import { candidateKey } from '../working.ts';
 import { boxFromPoints, fitViewport, freehandGeometry, imagePoint, rectangle, zoomAt, type Viewport } from './viewport.ts';
 import { blockAction, blockBadge, decodeSegments, hitTest, isBlockClick, type DecodedSegments } from './segments.ts';
 import type { PendingBlockEdit } from '../block-edits.ts';
+import { polygonClick, polygonStartHit, POLYGON_VERTEX_RADIUS, type CanvasPosition } from './polygon.ts';
 
 export type PromptMode = 'point' | 'box' | 'doodle';
 type Layer = 'base' | 'superpixels' | 'candidates' | 'confirmed';
@@ -38,7 +39,11 @@ export default function AnnotationCanvas(props: Props) {
     view: Viewport; points: Pixel[]; pan: boolean; click: boolean } | null>(null);
   const [polygon, setPolygon] = useState<Pixel[]>([]);
   const [pointer, setPointer] = useState<Pixel | null>(null);
+  const [cursorPosition, setCursorPosition] = useState<CanvasPosition | null>(null);
   const [decoded, setDecoded] = useState<DecodedSegments | null>(null), [segmentsError, setSegmentsError] = useState('');
+  const polygonDrawing = tool === 'polygon' && props.inspection === 'edit';
+  const closingPolygon = polygonDrawing && !disabled && !panHeld && !!cursorPosition
+    && polygonStartHit(polygon, cursorPosition, viewport);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +117,7 @@ export default function AnnotationCanvas(props: Props) {
     return () => observer.disconnect();
   }, []);
   useEffect(() => { setViewport(fitViewport(size.width, size.height, lines, samples)); }, [size, lines, samples]);
-  useEffect(() => { setPolygon([]); setPoints([]); drag.current = null; }, [tool, props.inspection]);
+  useEffect(() => { setPolygon([]); setPoints([]); setCursorPosition(null); drag.current = null; }, [tool, props.inspection]);
 
   useEffect(() => {
     let cancelled = false;
@@ -187,27 +192,49 @@ export default function AnnotationCanvas(props: Props) {
     // Confirmed pixels and statistics always come from the backend PNG/snapshot.
     if (hoverFrame) ctx.drawImage(hoverFrame, 0, 0);
     if (pendingFrame) ctx.drawImage(pendingFrame, 0, 0);
-    const stroke = [...(props.draft && 'polygon' in props.draft ? props.draft.polygon : []), ...polygon, ...points];
+    const stroke = [...(props.draft && 'polygon' in props.draft ? props.draft.polygon : []), ...points];
     if (stroke.length) {
       ctx.beginPath(); ctx.moveTo(stroke[0][1] + .5, stroke[0][0] + .5);
       for (const p of stroke.slice(1)) ctx.lineTo(p[1] + .5, p[0] + .5);
       if (props.draft && 'polygon' in props.draft && !points.length && !polygon.length) ctx.closePath();
-      if (points.length && (props.inspection === 'box' || tool === 'erase' || prompt === 'box')) {
+      if (points.length && (props.inspection === 'box' || tool === 'erase' || (!polygonDrawing && prompt === 'box'))) {
         const [l0, l1, s0, s1] = boxFromPoints(points[0], points[points.length - 1]);
         ctx.beginPath(); ctx.rect(s0, l0, s1 - s0, l1 - l0);
       }
       ctx.strokeStyle = 'white'; ctx.lineWidth = 1 / viewport.scale; ctx.stroke();
     }
+    if (polygonDrawing) {
+      if (polygon.length) {
+        ctx.beginPath(); ctx.moveTo(polygon[0][1]+.5, polygon[0][0]+.5);
+        for (const point of polygon.slice(1)) ctx.lineTo(point[1]+.5, point[0]+.5);
+        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2 / viewport.scale; ctx.stroke();
+        if (cursorPosition && !panHeld && !drag.current?.pan) {
+          const last = polygon[polygon.length-1];
+          ctx.beginPath(); ctx.moveTo(last[1]+.5, last[0]+.5);
+          if (closingPolygon) ctx.lineTo(polygon[0][1]+.5, polygon[0][0]+.5);
+          else ctx.lineTo((cursorPosition.x-viewport.x)/viewport.scale, (cursorPosition.y-viewport.y)/viewport.scale);
+          ctx.setLineDash([5/viewport.scale, 4/viewport.scale]);
+          ctx.strokeStyle = closingPolygon ? '#4ade80' : '#38bdf8'; ctx.stroke(); ctx.setLineDash([]);
+        }
+      }
+    }
     ctx.restore();
-  }, [frames, visible, viewport, size, lines, samples, polygon, points, tool, prompt, props.draft, mappedBase, props.manualStretch, props.inspection, hoverFrame, pendingFrame]);
+    if (polygonDrawing) {
+      // Draw handles in screen space, outside the image clip, including edge vertices.
+      const vertices = polygon.length ? polygon : props.draft && 'polygon' in props.draft ? props.draft.polygon : [];
+      vertices.forEach((point, index) => {
+        ctx.beginPath();
+        ctx.arc(viewport.x+(point[1]+.5)*viewport.scale, viewport.y+(point[0]+.5)*viewport.scale,
+          index === 0 && closingPolygon ? 7 : POLYGON_VERTEX_RADIUS, 0, Math.PI*2);
+        ctx.fillStyle = index === 0 ? closingPolygon ? '#4ade80' : '#fbbf24' : '#38bdf8'; ctx.fill();
+        ctx.strokeStyle = '#17242c'; ctx.lineWidth = 1.5; ctx.stroke();
+      });
+    }
+  }, [frames, visible, viewport, size, lines, samples, polygon, points, tool, prompt, props.draft, mappedBase, props.manualStretch, props.inspection, hoverFrame, pendingFrame, polygonDrawing, closingPolygon, cursorPosition, panHeld]);
 
   const location = (event: { clientX: number; clientY: number }) => {
     const box = canvas.current!.getBoundingClientRect();
     return { x: event.clientX - box.left, y: event.clientY - box.top };
-  };
-  const finishPolygon = () => {
-    if (polygon.length < 3 || disabled) return;
-    props.onGeometry({ polygon: [...polygon] }); setPolygon([]);
   };
   return <div className="annotation-canvas-panel">
     <div className="annotation-layers" aria-label="画布图层">
@@ -217,7 +244,7 @@ export default function AnnotationCanvas(props: Props) {
       <span>缩放 {viewport.scale.toFixed(2)}×</span>
     </div>
     <div ref={host} className="annotation-canvas-host">
-      <canvas ref={canvas} aria-label="标注画布：滚轮缩放，空格或中键平移" style={{ cursor: panHeld ? 'grab' : 'crosshair' }}
+      <canvas ref={canvas} aria-label="标注画布：滚轮缩放，空格或中键平移" style={{ cursor: panHeld ? 'grab' : closingPolygon ? 'pointer' : 'crosshair' }}
         onContextMenu={event => event.preventDefault()}
         onWheel={event => {
           event.preventDefault(); const { x, y } = location(event);
@@ -228,14 +255,17 @@ export default function AnnotationCanvas(props: Props) {
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples);
           const pan = panHeld || event.button === 1;
           const click = tool === 'click' && props.inspection === 'edit';
-          if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || !p || (event.button !== 0 && !((click || (props.samMode && tool === 'diffuse')) && event.button === 2)))) return;
+          const closing = polygonDrawing && polygonStartHit(polygon, { x, y }, viewport);
+          if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || (!p && !closing) || (event.button !== 0 && !((click || (props.samMode && tool === 'diffuse')) && event.button === 2)))) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = { startX: x, startY: y, button: event.button, shiftKey: event.shiftKey,
             view: viewport, points: p ? [p] : [], pan, click };
-          if (!pan && !click && p) setPoints([p]);
+          if (polygonDrawing) setCursorPosition({ x, y });
+          if (!pan && !click && !polygonDrawing && p) setPoints([p]);
         }}
         onPointerMove={event => {
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples); setPointer(p);
+          if (polygonDrawing) setCursorPosition({ x, y });
           const current = drag.current;
           if (!current) return;
           if (current.pan) { setViewport({ ...current.view, x: current.view.x + x - current.startX, y: current.view.y + y - current.startY }); return; }
@@ -245,6 +275,7 @@ export default function AnnotationCanvas(props: Props) {
             if (moved) setPointer(null);
             return;
           }
+          if (polygonDrawing) return; // One vertex per click, never a freehand drag.
           if (p && (p[0] !== current.points.at(-1)?.[0] || p[1] !== current.points.at(-1)?.[1])) {
             current.points.push(p); setPoints([...current.points]);
           }
@@ -252,7 +283,16 @@ export default function AnnotationCanvas(props: Props) {
         onPointerUp={event => {
           const current = drag.current; drag.current = null; setPoints([]);
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-          if (!current || current.pan || (props.inspection === 'edit' && disabled && !(current.click && props.blockClicksEnabled)) || !current.points.length) return;
+          if (!current || current.pan || (props.inspection === 'edit' && disabled && !(current.click && props.blockClicksEnabled))) return;
+          if (polygonDrawing) {
+            const position = location(event);
+            if (!isBlockClick(current.startX, current.startY, position.x, position.y)) return;
+            const result = polygonClick(polygon, position, viewport, lines, samples);
+            if (result.kind === 'close') { props.onGeometry({ polygon: result.vertices }); setPolygon([]); }
+            else if (result.kind === 'append') setPolygon(result.vertices);
+            return;
+          }
+          if (!current.points.length) return;
           const first = current.points[0], last = current.points[current.points.length - 1];
           if (props.inspection === 'point') { props.onSpectrum(pointRegion(last)); return; }
           if (props.inspection === 'box') { props.onSpectrum(boxRegion(first, last)); return; }
@@ -272,7 +312,6 @@ export default function AnnotationCanvas(props: Props) {
             return;
           }
           if (tool === 'erase') { props.onErase({ polygon: rectangle(first, last) }); return; }
-          if (tool === 'polygon') { setPolygon(previous => [...previous, last]); return; }
           if (tool === 'brush' && !props.brushPrompt) {
             const geometry = freehandGeometry(current.points);
             if (geometry) props.onGeometry(geometry); else setError('请手绘闭合轮廓，至少经过三个像素；或用单击选择一个像素。');
@@ -284,7 +323,7 @@ export default function AnnotationCanvas(props: Props) {
           props.onSeed({ point: last }, props.samMode && current.button === 2, current.shiftKey);
         }}
         onPointerCancel={() => { drag.current = null; setPoints([]); }}
-        onPointerLeave={() => setPointer(null)} />
+        onPointerLeave={() => { setPointer(null); setCursorPosition(null); }} />
       {!base && <p className="annotation-canvas-empty">正在读取底图…</p>}
     </div>
     <div className="annotation-canvas-foot">
@@ -292,7 +331,7 @@ export default function AnnotationCanvas(props: Props) {
       {hoverId !== null && props.segments && working && <span>{blockBadge(hoverId, props.segments.counts, working.blocks, props.labels)}</span>}
       <span>滚轮缩放 · 空格/中键平移</span>
       {props.inspection !== 'edit' && <span>{props.inspection === 'point' ? '单击只读光谱；不编辑标注' : '拖框读取左闭右开区域均值谱；不编辑标注'}</span>}
-      {props.inspection === 'edit' && tool === 'polygon' && <><span>多边形：逐点单击，再完成</span><button disabled={disabled || polygon.length < 3} onClick={finishPolygon}>完成多边形</button><button onClick={() => setPolygon([])}>取消</button></>}
+      {polygonDrawing && <><span>{closingPolygon ? '点击起点，闭合多边形' : '多边形：逐点单击，至少三个顶点后点击黄色起点闭合'}</span><button disabled={!polygon.length} onClick={() => setPolygon([])}>取消绘制</button></>}
       {props.inspection === 'edit' && tool === 'erase' && <span>橡皮：拖框擦除；单击擦除一个像素</span>}
       {props.inspection === 'edit' && tool === 'click' && <span>点选：左键标注 · 右键擦除 · Shift+左键不确定 · 拖拽平移</span>}
       {props.inspection === 'edit' && tool === 'brush' && <span>{props.brushPrompt ? '画笔：涂鸦提示，仅生成候选；选标签后确认' : '画笔：手绘闭合轮廓选择区域，单击选一个像素；再确认标签'}</span>}

@@ -981,6 +981,57 @@
         }
       }
     },
+    "/api/v1/datasets/{identifier}/annotations/sam/trim": {
+      "post": {
+        "tags": [
+          "sam"
+        ],
+        "summary": "Trim",
+        "operationId": "trim_api_v1_datasets__identifier__annotations_sam_trim_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrimRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{identifier}/annotations/sam/accept": {
       "post": {
         "tags": [
@@ -18282,6 +18333,13 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/SamPrompt"
+          },
+          "edge_trim_radius": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Edge Trim Radius",
+            "default": 0
           }
         },
         "additionalProperties": false,
@@ -22377,6 +22435,34 @@
           "fitted_state_ref"
         ],
         "title": "TransformStep"
+      },
+      "TrimRequest": {
+        "properties": {
+          "candidate_ref": {
+            "type": "string",
+            "pattern": "^c-[a-f0-9]{32}$",
+            "title": "Candidate Ref"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "radius": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Radius"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "candidate_ref",
+          "revision",
+          "radius"
+        ],
+        "title": "TrimRequest"
       },
       "ValidationError": {
         "properties": {

@@ -75,21 +75,40 @@
 .annotation-workbench .annotation-left .annotation-card { padding: 11px 12px; }
 .annotation-workbench .annotation-center > .annotation-card { padding: 12px; }
 
-/* ---- Level indicator: one connected capsule, L0 done / L1 current (prototype p-level) ---- */
-.annotation-workbench .annotation-levels { display: inline-flex; gap: 0; flex-wrap: nowrap; border: 1px solid var(--ann-line); border-radius: 8px; overflow: hidden; background: #fff; }
-.annotation-workbench .annotation-levels li {
-  border: 0;
-  border-right: 1px solid var(--ann-line);
-  border-radius: 0;
-  padding: 6px 11px;
-  background: #fff;
-  color: var(--ann-ink3);
-  font-size: 10.8px;
-  white-space: nowrap;
+/* ---- Selectable tool groups; future levels are explicitly unavailable. ---- */
+.annotation-workbench .annotation-levels {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  flex: 0 0 100%;
+  width: 100%;
+  gap: 10px;
+  padding: 0;
 }
-.annotation-workbench .annotation-levels li:last-child { border-right: 0; }
-.annotation-workbench .annotation-levels li:first-child { background: var(--ann-ok-bg); color: var(--ann-ok); font-weight: 650; }
-.annotation-workbench .annotation-levels [aria-current] { color: #fff; background: var(--ann-brand); border-color: var(--ann-brand); font-weight: 700; box-shadow: none; }
+.annotation-workbench .annotation-levels button {
+  border: 1px solid var(--ann-brand-line);
+  border-radius: 10px;
+  min-width: 0;
+  min-height: 72px;
+  padding: 10px 14px;
+  background: #fff;
+  color: var(--ann-brand-d);
+  font-size: 16px;
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+}
+.annotation-workbench .annotation-level-title { font-weight: 650; line-height: 1.4; }
+.annotation-workbench .annotation-level-title b { font-size: 19px; margin-right: 4px; }
+.annotation-workbench .annotation-levels button:hover:not(:disabled) { background: var(--ann-brand-soft); border-color: var(--ann-brand); }
+.annotation-workbench .annotation-levels button:focus-visible { outline: 3px solid var(--ann-brand); outline-offset: 3px; }
+.annotation-workbench .annotation-levels button:disabled { opacity: 1; background: var(--ann-panel2); color: var(--ann-ink3); border-color: var(--ann-line); cursor: not-allowed; }
+.annotation-workbench .annotation-levels button[aria-pressed="true"] { color: #fff; background: var(--ann-brand); border-color: var(--ann-brand); box-shadow: 0 2px 6px #0e6e8c26; }
+.annotation-workbench .annotation-levels button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ann-brand-d); }
+.annotation-workbench .annotation-levels small { color: inherit; font-size: 11px; line-height: 1.5; }
+.annotation-workbench .annotation-level-current { padding: 0 8px; border-radius: 10px; background: #ffffff26; }
 
 /* ---- Status badge: prototype callout (left accent) ---- */
 .annotation-workbench .annotation-json-status { border-left-width: 5px; border-radius: 9px; padding: 11px 16px; }
@@ -181,6 +200,7 @@
 
 @media (max-width: 720px) {
   .annotation-workbench .annotation-columns { grid-template-columns: minmax(0, 1fr); }
-  .annotation-workbench .annotation-levels li { padding: 7px 8px; }
+  .annotation-workbench .annotation-levels { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .annotation-workbench .annotation-levels button { min-height: 64px; padding: 8px 10px; }
   .annotation-workbench .annotation-right { grid-column: auto; display: block; }
 }

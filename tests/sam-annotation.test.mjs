@@ -4,6 +4,8 @@ import { candidateKey, recoverSelection, selectedCandidate, workingView } from '
 import { workspaceContext } from '../src/components/assistant/api.ts';
 import { selectWorkspace } from '../src/components/assistant/presentation.ts';
 import { candidateWarnings } from '../src/components/annotation/candidateWarnings.ts';
+import { edgeTrimPreferences, edgeTrimRadius, DEFAULT_EDGE_TRIM } from '../src/components/annotation/samEdgeTrim.ts';
+import { annotationClient } from '../src/components/annotation/api.ts';
 
 const cube = '10000000-0000-4000-8000-000000000001';
 const view = 'v-' + '1'.repeat(64);
@@ -33,4 +35,29 @@ test('SAM review hints flag islands, broad masks and low scores without hiding a
   assert.equal(warnings.length, 3);
   assert.match(warnings.join(' '), /7 个不连通区域/);
   assert.match(warnings.join(' '), /背景/);
+});
+
+test('SAM trim is enabled conservatively and corrupt preferences cannot choose invalid widths', () => {
+  for (const value of [null, {enabled:true,radius:0}, {enabled:true,radius:11}, {enabled:true,radius:1.5}, {enabled:'false',radius:2}]) {
+    assert.deepEqual(edgeTrimPreferences(value), DEFAULT_EDGE_TRIM);
+  }
+  assert.deepEqual(edgeTrimPreferences({enabled:false,radius:3}), {enabled:false,radius:3});
+  assert.equal(edgeTrimRadius({enabled:false,radius:3}), 0);
+  assert.equal(edgeTrimRadius({enabled:true,radius:3}), 3);
+});
+
+test('SAM trim uses a fixed IPC action and explicit raw-restoration radius', async () => {
+  const sent=[];
+  const api=annotationClient(async(command,args)=>{sent.push({command,...args});return {};});
+  await api.samPredict(cube,{view_ref:view,revision:0,prompt:{points:[[4,7]],point_labels:[1]},edge_trim_radius:2});
+  await api.samTrim(cube,{candidate_ref:candidate(1).candidate_ref,revision:0,radius:0});
+  assert.equal(sent[0].request.body.edge_trim_radius,2);
+  assert.deepEqual(sent[1],{command:'annotations_forward',request:{op:'sam_trim',id:cube,
+    body:{candidate_ref:candidate(1).candidate_ref,revision:0,radius:0}}});
+});
+
+test('SAM trim warnings distinguish empty candidates and excessive removal', () => {
+  const trimmed={...candidate(1),edge_trim:{radius:2,original_pixels:100,retained_pixels:20,removed_pixels:80}};
+  assert.match(candidateWarnings(trimmed).join(' '),/25%/);
+  assert.match(candidateWarnings({...trimmed,pixel_count:0}).join(' '),/关闭自动去边/);
 });
