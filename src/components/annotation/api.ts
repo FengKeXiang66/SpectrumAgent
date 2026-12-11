@@ -74,6 +74,7 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
     samStatus: () => forward({ op: 'sam_status' }),
     samView: (id, body) => forward({ op: 'sam_view', id, body: { ...body, bands: [...body.bands] } }),
     samPredict: (id, body) => forward({ op: 'sam_predict', id, body }),
+    samTrim: (id, body) => forward({ op: 'sam_trim', id, body }),
     samAccept: (id, body) => forward({ op: 'sam_accept', id, body }),
     samReject: (id, candidate_ref) => forward({ op: 'sam_reject', id, body: { candidate_ref } }),
     getSuperpixels: async id => parseSuperpixelView(await forward(requests.getSuperpixels(id)), id),

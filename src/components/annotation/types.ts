@@ -17,7 +17,8 @@ export type LabelBody =
 export type AnnotationRequest =
   | { op: 'sam_status' }
   | { op: 'sam_view'; id: string; body: SamView }
-  | { op: 'sam_predict'; id: string; body: { view_ref: string; revision: number; prompt: SamPrompt } }
+  | { op: 'sam_predict'; id: string; body: { view_ref: string; revision: number; prompt: SamPrompt; edge_trim_radius?: number } }
+  | { op: 'sam_trim'; id: string; body: { candidate_ref: string; revision: number; radius: number } }
   | { op: 'sam_accept'; id: string; body: { candidate_ref: string; revision: number; label_id: string } }
   | { op: 'sam_reject'; id: string; body: { candidate_ref: string } }
   | { op: 'get_superpixels'; id: string }
@@ -53,6 +54,7 @@ export type Blocks = { label: number[]; purity: number[]; label_count: number[] 
 export type Parameters = { n_segments: number; compactness: number; pca_components: number; k: number; block_size: number; feature_version: string; pca_batch_size: number };
 export type DiffusionCandidate = { method?: 'diffusion'; candidate_ref?: string; superpixels: number[]; pixel_count: number; seed_superpixels: number[]; min_similarity: number; avg_similarity: number; cos_s: number[]; overlay: Png };
 export type SamCandidate = { method: 'sam'; candidate_ref: string; view_ref: string; revision: number; group_ref: string; pixel_count: number; predicted_iou: number; model_name: string; overlay: Png;
+  edge_trim?: { radius: number; original_pixels: number; retained_pixels: number; removed_pixels: number };
   component_count?: number; largest_component_fraction?: number; image_fraction?: number };
 export type Candidate = DiffusionCandidate | SamCandidate;
 export type SamView = { bands: [number, number, number]; stretch: 'auto' | 'none'; black: number; white: number; gamma: number };
@@ -146,7 +148,8 @@ export type LabelSchema = LabelSchemaRow & { labels: Label[] };
 export type AnnotationApi = {
   samStatus(): Promise<SamStatus>;
   samView(id: string, body: SamView): Promise<{ view_ref: string; device: string; elapsed_seconds: number }>;
-  samPredict(id: string, body: { view_ref: string; revision: number; prompt: SamPrompt }): Promise<{ candidate_ref: string; revision: number; elapsed_seconds: number }>;
+  samPredict(id: string, body: { view_ref: string; revision: number; prompt: SamPrompt; edge_trim_radius?: number }): Promise<{ candidate_ref: string; revision: number; elapsed_seconds: number }>;
+  samTrim(id: string, body: { candidate_ref: string; revision: number; radius: number }): Promise<{ candidate_ref: string; revision: number }>;
   samAccept(id: string, body: { candidate_ref: string; revision: number; label_id: string }): Promise<unknown>;
   samReject(id: string, candidate_ref: string): Promise<unknown>;
   getSuperpixels(id: string): Promise<SuperpixelView>;

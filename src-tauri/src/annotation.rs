@@ -51,6 +51,7 @@ pub enum AnnotationRequest {
     SamStatus {},
     SamView { id: String, body: Value },
     SamPredict { id: String, body: Value },
+    SamTrim { id: String, body: Value },
     SamAccept { id: String, body: Value },
     SamReject { id: String, body: Value },
     GetSuperpixels {
@@ -235,7 +236,7 @@ pub fn parse_request(value: Value) -> Result<AnnotationRequest, ForwardError> {
 impl AnnotationRequest {
     fn id(&self) -> Option<&str> {
         match self {
-            Self::SamView { id, .. } | Self::SamPredict { id, .. } | Self::SamAccept { id, .. } | Self::SamReject { id, .. } => Some(id),
+            Self::SamView { id, .. } | Self::SamPredict { id, .. } | Self::SamTrim { id, .. } | Self::SamAccept { id, .. } | Self::SamReject { id, .. } => Some(id),
             Self::SamStatus {} => None,
             Self::Superpixels { id, .. }
             | Self::GetSuperpixels { id }
@@ -262,7 +263,7 @@ impl AnnotationRequest {
             uuid(id, "INVALID_DATASET_ID")?;
         }
         let valid = match self {
-            Self::SamView { body, .. } | Self::SamPredict { body, .. } | Self::SamAccept { body, .. } | Self::SamReject { body, .. } => body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
+            Self::SamView { body, .. } | Self::SamPredict { body, .. } | Self::SamTrim { body, .. } | Self::SamAccept { body, .. } | Self::SamReject { body, .. } => body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::Superpixels {
                 n_segments,
                 compactness,
@@ -382,8 +383,8 @@ impl AnnotationRequest {
                 url.set_path("/api/v1/annotations/sam/status");
                 return Ok((url, Method::GET, None));
             }
-            Self::SamView { id, body } | Self::SamPredict { id, body } | Self::SamAccept { id, body } | Self::SamReject { id, body } => {
-                let action = match self { Self::SamView { .. } => "view", Self::SamPredict { .. } => "predict", Self::SamAccept { .. } => "accept", _ => "reject" };
+            Self::SamView { id, body } | Self::SamPredict { id, body } | Self::SamTrim { id, body } | Self::SamAccept { id, body } | Self::SamReject { id, body } => {
+                let action = match self { Self::SamView { .. } => "view", Self::SamPredict { .. } => "predict", Self::SamTrim { .. } => "trim", Self::SamAccept { .. } => "accept", _ => "reject" };
                 url.set_path(&format!("/api/v1/datasets/{id}/annotations/sam/{action}"));
                 return Ok((url, Method::POST, Some(body.clone())));
             }
@@ -563,6 +564,7 @@ mod tests {
         for (op, action, body) in [
             ("sam_view", "view", json!({"bands":[5,3,1],"stretch":"auto"})),
             ("sam_predict", "predict", json!({"view_ref":format!("v-{}","a".repeat(64)),"revision":0,"prompt":{"points":[[4,7]],"point_labels":[1]}})),
+            ("sam_trim", "trim", json!({"candidate_ref":format!("c-{}","a".repeat(32)),"revision":0,"radius":2})),
             ("sam_accept", "accept", json!({"candidate_ref":format!("c-{}","a".repeat(32)),"revision":0,"label_id":id})),
             ("sam_reject", "reject", json!({"candidate_ref":format!("c-{}","a".repeat(32))})),
         ] {

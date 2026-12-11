@@ -2,7 +2,7 @@
 from fastapi import APIRouter
 from uuid import UUID
 
-from spectrumagent.annotation.engines.sam import SamView, PredictRequest, AcceptRequest
+from spectrumagent.annotation.engines.sam import SamView, PredictRequest, AcceptRequest, TrimRequest
 from spectrumagent.annotation.draft import Input
 from pydantic import Field
 from typing import Annotated
@@ -26,6 +26,10 @@ def make_router(engine):
     @router.post('/datasets/{identifier}/annotations/sam/predict')
     def predict(identifier: UUID, request: PredictRequest):
         return engine.predict(identifier, request)
+
+    @router.post('/datasets/{identifier}/annotations/sam/trim')
+    def trim(identifier: UUID, request: TrimRequest):
+        return engine.trim(identifier, request)
 
     @router.post('/datasets/{identifier}/annotations/sam/accept')
     def accept(identifier: UUID, request: AcceptRequest):

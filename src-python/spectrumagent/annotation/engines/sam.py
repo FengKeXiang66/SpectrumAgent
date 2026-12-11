@@ -25,6 +25,7 @@ from typing import Annotated, Literal
 from backend.database import connect_database
 from spectrumagent.annotation.draft import Input, conflict
 from spectrumagent.annotation.raster import encode_rle, decode_rle
+from spectrumagent.annotation.edge_trim import MAX_RADIUS, trim_mask, trim_summary
 from spectrumagent.data import DataError
 from spectrumagent.display.falsecolor import map_values
 
@@ -77,6 +78,14 @@ class PredictRequest(Input):
     view_ref: Annotated[str, Field(pattern=r'^v-[a-f0-9]{64}$')]
     revision: Annotated[int, Field(ge=0)]
     prompt: SamPrompt
+    # Older clients keep their original geometry; the workbench explicitly opts in.
+    edge_trim_radius: Annotated[int, Field(ge=0, le=MAX_RADIUS)] = 0
+
+
+class TrimRequest(Input):
+    candidate_ref: Annotated[str, Field(pattern=r'^c-[a-f0-9]{32}$')]
+    revision: Annotated[int, Field(ge=0)]
+    radius: Annotated[int, Field(ge=0, le=MAX_RADIUS)]
 
 
 class AcceptRequest(Input):
@@ -93,13 +102,24 @@ def unpacked(value):
     return json.loads(zlib.decompress(value))
 
 
-def mask_overlay(mask):
+def mask_overlay(mask, original=None):
     rgba = np.zeros((*mask.shape, 4), dtype=np.uint8)
     rgba[mask] = [34, 211, 238, 145]
+    if original is not None:
+        rgba[original & ~trim_mask(original, 1)] = [255, 255, 255, 225]
     stream = BytesIO()
     Image.fromarray(rgba).save(stream, format='PNG')
     return {'width': mask.shape[1], 'height': mask.shape[0], 'mime': 'image/png',
             'png_base64': base64.b64encode(stream.getvalue()).decode()}
+
+
+def trimmed_payload(payload, shape, radius):
+    original_rows = payload.get('original_rows', payload['rows'])
+    original = decode_rle(original_rows, shape)
+    mask = trim_mask(original, radius)
+    return {**payload, 'original_rows': original_rows, 'rows': encode_rle(mask),
+            'pixel_count': int(mask.sum()), 'edge_trim': trim_summary(original, mask, radius),
+            **mask_diagnostics(mask)}
 
 
 class SamEngine:
@@ -271,6 +291,8 @@ class SamEngine:
                        'weight_hash': self.weight_hash, 'source_hash': source, 'view_ref': request.view_ref,
                        'prompt': prompt.model_dump(), 'pixel_count': int(mask.sum()),
                        **mask_diagnostics(mask)}
+            if request.edge_trim_radius:
+                payload = trimmed_payload(payload, shape, request.edge_trim_radius)
             candidates.append((ref, payload))
         if not candidates:
             raise DataError('SAM_EMPTY_MASK', '没有得到包含目标点的有效选区，请补点或使用框选')
@@ -289,6 +311,38 @@ class SamEngine:
                 'status': 'preview', 'candidate_count': len(candidates), 'pixel_count': candidates[0][1]['pixel_count'],
                 'predicted_iou': candidates[0][1]['score'], 'method': 'sam', 'elapsed_seconds': perf_counter()-started}
 
+    def trim(self, cube, request):
+        """Replace the complete alternative group, never mutate an issued reference."""
+        cube = str(cube)
+        with self._lease(cube), self.sessions._lock:
+            row = self.candidate(cube, request.candidate_ref)
+            state = self.sessions._state(cube)
+            if row[3] != 'pending':
+                raise DataError('CANDIDATE_NOT_FOUND', '候选已消费或失效，请重新点击物体')
+            if state.revision != request.revision or row[1] != state.revision:
+                raise conflict()
+            self._view(cube, row[0])
+            group = 'g-' + uuid4().hex
+            selected = None
+            with connect_database(self.paths.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                rows = db.execute("SELECT ref,payload,owner_session FROM annotation_sam_candidate "
+                    "WHERE cube_id=? AND group_ref=? AND status='pending' ORDER BY rowid", (cube, row[5])).fetchall()
+                replacements = []
+                for reference, payload, owner in rows:
+                    new_ref = 'c-' + uuid4().hex
+                    updated = trimmed_payload(unpacked(payload), state.label_map.shape, request.radius)
+                    replacements.append((new_ref, cube, row[0], state.revision, group, packed(updated), owner))
+                    if reference == request.candidate_ref:
+                        selected = new_ref
+                if selected is None:
+                    raise DataError('CANDIDATE_NOT_FOUND', '候选已失效，请刷新工作态')
+                db.execute("UPDATE annotation_sam_candidate SET status='superseded' WHERE cube_id=? AND group_ref=? AND status='pending'", (cube, row[5]))
+                db.executemany('INSERT INTO annotation_sam_candidate(ref,cube_id,view_ref,revision,group_ref,payload,owner_session) VALUES (?,?,?,?,?,?,?)', replacements)
+                db.execute("DELETE FROM annotation_sam_candidate WHERE cube_id=? AND status!='pending' AND ref NOT IN "
+                    "(SELECT ref FROM annotation_sam_candidate WHERE cube_id=? ORDER BY rowid DESC LIMIT 100)", (cube, cube))
+            return {'cube_id': cube, 'candidate_ref': selected, 'revision': state.revision, 'method': 'sam'}
+
     def pending(self, cube, revision):
         self.registry.get(cube)
         with connect_database(self.paths.database) as db:
@@ -302,9 +356,12 @@ class SamEngine:
             # Existing persisted candidates predate these descriptive fields.
             diagnostics = ({k: p[k] for k in diagnostic_keys} if all(k in p for k in diagnostic_keys)
                            else mask_diagnostics(mask))
+            original = decode_rle(p['original_rows'], shape) if p.get('edge_trim', {}).get('radius', 0) else None
             candidates.append({'candidate_ref': ref, 'method': 'sam', 'view_ref': view, 'group_ref': group,
                 'revision': revision, 'pixel_count': p['pixel_count'], 'predicted_iou': p['score'],
-                'model_name': p['model_name'], **diagnostics, 'overlay': mask_overlay(mask)})
+                'model_name': p['model_name'], **diagnostics,
+                **({'edge_trim': p['edge_trim']} if 'edge_trim' in p else {}),
+                'overlay': mask_overlay(mask, original)})
         return candidates
 
     def candidate(self, cube, reference):
@@ -350,6 +407,8 @@ class SamEngine:
             self._view(cube, row[0])
             payload = unpacked(row[2])
             mask = decode_rle(payload['rows'], state.label_map.shape)
+            if not mask.any():
+                raise DataError('SAM_TRIM_EMPTY', '去边后没有可标注像素，请减小去边宽度或关闭自动去边')
             self.sessions.edit(cube, mask, action='confirm', label_id=request.label_id, source='model',
                 confidence='medium', provenance={k: v for k, v in payload.items() if k != 'rows'} | {'candidate_ref': request.candidate_ref})
             state = self.sessions._state(cube)
