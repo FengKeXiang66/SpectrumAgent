@@ -56,6 +56,8 @@ def check_extraction_request(text):
 
 
 def sampling_text(spec):
+    if getattr(spec, 'csv_group_kind', None):
+        return '沿用项目 CSV 光谱（已冻结快照）'
     if spec.kind == 'npz':
         return '采样步长沿用已取谱 NPZ · 每类上限不限（沿用输入）'
     limit = spec.max_per_class
@@ -675,7 +677,7 @@ class StudyService:
             previous = self._active_preview(owner, db)
             original = self.dialogue._read(owner, db)
         changing = spec.edit
-        patch = spec.model_dump(mode='json', exclude={'edit'}, exclude_none=True)
+        patch = spec.model_dump(mode='json', exclude={'edit', 'advice'}, exclude_none=True)
         archive_id = patch.get('archive_id')
         if changing:
             if not previous:
@@ -686,6 +688,21 @@ class StudyService:
         record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
         rows = []
         config = self.dialogue._config(record, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
+        explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
+                           'rf_n_estimators', 'rf_max_depths'}
+        if not changing and explicit_models.isdisjoint(patch):
+            # The training-only config uses a PLS placeholder. Read the actual model from the draft.
+            model = record['document'].get('model') or {}
+            if model.get('kind') == 'rf':
+                patch['model_kinds'] = ['rf']
+                if (trees := model.get('n_estimators')) is not None:
+                    patch['rf_n_estimators'] = sorted({100, 200, trees})
+            elif model.get('kind') == 'svm':
+                patch['model_kinds'] = ['svm']
+                if (kernel := model.get('kernel')) is not None:
+                    patch['svm_kernels'] = list(dict.fromkeys(('linear', 'rbf', kernel)))
+                if (cost := model.get('C')) is not None:
+                    patch['svm_c'] = sorted({1.0, 10.0, cost})
         from .evaluation_definition import normalize_config, training_digest
         from .schema import SampleDefinition, StudySelection
         inherited = self.service.sample_evaluations.declared(record['base_experiment_id']) if resumed and record['base_experiment_id'] else None
@@ -754,6 +771,11 @@ class StudyService:
         grouping_text = {'sample':'按实物分组','batch':'按批次分组','npz_group':f'按 NPZ 字段 {getattr(config.train,"groups_key",None)} 分组',
                          'image':'按原图分组（探索性，同图不跨折，已知同一实物保持同组，其余实物独立性未知）',
                          'exploratory':'缺少实物／批次分组，仅能作探索性分层 CV，同源邻域可能泄漏'}[grouping]
+        if grouping == 'npz_group' and (csv_group := getattr(config.train, 'csv_group_kind', None)):
+            grouping_text = {'confirmed_sample': '按项目 CSV 样品编号列分组',
+                             'source': '按项目 CSV 来源分组',
+                             'batch': '按项目 CSV 采集批次分组',
+                             'row': '按项目 CSV 记录分组'}[csv_group]
         exploratory = grouping=='exploratory' or grouping=='image' and (config.sample_evaluation is None or config.sample_evaluation.mode=='MIXED')
         confirmation = '确认探索性寻优' if exploratory else '确认寻优'
         notice = '所有候选仅使用训练集。在每折训练侧拟合；留出测试集用于之后单独确认的正式实验。'

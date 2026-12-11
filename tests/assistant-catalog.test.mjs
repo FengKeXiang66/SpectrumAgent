@@ -254,6 +254,12 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(html, /编辑预处理参数/);
       assert.match(html, /<details class="draft-details"><summary>图片清单与编号<\/summary><pre>第 1 张/);
       assert.match(html, /本轮变更/);
+      const {draft_changes: omitted, ...unchanged} = review;
+      const blocked = render([user('请加 SG'), receipt('experiments.draft_presentation', {
+        ...unchanged, draft_changed:false, draft_unapplied:'当前波长轴非等距，SG 未应用。', draft_advice:'先重采样到等距网格。',
+      }), reply]);
+      assert.match(blocked, /class="draft-unapplied".*本轮请求未生效（原方案保持不变）.*class="draft-summary".*class="draft-advice"/s);
+      assert.doesNotMatch(blocked, /class="draft-changes"/);
       assert.match(render(prefix, true), /<button class="draft-primary" disabled="">确认训练<\/button>/);
       for (const terminal of ['experiments.run', 'experiments.inference_run', 'experiments.draft_cancelled']) {
         const submitted=render([...prefix, receipt(terminal)]);

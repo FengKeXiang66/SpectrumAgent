@@ -115,7 +115,13 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     axis = 1200 + np.r_[0.,np.cumsum(np.tile([4.18,4.19],12))]
     table = publish(csv_env,tmp_path,group='source',axis=axis)
     prepare_from_csv(base,worker.paths,owner,table)
-    assert grid_hint(axis)
+    from spectrumagent.agent.single_loop import draft_metadata
+
+    metadata = draft_metadata(base,owner)
+    assert metadata['wavelength_range_nm'] == [axis.min(), axis.max()]
+    assert metadata['wavelength_count'] == len(axis)
+    assert f'沿用项目 CSV 共享的 {len(axis)} 个波段（{axis[0]:g}–{axis[-1]:g} nm）' in metadata['plan']
+    assert '步长 2 nm' in grid_hint(axis)
     if mode == 'table':
         split = dict(test_table_id=publish(csv_env,tmp_path,group='source',seed=27,axis=axis))
     else:
@@ -190,6 +196,8 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
         patch.setattr(np,'load',without_holdout)
         preview = base.study.prepare_structured(owner,str(uuid4()),dict(folds=2,profiles=['raw'],normalizations=['none'],
             components_min=1,components_max=1,include_current_preprocessing=True),structured=True)[1]
+        assert preview['study_sampling'] == '沿用项目 CSV 光谱（已冻结快照）'
+        assert '按项目 CSV 来源分组' in preview['study_overview'] and 'NPZ' not in preview['study_overview']
         task = base.study.submit_action(owner,str(uuid4()),preview['study_preview_id'])
         state = until(base.study,owner,task['study_id'])
         assert state['status']=='succeeded',state

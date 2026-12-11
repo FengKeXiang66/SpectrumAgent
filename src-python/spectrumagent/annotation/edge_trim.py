@@ -1,6 +1,5 @@
 """SAM candidate-only inward trim; raw masks and saved raster rules stay intact."""
 import numpy as np
-from scipy.ndimage import minimum_filter
 
 
 MAX_RADIUS = 10
@@ -12,6 +11,8 @@ def trim_mask(mask, radius):
         raise ValueError('去边宽度须为 0–10 的整数像素')
     if radius == 0:
         return mask.copy()
+    from scipy.ndimage import minimum_filter
+
     return minimum_filter(mask, size=2*radius+1, mode='constant', cval=0).astype(bool)
 
 

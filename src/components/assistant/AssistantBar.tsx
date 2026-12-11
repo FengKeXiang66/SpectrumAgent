@@ -21,6 +21,7 @@ import type { OpenInferenceView } from './InferenceResultsView';
 import StudyCard from './StudyCard';
 import ForegroundProbeCard from './ForegroundProbeCard';
 import DataIntakeCard from './DataIntakeCard';
+import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
 import { regressionInputLabel } from './regression-plan-form';
@@ -69,13 +70,20 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
   const isImageLine = (line:string) => /^第 \d+ 张 · /.test(line);
   const pictures = typeof card.draft_images === 'string' ? card.draft_images : summaryLines.filter(isImageLine).join('\n');
   const summary = summaryLines.filter(line => !isImageLine(line)).join('\n');
+  const planStart = details.indexOf('当前实验方案（修订 ' + String(revision) + '）：');
+  const fullPlan = planStart > 0 ? details.slice(planStart) : details;
   return <section className="draft-review" aria-label="当前实验方案">
+    {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
+      <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
+      <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
+    </section>}
     {typeof card.draft_todo==='string'&&<p className="draft-todo">{card.draft_todo}</p>}
     {changes.length>0&&<section className="draft-changes" aria-label="本轮变更"><strong>本轮变更</strong>
       <ul>{changes.map((change,index)=><li key={index}>{change}</li>)}</ul>
     </section>}
     {summary&&<p className="draft-summary">{summary}</p>}
-    {typeof card.draft_notes==='string'&&<p className="draft-notes">{card.draft_notes}</p>}
+    {[card.draft_advice,card.draft_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
+      <p key={index} className="draft-advice">{note}</p>)}
     <div className="work-actions">
       {active&&typeof revision==='number'&&typeof card.wavelength_label==='string'&&<button className="draft-primary" disabled={!canAct}
         onClick={()=>send({kind:'wavelength_adopt',revision})}>
@@ -96,7 +104,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
       <pre>{pictures}</pre>
     </details>}
     <details className="draft-details"><summary>完整配置 · 修订 {String(revision)}</summary>
-      <p>{changes.length ? details.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : details}</p>
+      <p>{changes.length ? fullPlan.replace(/\n本轮变更\n(?:• [^\n]*\n?)*/, '\n') : fullPlan}</p>
     </details>
   </section>;
 }
@@ -176,6 +184,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const { latestIntake, latestDraft, latestStudyPreview } = guideCards(state.entries);
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
+      const latestCsvBySource = new Map<Scalars[string], number>();
+      state.entries.forEach((entry, index) => {
+        if (entry.event === 'step' && entry.data.tool === 'experiments.csv_import_presentation')
+          latestCsvBySource.set(entry.data.result_summary.source_ref, index);
+      });
+      let csv: {card: Scalars; index: number}|undefined;
       let draftCard: Scalars|undefined;
       let inferCard: InferenceDraft|undefined;
       let studyPreview: Scalars|undefined;
@@ -184,9 +198,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
           {state.entries.map((entry, index) => {
-            if(entry.event==='user'){draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
+            if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
               const summary = entry.data.result_summary;
+              if (entry.data.tool === 'experiments.csv_import_presentation') csv = {card: summary, index};
               if(entry.data.tool==='experiments.draft_presentation'){
                 draftCard=summary;inferCard=undefined;draftIndex=index;
               }
@@ -197,6 +212,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               if(typeof summary.pairing_preview_id==='string')pairedPreview=summary.pairing_preview_id;
             }
             const reply = entry.event==='clarify'||entry.event==='done';
+            const csvView = reply ? csv : undefined;
             const card = reply?draftCard:undefined;
             const inference = reply?inferCard:undefined;
             const currentDraft = draftIndex>=0&&draftIndex===latestDraft;
@@ -209,7 +225,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const retained = typeof retainedStudyId==='string'&&
               (study?.study_preview_id===undefined||study.study_preview_id===retainedStudyId);
             const studyActive = studyIndex===latestStudyPreview&&(current||retained);
-            if(reply){draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
+            if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;
             const canAct = current&&actionsEnabled;
             const visible=index!==pendingAnchor&&!['step','error','workspace','progress'].includes(entry.event);
@@ -243,6 +259,8 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                       <p className="draft-todo">{String(study.study_overview)}</p>
                       {study.study_fold_note&&<p>{String(study.study_fold_note)}</p>}
                       {study.study_sampling&&<p>{String(study.study_sampling)}</p>}
+                      {[study.study_advice,study.study_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
+                        <p key={index} className="draft-advice">{note}</p>)}
                       <details className="draft-details"><summary>查看寻优配置与评价口径</summary>
                         <p>{readableText(actualText,choices,records)}</p></details>
 
@@ -260,6 +278,8 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
               </div>
+              {csvView && <CsvImportCard key={session.active?.id + ":" + csvView.index} card={csvView.card} sessionId={session.active?.id}
+                canAct={actionsEnabled && csvView.index === latestCsvBySource.get(csvView.card.source_ref)} send={sendAction}/>}
               {entry.event === 'done' && entry.data.data_intake && <DataIntakeCard key={entry.data.data_intake.id} card={entry.data.data_intake}
                 projectId={session.active?.project_id === session.projectId ? session.projectId : undefined}
                 projectName={session.active?.project_id === session.projectId ? currentProjectName(session) : undefined}

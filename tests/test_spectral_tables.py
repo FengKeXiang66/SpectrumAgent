@@ -113,12 +113,13 @@ def test_old_npz_and_existing_result_access_are_readonly(tables,tmp_path):
     assert (root/record['data_relative']).read_bytes()==original
 
 
-def test_csv_chat_routes_to_the_column_mapping_form_without_image_annotation(application,tmp_path):
+def test_csv_chat_leaves_spectral_file_for_main_loop(application,tmp_path):
     from test_data_intake import session
+    from test_experiment_conversation import ScriptedModel, machine_for
     path,_,_,_=source(tmp_path)
-    _,send=session(application)
-    reply,_=send(f'导入 CSV "{path}" 然后直接建模')
-    assert 'CSV 光谱表' in reply['content'] and '无需图像标注' in reply['content']
+    sid,_=session(application)
+    machine=machine_for(application,sid,ScriptedModel())
+    assert machine.tools.data_intake.route(machine,f'导入 CSV "{path}" 然后直接建模') is None
     assert application.state.dataset_registry.catalog()['total']==0
 
 

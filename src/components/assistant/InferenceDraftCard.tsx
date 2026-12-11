@@ -15,6 +15,8 @@ export type InferenceDraft = {
   review_token?: string | null;
   foreground_enabled: boolean;
   todo: string;
+  advice?: string;
+  notes?: string;
   groups: {title: string; fields: {label: string; value: string}[]}[];
   changes: {label: string; before: string; after: string}[];
   raw: string;
@@ -34,6 +36,8 @@ export default function InferenceDraftCard({card, active, canAct, send}:{
   const changed = new Set(card.changes.map(change => change.label));
   return <section className="draft-review inference-draft" aria-label="推理方案">
     <p className="draft-todo">{card.todo}</p>
+    {card.advice&&<p className="draft-advice">{card.advice}</p>}
+    {card.notes&&<p className="draft-advice">{card.notes}</p>}
     {card.changes.length > 0 && <section className="draft-changes" aria-label="本轮变更">
       <strong>本轮变更</strong>
       <ul>{card.changes.map(change => <li key={change.label}>

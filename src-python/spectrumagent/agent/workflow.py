@@ -291,7 +291,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # what the model may actually call. Prompt and examples still come from the skill.
         tools = machine.tools.snapshot()
         available_names = {tool['function']['name'] for tool in tools}
-        single = unified.SingleLoop(machine, tools) if getattr(machine.tools, 'experiment_dialogue', None) else None
+        single = unified.SingleLoop(machine, tools, content) if getattr(machine.tools, 'experiment_dialogue', None) else None
         enabled_kits = set(single.kits) if single else set()
         active_regression = getattr(machine.tools, 'has_active_regression_plan', lambda: False)()
         state = memory.upgrade_context(store.context(session_id))
@@ -754,13 +754,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if single and call['name'].startswith('experiments.'):
                     if error and error.code == 'STUDY_PREPARE_INVALID':
-                        yield from study_rejected(error.payload.detail)
+                        detail = '\n\n'.join(dict.fromkeys(filter(None,
+                            (error.payload.detail, call['arguments'].get('advice'), model_note))))
+                        yield from study_rejected(detail)
                         return
-                    if not error and call['name'] == 'experiments.explain_result':
+                    if not error and call['name'] == 'experiments.explain_result' and result.get('topic') == 'coefficients':
                         explanation = result['answer']
                     note = '\n\n'.join(filter(None, (explanation, model_note))) if call['name'] in {
                         'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
-                        'experiments.workspace_training_prepare',
+                        'experiments.workspace_training_prepare', 'experiments.study_prepare', 'experiments.inference_update',
                     } else model_note
                     if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, note, check_request)):
                         yield from single_receipt(receipt)

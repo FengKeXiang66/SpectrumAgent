@@ -2,13 +2,18 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from spectrumagent.contracts.schema_v2 import Axis, Matrix, ValueSemantics
 
+CsvEncoding = Literal['utf-8-sig', 'gb18030']
+CsvDelimiter = Literal[',', '\t', ';']
+
 
 class Closed(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
 
 
 class Mapping(Closed):
-    encoding: Literal['utf-8-sig','gb18030']
+    encoding: CsvEncoding
+    delimiter: CsvDelimiter = ','
+    header_row: Annotated[int, Field(ge=0)] = 0
     feature_columns: Annotated[list[str], Field(min_length=1)]
     storage_dtype: Literal['uint8','uint16','uint32','uint64','int8','int16','int32','int64','float64','float32']
     precision: Literal['preserve','float32_lossy']
@@ -24,6 +29,14 @@ class Mapping(Closed):
     axis: Axis
     values: ValueSemantics
     missing_tokens: list[str]
+
+    def request_fields(self):
+        """Preserve the identity of retries from before CSV layout fields existed."""
+        fields = self.model_dump(mode='json')
+        for field, default in (('delimiter', ','), ('header_row', 0)):
+            if fields[field] == default:
+                del fields[field]
+        return fields
 
     @model_validator(mode='after')
     def constraints(self):

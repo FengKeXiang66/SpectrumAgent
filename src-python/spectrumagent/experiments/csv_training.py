@@ -18,7 +18,7 @@ from .inputs import file_snapshot, sha256
 from .service import read_json, save_arrays, write_json
 
 
-GROUP_NAMES = {'confirmed_sample': '按已确认实物分组', 'source': '按来源保守分组，实物独立性未知',
+GROUP_NAMES = {'confirmed_sample': '按 CSV 样品编号列分组', 'source': '按来源保守分组，实物独立性未知',
                'batch': '按采集批次分组，实物独立性未知', 'row': '无分组字段，实物独立性未知'}
 STUDY_OVERLAP = '当前测试行可能已参与此前的寻优，按开发复现核验报告。'
 

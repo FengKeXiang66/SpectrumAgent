@@ -1,6 +1,5 @@
 """Read-only adapter to trusted experiment archives; never fits a model."""
 import numpy as np
-from scipy.ndimage import minimum_filter
 
 from spectrumagent.data import DataError
 from spectrumagent.experiments.inputs import mapping_weights, quality_mask
@@ -40,6 +39,8 @@ class AnnotationModel:
 
     def classify(self, dataset, mask, check):
         """Predict training-compatible pixel/neighborhood spectra, then aggregate."""
+        from scipy.ndimage import minimum_filter
+
         k = self.metadata['neighborhood']
         radius = k // 2
         rows, cols = np.nonzero(mask)

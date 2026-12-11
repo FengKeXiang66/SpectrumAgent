@@ -4,6 +4,7 @@ from . import ToolInput, Reference, NoArguments
 from .experiments import QualityDraft, InspectInput
 from ..tool_context import owner_session
 from spectrumagent.experiments.inference import NoForeground
+from spectrumagent.experiments.schema import DraftAdvice
 
 
 class BrightnessDraft(ToolInput):
@@ -64,6 +65,7 @@ class ENVIDraft(ToolInput):
 
 
 class InferenceUpdate(ToolInput):
+    advice: DraftAdvice | None = None
     expected_revision: Annotated[int,Field(ge=0)]
     reset: bool = False
     model_id: Reference | None = None

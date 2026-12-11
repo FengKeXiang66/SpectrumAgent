@@ -1,7 +1,7 @@
 """Closed desktop action contract and deterministic dispatch."""
 from typing import Annotated, Literal
 
-from pydantic import Field, FiniteFloat, StringConstraints, model_validator
+from pydantic import Field, FiniteFloat, StringConstraints, ValidationError, model_validator
 
 from spectrumagent.data import DataError
 from .sample_evaluation import Form, MappingRow
@@ -158,6 +158,36 @@ class CenterAction(ToolInput):
     preview_id: Uuid | None = None
 
 
+class CsvImportUpdateAction(ToolInput):
+    kind: Literal['csv_import_update']
+    source_ref: Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
+    expected_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
+    target_col_ref: Annotated[str, Field(pattern=r'^C[1-9][0-9]*$')] | None = None
+    unlabeled_confirmed: bool | None = None
+    wavelength_unit: Literal['nm', 'um'] | None = None
+    values_stage: Literal['raw_dn', 'reflectance', 'absorbance', 'preprocessed', 'unknown'] | None = None
+    ordinary_without_complete_batches: bool | None = None
+    next_intent: Literal['training', 'inference'] | None = None
+
+    def declarations(self):
+        return self.model_dump(exclude_none=True, exclude={'kind', 'source_ref', 'expected_sha256'})
+
+    @model_validator(mode='after')
+    def valid_declarations(self):
+        if not self.declarations():
+            raise ValueError('请至少选择一项 CSV 声明。')
+        if self.target_col_ref is not None and self.unlabeled_confirmed is True:
+            raise ValueError('目标列与无标签声明只能选择一个。')
+        return self
+
+
+class CsvImportConfirmAction(ToolInput):
+    kind: Literal['csv_import_confirm']
+    operation_ref: Annotated[str, Field(pattern=r'^csv-ui:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
+    review_token: Uuid
+    next_intent: Literal['training','inference'] | None = None
+
+
 class CsvTrainingAction(ToolInput):
     kind: Literal['csv_start_training']
     table_id: Uuid
@@ -174,7 +204,7 @@ UiAction = Annotated[
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
-    CsvTrainingAction | InferenceFromCsvAction,
+    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction,
     Field(discriminator='kind'),
 ]
 
@@ -192,7 +222,8 @@ LABELS = {
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
     'inference_adjust': '应用推理参数微调', 'sample_evaluation_submit': '声明实物评价并生成报告',
-    'csv_start_training': '用此 CSV 新建训练方案', 'inference_from_csv': '用已归档模型预测此表',
+    'csv_import_update': '更新 CSV 导入声明',
+    'csv_import_confirm': '确认导入 CSV', 'csv_start_training': '用此 CSV 新建训练方案', 'inference_from_csv': '用已归档模型预测此表',
 }
 
 
@@ -218,13 +249,42 @@ def label(action):
     return options[kind][action['action']] if kind in options else LABELS[kind]
 
 
+def update_csv_import(machine, content, action):
+    from spectrumagent.csv_store.chat_import import review_answer
+    from .tools.experiments import CsvImportDraft
+
+    owner = machine.session_id
+    service = machine.tools.experiment_dialogue.csv_import
+    try:
+        args = CsvImportDraft(source_ref=action.source_ref, **action.declarations())
+        service.inspect(owner, args, draft=True, expected_sha256=action.expected_sha256)
+    except DataError as error:
+        detail = (error.payload.detail if error.code == 'CSV_REVIEW_STALE'
+                  else '无法核验当前 CSV，请重新探查后再应用选择。')
+        yield 'error', {'code': error.code, 'detail': detail}
+        return
+    except ValidationError:
+        yield 'error', {'code': 'TOOL_ARGS_INVALID', 'detail': 'CSV 引用不合法，请重新探查。'}
+        return
+    card = service.read(owner, action.source_ref)['card']
+    answer = review_answer(card)
+    row = machine.store.new_round(owner, content, [], 'running')
+    yield machine._step_event(machine.store.add_step(row, 'experiments.csv_import_presentation', {}, 'ok', card, 0))
+    machine.store.save_answer(row['id'], answer)
+    machine.store.round_status(row['id'], 'done')
+    if card['ready']:
+        yield 'done', {'content': answer, 'step_count': 1}
+    else:
+        yield 'clarify', {'question': answer, 'step_count': 1, 'task_result': 'needs_input'}
+
+
 def dispatch(machine, action):
     from .experiment_flow import generate as experiment
     from .inference_flow import generate as inference
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
-    if kind in {'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
+    if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
     content = label(action)
     if kind == 'annotation_complete':
@@ -232,6 +292,25 @@ def dispatch(machine, action):
         if not intake: raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
         return intake.generate(machine, content, '标注后配置', intake.read(machine.session_id),
                                completed_cube_ids=action['cube_ids'])
+    if kind == 'csv_import_update':
+        return update_csv_import(machine, content, CsvImportUpdateAction.model_validate(action))
+    if kind == 'csv_import_confirm':
+        def confirmed():
+            try:
+                card = machine.tools.experiment_dialogue.csv_import.confirm(
+                    machine.session_id, action['operation_ref'], action['review_token'])
+            except DataError as error:
+                detail = (error.payload.detail if error.code in {'CSV_REVIEW_STALE', 'CSV_IMPORT_PENDING'}
+                          else '本机导入校验失败。请重新探查并核对源文件、映射及确认卡。')
+                yield 'error', {'code': error.code, 'detail': detail}
+                return
+            row = machine.store.new_round(machine.session_id, content, [], 'running')
+            yield machine._step_event(machine.store.add_step(row, 'experiments.csv_import_presentation', {}, 'ok', card, 0))
+            answer = 'CSV 已导入，可在卡片中选择下一步。'
+            machine.store.save_answer(row['id'], answer)
+            machine.store.round_status(row['id'], 'done')
+            yield 'done', {'content': answer, 'step_count': 1}
+        return confirmed()
     if kind in INTAKE_COMMANDS:
         intake = machine.tools.data_intake
         if not intake:

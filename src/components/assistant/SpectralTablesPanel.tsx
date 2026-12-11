@@ -8,7 +8,7 @@ import {CsvDatasetPreview,type DatasetView} from './ExtractionPanel';
 import CsvExtractionTool from './CsvExtractionTool';
 import {displayName} from '../datasets/types';
 
-const stages:Record<TableStage,string>={raw_dn:'原始 DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
+const stages:Record<TableStage,string>={raw_dn:'原始光强 / DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
 
 export type ImportChoices={client_request_id:string;axis_kind:string;dtype:string;target_kind:string;target_dtype:string;batch_column:string;ordinary:boolean};
 export function CsvTableActions({table,disabled,send,onConversation,onPreview}:{

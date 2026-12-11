@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from test_experiments import config_for, workspace
-from test_experiment_conversation import application, ScriptedModel, enable_kit, machine_for, tool, wait_task
+from test_experiment_conversation import application, ChatResult, ScriptedModel, enable_kit, machine_for, tool, wait_task
 from test_experiment_archive import archived_app, restart
 from backend.database import connect_database
 from spectrumagent.agent.state import AgentStore
@@ -146,7 +146,17 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     run = base.inference.read(owner)['run_id']
     assert wait(base.inference.service,model,run)['status'] == 'succeeded'
     assert not base.inference.read(owner)['active']
-    explain = lambda: ScriptedModel(enable_kit('results'), tool('experiments.explain_result', {}))
+    def answer_from_tool(messages):
+        summary = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
+        if 'facts_json' in summary:
+            counts = json.loads(summary['facts_json'])['metrics']['test']['confusion']
+            assert counts['rows'][1]['true_label']==counts['labels'][1]
+            text = f"PET 混淆矩阵摘要，真值 {sum(counts['rows'][1]['counts'])} 条。"
+        else:
+            text = summary['answer']
+        return ChatResult(content=text,finish_reason='stop')
+
+    explain = lambda: ScriptedModel(enable_kit('results'), tool('experiments.explain_result', {}), answer_from_tool)
     reply = chat('为什么 PET 预测错这么多', explain())[-1][1]['content']
     assert '无真值推理' in reply and '已分类 27/27' in reply and 'PET' in reply
     assert chat('确认执行')[-1][0] == 'clarify'
@@ -155,13 +165,16 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     assert 'PET 混淆矩阵摘要' in reply and '真值 9 条' in reply
     clarify = chat('换个预处理再训一次')
     assert '请指定要改的预处理' in clarify[-1][1]['question'] and base.confirmation(owner) is None
-    explain_and_edit = tool('experiments.explain_result', {})
-    explain_and_edit.tool_calls.extend(tool('experiments.draft_update',{
-        'expected_revision':base._read(owner)['revision'],'name':'混淆核查'}).tool_calls)
-    edited = chat('解释为什么 PET 错分，调整实验方案', ScriptedModel(enable_kit('results'), explain_and_edit))
-    notes = next(data['result_summary']['draft_notes'] for kind,data in edited
-                 if kind=='step' and data['tool']=='experiments.draft_presentation')
-    assert len(notes.splitlines())>=2 and 'PET 混淆矩阵摘要' in notes
+    def edit_with_explanation(messages):
+        explanation = answer_from_tool(messages).content
+        return tool('experiments.draft_update', {
+            'expected_revision':base._read(owner)['revision'],'name':'混淆核查','advice':explanation})
+
+    edited = chat('解释为什么 PET 错分，调整实验方案', ScriptedModel(enable_kit('results'),
+        tool('experiments.explain_result', {}), edit_with_explanation))
+    advice = next(data['result_summary']['draft_advice'] for kind,data in edited
+                  if kind=='step' and data['tool']=='experiments.draft_presentation')
+    assert 'PET 混淆矩阵摘要' in advice and '真值 9 条' in advice
     assert chat('查询推理结果')[-1][1]['task_result'] == 'succeeded'
     model_reply = ScriptedModel(tool('experiments.draft_update', {'expected_revision':base._read(owner)['revision'],
         'preprocessing_edit':{'action':'insert','index':2,'step':{'op':'l2'}}}))
@@ -308,7 +321,10 @@ def test_history_focus_changes_chat_target_without_polling_side_effects(applicat
         assert client.get(f'{prefix}/{first}').status_code==200
         assert client.get(f'{prefix}/{first}/result').status_code==200
     assert dialogue.base.focus(owner)==('inference', model, second)
-    model = ScriptedModel(enable_kit('results'), tool('experiments.explain_result', {}))
+    def read_focused_run(messages):
+        result = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
+        return ChatResult(content=result['answer'],finish_reason='stop')
+    model = ScriptedModel(enable_kit('results'), tool('experiments.explain_result', {}), read_focused_run)
     events = list(machine_for(application,owner,model).message(content='为什么 PET 预测错这么多'))
     assert '已分类 5/5' in events[-1][1]['content']
 

@@ -2,14 +2,28 @@
 from typing import Annotated, Literal, Union
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 
 class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_default=True)
 
 
+def validate_draft_advice(value):
+    from .conversation import PATHS
+
+    if PATHS.search(value) or '\\' in value:
+        raise ValueError('方案答复须省略本机路径')
+    return value
+
+
+DraftAdvice = Annotated[str, Field(min_length=1, max_length=600,
+    description='同轮修改方案并提出任何问题时，在此简明回答。保存后直接出卡，不会再调用模型。禁止含本机路径或代填未确认的参数。'),
+    AfterValidator(validate_draft_advice)]
+
+
 class StudySpec(InputModel):
+    advice: DraftAdvice | None = None
     archive_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
     edit: bool = False
     folds: Annotated[int, Field(ge=2, le=10)] | None = None
@@ -191,7 +205,8 @@ def grid_hint(waves):
         return ('当前波长轴非严格等步长（步长范围 '
                 f'{steps.min():.5g}–{steps.max():.5g} nm，HDR 小数舍入也会造成这种情况）。'
                 '该轴不支持 SG 导数。要比较 SG1/SG2，请先在训练草稿设置等间隔目标波长网格'
-                '（起点、终点、间隔）。项目 CSV 可直接重采样；ROI 原图还需核对映射窗口和最近波长容差。')
+                '（起点、终点、间隔）。项目 CSV 可直接重采样，例如说“按原数据最小到最大波长重采样，步长 2 nm”。'
+                'ROI 原图还需核对映射窗口和最近波长容差。')
     return ''
 
 

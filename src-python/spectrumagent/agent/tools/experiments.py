@@ -6,7 +6,7 @@ from pydantic import Field, FiniteFloat, ValidationError, model_validator
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
-from spectrumagent.experiments.schema import Absorbance, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
+from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
 
 
 class ArchiveDraft(ToolInput):
@@ -166,7 +166,7 @@ class DraftUpdate(ToolInput):
     model: ModelDraft | None = None
     axis: Annotated[Union[ArchiveAxis, GridAxis, CropAxis], Field(discriminator='kind')] | None = None
     unapplied_requests: list[UnappliedRequest] | None = None
-    advice: Annotated[str, Field(min_length=1, max_length=600, description='用户边改参边提问或请教缺项建议时的简明回复，禁止含本机路径，不可代替用户写入未确认参数')] | None = None
+    advice: DraftAdvice | None = None
     additional_metrics: list[Metric] | None = None
     test_usage: Literal['independent_test', 'development_regression'] | None = None
     sample_evaluation: SampleDefinition | None = None
@@ -177,10 +177,43 @@ class DraftUpdate(ToolInput):
                  'preprocessing' in self.model_fields_set, self.reset)
         if sum(modes) > 1:
             raise ValueError('单项编辑、批量编辑、替换预处理清单和重置只能选一种')
-        if self.advice:
-            from spectrumagent.experiments.conversation import PATHS
-            if PATHS.search(self.advice) or '\\\\' in self.advice:
-                raise ValueError('参数建议须省略本机路径')
+        return self
+
+
+CsvRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]{0,8}$')]
+ColumnRef = Annotated[str, Field(pattern=r'^C[1-9][0-9]{0,8}$')]
+
+
+class CsvProbe(ToolInput):
+    source_ref: CsvRef
+    encoding: Literal['utf-8-sig','gb18030'] | None = None
+    delimiter: Literal[',','\t',';'] | None = None
+    header_row: Annotated[int, Field(ge=0)] | None = None
+
+
+class CsvImportDraft(CsvProbe):
+    name: Annotated[str, Field(min_length=1,max_length=100)] | None = None
+    feature_col_start: ColumnRef | None = None
+    feature_col_end: ColumnRef | None = None
+    feature_col_refs_json: str | None = None
+    target_col_ref: ColumnRef | None = None
+    unlabeled_confirmed: bool | None = None
+    sample_col_ref: ColumnRef | None = None
+    batch_col_ref: ColumnRef | None = None
+    source_col_ref: ColumnRef | None = None
+    wavelength_unit: Literal['nm','um','µm','μm'] | None = None
+    values_stage: Literal['raw_dn','reflectance','absorbance','preprocessed','unknown'] | None = None
+    values_quantity: Literal['dn','reflectance','absorbance','intensity','transformed','unknown'] | None = None
+    values_unit: Annotated[str, Field(min_length=1,max_length=160,pattern=r'^[^\x00-\x1f\x7f]+$')] | None = None
+    ordinary_without_complete_batches: bool | None = None
+    next_intent: Literal['training','inference'] | None = None
+
+    @model_validator(mode='after')
+    def disjoint_options(self):
+        if self.feature_col_refs_json is not None and (self.feature_col_start or self.feature_col_end):
+            raise ValueError('请选择区间或列清单之一')
+        if self.unlabeled_confirmed and self.target_col_ref:
+            raise ValueError('有目标列与无标签声明不能同时指定')
         return self
 
 
@@ -245,6 +278,8 @@ def study_prepare(dialogue, args):
         raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error))) from None
     except (OSError, KeyError, TypeError):
         raise DataError('STUDY_PREPARE_INVALID', '寻优来源无法读取，请核对训练草稿或归档实验。') from None
+    if args.advice:
+        card['study_advice'] = dialogue.redact(owner, args.advice)
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
 
 
@@ -282,6 +317,10 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_prepare', StudySpec,
                       '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
                       lambda args: study_prepare(dialogue, args))
+    registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
+                      lambda args: dialogue.csv_import.inspect(owner_session.get(), args))
+    registry.register('experiments.csv_import_draft', CsvImportDraft, '增量更新 CSV 导入审阅卡，只填用户明确的声明，不发布',
+                      lambda args: dialogue.csv_import.inspect(owner_session.get(), args, draft=True))
     registry.register('experiments.input_inspect', InspectInput,
                       '检查用户提供的输入源引用；只返回文件类型、NPZ字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))

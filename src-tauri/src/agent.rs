@@ -400,7 +400,7 @@ impl AgentRequest {
                 Ok(())
             }
             Self::SpectralTables { action, body } => {
-                if action == "list" && body.is_none() || ["inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
+                if action == "list" && body.is_none() || ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
                     Ok(())
                 } else { Err(invalid_request()) }
             }
@@ -1716,7 +1716,7 @@ mod streaming_tests {
         let (url,method,body)=request.destination(1234)?;
         assert_eq!(url.path(),"/api/v1/agent/spectral-tables");
         assert_eq!(method,Method::GET);assert!(body.is_none());
-        for action in ["inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"] {
+        for action in ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"] {
             let payload=json!({"session_id":"00000000-0000-0000-0000-000000000001"});
             let request=parse_request(json!({"op":"spectral_tables","action":action,"body":payload}))?;
             let (url,method,body)=request.destination(1234)?;
