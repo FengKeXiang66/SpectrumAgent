@@ -5174,6 +5174,557 @@
         }
       }
     },
+    "/api/v1/datasets/{identifier}/annotations/auto/models": {
+      "get": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Models",
+        "operationId": "models_api_v1_datasets__identifier__annotations_auto_models_get",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/start": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Start",
+        "operationId": "start_api_v1_datasets__identifier__annotations_auto_start_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoStart"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/read": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Read",
+        "operationId": "read_api_v1_datasets__identifier__annotations_auto_read_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/cancel": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_api_v1_datasets__identifier__annotations_auto_cancel_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/preview": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Preview",
+        "operationId": "preview_api_v1_datasets__identifier__annotations_auto_preview_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoPreview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/review": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Review",
+        "operationId": "review_api_v1_datasets__identifier__annotations_auto_review_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/pick": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Pick",
+        "operationId": "pick_api_v1_datasets__identifier__annotations_auto_pick_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoPick"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/preparation/start": {
+      "post": {
+        "tags": [
+          "annotation-preparation"
+        ],
+        "summary": "Start",
+        "operationId": "start_api_v1_datasets__identifier__annotations_preparation_start_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareStart"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/preparation/read": {
+      "post": {
+        "tags": [
+          "annotation-preparation"
+        ],
+        "summary": "Read",
+        "operationId": "read_api_v1_datasets__identifier__annotations_preparation_read_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/preparation/cancel": {
+      "post": {
+        "tags": [
+          "annotation-preparation"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_api_v1_datasets__identifier__annotations_preparation_cancel_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/preparation/retry": {
+      "post": {
+        "tags": [
+          "annotation-preparation"
+        ],
+        "summary": "Retry",
+        "operationId": "retry_api_v1_datasets__identifier__annotations_preparation_retry_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/projects": {
       "get": {
         "tags": [
@@ -12700,6 +13251,9 @@
                 "$ref": "#/components/schemas/IntakeLabels"
               },
               {
+                "$ref": "#/components/schemas/AnnotationComplete"
+              },
+              {
                 "$ref": "#/components/schemas/ConfirmAction"
               },
               {
@@ -12764,6 +13318,7 @@
             "discriminator": {
               "propertyName": "kind",
               "mapping": {
+                "annotation_complete": "#/components/schemas/AnnotationComplete",
                 "center_action": "#/components/schemas/CenterAction",
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
@@ -13074,6 +13629,32 @@
         ],
         "title": "AddToPlan"
       },
+      "AnnotationComplete": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "annotation_complete",
+            "title": "Kind"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Cube Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "cube_ids"
+        ],
+        "title": "AnnotationComplete"
+      },
       "AnnotationFlow": {
         "properties": {
           "request_id": {
@@ -13351,6 +13932,186 @@
           "skipped"
         ],
         "title": "AssignedSamples"
+      },
+      "AutoPick": {
+        "properties": {
+          "job_ref": {
+            "type": "string",
+            "pattern": "^a-[a-f0-9]{32}$",
+            "title": "Job Ref"
+          },
+          "point": {
+            "items": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Point"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_ref",
+          "point"
+        ],
+        "title": "AutoPick"
+      },
+      "AutoPreview": {
+        "properties": {
+          "job_ref": {
+            "type": "string",
+            "pattern": "^a-[a-f0-9]{32}$",
+            "title": "Job Ref"
+          },
+          "candidate_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^ac-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_ref"
+        ],
+        "title": "AutoPreview"
+      },
+      "AutoRead": {
+        "properties": {
+          "job_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^a-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AutoRead"
+      },
+      "AutoReview": {
+        "properties": {
+          "job_ref": {
+            "type": "string",
+            "pattern": "^a-[a-f0-9]{32}$",
+            "title": "Job Ref"
+          },
+          "candidate_ref": {
+            "type": "string",
+            "pattern": "^ac-[a-f0-9]{32}$",
+            "title": "Candidate Ref"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "reject"
+            ],
+            "title": "Action"
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_ref",
+          "candidate_ref",
+          "revision",
+          "action"
+        ],
+        "title": "AutoReview"
+      },
+      "AutoStart": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "view": {
+            "$ref": "#/components/schemas/SamView"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "class_mapping": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Class Mapping"
+          },
+          "edge_trim_radius": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Edge Trim Radius",
+            "default": 1
+          },
+          "points_per_side": {
+            "type": "integer",
+            "enum": [
+              8,
+              16
+            ],
+            "title": "Points Per Side",
+            "default": 8
+          },
+          "min_pixels": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 4.0,
+            "title": "Min Pixels",
+            "default": 16
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "view"
+        ],
+        "title": "AutoStart"
       },
       "Axis": {
         "properties": {
@@ -18741,6 +19502,25 @@
         ],
         "title": "PreflightRequest"
       },
+      "PrepareRead": {
+        "properties": {
+          "job_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^p-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PrepareRead"
+      },
       "PrepareSearch": {
         "properties": {
           "session_id": {
@@ -18794,6 +19574,51 @@
           "configuration_version"
         ],
         "title": "PrepareSearch"
+      },
+      "PrepareStart": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+            "title": "Request Id"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Cube Ids"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "superpixels",
+              "sam"
+            ],
+            "title": "Method"
+          },
+          "sam": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoStart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "cube_ids",
+          "method"
+        ],
+        "title": "PrepareStart"
       },
       "PrepareV2": {
         "properties": {

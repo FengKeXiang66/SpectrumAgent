@@ -29,6 +29,17 @@ class IntakeSelect(ToolInput):
     mode: Literal['unlabeled', 'labeled']
 
 
+class AnnotationComplete(ToolInput):
+    kind: Literal['annotation_complete']
+    cube_ids: Annotated[list[Uuid], Field(min_length=1, max_length=1000)]
+
+    @model_validator(mode='after')
+    def unique_cubes(self):
+        if len(set(self.cube_ids)) != len(self.cube_ids):
+            raise ValueError('本次标注范围不能重复')
+        return self
+
+
 class IntakeLabels(ToolInput):
     kind: Literal['intake_create_labels']
     intake_id: Uuid
@@ -197,7 +208,7 @@ class DataProfileRunAction(DataProfileQuery):
 
 
 UiAction = Annotated[
-    IntakeAction | IntakeSelect | IntakeLabels | ConfirmAction | WavelengthAdopt | PairingAction |
+    IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
@@ -211,6 +222,7 @@ INTAKE_COMMANDS = {
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'annotation_complete': '标注完成，配置预处理与训练',
     **INTAKE_COMMANDS, 'intake_create_labels': '创建标签', 'experiment_confirm': '确认执行训练',
     'wavelength_adopt': '采用波长建议', 'experiment_explain': '解释实验结果',
     'study_auto_start': '训练集内自动寻优', 'study_from_archive': '基于归档实验数据寻优',
@@ -313,6 +325,11 @@ def dispatch(machine, action):
         if getattr(machine.tools, 'work', False):
             raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话查看数据体检。')
         return run_data_profile(machine, content, DataProfileRunAction.model_validate(action))
+    if kind == 'annotation_complete':
+        intake = machine.tools.data_intake
+        if not intake: raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
+        return intake.generate(machine, content, '标注后配置', intake.read(machine.session_id),
+                               completed_cube_ids=action['cube_ids'])
     if kind == 'csv_import_update':
         return update_csv_import(machine, content, CsvImportUpdateAction.model_validate(action))
     if kind == 'csv_import_confirm':

@@ -22,6 +22,9 @@ test('assistant transport forwards typed actions without turning them into text'
   assert.deepEqual(requests.sendMessage('session',{ui_action:profile}).body,{ui_action:profile});
   assert.equal(actionLabel({kind:'csv_start_training',table_id:'table'}), '用此 CSV 新建训练方案');
   assert.equal(actionLabel({kind:'inference_from_csv',table_id:'table'}), '用已归档模型预测此表');
+  const completion={kind:'annotation_complete',cube_ids:['first','last']};
+  assert.equal(actionLabel(completion),'标注完成，配置预处理与训练');
+  assert.deepEqual(requests.sendMessage('session',{ui_action:completion}).body,{ui_action:completion});
   assert.deepEqual(requests.sendMessage('session',{content:'好的，确认训练吧'}).body,{content:'好的，确认训练吧'});
 });
 

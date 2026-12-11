@@ -59,7 +59,7 @@ export default function App() {
   const [navigation, setNavigation] = useState<WorkspaceEventData | null>(null);
   const [annotationBatch, setAnnotationBatch] = useState<BatchScope | null>(null);
   const [annotationTargets, setAnnotationTargets] = useState<string[] | null>(null);
-  const [annotationMethod, setAnnotationMethod] = useState<'sam' | 'superpixels'>('sam');
+  const [annotationMethod, setAnnotationMethod] = useState<import('./components/annotation/annotationLevels.ts').AnnotationMode>('sam');
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
   const [previewCandidates, setPreviewCandidates] = useState<Record<string, string>>({});
@@ -315,14 +315,24 @@ export default function App() {
         prepareOnDemand={annotationBatch?.onDemand ? id=>session.prepareCube(id,annotationBatch.authorizationId) : undefined}
         onCanvasFocus={(id,focused)=>session.focusCanvas(id,focused)}
         onNavigationGuardChange={blocked=>{annotationNavigationBlocked.current=blocked;}}
-        onReturnToAssistant={() => setScreen('s01')}
+        onReturnToAssistant={completedCubeIds => {
+          setScreen('s01');
+          if (!completedCubeIds?.length) return;
+          const current = sessionRef.current;
+          if (!current.canSend || current.state.pending) {
+            current.dispatch({ type: 'failed', detail: '标注已保存，暂时无法打开预处理配置。' + (current.sendBlockedReason ?? '请先处理当前对话中待确认的事项。') });
+            return;
+          }
+          void current.request({ ui_action: { kind: 'annotation_complete', cube_ids: completedCubeIds } }, { preserveComposer: true });
+        }}
         onWorkspaceChange={next => { if (navigationCurrent()) changeWorkspace(next); }} refreshVersion={refreshVersions[selected.id] ?? 0}
         previewCandidateRef={previewCandidates[selected.id]}
-        onNavigate={next => {
+        onNavigate={(next, method) => {
           if (!navigationCurrent()) return;
           if (annotationBatchRef.current && !(annotationBatchRef.current.onDemand ? annotationBatchRef.current.targetCubeIds?.includes(next.id) : annotationBatchRef.current.result.readyMembers.some(item => item.cubeId === next.id))) {
             setNavigationError('目标不在当前批次就绪集合中，已停止换图。'); return;
           }
+          if (method) setAnnotationMethod(method);
           void openDataset(next.id, 's05');
         }} />
         : <ProjectLabels onOpenData={() => setScreen('s03')} onCreate={() => { openScreen('s01'); void session.request({ content: '创建标签' }); }} />;

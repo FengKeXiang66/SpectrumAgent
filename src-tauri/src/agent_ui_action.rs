@@ -7,6 +7,7 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiAction {
+    AnnotationComplete { cube_ids: Vec<String> },
     IntakeCheckSameDir { intake_id: String },
     IntakeUsePaired { intake_id: String },
     IntakeAdjustAnnotations { intake_id: String },
@@ -288,6 +289,11 @@ impl UiAction {
     pub(super) fn validate(&self) -> Result<(), ForwardError> {
         let rev = |n| boundary(n <= MAX_SAFE_INTEGER);
         match self {
+            Self::AnnotationComplete { cube_ids } => {
+                boundary((1..=1000).contains(&cube_ids.len()))?;
+                for id in cube_ids { canonical_id(id)?; }
+                boundary(cube_ids.iter().collect::<std::collections::HashSet<_>>().len() == cube_ids.len())
+            }
             Self::IntakeCheckSameDir { intake_id }
             | Self::IntakeUsePaired { intake_id }
             | Self::IntakeAdjustAnnotations { intake_id }

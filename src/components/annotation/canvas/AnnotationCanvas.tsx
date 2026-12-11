@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Preview, SpectrumRegion } from '../../datasets/types.ts';
 import { applyLut, boxRegion, makeLut, pointRegion, type InspectionMode, type LutParameters } from '../display/display.ts';
-import type { Geometry, Label, Pixel, Png, Seed, SegmentsMap, Working } from '../types.ts';
+import type { Geometry, Label, Pixel, Png, ReviewPreview, Seed, SegmentsMap, Working } from '../types.ts';
 import type { Tool } from '../shortcuts.ts';
 import { candidateKey } from '../working.ts';
 import { boxFromPoints, fitViewport, freehandGeometry, imagePoint, rectangle, zoomAt, type Viewport } from './viewport.ts';
 import { blockAction, blockBadge, decodeSegments, hitTest, isBlockClick, type DecodedSegments } from './segments.ts';
 import type { PendingBlockEdit } from '../block-edits.ts';
 import { polygonClick, polygonStartHit, POLYGON_VERTEX_RADIUS, type CanvasPosition } from './polygon.ts';
+import { drawReviewFocus } from './reviewFocus.ts';
 
 export type PromptMode = 'point' | 'box' | 'doodle';
 type Layer = 'base' | 'superpixels' | 'candidates' | 'confirmed';
-type Frame = { layer: Layer; image: HTMLImageElement };
+type Frame = { layer: Layer; image: HTMLImageElement; focusBounds?: ReviewPreview['focus_bounds'] };
 type Props = {
   shape: [number, number, number]; base: Preview | null; segmentation: Png | null; working: Working | null;
   segments: SegmentsMap | null; labels: Label[];
@@ -20,6 +21,8 @@ type Props = {
   selectedKey: string | null; tool: Tool; prompt: PromptMode; disabled: boolean; panHeld: boolean;
   brushPrompt: boolean;
   samMode?: boolean;
+  candidatePick?: boolean; onCandidatePick?(point: [number, number]): void;
+  candidateOverlay?: ReviewPreview | null;
   blockClicksEnabled?: boolean; pendingClicks?: readonly PendingBlockEdit[];
   draft: Geometry | null;
   onSeed(seed: Seed, negative?: boolean, additive?: boolean): void; onGeometry(geometry: Geometry): void; onErase(geometry: Geometry): void;
@@ -124,21 +127,22 @@ export default function AnnotationCanvas(props: Props) {
     setError('');
     // Only working.queue supplies the candidate layer. Never diffuse.candidates.
     const selected = working?.queue.filter(item => !selectedKey || candidateKey(item) === selectedKey) ?? [];
-    const images: { layer: Layer; png: Png }[] = [
+    const images: { layer: Layer; png: Png; focusBounds?: ReviewPreview['focus_bounds'] }[] = [
       ...(base ? [{ layer: 'base' as const, png: base }] : []),
       ...(segmentation ? [{ layer: 'superpixels' as const, png: segmentation }] : []),
       ...selected.map(item => ({ layer: 'candidates' as const, png: item.overlay })),
       ...(working?.overlay ? [{ layer: 'confirmed' as const, png: working.overlay }] : []),
+      ...(props.candidateOverlay ? [{ layer: 'candidates' as const, png: props.candidateOverlay, focusBounds: props.candidateOverlay.focus_bounds }] : []),
     ];
     // onload/onerror instead of img.decode(): decode() can reject on a payload
     // that decodes fine elsewhere, and it never says which layer failed.
     const nextCache = new Map<string, HTMLImageElement>();
-    const load = ({ layer, png }: { layer: Layer; png: Png }) => new Promise<Frame>((resolve, reject) => {
+    const load = ({ layer, png, focusBounds }: typeof images[number]) => new Promise<Frame>((resolve, reject) => {
       const source = `data:image/png;base64,${png?.png_base64}`;
       const cached = imageCache.current.get(source);
-      if (cached) { nextCache.set(source, cached); resolve({ layer, image: cached }); return; }
+      if (cached) { nextCache.set(source, cached); resolve({ layer, image: cached, focusBounds }); return; }
       const image = new Image();
-      image.onload = () => { nextCache.set(source, image); resolve({ layer, image }); };
+      image.onload = () => { nextCache.set(source, image); resolve({ layer, image, focusBounds }); };
       image.onerror = () => reject(new Error(`${layer} 图层`));
       image.src = source;
     });
@@ -150,7 +154,7 @@ export default function AnnotationCanvas(props: Props) {
         }
       });
     return () => { cancelled = true; };
-  }, [base, segmentation, working, selectedKey]);
+  }, [base, segmentation, working, selectedKey, props.candidateOverlay]);
 
   const baseImage = frames.find(item => item.layer === 'base')?.image;
   const mappedBase = useMemo(() => {
@@ -219,6 +223,8 @@ export default function AnnotationCanvas(props: Props) {
       }
     }
     ctx.restore();
+    const focus = visible.candidates ? frames.find(frame => frame.focusBounds)?.focusBounds : null;
+    if (focus) drawReviewFocus(ctx, focus, viewport, size);
     if (polygonDrawing) {
       // Draw handles in screen space, outside the image clip, including edge vertices.
       const vertices = polygon.length ? polygon : props.draft && 'polygon' in props.draft ? props.draft.polygon : [];
@@ -254,7 +260,7 @@ export default function AnnotationCanvas(props: Props) {
         onPointerDown={event => {
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples);
           const pan = panHeld || event.button === 1;
-          const click = tool === 'click' && props.inspection === 'edit';
+          const click = (props.candidatePick || tool === 'click') && props.inspection === 'edit';
           const closing = polygonDrawing && polygonStartHit(polygon, { x, y }, viewport);
           if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || (!p && !closing) || (event.button !== 0 && !((click || (props.samMode && tool === 'diffuse')) && event.button === 2)))) return;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -303,6 +309,7 @@ export default function AnnotationCanvas(props: Props) {
               return;
             }
             const point = imagePoint(x, y, current.view, lines, samples);
+            if (props.candidatePick) { if (point && current.button === 0) props.onCandidatePick?.(point); return; }
             const id = decoded && point ? hitTest(decoded, point[0], point[1]) : null;
             if (id !== null) {
               const action = blockAction(current.button, current.shiftKey);

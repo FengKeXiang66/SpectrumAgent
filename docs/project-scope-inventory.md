@@ -34,10 +34,13 @@
 | 表 | 涉及文件 | SQL 字符串数 |
 |---|---:|---:|
 | `agent_regression_plan` | 1 | 11 |
-| `agent_session` | 29 | 89 |
+| `agent_session` | 30 | 90 |
 | `agent_session_archive` | 7 | 10 |
 | `agent_session_scope` | 4 | 10 |
 | `agent_step_plan` | 1 | 7 |
+| `annotation_auto_job` | 1 | 9 |
+| `annotation_handoff` | 1 | 3 |
+| `annotation_preparation` | 1 | 9 |
 | `annotation_sam_candidate` | 3 | 18 |
 | `annotation_sam_view` | 1 | 3 |
 | `business_operation` | 20 | 45 |
@@ -57,13 +60,13 @@
 | `csv_user_operation` | 8 | 34 |
 | `data_profile_run` | 1 | 3 |
 | `dataset_intake` | 2 | 3 |
-| `dataset_registry` | 35 | 71 |
+| `dataset_registry` | 36 | 73 |
 | `experiment_dialogue` | 5 | 29 |
 | `inference_draft` | 4 | 20 |
 | `inference_foreground_probe` | 1 | 4 |
 | `inference_restart_request` | 2 | 9 |
 | `inference_run` | 3 | 9 |
-| `label` | 18 | 46 |
+| `label` | 19 | 47 |
 | `label_alias` | 3 | 4 |
 | `label_schema` | 7 | 18 |
 | `model_registry` | 2 | 10 |
@@ -74,7 +77,7 @@
 | `preprocess_recipe` | 4 | 14 |
 | `preprocess_recipe_version` | 13 | 32 |
 | `preprocess_run` | 18 | 27 |
-| `project` | 19 | 46 |
+| `project` | 20 | 47 |
 | `project_recipe` | 3 | 9 |
 | `project_resource` | 3 | 12 |
 | `project_trash` | 1 | 4 |
@@ -141,12 +144,15 @@
 | `src-python/spectrumagent/agent/authorization.py:169` · `capture` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
 | `src-python/spectrumagent/agent/clarification_flow.py:44` · `routes_to_draft` | business_operation, business_operation_intent, csv_intake_source, csv_user_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT json_extract(s.document_json,'$.standalone'), o.status FROM csv_user_operation u JOIN csv_intake_source s ON s.id=u.source_` |
 | `src-python/spectrumagent/agent/clarification_flow.py:105` · `generate` | business_operation, business_operation_intent, csv_user_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT o.operation_id,o.status FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference JOIN busi` |
-| `src-python/spectrumagent/agent/data_intake.py:66` · `read` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
-| `src-python/spectrumagent/agent/data_intake.py:71` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
-| `src-python/spectrumagent/agent/data_intake.py:106` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/agent/data_intake.py:410` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? ORDER BY d.ro` |
-| `src-python/spectrumagent/agent/data_intake.py:450` · `generate` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT COUNT(DISTINCT l.name) FROM annotation_confirmation_state c JOIN annotation a ON a.version_id=c.annotation_version_id JOIN ` |
-| `src-python/spectrumagent/agent/data_intake.py:508` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:67` · `read` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:72` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
+| `src-python/spectrumagent/agent/data_intake.py:107` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:423` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? ORDER BY d.ro` |
+| `src-python/spectrumagent/agent/data_intake.py:447` · `generate` | agent_session, annotation_handoff | 结构/维护 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `CREATE TABLE IF NOT EXISTS annotation_handoff ( session_id TEXT PRIMARY KEY REFERENCES agent_session(id) ON DELETE CASCADE, signat` |
+| `src-python/spectrumagent/agent/data_intake.py:452` · `generate` | annotation_handoff | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT signature FROM annotation_handoff WHERE session_id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:460` · `generate` | annotation_handoff | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO annotation_handoff VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET signature=excluded.signature` |
+| `src-python/spectrumagent/agent/data_intake.py:483` · `generate` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT COUNT(DISTINCT l.name) FROM annotation_confirmation_state c JOIN annotation a ON a.version_id=c.annotation_version_id JOIN ` |
+| `src-python/spectrumagent/agent/data_intake.py:541` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/agent/experiment_flow.py:18` · `<module>` | study_draft | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `你是高光谱训练测试实验助手。把自然语言需求转成可校验草稿，通过工具推进，不生成科学数值。 这是分类统一训练入口，人工保存的标注与外部ROI都接入此方案；用户无需先完成旧配方预处理，也无需知道任何“五分类固定版”名称。 用户明确声明实物定义时可experimen` |
 | `src-python/spectrumagent/agent/inference_flow.py:135` · `generate` | inference_restart_request | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `DELETE FROM inference_restart_request WHERE session_id=?` |
 | `src-python/spectrumagent/agent/migrations.py:4` · `<module>` | agent_session, dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `-- G1：LLM 配置（非敏感，key 不在此表，2026-11-12 起 key 密文另存 credential_store 独立文件，仍不入库） CREATE TABLE IF NOT EXISTS llm_settings ( key TEXT PRI` |
@@ -255,6 +261,16 @@
 | `src-python/spectrumagent/annotation/aliases.py:18` · `resolve` | label_alias | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT label_id FROM label_alias WHERE project_id=? AND alias=?` |
 | `src-python/spectrumagent/annotation/aliases.py:33` · `add` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id FROM label WHERE project_id=? AND code=? AND deleted_at IS NULL` |
 | `src-python/spectrumagent/annotation/aliases.py:36` · `add` | label_alias | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT OR IGNORE INTO label_alias(project_id,alias,label_id) VALUES(?,?,?)` |
+| `src-python/spectrumagent/annotation/automatic.py:100` · `__init__` | annotation_auto_job, dataset_registry | 结构/维护 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `CREATE TABLE IF NOT EXISTS annotation_auto_job ( ref TEXT PRIMARY KEY, cube_id TEXT NOT NULL REFERENCES dataset_registry(id) ON DE` |
+| `src-python/spectrumagent/annotation/automatic.py:104` · `__init__` | annotation_auto_job | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE annotation_auto_job SET status='interrupted' WHERE status IN ('queued','running','canceling')` |
+| `src-python/spectrumagent/annotation/automatic.py:109` · `labels` | dataset_registry, label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id,code,name FROM label WHERE project_id=(SELECT project_id FROM dataset_registry WHERE id=?) AND deleted_at IS NULL ORDER ` |
+| `src-python/spectrumagent/annotation/automatic.py:135` · `_load` | annotation_auto_job | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT ref,status,payload FROM annotation_auto_job WHERE cube_id=?` |
+| `src-python/spectrumagent/annotation/automatic.py:147` · `_store` | annotation_auto_job | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE annotation_auto_job SET status=?,payload=? WHERE ref=?` |
+| `src-python/spectrumagent/annotation/automatic.py:171` · `start` | annotation_auto_job | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT COUNT(*) FROM annotation_auto_job WHERE status IN ('queued','running','canceling')` |
+| `src-python/spectrumagent/annotation/automatic.py:187` · `start` | annotation_auto_job | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT INTO annotation_auto_job VALUES (?,?,?,?)` |
+| `src-python/spectrumagent/annotation/automatic.py:189` · `start` | annotation_auto_job | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM annotation_auto_job WHERE cube_id=? AND status NOT IN ('queued','running','canceling') AND ref NOT IN (SELECT ref FROM` |
+| `src-python/spectrumagent/annotation/automatic.py:216` · `_failed` | annotation_auto_job | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT payload FROM annotation_auto_job WHERE ref=? AND cube_id=?` |
+| `src-python/spectrumagent/annotation/automatic.py:224` · `_failed` | annotation_auto_job | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE annotation_auto_job SET status=?,payload=? WHERE ref=?` |
 | `src-python/spectrumagent/annotation/draft.py:141` · `labels` | dataset_registry, label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT l.id,l.code,l.name,l.color_hex FROM label l JOIN dataset_registry d ON d.project_id=l.project_id WHERE d.id=? AND l.deleted` |
 | `src-python/spectrumagent/annotation/engines/sam.py:135` · `__init__` | annotation_sam_candidate, annotation_sam_view, dataset_registry | 结构/维护 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `CREATE TABLE IF NOT EXISTS annotation_sam_view ( ref TEXT PRIMARY KEY, cube_id TEXT NOT NULL REFERENCES dataset_registry(id) ON DE` |
 | `src-python/spectrumagent/annotation/engines/sam.py:239` · `prepare` | annotation_sam_view | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT OR IGNORE INTO annotation_sam_view VALUES (?,?,?,?)` |
@@ -320,6 +336,15 @@
 | `src-python/spectrumagent/annotation/migrations.py:150` · `migrate` | dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM dataset_registry WHERE project_id IS NULL LIMIT 1` |
 | `src-python/spectrumagent/annotation/migrations.py:151` · `migrate` | dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `UPDATE dataset_registry SET project_id=? WHERE project_id IS NULL` |
 | `src-python/spectrumagent/annotation/palette.py:19` · `project_colors` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL` |
+| `src-python/spectrumagent/annotation/preparation.py:49` · `__init__` | annotation_preparation, project | 结构/维护 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `CREATE TABLE IF NOT EXISTS annotation_preparation ( ref TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELET` |
+| `src-python/spectrumagent/annotation/preparation.py:53` · `__init__` | annotation_preparation | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE annotation_preparation SET status='interrupted' WHERE status IN ('queued','running','canceling')` |
+| `src-python/spectrumagent/annotation/preparation.py:62` · `_load` | annotation_preparation | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT status,payload FROM annotation_preparation WHERE project_id=?` |
+| `src-python/spectrumagent/annotation/preparation.py:79` · `_store` | annotation_preparation | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE annotation_preparation SET status=?,payload=? WHERE ref=?` |
+| `src-python/spectrumagent/annotation/preparation.py:116` · `start` | annotation_preparation | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT payload FROM annotation_preparation WHERE project_id=? AND request_id=?` |
+| `src-python/spectrumagent/annotation/preparation.py:123` · `start` | annotation_preparation | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM annotation_preparation WHERE status IN ('queued','running','canceling') LIMIT 1` |
+| `src-python/spectrumagent/annotation/preparation.py:135` · `start` | annotation_preparation | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT INTO annotation_preparation VALUES (?,?,?,?,?)` |
+| `src-python/spectrumagent/annotation/preparation.py:162` · `retry` | annotation_preparation | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM annotation_preparation WHERE status IN ('queued','running','canceling') LIMIT 1` |
+| `src-python/spectrumagent/annotation/preparation.py:172` · `retry` | annotation_preparation | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT INTO annotation_preparation VALUES (?,?,?,?,?)` |
 | `src-python/spectrumagent/annotation/segmentation_resources.py:384` · `cleanup` | dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT id FROM dataset_registry` |
 | `src-python/spectrumagent/annotation/session.py:167` · `_label_ids` | dataset_registry, label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT l.id FROM label l JOIN dataset_registry d ON d.project_id=l.project_id WHERE d.id=? AND l.deleted_at IS NULL ORDER BY l.sor` |
 | `src-python/spectrumagent/annotation/session.py:504` · `_project_saved` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT project_id FROM dataset_registry WHERE id=?` |

@@ -1,0 +1,116 @@
+"""Finishing annotation opens the current batch's configuration, without running it."""
+import json
+from uuid import uuid4
+
+import pytest
+
+from test_experiment_conversation import application, workspace
+from test_ui_actions import action, client, no_llm, step
+from test_workspace_training import imported
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.agent.step_plan import initialize
+from spectrumagent.agent.tools.experiments import DraftUpdate
+from spectrumagent.agent.ui_actions import AnnotationComplete
+from pydantic import ValidationError
+
+
+def test_finish_opens_exact_scope_and_replays_without_running(application, client, tmp_path, monkeypatch):
+    sid, base, _ = imported(application, tmp_path, 3, prepare_training=False)
+    no_llm(monkeypatch)
+    cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids'][:2]
+    # A previous conversation plan must not narrow the explicit annotation scope.
+    with connect_database(base.database) as db:
+        initialize(db)
+        db.execute('INSERT INTO agent_step_plan(session_id,document_json) VALUES (?,?)',
+                   (sid, json.dumps({'preamble':'已导入 oldbatch 数据', 'steps':['配置'], 'no_defaults':False})))
+    request_id = str(uuid4())
+    events = action(client, sid, 'annotation_complete', request_id, cube_ids=cubes)
+    assert step(events, 'experiments.draft_presentation')['draft_revision'] >= 1
+    assert '已打开预处理与训练配置' in events[-1]['content']
+    record = base._read(sid)
+    assert [r['cube_id'] for r in record['document']['workspace_selection']] == cubes
+    assert action(client, sid, 'annotation_complete', request_id, cube_ids=cubes)[-1] == events[-1]
+    assert base._read(sid)['revision'] == record['revision']
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+    history = client.get(f'/api/v1/agent/sessions/{sid}/history').json()['events']
+    assert [e['payload'] for e in history if e['kind'] == 'user' and e['request_id'] == request_id] == [
+        {'content':'标注完成，配置预处理与训练'}]
+
+
+def test_repeat_finish_preserves_edited_configuration(application, client, tmp_path, monkeypatch):
+    sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
+    no_llm(monkeypatch)
+    cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids']
+    action(client, sid, 'annotation_complete', cube_ids=cubes)
+    base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'],
+                                preprocessing=[{'op':'l2'}], model={'n_components':2}))
+    before = base._read(sid)
+    events = action(client, sid, 'annotation_complete', cube_ids=list(reversed(cubes)))
+    assert '保留已修改的参数' in events[-1]['content']
+    after = base._read(sid)
+    assert after['revision'] == before['revision'] and after['document'] == before['document']
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+    # A later saved pixel edit requires fresh immutable training masks.
+    sessions = application.state.annotation_sessions
+    saved = sessions.drafts.get(cubes[0])
+    document = saved['document']
+    document['regions'][0]['geometry']['rows'].append([3,3,1])
+    document['regions'][0]['geometry']['rows'].sort()
+    sessions.drafts.replace(cubes[0], document, saved['revision'])
+    sessions.save(cubes[0])
+    refreshed = action(client, sid, 'annotation_complete', cube_ids=cubes)
+    assert '已打开预处理与训练配置' in refreshed[-1]['content']
+    fresh = base._read(sid)
+    assert fresh['revision'] > after['revision']
+    old_pixels = sum(sum(row['counts'].values()) for row in after['document']['workspace_selection'])
+    new_pixels = sum(sum(row['counts'].values()) for row in fresh['document']['workspace_selection'])
+    assert new_pixels == old_pixels + 1
+
+
+@pytest.mark.parametrize('dirty', [False, True])
+def test_finish_requires_every_image_saved(application, client, tmp_path, monkeypatch, dirty):
+    sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
+    no_llm(monkeypatch)
+    cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids']
+    with connect_database(base.database) as db:
+        if dirty:
+            db.execute('UPDATE annotation_draft SET revision=revision+1 WHERE cube_id=?', (cubes[-1],))
+        else:
+            db.execute('DELETE FROM annotation_confirmation_state WHERE cube_id=?', (cubes[-1],))
+    events = action(client, sid, 'annotation_complete', cube_ids=cubes)
+    assert '1 张未保存或标注已修改' in events[-1]['content']
+    assert base._read(sid) is None
+    assert not any(e.get('tool') == 'experiments.draft_presentation' for e in events)
+
+
+def test_finish_rejects_another_projects_images(application, client, tmp_path, monkeypatch):
+    sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
+    no_llm(monkeypatch)
+    cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids']
+    other = projects.Projects(base.database).create('其他项目')['id']
+    other_sid = client.post('/api/v1/agent/sessions', json={'project_id':other}).json()['id']
+    response = client.post(f'/api/v1/agent/sessions/{other_sid}/messages', json={
+        'ui_action':{'kind':'annotation_complete','cube_ids':cubes}})
+    assert response.status_code == 404 and response.json()['error'] == 'RESOURCE_NOT_FOUND'
+    assert base._read(other_sid) is None
+
+
+def test_finish_explains_insufficient_classes(application, client, tmp_path, monkeypatch):
+    sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
+    no_llm(monkeypatch)
+    cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids']
+    with connect_database(base.database) as db:
+        db.execute("UPDATE label SET is_background=1 WHERE name='pet'")
+    events = action(client, sid, 'annotation_complete', cube_ids=cubes)
+    assert '两个名称互异' in events[-1]['content']
+    assert base._read(sid) is None
+
+
+@pytest.mark.parametrize('fields', [
+    {'cube_ids':[]}, {'cube_ids':['invalid']}, {'cube_ids':[str(uuid4())] * 2},
+    {'cube_ids':[str(uuid4())], 'extra':True}, {'cube_ids':[str(uuid4())] * 1001},
+])
+def test_completion_contract_is_closed_and_bounded(fields):
+    with pytest.raises(ValidationError):
+        AnnotationComplete(kind='annotation_complete', **fields)

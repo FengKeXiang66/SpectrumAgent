@@ -45,13 +45,14 @@ const callbacks=pointerNames.map(name=>`const ${name}=${find(node=>ts.isJsxAttri
 const compiled=ts.transpileModule(callbacks,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 
 // Execute actual pointer handlers; this harness supplies state and DOM boundaries only.
-function canvas({tool='polygon',inspection='edit',samMode=false}={}){
-  return new Function('helpers','initialTool','inspection','samMode',`
+function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=false}={}){
+  return new Function('helpers','initialTool','inspection','samMode','candidatePick',`
     const {imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion}=helpers;
     const tool=initialTool,viewport={scale:1,x:0,y:0},lines=100,samples=100,panHeld=false,prompt='point';
     const polygonDrawing=tool==='polygon'&&inspection==='edit';let polygon=[],disabled=false,points=[],cursorUpdates=0;
     const events=[],drag={current:null},decoded=null;
-    const props={inspection,samMode,blockClicksEnabled:false,brushPrompt:false,
+    const props={inspection,samMode,candidatePick,blockClicksEnabled:false,brushPrompt:false,
+      onCandidatePick:point=>events.push(['pick',point]),
       onGeometry:value=>events.push(['geometry',value]),onErase:value=>events.push(['erase',value]),
       onSpectrum:value=>events.push(['spectrum',value]),onSeed:(...args)=>events.push(['seed',...args])};
     const setPoints=value=>{points=value;},setPolygon=value=>{polygon=typeof value==='function'?value(polygon):value;};
@@ -64,8 +65,16 @@ function canvas({tool='polygon',inspection='edit',samMode=false}={}){
       up:(x,y)=>onPointerUp(event(x,y)),cancel:onPointerCancel,
       click(x,y,button=0){onPointerDown(event(x,y,button));onPointerUp(event(x,y,button));},
       disable(){disabled=true;},get vertices(){return polygon;},get cursorUpdates(){return cursorUpdates;}};
-  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion},tool,inspection,samMode);
+  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion},tool,inspection,samMode,candidatePick);
 }
+
+test('L2 canvas clicks select generated regions; drags pan and spectrum stays read-only',()=>{
+  const ui=canvas({tool:'diffuse',candidatePick:true});ui.click(10.5,20.5);
+  ui.down(10,20);ui.move(40,50);ui.up(40,50);
+  assert.deepEqual(ui.events,[['pick',[20,10]]]);
+  const spectrum=canvas({tool:'diffuse',candidatePick:true,inspection:'point'});spectrum.click(10.5,20.5);
+  assert.deepEqual(spectrum.events,[['spectrum',{l0:20,l1:21,s0:10,s1:11}]]);
+});
 
 test('actual canvas closes with one start click and emits geometry exactly once',()=>{
   const ui=canvas();ui.click(10.5,10.5);ui.click(40.5,10.5);ui.click(40.5,40.5);

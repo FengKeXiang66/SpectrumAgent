@@ -1,6 +1,7 @@
 // Wire contracts: Rust AnnotationRequest (R21), Python api/annotations.py.
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Pixel = [number, number]; // [line, sample], never canvas [x,y].
+export type ReviewPreview = Png & { focus_bounds?: [number, number, number, number] | null };
 export type Seed = { point: Pixel } | { box: [number, number, number, number] } | { doodle: Pixel[] };
 export type Geometry = { superpixels: number[] } | { polygon: Pixel[] };
 export type EditAction = 'confirm' | 'erase' | 'uncertain';

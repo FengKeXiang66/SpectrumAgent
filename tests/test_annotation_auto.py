@@ -1,0 +1,321 @@
+"""L2 HTTP lifecycle, archived-model numerics and protection of human labels."""
+import json
+from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from spectral.io import envi
+
+from test_experiments import workspace, config_for
+from test_sam_annotation import scene
+from backend.database import connect_database
+from backend.identity import EngineIdentity
+from spectrumagent.app import create_app
+from spectrumagent.annotation.automatic import AutoStart, AutoRead, AutoReview, AutoPick, AutoPreview, object_mask, foreground_points
+from spectrumagent.annotation.auto_model import AnnotationModel
+from spectrumagent.annotation.labels import LabelStore, SimpleLabelRequest
+from spectrumagent.annotation.raster import decode_rle
+from spectrumagent.data import DataError
+from spectrumagent.experiments.schema import ExperimentConfig
+
+
+def wait(service, cube, ref):
+    deadline = monotonic()+12
+    while monotonic() < deadline:
+        job = service.read(cube, ref)
+        if job['status'] not in ('queued', 'running', 'canceling'):
+            return job
+        sleep(.01)
+    raise AssertionError('Automatic annotation worker did not finish')
+
+
+def masks(shape=(12, 18)):
+    first = np.zeros(shape, bool); first[2:8, 3:9] = True
+    second = np.zeros(shape, bool); second[2:8, 11:17] = True
+    return [{'segmentation': mask, 'predicted_iou': .95, 'stability_score': .99}
+            for mask in [first, first.copy(), second, np.ones(shape, bool)]]
+
+
+@pytest.fixture
+def auto(scene, monkeypatch):
+    app, identity, cube, label, data = scene
+    service = app.state.automatic_annotation
+    service.sam.weight_hash = 'b'*64
+    monkeypatch.setattr(service, '_masks', lambda *args: masks())
+    yield service, app, identity, cube, label, data
+    service.executor.shutdown(wait=True)
+
+
+def start(service, cube, **overrides):
+    return service.start(cube, AutoStart(revision=service.sessions._state(cube).revision,
+        view={'bands': [5, 3, 1]}, min_pixels=4, **overrides))['job_ref']
+
+
+def test_pick_and_preview_use_canvas_coordinates_without_accepting_regions(auto):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    service,app,identity,cube,_,_=auto
+    ref=start(service,cube);job=wait(service,cube,ref)
+    picked=service.pick(cube,AutoPick(job_ref=ref,point=[4,12]))
+    assert picked['candidate_ref'] == job['candidates'][1]['candidate_ref']
+    assert service.pick(cube,AutoPick(job_ref=ref,point=[0,0]))['candidate_ref'] is None
+    with pytest.raises(DataError):service.pick(cube,AutoPick(job_ref=ref,point=[12,0]))
+    preview=service.preview(cube,AutoPreview(job_ref=ref,candidate_ref=job['candidates'][0]['candidate_ref']))
+    rgba=np.asarray(Image.open(BytesIO(base64.b64decode(preview['png_base64']))).convert('RGBA'))
+    assert rgba[4,12,3] > 0, 'Other pending objects must remain visible while one is selected'
+    assert preview['focus_bounds'] == [2,3,8,9], 'Screen-space focus must follow the selected original object'
+    assert tuple(rgba[2,3]) == (255,230,0,255), 'Selected outline must be opaque and distinct from pending fill'
+    assert tuple(rgba[1,3]) == (12,18,26,255), 'Dark keyline keeps focus visible on bright objects'
+    assert tuple(rgba[4,12]) == (34,211,238,85)
+    other=service.preview(cube,AutoPreview(job_ref=ref,candidate_ref=job['candidates'][1]['candidate_ref']))
+    assert other['focus_bounds'] == [2,11,8,17]
+    overview=service.preview(cube,AutoPreview(job_ref=ref))
+    assert overview['focus_bounds'] is None
+    assert service.sessions.drafts.get(cube) is None
+    with TestClient(app,headers={'Authorization':'Bearer '+identity.token}) as client:
+        root=f'/api/v1/datasets/{cube}/annotations/auto/pick'
+        assert client.post(root,json={'job_ref':ref,'point':[4,12]}).json() == picked
+        assert client.post(root,json={'job_ref':ref,'point':[-1,0]}).status_code == 400
+
+
+def test_scanner_bands_are_filtered_but_boundary_objects_get_small_object_prompts():
+    mask=np.zeros((100,200),bool);mask[:,0:8]=True
+    assert object_mask({'segmentation':mask},mask.shape) is None
+    mask[:]=False;mask[20:40,0:8]=True
+    assert object_mask({'segmentation':mask},mask.shape) is not None
+    rgb=np.zeros((100,200,3),np.uint8);rgb[:,0:8]=255;rgb[40:47,90:98]=200
+    points=foreground_points(rgb)
+    assert len(points) == 1
+    x,y=points[0]*[200,100];assert 90<=x<98 and 40<=y<47
+
+
+def test_nested_masks_produce_one_complete_candidate_and_keep_existing_labels(auto,monkeypatch):
+    service,_,_,cube,label,_=auto
+    whole=np.zeros((12,18),bool);whole[2:10,3:11]=True
+    part=np.zeros((12,18),bool);part[3:8,4:9]=True
+    monkeypatch.setattr(service,'_masks',lambda *args:[{'segmentation':part,'predicted_iou':.99}, {'segmentation':whole,'predicted_iou':.9}])
+    ref=start(service,cube);job=wait(service,cube,ref)
+    assert len(job['candidates']) == 1 and job['candidates'][0]['pixel_count'] == 36
+    service.review(cube,AutoReview(job_ref=ref,candidate_ref=job['candidates'][0]['candidate_ref'],revision=0,action='accept',label_id=label['id']))
+    repeated=wait(service,cube,start(service,cube))
+    assert repeated['candidates'] == [] and repeated['covered_count'] > 0
+    assert service.sessions._state(cube).revision == 1
+
+
+def test_real_http_candidates_preview_review_save_restart_and_idempotency(auto, workspace):
+    service, app, identity, cube, label, _ = auto
+    with TestClient(app, headers={'Authorization': 'Bearer '+identity.token}) as client:
+        root = f'/api/v1/datasets/{cube}/annotations/auto'
+        assert client.get(root+'/models').json() == {'items': []}
+        response = client.post(root+'/start', json={'revision': 0, 'view': {'bands': [5, 3, 1]}, 'min_pixels': 4})
+        assert response.status_code == 200, response.text
+        ref = response.json()['job_ref']
+        job = wait(service, cube, ref)
+        assert job['status'] == 'ready', job
+        assert len(job['candidates']) == 2  # Duplicate and whole-image background removed.
+        assert all(c['pixel_count'] == 16 for c in job['candidates'])
+        assert service.sessions.drafts.get(cube) is None  # Generation is never acceptance.
+        preview = client.post(root+'/preview', json={'job_ref': ref})
+        assert preview.status_code == 200 and preview.json()['png_base64']
+        request = dict(job_ref=ref, candidate_ref=job['candidates'][0]['candidate_ref'],
+                       revision=0, action='accept', label_id=label['id'])
+        accepted = client.post(root+'/review', json=request)
+        assert accepted.status_code == 200, accepted.text
+        assert client.post(root+'/review', json=request).json() == accepted.json()
+        assert client.post(root+'/read', json={'job_ref': ref}).json()['candidates'][1]['status'] == 'pending'
+        request.update(candidate_ref=job['candidates'][1]['candidate_ref'], revision=1)
+        assert client.post(root+'/review', json=request).status_code == 200
+        state = service.sessions._state(cube)
+        assert np.count_nonzero(state.label_map >= 0) == 32
+        document = service.sessions.drafts.get(cube)['document']
+        assert len(document['regions']) == 2
+        provenance = document['regions'][0]['provenance']
+        assert provenance['review_status'] == 'human_accepted'
+        assert provenance['segmentation_model']['weight_hash'] == 'b'*64
+        assert provenance['original_rows'] and provenance['edge_trim']['radius'] == 1
+        saved = client.post(f'/api/v1/datasets/{cube}/annotations/save', json={})
+        assert saved.status_code == 200, saved.text
+        assert service.sessions.read_version(saved.json()['id'])['document'] == document
+    restarted = create_app(workspace, EngineIdentity())
+    recovered = restarted.state.automatic_annotation.read(cube, ref)
+    assert [c['status'] for c in recovered['candidates']] == ['accepted', 'accepted']
+
+
+def test_generation_excludes_existing_and_review_protects_new_human_pixels(auto):
+    service, _, _, cube, label, _ = auto
+    mask = np.zeros((12, 18), bool); mask[4, 4] = True
+    service.sessions.edit(cube, mask, action='confirm', label_id=label['id'])
+    ref = start(service, cube)
+    job = wait(service, cube, ref)
+    assert job['status'] == 'ready', job
+    assert job['candidates'][0]['pixel_count'] == 15
+    changed = np.zeros_like(mask); changed[4, 5] = True
+    service.sessions.edit(cube, changed, action='uncertain')
+    revision = service.sessions._state(cube).revision
+    request = AutoReview(job_ref=ref, candidate_ref=job['candidates'][0]['candidate_ref'],
+        revision=revision, action='accept', label_id=label['id'])
+    with pytest.raises(DataError) as caught:
+        service.review(cube, request)
+    assert caught.value.code == 'AUTO_OVERLAP'
+    assert service.sessions._state(cube).label_map[4, 5] == -2
+    request.candidate_ref = job['candidates'][1]['candidate_ref']
+    service.review(cube, request)  # Non-overlapping candidates survive unrelated human edits.
+
+
+def test_revision_source_reject_and_undo_rules(auto):
+    service, _, _, cube, label, _ = auto
+    ref = start(service, cube); job = wait(service, cube, ref)
+    first, second = job['candidates']
+    accepted = AutoReview(job_ref=ref, candidate_ref=first['candidate_ref'], revision=0,
+                         action='accept', label_id=label['id'])
+    service.review(cube, accepted)
+    with pytest.raises(DataError) as caught:
+        service.review(cube, AutoReview(job_ref=ref, candidate_ref=second['candidate_ref'],
+                                       revision=0, action='accept', label_id=label['id']))
+    assert caught.value.code == 'DRAFT_REVISION_CONFLICT'
+    service.sessions.undo(cube)
+    accepted.revision = service.sessions._state(cube).revision
+    with pytest.raises(DataError) as consumed:
+        service.review(cube, accepted)
+    assert consumed.value.code == 'AUTO_ALREADY_REVIEWED'
+    rejected = AutoReview(job_ref=ref, candidate_ref=second['candidate_ref'], revision=accepted.revision, action='reject')
+    before = service.sessions._state(cube).revision
+    assert service.review(cube, rejected)['status'] == 'rejected'
+    assert service.review(cube, rejected)['status'] == 'rejected'
+    assert service.sessions._state(cube).revision == before
+
+
+def test_background_cancel_is_responsive_and_never_writes_labels(auto, monkeypatch):
+    service, _, _, cube, _, _ = auto
+    entered, release = Event(), Event()
+    def slow(cube, request, check, progress):
+        entered.set(); release.wait(5); check(); return masks()
+    monkeypatch.setattr(service, '_masks', slow)
+    ref = start(service, cube)
+    try:
+        assert entered.wait(3)
+        assert service.cancel(cube, ref)['status'] == 'canceling'
+    finally:
+        release.set()
+    assert wait(service, cube, ref)['status'] == 'canceled'
+    assert service.sessions.drafts.get(cube) is None
+
+
+@pytest.mark.parametrize('kind', ['plsda', 'rf', 'svm'])
+def test_archived_classifier_is_loaded_readonly_and_matches_pixel_prediction(auto, tmp_path, kind):
+    service, app, _, cube, label, data = auto
+    config = config_for(tmp_path)
+    config['wavelengths_nm'] = config['wavelengths_nm'][:8]
+    for spec in (config['train'], config['test']):
+        path = spec['paths'][0]
+        with np.load(path) as archive:
+            X, y = archive['X'][:, :8].copy(), archive['y'].copy()
+        np.savez(path, X=X, y=y, wavelengths_nm=config['wavelengths_nm'])
+    config['classes'] = {1: 'PP', 2: 'PE'}
+    if kind == 'rf':
+        config['model'] = {'kind':'rf', 'n_estimators':10, 'random_state':42}
+    elif kind == 'svm':
+        config['model'] = {'kind':'svm', 'kernel':'linear', 'C':1}
+    result = app.state.experiments.run(ExperimentConfig.model_validate(config))
+    identifier = result['experiment_id']
+    second = LabelStore(service.paths.database).add(SimpleLabelRequest(project_id=label['project_id'], name='PE', color_hex='#ff0000'))
+    source = tmp_path / 'source' / 'model-scene.hdr'
+    envi.save_image(str(source), data, ext='.dat', metadata={'wavelength': config['wavelengths_nm'], 'wavelength units': 'nm'})
+    cube = str(service.registry.import_path(str(source)).datasets[0].id)
+    model = app.state.experiments.archive.load_model(identifier)
+    frozen = service.archive.model_metadata(identifier)['sha256']
+    mapping = {'1': label['id'], '2': second['id']}
+    ref = start(service, cube, model_id=identifier, class_mapping=mapping)
+    job = wait(service, cube, ref)
+    assert job['status'] == 'ready', job
+    internal = service._load(cube, ref)['candidates'][0]
+    core = decode_rle(internal['rows'], (12, 18))
+    prediction = model.predict(data[core], config['wavelengths_nm'])
+    rec = internal['recommendation']
+    assert rec['valid_pixels'] == int(core.sum())
+    assert rec['class_votes'] == {str(i): int((prediction == i).sum()) for i in (1, 2)}
+    assert service.archive.model_metadata(identifier)['sha256'] == frozen
+    listing = service.models(cube)['items']
+    assert next(m for m in listing if m['id'] == identifier)['classes'][0]['label_id'] == label['id']
+    with pytest.raises(DataError) as bad:
+        start(service, cube, model_id=identifier, class_mapping={'1': 'wrong'})
+    assert bad.value.code == 'AUTO_CLASS_MAPPING'
+
+
+def test_model_adapter_uses_full_neighborhood_and_frozen_nonlinear_pipeline():
+    from scipy.ndimage import uniform_filter
+    from spectrumagent.experiments.pipeline import SpectralPipeline
+    from spectrumagent.experiments.schema import SNV
+    data = np.random.default_rng(45).uniform(.1, 1, (9, 10, 4)).astype(np.float32)
+    model = SimpleNamespace(classes_=np.array([1, 2]), config=SimpleNamespace(train=SimpleNamespace()), seen=[])
+    pipeline = SpectralPipeline([SNV(op='snv')]); pipeline.fit_transform(data.reshape(-1, 4))
+    def response(X, wave):
+        model.seen.extend(X.copy()); transformed = pipeline.transform(X)
+        return np.column_stack([transformed[:, 0], -transformed[:, 0]])
+    model.decision_function = response
+    meta = {'classes': {1:'A',2:'B'}, 'wavelengths_nm':[1,2,3,4], 'neighborhood':3, 'score_definition':'test'}
+    archive = SimpleNamespace(model_metadata=lambda _:meta, load_model=lambda _:model)
+    adapter = AnnotationModel(archive, 'trusted', [{'id':'a'}, {'id':'b'}], {'1':'a','2':'b'})
+    dataset = SimpleNamespace(wavelengths=[1,2,3,4], metadata={'wavelength units':'nm'},
+                              read_region=lambda a,b,c,d:data[a:b,c:d])
+    adapter.prepare(dataset)
+    mask = np.zeros((9,10), bool); mask[1:8,1:9]=True
+    rec = adapter.classify(dataset, mask, lambda:None)
+    expected = uniform_filter(data.astype(np.float64), size=(3,3,1))[2:7,2:8].reshape(-1,4).astype(np.float32)
+    np.testing.assert_allclose(np.asarray(model.seen), expected, rtol=1e-6)
+    assert rec['valid_pixels'] == 30
+
+
+def test_adapter_does_not_apply_scale_factor_twice():
+    data = np.arange(6*6*3, dtype=np.float64).reshape(6,6,3)/1000+.1
+    seen = []
+    def response(X, wave):
+        seen.extend(X.copy()); return np.tile([1., 0.], (len(X),1))
+    model = SimpleNamespace(classes_=np.array([1,2]), config=SimpleNamespace(train=SimpleNamespace()), decision_function=response)
+    meta = {'classes':{1:'A',2:'B'}, 'wavelengths_nm':[1,2,3], 'neighborhood':1, 'score_definition':'test'}
+    adapter = AnnotationModel(SimpleNamespace(model_metadata=lambda _:meta,load_model=lambda _:model),
+                              'trusted',[{'id':'a'},{'id':'b'}],{'1':'a','2':'b'})
+    dataset = SimpleNamespace(wavelengths=[1,2,3], metadata={'wavelength units':'nm','scale_factor':10000,'scale_applied':True},
+                              read_region=lambda a,b,c,d:data[a:b,c:d])
+    adapter.prepare(dataset); adapter.classify(dataset,np.ones((6,6),bool),lambda:None)
+    np.testing.assert_allclose(np.asarray(seen),data.reshape(-1,3),rtol=1e-6)
+
+
+def test_source_changes_and_cross_project_requests_cannot_apply_candidates(auto):
+    from spectrumagent.projects import Projects, bind
+    service, app, identity, cube, label, _ = auto
+    ref = start(service,cube); job=wait(service,cube,ref)
+    other = Projects(service.paths.database).create('隔离项目')
+    with bind(other['id']):
+        for action in (lambda:service.read(cube,ref),lambda:service.models(cube)):
+            with pytest.raises(DataError) as forbidden:
+                action()
+            assert forbidden.value.code == 'RESOURCE_NOT_FOUND'
+    dataset,_=service.registry.get(cube)
+    with open(dataset.data_path,'r+b') as stream:
+        stream.seek(0);stream.write(np.float32(.789).tobytes())
+    request=AutoReview(job_ref=ref,candidate_ref=job['candidates'][0]['candidate_ref'],revision=0,
+                       action='accept',label_id=label['id'])
+    with pytest.raises(DataError) as changed:
+        service.review(cube,request)
+    assert changed.value.code == 'SOURCE_CHANGED'
+    assert service.sessions.drafts.get(cube) is None
+
+
+def test_failed_generation_and_invalid_http_bodies_are_explicit(auto,monkeypatch):
+    service,app,identity,cube,_,_=auto
+    def failed(*args):raise DataError('SAM_NOT_INSTALLED','请安装本地模型')
+    monkeypatch.setattr(service,'_masks',failed)
+    ref=start(service,cube);job=wait(service,cube,ref)
+    assert job['status']=='failed' and job['error']['code']=='SAM_NOT_INSTALLED'
+    assert service.sessions.drafts.get(cube) is None
+    with TestClient(app,headers={'Authorization':'Bearer '+identity.token}) as client:
+        root=f'/api/v1/datasets/{cube}/annotations/auto'
+        for body in ({'revision':0,'view':{'bands':[1,2,3]},'points_per_side':1024},
+                     {'revision':0,'view':{'bands':[1,2,3]},'edge_trim_radius':-1},
+                     {'revision':0,'view':{'bands':[1,2,3]},'url':'https://example.com'}):
+            assert client.post(root+'/start',json=body).status_code==400

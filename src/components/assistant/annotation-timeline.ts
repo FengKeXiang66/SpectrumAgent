@@ -24,7 +24,8 @@ export function annotationChoices(entries:ChatEntry[]):Map<number,AnnotationChoi
     // Only a server-owned selection payload can create a business choice.
     // Neither prior annotation intent nor words in prose grant a new choice.
     if(reply>=0&&!prepared&&(replyEntry?.event==='done'||replyEntry?.event==='error')
-        &&Array.isArray(replyEntry.data.annotation_target_cube_ids)) {
+        &&Array.isArray(replyEntry.data.annotation_target_cube_ids)
+        && !(replyEntry.event==='done' && replyEntry.data.data_intake)) {
       const nextRows=entries.slice(end+1,starts[turn+2]??entries.length);
       const recordedMode=nextRows.find(row=>row.event==='done'&&!!row.data.annotation_mode);
       const selected=recordedMode?.event==='done'?recordedMode.data.annotation_mode:undefined;

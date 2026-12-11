@@ -10,7 +10,7 @@ The application owns this service for exactly its engine/session lifetime.
 from collections import OrderedDict, deque
 from dataclasses import asdict
 from pathlib import Path
-from threading import Lock
+from threading import Lock, current_thread
 from time import monotonic
 from uuid import uuid4
 import ctypes
@@ -246,6 +246,9 @@ class BatchPrepareService:
         The scope path never persists or freezes a version: version determination
         belongs to the step before modeling (2026-11-13 ruling).
         """
+        tasks = getattr(self.engine, 'preparation_tasks', None)
+        if tasks and current_thread() is not tasks.worker:
+            return tasks.run_sync(lambda: self.prepare(dataset_version_id, retry_of, cube_ids=cube_ids))
         started = self.clock()
         with self._execution_lock:
             parent = self.receipts.get(retry_of) if retry_of else None

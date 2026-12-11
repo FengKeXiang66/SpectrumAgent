@@ -16,7 +16,7 @@ export function annotationBadge(status: JsonProjectionStatus | null | undefined,
   if (!status.exists) {
     const saved = savedCount > 0 ? '标注已保存，但 JSON 标注文件缺失。' : '';
     return { label: '未标注', tone: 'absent',
-      detail: `${saved}尚未生成该图的 JSON 标注文件；保存并聚合后生成。` };
+      detail: `${saved}尚未生成该图的 JSON 标注文件；保存标注后生成。` };
   }
   const parts = [
     status.filename ? `文件名 ${status.filename}` : '',

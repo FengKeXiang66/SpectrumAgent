@@ -48,6 +48,17 @@ where
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnnotationRequest {
+    PreparationStart { id: String, body: Value },
+    PreparationRead { id: String, body: Value },
+    PreparationCancel { id: String, body: Value },
+    PreparationRetry { id: String, body: Value },
+    AutoPick { id: String, body: Value },
+    AutoModels { id: String },
+    AutoStart { id: String, body: Value },
+    AutoRead { id: String, body: Value },
+    AutoCancel { id: String, body: Value },
+    AutoPreview { id: String, body: Value },
+    AutoReview { id: String, body: Value },
     SamStatus {},
     SamView { id: String, body: Value },
     SamPredict { id: String, body: Value },
@@ -236,6 +247,10 @@ pub fn parse_request(value: Value) -> Result<AnnotationRequest, ForwardError> {
 impl AnnotationRequest {
     fn id(&self) -> Option<&str> {
         match self {
+            Self::PreparationStart { id, .. } | Self::PreparationRead { id, .. }
+            | Self::PreparationCancel { id, .. } | Self::PreparationRetry { id, .. }
+            | Self::AutoPick { id, .. } | Self::AutoModels { id } | Self::AutoStart { id, .. } | Self::AutoRead { id, .. }
+            | Self::AutoCancel { id, .. } | Self::AutoPreview { id, .. } | Self::AutoReview { id, .. } => Some(id),
             Self::SamView { id, .. } | Self::SamPredict { id, .. } | Self::SamTrim { id, .. } | Self::SamAccept { id, .. } | Self::SamReject { id, .. } => Some(id),
             Self::SamStatus {} => None,
             Self::Superpixels { id, .. }
@@ -263,6 +278,12 @@ impl AnnotationRequest {
             uuid(id, "INVALID_DATASET_ID")?;
         }
         let valid = match self {
+            Self::AutoModels { .. } => true,
+            Self::PreparationStart { body, .. } | Self::PreparationRead { body, .. }
+            | Self::PreparationCancel { body, .. } | Self::PreparationRetry { body, .. }
+            | Self::AutoPick { body, .. } | Self::AutoStart { body, .. } | Self::AutoRead { body, .. } | Self::AutoCancel { body, .. }
+            | Self::AutoPreview { body, .. } | Self::AutoReview { body, .. } =>
+                body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::SamView { body, .. } | Self::SamPredict { body, .. } | Self::SamTrim { body, .. } | Self::SamAccept { body, .. } | Self::SamReject { body, .. } => body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::Superpixels {
                 n_segments,
@@ -379,6 +400,24 @@ impl AnnotationRequest {
         }
         // R21: management operations have no dataset id and use literal paths.
         match self {
+            Self::PreparationStart { id, body } | Self::PreparationRead { id, body }
+            | Self::PreparationCancel { id, body } | Self::PreparationRetry { id, body } => {
+                let action = match self { Self::PreparationStart { .. } => "start", Self::PreparationRead { .. } => "read",
+                    Self::PreparationCancel { .. } => "cancel", _ => "retry" };
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/preparation/{action}"));
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
+            Self::AutoModels { id } => {
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/auto/models"));
+                return Ok((url, Method::GET, None));
+            }
+            Self::AutoPick { id, body } | Self::AutoStart { id, body } | Self::AutoRead { id, body } | Self::AutoCancel { id, body }
+            | Self::AutoPreview { id, body } | Self::AutoReview { id, body } => {
+                let action = match self { Self::AutoPick { .. } => "pick", Self::AutoStart { .. } => "start", Self::AutoRead { .. } => "read",
+                    Self::AutoCancel { .. } => "cancel", Self::AutoPreview { .. } => "preview", _ => "review" };
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/auto/{action}"));
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
             Self::SamStatus {} => {
                 url.set_path("/api/v1/annotations/sam/status");
                 return Ok((url, Method::GET, None));
@@ -576,6 +615,22 @@ mod tests {
         }
         assert!(super::parse_request(json!({"op":"sam_view","id":"../bad","body":{}})).is_err());
         assert!(super::parse_request(json!({"op":"sam_status","url":"https://example.com"})).is_err());
+    }
+    #[test]
+    fn automatic_routes_are_bounded_to_dataset_annotations() {
+        let id = "10000000-0000-4000-8000-000000000001";
+        for action in ["start", "read", "cancel", "preview", "review", "pick"] {
+            let request = super::parse_request(json!({"op": format!("auto_{action}"), "id":id,"body":{}})).unwrap();
+            let (url, method, body) = request.destination(12345).unwrap();
+            assert_eq!(url.path(), format!("/api/v1/datasets/{id}/annotations/auto/{action}"));
+            assert_eq!(method, reqwest::Method::POST);
+            assert_eq!(body, Some(json!({})));
+        }
+        let request = super::parse_request(json!({"op":"auto_models","id":id})).unwrap();
+        assert_eq!(request.destination(12345).unwrap().1, reqwest::Method::GET);
+        assert!(super::parse_request(json!({"op":"auto_read","id":"../other","body":{}})).is_err());
+        assert!(super::parse_request(json!({"op":"auto_read","id":id,"body":{},"url":"https://example.com"})).is_err());
+        assert!(super::parse_request(json!({"op":"auto_start","id":id,"body":{"large":"x".repeat(65536)}})).is_err());
     }
     use super::*;
     use serde_json::json;
@@ -1297,4 +1352,21 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn batch_preparation_uses_fixed_bounded_annotation_routes() -> Result<(), ForwardError> {
+        for action in ["start", "read", "cancel", "retry"] {
+            let body = json!({"job_ref":"p-0123456789abcdef0123456789abcdef"});
+            let request = parse_request(json!({"op":format!("preparation_{action}"),"id":ID,"body":body}))?;
+            let (url,method,forwarded) = request.destination(4321)?;
+            assert_eq!(url.path(),format!("/api/v1/datasets/{ID}/annotations/preparation/{action}"));
+            assert_eq!(method,Method::POST); assert_eq!(forwarded,Some(body));
+        }
+        for invalid in [
+            json!({"op":"preparation_read","id":"../escape","body":{}}),
+            json!({"op":"preparation_start","id":ID,"body":[],"url":"https://example.com"}),
+            json!({"op":"preparation_start","id":ID,"body":{"huge":"x".repeat(65536)}}),
+        ] { assert!(parse_request(invalid).is_err()); }
+        Ok(())
+    }
+
 }

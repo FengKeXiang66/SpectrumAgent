@@ -99,9 +99,17 @@ def create_app(paths, identity):
     app.state.experiments = ExperimentService(paths)
     app.state.experiments.archive.recover_interrupted()
     app.include_router(make_experiments_router(app.state.experiments))
+    from spectrumagent.annotation.automatic import AutomaticAnnotation
+    from spectrumagent.api.annotation_auto import make_router as make_auto_annotation_router
+    app.state.automatic_annotation = AutomaticAnnotation(app.state.sam_engine, app.state.experiments)
+    app.include_router(make_auto_annotation_router(app.state.automatic_annotation))
     app.state.dataset_scope = DatasetScope(registry)
     app.state.annotation_batch = BatchPrepareService(app.state.dataset_scope, app.state.superpixel_engine,
                                                     app.state.annotation_sessions)
+    from spectrumagent.annotation.preparation import Preparation
+    from spectrumagent.api.annotation_preparation import make_router as make_preparation_router
+    app.state.annotation_preparation = Preparation(app.state.annotation_batch, app.state.automatic_annotation)
+    app.include_router(make_preparation_router(app.state.annotation_preparation))
     # Keep legacy tables readable for existing records and deletion cleanup.
     from spectrumagent.training_set.migrations import migrate as migrate_legacy_training_sets
     with connect_database(paths.database) as db:

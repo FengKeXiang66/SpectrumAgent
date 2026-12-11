@@ -193,6 +193,7 @@ def test_foreground_and_inline_actions_use_current_revision(application, client,
 
 @pytest.mark.parametrize('body', [
     {'ui_action': {'kind': 'unknown'}},
+    {'ui_action': {'kind': 'annotation_complete', 'cube_ids': []}},
     {'ui_action': {'kind': 'study_auto_start', 'revision': '1', 'folds': 2}},
     {'ui_action': {'kind': 'study_auto_start', 'revision': 1, 'folds': 11}},
     {'ui_action': {'kind': 'study_confirm', 'study_preview_id': '123'}},

@@ -1436,6 +1436,10 @@ mod streaming_tests {
         let id = "12345678-0000-4000-8000-123456789abc";
         for invalid in [
             json!({"ui_action":{"kind":"unknown"}}),
+            json!({"ui_action":{"kind":"annotation_complete","cube_ids":[]}}),
+            json!({"ui_action":{"kind":"annotation_complete","cube_ids":["not-a-uuid"]}}),
+            json!({"ui_action":{"kind":"annotation_complete","cube_ids":[id,id]}}),
+            json!({"ui_action":{"kind":"annotation_complete","cube_ids":[id],"extra":true}}),
             json!({"ui_action":{"kind":"inference_confirm","extra":true}}),
             json!({"content":"确认执行","ui_action":{"kind":"experiment_confirm"}}),
             json!({"ui_action":{"kind":"study_confirm","study_preview_id":"not-a-uuid"}}),
@@ -1477,6 +1481,19 @@ mod streaming_tests {
         ] {
             assert!(parse_request(invalid).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn annotation_completion_forwards_scope_as_a_typed_action() -> Result<(), super::ForwardError> {
+        use super::{parse_request, Method};
+        use serde_json::json;
+        let id = "12345678-0000-4000-8000-123456789abc";
+        let body = json!({"request_id":id,"ui_action":{"kind":"annotation_complete","cube_ids":[id]}});
+        let (url, method, forwarded) = parse_request(json!({"op":"send_message","id":id,"body":body}))?.destination(12345)?;
+        assert_eq!(url.path(), format!("/api/v1/agent/sessions/{id}/messages"));
+        assert_eq!(method, Method::POST);
+        assert_eq!(forwarded, Some(body));
         Ok(())
     }
 
