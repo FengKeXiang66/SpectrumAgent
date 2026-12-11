@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+import {agentClient} from '../src/components/assistant/api.ts';
+
+test('data profile summary and plots use session-scoped local forwarding', async () => {
+  const requests = [];
+  const agent = agentClient(async (command, {request}) => {requests.push([command,request]);});
+  await agent.dataProfile('session','profile');
+  await agent.dataProfilePlot('session','profile','band_separability.png');
+  assert.deepEqual(requests,[
+    ['agent_forward',{op:'data_profile',id:'session',profile_id:'profile'}],
+    ['agent_forward',{op:'data_profile_plot',id:'session',profile_id:'profile',name:'band_separability.png'}],
+  ]);
+});
+
+test('profile renders matrices, switches selected metric, and gracefully handles unlabelled rows', async () => {
+  const vite = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  try {
+    const {default:Card,ProfileDetails,ProfileMetricButtons} = await vite.ssrLoadModule('/src/components/assistant/DataProfileCard.tsx');
+    const stat = {
+      explanation:'角度反映形状',within:[{name:'PE',n:7,mean:1,std:2,median:1},{name:'PET',n:7,mean:2,std:3,median:2}],
+      between:[[0,4],[4,0]],separability:[[null,1.6],[1.6,null]],closest:{first:'PE',second:'PET',ratio:1.6},note:null,
+    };
+    const profile = {source_name:'试样',source_kind:'project_csv',source_note:'仅查看原表',notice:'探索性体检',
+      total_count:35,valid_count:31,feature_count:2,wavelength_range_nm:[1100,1105],equidistant:true,sg_ready:false,
+      sampled:true,cap_per_class:7,seed:42,imbalanced:true,imbalance_ratio:3.5,classes:[],
+      quality:{nan_rows:4,inf_rows:0,zero_variance_rows:0,all_zero_rows:0,small_norm_rows:0},
+      distances:{sam_deg:stat,euclidean:{...stat,explanation:'受亮度影响'},cosine:stat},distance_note:null,band_note:null,
+      top_bands:[{band:1,position:1100,score:83}],high_score_ranges:[],plots:['mean_curves.png','band_separability.png']};
+    const render = metric=>renderToStaticMarkup(createElement(ProfileDetails,{profile,metric}));
+    assert.match(render('sam_deg'),/光谱角 SAM.*角度反映形状.*类内样本到本类中心的距离.*类间中心距离.*可分性比值/s);
+    assert.match(render('sam_deg'),/class="profile-nearest">1\.6/);
+    assert.match(render('sam_deg'),/随机种子 42.*样本分布不平衡.*含 NaN 4 行/s);
+    let selected='sam_deg';
+    const available=['sam_deg','cosine','euclidean'];
+    ProfileMetricButtons({metric:selected,select:value=>{selected=value;},available}).props.children[2].props.onClick();
+    assert.equal(selected,'euclidean');
+    assert.match(render(selected),/欧氏距离.*受亮度影响/s);
+    const buttons=renderToStaticMarkup(createElement(ProfileMetricButtons,{metric:selected,select(){},available}));
+    assert.match(buttons,/aria-pressed="true">欧氏距离/);
+    const plain=renderToStaticMarkup(createElement(ProfileDetails,{metric:'sam_deg',
+      profile:{...profile,distances:{},distance_note:'暂无分类标签',top_bands:[],band_note:'无法计算 F 值'}}));
+    assert.match(plain,/暂无分类标签.*无法计算 F 值/s);
+    assert.doesNotMatch(plain,/类内样本到本类中心的距离|类间中心距离|Top 差异波段/);
+    assert.match(renderToStaticMarkup(createElement(Card,{sessionId:'one',profileId:'another',enabled:true})),/正在读取体检结果/);
+  } finally {await vite.close();}
+});

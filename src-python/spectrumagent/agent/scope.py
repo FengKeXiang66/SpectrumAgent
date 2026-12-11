@@ -47,6 +47,9 @@ POLICIES = {
     'experiments.explain_result': 'global', 'experiments.pairing_preview': 'global',
     'experiments.paired_training_prepare': 'global', 'experiments.group_split_preview': 'global',
     'experiments.workspace_training_prepare': 'global',
+    'experiments.draft_resume': 'global', 'experiments.study_cancel': 'global',
+    'experiments.study_result': 'global', 'experiments.study_adopt': 'global',
+    'experiments.inference_cancel': 'global', 'experiments.data_profile': 'global',
 }
 
 POLICIES.update({

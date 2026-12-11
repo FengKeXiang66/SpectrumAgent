@@ -388,3 +388,14 @@
 .assistant-s01-mid > .work-tabs button:last-child { margin-left: 0; }
 .assistant-main-view { flex: 1; border: 1px solid #e2e7ed; border-radius: 10px; background: #fff; }
 .assistant-main-view .spectral-tables { margin: 0; }
+
+.data-profile { min-width: 0; font-variant-numeric: tabular-nums; }
+.data-profile h3, .data-profile h4 { margin: 8px 0; }
+.data-profile caption { text-align: left; font-weight: 600; margin-bottom: 4px; }
+.data-profile .spectral-preview { margin: 8px 0; }
+.data-profile .profile-note { background: #eef6fc; padding: 6px 8px; border-radius: 6px; }
+.data-profile .profile-nearest { color: #684b22; background: #fff4dc; }
+.data-profile .work-actions button[aria-pressed="true"] { background: #eaf5fc; border-color: #3579a5; }
+.profile-bands { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 2px 12px; padding-inline-start: 24px; }
+.profile-plot { margin: 12px 0 0; }
+.profile-plot img { display: block; max-width: 100%; height: auto; margin-top: 4px; }

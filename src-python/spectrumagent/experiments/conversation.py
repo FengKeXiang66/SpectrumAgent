@@ -12,7 +12,8 @@ from backend.database import connect_database
 from spectrumagent.data import DataError
 from .confirmation import command as confirmation_command
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
-from .schema import grid_hint, ExperimentConfig
+from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint
+from .inference_presentation import band_aggregate_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 
 
@@ -82,6 +83,8 @@ def edit_preprocessing(document, edits):
             previous = steps[index] if step['op'] == steps[index]['op'] else {}
             if step['op'] == 'band_select' and previous.get('method') and step.get('method') not in (None, previous['method']):
                 previous = {}
+            elif step['op'] == 'band_aggregate' and previous.get('mode') and step.get('mode') not in (None, previous['mode']):
+                previous = {key: previous[key] for key in ('reducer',) if key in previous}
             steps[index] = merge(previous, {key:value for key,value in step.items() if value is not None})
     return steps
 
@@ -184,11 +187,13 @@ def draft_changes(previous, current):
         old,new = previous.get(role) or {},current.get(role) or {}
         if old.get('kind')==new.get('kind')=='roi_images':
             fields = {'sampling_stride':f'{title}采样步长','neighborhood':f'{title}空间邻域',
+                      'non_overlapping':f'{title}无重叠邻域',
                       'wavelength_unit':f'{title}原图波长单位','mapping_window_nm':f'{title}映射窗口（nm）',
                       'nearest_tolerance_nm':f'{title}最近通道容差（nm）'}
             if role=='train':
                 fields.update(max_per_class='每类上限',sampling_seed='抽样种子')
-            defaults = {'sampling_stride':(1,'未设置'),'max_per_class':(None,'不限'),'sampling_seed':(42,'未设置')}
+            defaults = {'sampling_stride':(1,'未设置'),'max_per_class':(None,'不限'),'sampling_seed':(42,'未设置'),
+                        'non_overlapping':(False,'关闭')}
             fields_changed(old.get('quality') or {},new.get('quality') or {},
                            {key:title+label for key,label in {'min_mean':'最低均值','min_std':'最低标准差',
                               'max_zero_fraction':'零值比例上限','saturation':'饱和上限'}.items()},
@@ -208,7 +213,38 @@ def draft_changes(previous, current):
     return changes
 
 
-def describe(document):
+def grid_wavelengths(axis):
+    intervals = (axis['stop_nm'] - axis['start_nm']) / axis['step_nm']
+    if not 1 <= intervals <= 9999 or not np.isclose(intervals, round(intervals), rtol=0, atol=1e-8):
+        raise DraftIssue('波长网格须递增、端点对齐，且为2至10000个波段')
+    return axis['start_nm'] + np.arange(round(intervals) + 1) * axis['step_nm']
+
+
+def draft_wavelengths(document):
+    axis = document.get('axis') or {}
+    try:
+        if axis.get('kind') == 'grid':
+            return grid_wavelengths(axis)
+        if axis.get('kind') == 'archived_axis':
+            return axis['wavelengths_nm']
+        return document.get('wavelengths_nm') if document.get('wavelengths_nm') is not None else saved_native_wavelengths_nm(document)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def step_output_axis(axis, step):
+    if step['op'] in ('band_select', 'pca'):
+        return None
+    if axis is not None and step['op'] == 'band_aggregate':
+        try:
+            _, centers = aggregate_bins(axis, BandAggregate.model_validate(step))
+            return np.asarray(centers)
+        except ValueError:
+            return None
+    return axis
+
+
+def describe(document, *, wavelengths_nm=None):
     """Human-readable plan; references replace local file locations."""
     lines = ['实验名称：' + document.get('name', '待补充')]
     if document.get('split_id'):
@@ -243,12 +279,18 @@ def describe(document):
                          + ' nm；最近通道容差 ' + str(spec.get('nearest_tolerance_nm', '待补充')) + ' nm')
             quality = spec.get('quality', {})
             lines.append('  质量筛选：' + '，'.join(key + '=' + str(value) for key, value in quality.items()))
-            if not any(member.get('centers_ref') for member in members):
-                lines.append(f"  采样步长：{spec.get('sampling_stride', 1)} 像元，行列从图像左上角起按等间距取候选中心")
+            if spec.get('sampling_stride', 1) > 1 and not any(member.get('centers_ref') for member in members):
+                lines.append(f"  采样步长：{spec['sampling_stride']} 像元，行列从图像左上角起按等间距取候选中心")
             if spec.get('max_per_class') is not None:
                 lines.append(f"  每类最多抽样 {spec['max_per_class']} 个合格中心，种子 {spec.get('sampling_seed',42)}。实际数量取谱后统计。")
-        lines.append('  空间邻域：' + str(spec.get('neighborhood', '待补充')) + '；评价单位：'
-                     + unit_names.get(spec.get('evaluation_unit'), '待补充'))
+        neighborhood = spec.get('neighborhood')
+        spatial = '空间邻域：' + str(neighborhood if neighborhood is not None else '待补充')
+        if spec.get('kind') == 'roi_images':
+            if neighborhood == 1 and spec.get('sampling_stride', 1) == 1:
+                spatial = '单像元取谱'
+            elif neighborhood and neighborhood > 1 and spec.get('non_overlapping'):
+                spatial = f'空间邻域：{neighborhood}×{neighborhood}（各标注区域内互不重叠，能取尽取）'
+        lines.append('  ' + spatial + '；评价单位：' + unit_names.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
     lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in classes) or '待补充'))
     operations = {'savgol': 'SG', 'l2': 'L2归一化', 'center': '训练集均值中心化', 'standard_scale': '训练集标准化', 'snv': 'SNV', 'pca': 'PCA',
@@ -258,7 +300,21 @@ def describe(document):
         lines.append('预处理：待补充（可明确选择不加步骤）')
     elif not document['preprocessing']:
         lines.append('预处理：不附加步骤')
-    for index, step in enumerate(document.get('preprocessing', []), 1):
+    steps = document.get('preprocessing', [])
+    step_axis = wavelengths_nm
+    if step_axis is None and any(step['op'] == 'band_aggregate' for step in steps):
+        step_axis = draft_wavelengths(document)
+    for index, step in enumerate(steps, 1):
+        step_axis = step_output_axis(step_axis, step)
+        if step['op'] == 'band_aggregate':
+            lines.append(f"预处理第{index}步：" + band_aggregate_text(step, None if step_axis is None else len(step_axis)))
+            if step.get('intervals'):
+                lines.append('  聚合区间：' + '、'.join(f'{low:g}–{high:g} nm' for low, high in step['intervals']))
+            if step.get('start_nm') is not None or step.get('stop_nm') is not None:
+                bounds = (f'{step[key]:g} nm' if step.get(key) is not None else '沿用输入轴端点'
+                          for key in ('start_nm', 'stop_nm'))
+                lines.append('  聚合范围：' + ' 至 '.join(bounds))
+            continue
         parameters = '，'.join(key + '=' + str(value) for key, value in step.items() if key != 'op')
         lines.append(f"预处理第{index}步：" + operations[step['op']] + ('，' + parameters if parameters else ''))
     model = document.get('model', {})
@@ -308,10 +364,15 @@ def field_name(location):
              'scale': '模型内部缩放', 'max_iter': '最大迭代次数', 'window': '窗口长度',
              'polyorder': '多项式阶数', 'derivative': '导数阶数', 'delta_nm': '波长步长（nm）',
              'band_select': '特征波段选择', 'method': '波段选择方法', 'top_k': '保留波段数', 'threshold': 'VIP 阈值',
+             'band_aggregate': '波段聚合', 'reducer': '聚合方式',
+             'target_bands': '目标波段数', 'width_nm': '波段宽度（nm）', 'intervals': '自定义波段区间',
+             'start_nm': '起点波长（nm）', 'stop_nm': '终点波长（nm）',
              'quality': '质量筛选', 'min_mean': '最小均值', 'min_std': '最小标准差',
              'max_zero_fraction': '最大零值比例', 'saturation': '饱和值或明确不筛选',
              'members': '原图与ROI配对', 'mapping_window_nm': '波长映射窗口（nm）',
              'nearest_tolerance_nm': '最近波长通道容差（nm）', 'wavelength_unit': '原始波长单位'}
+    if 'band_aggregate' in location:
+        names['mode'] = '波段聚合基准'
     return ' → '.join('第' + str(part + 1) + '项' if isinstance(part, int) else names.get(part, str(part))
                       for part in location if part not in {'npz', 'roi_images', 'savgol'}) or '配置'
 
@@ -600,10 +661,7 @@ class ExperimentDialogue:
     def _axis_wavelengths(self, document, axis):
         kind = axis['kind']
         if kind == 'grid':
-            intervals = (axis['stop_nm'] - axis['start_nm']) / axis['step_nm']
-            if not 1 <= intervals <= 9999 or not np.isclose(intervals, round(intervals), rtol=0, atol=1e-8):
-                raise DraftIssue('波长网格须递增、端点对齐，且为2至10000个波段')
-            return axis['start_nm'] + np.arange(round(intervals) + 1) * axis['step_nm']
+            return grid_wavelengths(axis)
         if kind == 'saved_native':
             if (document.get('train') or {}).get('kind') == 'npz' and axis.get('declared_unit') == 'nm':
                 return np.asarray(axis['wavelengths'])
@@ -643,23 +701,28 @@ class ExperimentDialogue:
                 spec = document.get(role) or {}
                 paths = [str(self._source(record, ref)) for ref in spec.get('source_refs', [])]
                 axis_inputs = {role: {**spec, 'paths': paths}}
-            delta = np.diff(self._axis_wavelengths(axis_inputs, axis))
+            step_axis = self._axis_wavelengths(axis_inputs, axis)
         except (OSError, KeyError, ValueError, TypeError, AttributeError, DataError):
             return None
-        if not delta.size or not np.isfinite(delta).all() or delta[0] <= 0:
-            return None
-        if not np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10):
-            return None
-        spacing = float(delta[0])
-        for step in missing:
-            step['delta_nm'] = spacing
-        return spacing
+        filled = set()
+        for step in document['preprocessing']:
+            step_axis = step_output_axis(step_axis, step)
+            if step_axis is None:
+                break
+            if step['op'] != 'savgol' or step.get('delta_nm') is not None:
+                continue
+            delta = np.diff(step_axis)
+            if delta.size and np.isfinite(delta).all() and delta[0] > 0 and np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10):
+                step['delta_nm'] = float(delta[0])
+                filled.add(step['delta_nm'])
+        return filled.pop() if len(filled) == 1 else None
 
     def _config(self, record, *, training_only=False, train_manifest_rows=None, normalize_evaluation=True):
         from spectrumagent import projects
         with connect_database(self.database) as db:
             projects.check_document(db, record.get('document') or {})
         document = deepcopy(record['document'])
+        document.pop('resume_pending_revision', None)
         if document.pop('csv_selection', None):
             from .csv_training import verify_snapshot
             try:
@@ -938,12 +1001,19 @@ class ExperimentDialogue:
                     record['revision'], record['base_experiment_id'], session_id))
         self.clear_confirmation(db, session_id)
 
-    def resume_training(self, session_id, *, archive_id=None, study_only=False):
+    def resume_training(self, session_id, *, archive_id=None, study_only=False, require_edit=False):
         previous = self._read(session_id)
         record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only)
+        needs_edit = require_edit and record['base_experiment_id'] and (
+            not previous or previous['run_status'] == 'succeeded' or previous['revision'] != record['revision'])
+        if needs_edit:
+            record['document']['resume_pending_revision'] = record['revision']
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self._save_resumed_training(db, session_id, previous, record)
+            if needs_edit and previous and previous['revision'] == record['revision']:
+                db.execute('UPDATE experiment_dialogue SET document_json=? WHERE session_id=?',
+                           (json.dumps(record['document'], ensure_ascii=False), session_id))
         return record['base_experiment_id']
 
     def view(self, session_id, *, include_changes=True):
@@ -965,8 +1035,9 @@ class ExperimentDialogue:
             # Never include exception strings from file readers in model context.
             issues = ['数据源、类别映射或波长轴尚未明确或不合法；请检查输入字段、波长网格和源引用']
         can_study = False
+        train_config = None
         try:
-            self._config(record, training_only=True)
+            train_config = self._config(record, training_only=True)
             can_study = record['run_status'] == 'idle'
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
@@ -979,7 +1050,8 @@ class ExperimentDialogue:
                 if shown.get('split_id'):
                     spec = getattr(config, role)
                     shown[role].update(mapping_window_nm=spec.mapping_window_nm, nearest_tolerance_nm=spec.nearest_tolerance_nm)
-        plan = describe(shown)
+        display_config = config or train_config
+        plan = describe(shown, wavelengths_nm=display_config.wavelengths_nm if display_config is not None else None)
         if record['base_experiment_id']:
             plan = '基于归档实验 ' + record['base_experiment_id'] + ' 修改。\n' + plan
         previous = record['previous_document_json']
@@ -1007,14 +1079,18 @@ class ExperimentDialogue:
                 question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长、映射窗口及最近通道容差）。'
         else:
             question = '请核对以上方案；回复“确认执行”启动本次训练测试，或直接说明要修改的内容。'
-        if record['run_status'] != 'idle':
+        awaiting_edit = shown.get('resume_pending_revision') == record['revision']
+        if awaiting_edit:
+            question = ('已切回训练方案编辑（原归档结果保留）。请在右侧或对话中修改预处理、模型或划分参数，'
+                        '更新后即可重新确认训练。')
+        elif record['run_status'] != 'idle':
             question = {'succeeded': '本方案已经完成，可查询实验结果；如需重新实验，请明确新建实验。',
                         'running': '本方案已提交，尚无已核验终态；不会自动重复训练。',
                         'cancelled': '本方案已取消，已完成产物保留；请修改方案或明确新建实验后重新确认。',
                         'failed': '上次提交失败。可查询实验结果、修改参数，或明确新建实验后重新核对方案。'}[record['run_status']]
         return {'revision': record['revision'], 'status': 'needs_input' if issues else 'needs_confirmation',
                 'plan': self.redact(session_id, plan), 'question': self.redact(session_id, question),
-                'missing_count': len(issues), 'can_run': config is not None and record['run_status'] == 'idle',
+                'missing_count': len(issues), 'can_run': config is not None and record['run_status'] == 'idle' and not awaiting_edit,
                 'run_status': record['run_status'], 'experiment_id': record['experiment_id'], 'can_study': can_study}
 
     def workspace_selection(self, session_id):
@@ -1080,7 +1156,9 @@ class ExperimentDialogue:
         plan_lines = view['plan'].splitlines()
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
-            summary.append('预处理：' + ' → '.join(line.partition('：')[2].split('，', 1)[0] for line in preprocessing))
+            details = [line.partition('：')[2] for line in preprocessing]
+            summary.append('预处理：' + ' → '.join(text if text.startswith('波段聚合') else text.split('，', 1)[0]
+                                                for text in details))
         model = next((line for line in plan_lines if line.startswith(('PLS-DA：', 'SVM：', '随机森林：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])
@@ -1278,6 +1356,18 @@ class ExperimentDialogue:
                 (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
             from .csv_training import STUDY_OVERLAP
             raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
+        for role in ('train', 'test'):
+            spec = patch.get(role)
+            if not spec or spec.get('kind') != 'roi_images':
+                continue
+            neighborhood = spec.get('neighborhood')
+            if neighborhood == 1:
+                spec['non_overlapping'] = False
+            elif neighborhood is not None and neighborhood > 1 and 'sampling_stride' not in spec:
+                spec.setdefault('non_overlapping', True)
+                spec['sampling_stride'] = 1
+            elif spec.get('sampling_stride', 1) > 1:
+                spec.setdefault('non_overlapping', False)
         if (record['document'].get('split_id') or record['document'].get('workspace_selection')) and not reset:
             extraction = {}
             sampling = {}
@@ -1337,14 +1427,17 @@ class ExperimentDialogue:
                 unapplied.append(dict(topic='wavelength_grid', requested=f'重采样 {start:g}–{stop:g} nm，步长 {step:g} nm',
                                       reason=reason))
         axis = document.get('axis') or {}
-        if ('preprocessing' in patch and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths'])
-                and any(s['op'] == 'savgol' for s in document.get('preprocessing') or [])):
-            document['preprocessing'] = [step for step in document['preprocessing'] if step['op'] != 'savgol']
-            unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
-                                  reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
+        if 'preprocessing' in patch and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
+            steps = document.get('preprocessing') or []
+            first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))
+            before = [step for step in steps[:first_aggregate] if step['op'] != 'savgol']
+            if len(before) < first_aggregate:
+                document['preprocessing'] = before + steps[first_aggregate:]
+                unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
+                                      reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
         auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch or csv_grid else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
-                               for key in ('sampling_stride', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
+                               for key in ('sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
         changed = bool(document != record['document'] or reset)
         invalidated_study = False

@@ -1,7 +1,7 @@
 from typing import Annotated, Literal, Union
 from pydantic import Field, FiniteFloat, model_validator
 from . import ToolInput, Reference, NoArguments
-from .experiments import QualityDraft, InspectInput
+from .experiments import AdviceOnly, QualityDraft, InspectInput
 from ..tool_context import owner_session
 from spectrumagent.experiments.inference import NoForeground
 from spectrumagent.experiments.schema import DraftAdvice
@@ -79,6 +79,12 @@ class InlineInferenceAdjustment(ToolInput):
 
 
 def register_inference(registry, dialogue):
+    def cancel(args):
+        cancelled = dialogue.cancel_draft(owner_session.get())
+        return {'cancelled_draft': cancelled, 'inference_advice': args.advice}
+
+    registry.register('experiments.inference_cancel', AdviceOnly,
+                      '只退出尚未提交的推理草稿。后台推理只能由用户在任务卡取消。', cancel)
     registry.register('experiments.inference_get',NoArguments,'读取本会话推理草稿、修订号、模型与待补字段；不执行预测',
                       lambda args:dialogue.view(owner_session.get()))
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',

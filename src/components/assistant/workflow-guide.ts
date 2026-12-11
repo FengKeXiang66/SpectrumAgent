@@ -68,8 +68,9 @@ const operator = (label: string, prompt: string, asks = false): GuideAction =>
 
 export const operatorGroups = [
   { title: '波段与取谱', actions: [
+    operator('波段聚合', '添加波段聚合，按宽度 20 nm 取均值'),
     operator('裁剪波段范围', '波段范围改成 1210–1675 nm'),
-    operator('采样步长', '采样步长改成 4'),
+    operator('重采样为等距波长', '按原数据最小到最大波长重采样，步长 2 nm'),
     operator('空间邻域', '空间邻域改成 3×3'),
     operator('划分测试集', '把第 4、8、12 张拿来测试，其余用于训练'),
     operator('测试用途', '测试用途设为独立测试'),
@@ -115,7 +116,7 @@ const listData = action('查看已导入的数据');
 const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = action('开始标注尚未标注的数据');
 const multistudy = operatorGroups[4].actions[0];
-const backToTraining = action('返回修改训练方案', '回到训练方案编辑');
+const backToTraining = action('返回修改预处理与训练方案', '回到训练方案编辑');
 
 function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string | undefined,
   entries: readonly ChatEntry[], tasks: GuideTaskStatuses): Guide {
@@ -166,13 +167,13 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
   }
   if (cards.experimentId) return guide('archived_result', 4, '归档实验 ' + cards.experimentId.slice(0, 8) + ' 可供分析。',
     action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'),
-    action('调整方案并重新训练', backToTraining.prompt),
+    backToTraining,
     action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
     action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
     action('基于归档实验数据寻优', '基于此数据寻优 ' + cards.experimentId),
     action('使用已归档模型推理', '使用模型 ' + cards.modelId + ' 进行推理，数据目录为 '));
   if (cards.studyId) return guide('archived_result', 4, '寻优结果已保存。可核对候选后配置正式训练。',
-    action('查询寻优结果'), action('采用最高分方案新建正式训练'));
+    action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);
   const receipt = intake?.event === 'done' ? intake.data.data_intake : undefined;
   if (receipt && ['choose_mode', 'need_images', 'need_annotations', 'review', 'labels'].includes(receipt.stage)) {
     const notes = {choose_mode:'请在对话卡中选择导入方式。', need_images:'请补充原图位置。',
@@ -211,16 +212,18 @@ export function workflowGuide({ projectId, records, catalogPhase, state }: {
   const stage = projectId ? deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
   const current = state.entries[guideCards(state.entries, tasks).latestDraft];
-  const table = current?.event === 'step' && current.data.tool === 'experiments.draft_presentation'
-    && (current.data.result_summary.csv_selection === true || current.data.result_summary.input_kind === 'npz');
+  const draft = current?.event === 'step' && current.data.tool === 'experiments.draft_presentation'
+    ? current.data.result_summary : undefined;
+  const projectCsv = draft?.csv_selection === true;
+  const table = projectCsv || draft?.input_kind === 'npz';
   const steps = progressLabels.map((label, index) => ({
     ...(index===1&&table?{label:'标注／选表'}:{label}),
     status: index < stage.progress || index===1&&table ? 'done' : index === stage.progress ? 'current' : 'upcoming',
   }));
   if (projectId && state.pending) return {
-    ...guide('pending_approval', stage.progress, '请先在对话区批准或拒绝确认卡。'), steps, table,
+    ...guide('pending_approval', stage.progress, '请先在对话区批准或拒绝确认卡。'), steps, table, projectCsv,
   };
-  return { ...stage, steps, table };
+  return { ...stage, steps, table, projectCsv };
 }
 
 export type GuideFill = { prompt: string; previous?: string };

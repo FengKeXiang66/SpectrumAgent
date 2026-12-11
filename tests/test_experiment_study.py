@@ -934,7 +934,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
                    tool('experiments.study_prepare', {'folds': 2, 'sg_windows': [3], 'components_min': 1, 'components_max': 1}))
     limited_card = next(data['result_summary'] for kind, data in limited
                         if kind == 'step' and data['tool'] == 'experiments.study_preview')
-    assert limited_card['study_sampling']=='采样步长 1 像元 · 每类上限 1200 · 抽样种子 42'
+    assert limited_card['study_sampling']=='空间邻域：3×3 · 每类上限 1200 · 抽样种子 42'
     proposal = limited[-1][1]['question']
     assert 'SG1' in proposal and 'SG2' in proposal and '确认探索性寻优' in proposal
     answer('确认探索性寻优')
@@ -1003,3 +1003,57 @@ def test_study_inherits_archived_classifier_when_no_model_is_requested(applicati
         {**spec, 'components_min':1, 'components_max':1},structured=True)
     assert 'PLS-DA 潜变量 1 至 1' in explicit
     assert (folder/'config.json').read_bytes() == before
+
+
+
+@pytest.mark.parametrize('roi_kind', ['json', 'npz'])
+def test_local_nonoverlapping_tiles_and_draft_defaults(application, tmp_path, roi_kind):
+    base = application.state.agent_tools.experiment_dialogue
+    owner = AgentStore(base.database).create_session()['id']
+    header = tmp_path/'local.hdr'
+    waves = np.arange(1100,1145,5,dtype=float)
+    envi_scene(header,waves)
+    roi = tmp_path/f'local.{roi_kind}'
+    if roi_kind == 'json':
+        roi.write_text(json.dumps({'imageWidth':40,'imageHeight':64,'shapes':[
+            {'label':'PE','shape_type':'rectangle','points':[[1,1],[3,3]]},
+            {'label':'PP','shape_type':'rectangle','points':[[10,8],[15,13]]}]}),encoding='utf8')
+    else:
+        regions = np.zeros((64,40), dtype=np.int64)
+        regions[1:4,1:4] = 1000000000
+        regions[8:14,10:16] = 5000000000
+        labels = (regions == 1000000000) + 2 * (regions == 5000000000)
+        np.savez(roi,region_map=regions,label_map=labels)
+    base.capture(owner, f'原图 "{header}" 标注 "{roi}"')
+    patch = dict(expected_revision=0, train=dict(kind='roi_images', neighborhood=3,
+        members=[dict(header_ref='S1',roi_ref='S2',sample_id='sample1')],
+        wavelength_unit='nm',mapping_window_nm=5.,nearest_tolerance_nm=0.,
+        quality=dict(min_mean=0.,min_std=0.,max_zero_fraction=1.,saturation=None)))
+    view = base.update(owner,DraftUpdate.model_validate(patch))
+    record = base._read(owner)
+    draft = record['document']['train']
+    assert draft['non_overlapping'] and draft['sampling_stride'] == 1
+    assert '3×3（各标注区域内互不重叠，能取尽取）' in view['plan'] and '采样步长' not in view['plan']
+
+    spec = ImageInput.model_validate({**{k:v for k,v in draft.items() if k!='members'},
+        'members':[dict(header_path=str(header),roi_path=str(roi),sample_id='sample1')]})
+    assert '互不重叠' in study.sampling_text(spec)
+    samples = load_input(spec,waves,{1:'PE',2:'PP'})
+    centers = [(row['row'], row['col']) for row in samples.origins]
+    assert centers == [(2,2),(9,11),(9,14),(12,11),(12,14)] and samples.y.tolist() == [1,2,2,2,2]
+    covered = set()
+    for r,c in centers:
+        pixels = {(r+dr,c+dc) for dr in (-1,0,1) for dc in (-1,0,1)}
+        assert not (covered & pixels)
+        covered.update(pixels)
+
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match='无重叠'):
+        ImageInput.model_validate({**spec.model_dump(), 'sampling_stride':2})
+    with pytest.raises(ValidationError, match='无重叠'):
+        ImageInput.model_validate({**spec.model_dump(), 'members':[
+            {**spec.members[0].model_dump(), 'centers_path':'preserved-centers.csv'}]})
+    base.update(owner,DraftUpdate(expected_revision=record['revision'],train=dict(kind='roi_images',neighborhood=1)))
+    current = base._read(owner)['document']['train']
+    assert current['non_overlapping'] is False and current['sampling_stride'] == 1
+    assert '单像元取谱' in base.view(owner)['plan']

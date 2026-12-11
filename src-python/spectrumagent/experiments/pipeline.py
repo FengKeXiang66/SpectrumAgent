@@ -2,6 +2,7 @@
 import numpy as np
 
 from spectrumagent.data import DataError
+from .schema import aggregate_bins
 
 
 class SpectralPipeline:
@@ -46,6 +47,9 @@ class SpectralPipeline:
             X = (X - intercepts) / slopes
         elif step.op == "band_select":
             X = X[:, fitted]
+        elif step.op == "band_aggregate":
+            reduce = np.mean if step.reducer == "mean" else np.median
+            X = np.column_stack([reduce(X[:, group], axis=1) for group in fitted["groups"]])
         elif step.op == "continuum":
             from spectrumagent.preprocess.operators.continuum import upper_hull
 
@@ -70,8 +74,9 @@ class SpectralPipeline:
             raise DataError("EXPERIMENT_DEGENERATE", "预处理产生非有限数值", op=step.op)
         return X, fitted
 
-    def fit_transform(self, X, y=None, *, default_components=None):
+    def fit_transform(self, X, y=None, *, default_components=None, wavelengths_nm=None):
         X = np.asarray(X, dtype=np.float64)
+        current_axis = None if wavelengths_nm is None else np.asarray(wavelengths_nm, dtype=np.float64)
         self.fitted = []
         for step in self.steps:
             fitted = None
@@ -79,6 +84,19 @@ class SpectralPipeline:
                 from .band_selection import select_bands
 
                 fitted = select_bands(X, step, y, default_components)
+                if current_axis is not None:
+                    current_axis = current_axis[fitted]
+            elif step.op == "pca":
+                current_axis = None
+            elif step.op == "band_aggregate":
+                if current_axis is None or current_axis.shape != (X.shape[1],):
+                    raise DataError("EXPERIMENT_AXIS_INVALID", "波段聚合需要与输入波段对应的物理波长轴")
+                try:
+                    groups, centers = aggregate_bins(current_axis, step)
+                except ValueError as error:
+                    raise DataError("EXPERIMENT_AXIS_INVALID", str(error)) from error
+                fitted = {"groups": groups, "centers_nm": centers}
+                current_axis = np.asarray(centers, dtype=np.float64)
             X, fitted = self._step(X, step, fitted)
             self.fitted.append(fitted)
         return X
@@ -88,7 +106,7 @@ class SpectralPipeline:
             raise DataError("EXPERIMENT_MODEL_INVALID", "预处理尚未拟合")
         X = np.asarray(X, dtype=np.float64)
         for step, fitted in zip(self.steps, self.fitted):
-            if step.op in {'center','standard_scale','pca','msc','band_select'} and fitted is None:
+            if step.op in {'center','standard_scale','pca','msc','band_select','band_aggregate'} and fitted is None:
                 raise DataError('EXPERIMENT_MODEL_INVALID', '归档预处理缺少训练时拟合参数，拒绝在推理数据上重新拟合')
             X, _ = self._step(X, step, fitted)
         return X
@@ -104,4 +122,8 @@ class SpectralPipeline:
                 if fitted is None:
                     raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段索引")
                 axis = axis[fitted]
+            elif step.op == "band_aggregate":
+                if fitted is None:
+                    raise DataError("EXPERIMENT_MODEL_INVALID", "归档预处理缺少冻结波段箱")
+                axis = np.asarray(fitted["centers_nm"], dtype=np.float64)
         return axis.tolist()

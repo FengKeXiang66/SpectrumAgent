@@ -9,14 +9,15 @@ type GuideProps={session:AssistantSession;tasks?:GuideTaskStatuses;onFill(prompt
 
 export default function WorkflowGuidePanel({session,tasks,onFill,onTables}:GuideProps){
  const [lastFill,setLastFill]=useState<GuideFill|null>(null);
- const {stage,steps,actions,note,table}=workflowGuide(session,tasks);
+ const {stage,steps,actions,note,table,projectCsv}=workflowGuide(session,tasks);
  if(stage==='no_project')return <p className="guide-note">{note}</p>;
  const editing=stage==='training_draft_incomplete'||stage==='training_draft_ready';
  const disabled=!session.canSend||!!session.state.pending;
  const previous=guideUndo(session.content,lastFill);
  const fill=(prompt:string)=>{setLastFill(guideFill(session.content,prompt,lastFill));onFill(prompt);};
  const groups=operatorGroups.map(({title,actions:items})=><section className="guide-group" key={title}>
-  <h4>{title}</h4><GuideActions items={table?items.filter(item=>!['采样步长','空间邻域','划分测试集'].includes(item.label)):items}
+  <h4>{title}</h4><GuideActions items={items.filter(item=>item.label==='重采样为等距波长'
+    ? projectCsv : !table||!['空间邻域','划分测试集'].includes(item.label))}
     disabled={disabled||!editing} fill={fill}/>
  </section>);
  return <div className="workflow-guide" data-stage={stage}>

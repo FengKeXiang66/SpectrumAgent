@@ -748,3 +748,107 @@ def test_study_prepare_shows_advice_without_persisting_it(single_app, tmp_path):
     with connect_database(base.database) as db:
         assert 'advice' not in base.study._active_preview(sid, db)['spec']
     assert len(model.requests) == 1 and base.confirmation(sid)[0] == 'study'
+
+
+
+def test_draft_resume_tool_restores_archive_for_editing(single_app, tmp_path):
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    identifier = base.service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
+    base.select(sid, identifier)
+    archive = base.service.folder(identifier) / 'result.json'
+    before = archive.read_bytes()
+
+    def restore(messages, tools):
+        assert 'experiments.draft_resume' in names(tools)
+        assert not (single_loop.WORKSPACE_ADDITIONS['preprocess_recipe'] & names(tools))
+        return tool('experiments.draft_resume', {'advice': '可继续调整波长或模型。'})
+
+    result = send(single_app, sid, '回到预处理那一步，要改', Model(enable('experiment'), restore))
+    preview = card(result, 'experiments.draft_presentation')
+    assert not preview['draft_ready'] and preview['draft_advice'] == '可继续调整波长或模型。'
+    assert '原归档结果保留' in result[-1][1]['question']
+    assert base.confirmation(sid) is None and not base.view(sid)['can_run']
+    assert base.tasks.latest(sid) is None and archive.read_bytes() == before
+    revision = base._read(sid)['revision']
+    base.update(sid, DraftUpdate(expected_revision=revision, additional_metrics=['weighted_f1']))
+    assert base.presented(sid, 'edited')['can_run'] and archive.read_bytes() == before
+
+
+def test_native_study_cancel_only_closes_preview(single_app, tmp_path, monkeypatch):
+    from threading import Event
+
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    options = dict(folds=2, components_min=1, components_max=1)
+    _, preview = base.study.prepare_structured(sid, str(uuid4()), options, structured=True)
+    events = send(single_app, sid, '刚才待确认的寻优就先别做了', Model(
+        tool('experiments.study_cancel', {'advice':'可以继续修改训练设置。'})))
+    assert card(events, 'experiments.study_preview_cancelled') == {}
+    assert card(events, 'experiments.draft_presentation')['draft_ready']
+    assert '已取消待确认的寻优方案' in events[-1][1]['question']
+    assert base.confirmation(sid)[0] == 'experiment' and base.study.draft_summary(sid) is None
+
+    signal = Event()
+    monkeypatch.setitem(base.study.active, preview['study_preview_id'], (sid, signal))
+    events = send(single_app, sid, '不用再做这次寻优了', Model(tool('experiments.study_cancel', {})))
+    assert any(event == 'step' and data['result_summary'].get('error') == 'STUDY_RUNNING' for event, data in events)
+    assert '任务卡' in events[-1][1]['question']
+    assert not signal.is_set()
+
+
+def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
+    from test_experiment_study import until
+
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    options = dict(folds=2, components_min=1, components_max=2, profiles=['raw'], normalizations=['none','l2'])
+    _, preview = base.study.prepare_structured(sid, str(uuid4()), options, structured=True)
+    run = base.study.submit_action(sid, str(uuid4()), preview['study_preview_id'])
+    study_id = run['study_id']
+    assert until(base.study, sid, study_id)['status'] == 'succeeded'
+    saved = base.study.result(sid, study_id)
+
+    def answer(messages, tools):
+        received = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
+        assert received['best'] == saved['best'] and received['evaluation_target'] == saved['evaluation_target']
+        candidates = json.loads(received['candidates_json'])
+        assert [row['id'] for row in candidates] == [row['id'] for row in saved['candidates'][:3]]
+        assert candidates[0]['cv_f1'] == saved['candidates'][0]['cv_f1']
+        assert str(tmp_path) not in received['candidates_json']
+        return say('这三个候选已按归档成绩排序。')
+
+    query = Model(enable('experiment'), tool('experiments.study_result', {'limit':3}), answer)
+    events = send(single_app, sid, '刚才寻优排名前三的是哪几个？', query)
+    assert events[-1][1]['content'] == '这三个候选已按归档成绩排序。'
+    events = send(single_app, sid, '把刚才第一名装到正式方案里看看', Model(enable('experiment'),
+        tool('experiments.study_adopt', {'advice':'留出测试分数须待正式训练后查看。'})))
+    preview = card(events, 'experiments.draft_presentation')
+    assert preview['draft_ready'] and '留出测试' in preview['draft_advice']
+    assert base.confirmation(sid)[0] == 'experiment' and base.tasks.latest(sid) is None
+    assert base._read(sid)['document']['model'] == saved['candidates'][0]['model_params']
+
+
+def test_inference_cancel_tool_never_cancels_background_work(single_app, tmp_path, monkeypatch):
+    from test_experiment_inference import prepare
+
+    identifier, inference = train(single_app, tmp_path)
+    sid = owner(single_app)
+    path, _, _ = input_file(tmp_path)
+    prepare(inference, sid, identifier, path)
+    events = send(single_app, sid, '这个未执行的推理方案先退出吧', Model(tool('experiments.inference_cancel', {})))
+    assert card(events, 'experiments.inference_draft_cancelled') == {}
+    assert not inference.read(sid)['active'] and inference.base.confirmation(sid) is None
+
+    submitted = {**inference.read(sid), 'run_id': 'known-run'}
+    monkeypatch.setattr(inference, 'read', lambda owner: submitted)
+    monkeypatch.setattr(inference.service, 'status', lambda *args, **kwargs: {'status':'running'})
+    monkeypatch.setattr(inference.service, 'cancel', lambda *args: pytest.fail('model tried to cancel background work'))
+    events = send(single_app, sid, '这个正在跑的推理不用继续了', Model(enable('inference'),
+        tool('experiments.inference_cancel', {})))
+    assert any(event == 'step' and data['result_summary'].get('error') == 'INFERENCE_RUNNING' for event, data in events)
+    assert '推理任务卡' in events[-1][1]['question']
+
+
+def test_cold_greeting_still_only_offers_five_core_tools(single_app):
+    model = Model(say('你好。'))
+    assert send(single_app, owner(single_app), '你好', model)[-1][0] == 'done'
+    assert len(CORE_TOOLS) == 5 and names(model.requests[0][1]) == CORE_TOOLS

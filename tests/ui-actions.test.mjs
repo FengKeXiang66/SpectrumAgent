@@ -17,6 +17,9 @@ test('assistant transport forwards typed actions without turning them into text'
   const update = {kind:'csv_import_update',source_ref:'S1',expected_sha256:'a'.repeat(64),wavelength_unit:'um'};
   assert.equal(actionLabel(update), '更新 CSV 导入声明');
   assert.deepEqual(requests.sendMessage('session',{ui_action:update}).body,{ui_action:update});
+  const profile = {kind:'data_profile_run',source_kind:'project_csv',table_id:'43103baa-1c5d-4bcd-8263-27120be03fd0'};
+  assert.equal(actionLabel(profile),'查看数据分布与类间差异');
+  assert.deepEqual(requests.sendMessage('session',{ui_action:profile}).body,{ui_action:profile});
   assert.equal(actionLabel({kind:'csv_start_training',table_id:'table'}), '用此 CSV 新建训练方案');
   assert.equal(actionLabel({kind:'inference_from_csv',table_id:'table'}), '用已归档模型预测此表');
   const completion={kind:'annotation_complete',cube_ids:['first','last']};
@@ -27,8 +30,9 @@ test('assistant transport forwards typed actions without turning them into text'
 
 test('card handlers issue actions and keep separate draft composer affordances', async () => {
   const contracts = {
-    CsvImportCard: ['csv_import_update','csv_import_confirm','csv_start_training','inference_from_csv'],
-    DataIntakeCard: ['intake_select_mode','intake_create_labels'],
+    CsvImportCard: ['csv_import_update','csv_import_confirm','csv_start_training','inference_from_csv','data_profile_run'],
+    DataIntakeCard: ['intake_select_mode','intake_create_labels','data_profile_run'],
+    SpectralTablesPanel: ['data_profile_run'],
     AssistantBar: ['session.sendAction','experiment_confirm','study_confirm','study_switch_target'],
     ExperimentResults: ['experiment_explain','study_from_archive'],
     StudyCard: ['study_adopt'],

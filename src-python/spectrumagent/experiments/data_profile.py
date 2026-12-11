@@ -1,0 +1,457 @@
+"""Read-only spectral diagnostics; only bounded aggregate facts enter the agent."""
+import base64
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+from hashlib import sha256 as content_sha256
+import json
+from time import time
+from typing import Literal
+from uuid import UUID, uuid4
+
+import numpy as np
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.actions.evidence import output_root
+from spectrumagent.data import DataError
+from spectrumagent.exports.common import safe_path
+from spectrumagent.storage import guard
+from .inputs import WAVELENGTH_UNITS
+from .schema import grid_hint
+from .service import encode, sha256, write_json
+
+
+SourceKind = Literal['project_csv', 'workspace_annotations', 'active_draft']
+PlotName = Literal['mean_curves.png', 'band_separability.png']
+PLOTS = ('mean_curves.png', 'band_separability.png')
+CAP = 20_000
+SEED = 42
+EPSILON = 1e-12
+NOTICE = '探索性数据体检，仅作分布与质量观察，不替代独立测试评价'
+DISTANCES = {
+    'sam_deg': '光谱角 SAM 比较曲线方向，单位为度。整体正比例缩放不改变光谱角。',
+    'cosine': '余弦距离比较曲线方向，越小越相似，主要反映形状差异。',
+    'euclidean': '欧氏距离比较逐波段差值，受整体亮度、光谱幅值和数值单位影响。',
+}
+SKIPPED = '至少需要两个有有效光谱的类别；无标签或单类数据只显示质量统计与均值曲线。'
+
+
+def public_name(value, fallback):
+    from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, _egress_blocked
+
+    name = ' '.join(str(value or '').split())[:100]
+    return name if name and not ABSOLUTE_FRAGMENT.search(name) and not _egress_blocked(name) and '\\' not in name else fallback
+
+
+@dataclass
+class ProfileInput:
+    name: str
+    features: int
+    waves: np.ndarray | None
+    batches: Iterable[tuple[np.ndarray, list[str | None] | None]]
+    note: str
+
+
+def wavelength_axis(values, unit, features):
+    factors = dict.fromkeys(WAVELENGTH_UNITS['nm'], 1) | dict.fromkeys(WAVELENGTH_UNITS['um'], 1000)
+    factor = factors.get(str(unit or '').lower())
+    if values is None or factor is None:
+        return None
+    waves = np.asarray(values, dtype=float) * factor
+    if (waves.shape != (features,) or not np.isfinite(waves).all() or np.any(waves <= 0)
+            or np.any(np.diff(waves) <= 0)):
+        return None
+    return waves
+
+
+def blocks(X, labels):
+    for start in range(0, len(X), 2048):
+        yield X[start:start+2048], labels[start:start+2048] if labels is not None else None
+
+
+class ObservationSample:
+    """Retain the smallest random keys per class for uniform, bounded sampling."""
+
+    def __init__(self):
+        self.rng = np.random.default_rng(SEED)
+        self.counts = defaultdict(int)
+        self.valid = defaultdict(int)
+        self.rows = {}
+        self.n = self.nan = self.inf = self.flat = self.zero = self.small_norm = 0
+
+    def add(self, X, labels):
+        values = np.asarray(X, dtype=np.float64)
+        missing = np.isnan(values).any(axis=1)
+        infinite = np.isinf(values).any(axis=1)
+        finite = ~(missing | infinite)
+        valid = values[finite]
+        self.n += len(values)
+        self.nan += int(missing.sum())
+        self.inf += int(infinite.sum())
+        self.flat += int(np.all(valid == valid[:, :1], axis=1).sum())
+        self.zero += int(np.all(valid == 0, axis=1).sum())
+        self.small_norm += int((np.linalg.norm(valid, axis=1) <= EPSILON).sum())
+        groups = defaultdict(list)
+        if labels is None:
+            self.counts[None] += len(values)
+            groups[None] = np.flatnonzero(finite)
+        else:
+            for i, label in enumerate(labels):
+                self.counts[label] += 1
+                if finite[i]:
+                    groups[label].append(i)
+        keys = self.rng.random(len(values))
+        for label, indices in groups.items():
+            if not len(indices):
+                continue
+            self.valid[label] += len(indices)
+            sample, scores = values[indices], keys[indices]
+            if label in self.rows:
+                previous, previous_scores = self.rows[label]
+                sample = np.concatenate((previous, sample))
+                scores = np.concatenate((previous_scores, scores))
+            if len(sample) > CAP:
+                keep = np.argpartition(scores, CAP-1)[:CAP]
+                sample, scores = sample[keep], scores[keep]
+            self.rows[label] = sample, scores
+
+
+def distance(metric, X, center):
+    if metric == 'euclidean':
+        return np.linalg.norm(X - center, axis=1)
+    dot = (X / np.linalg.norm(X, axis=1)[:, None]) @ (center / np.linalg.norm(center))
+    dot = np.clip(dot, -1., 1.)
+    return np.degrees(np.arccos(dot)) if metric == 'sam_deg' else 1. - dot
+
+
+def distance_summary(groups, names):
+    prepared = {}
+    for key, X in groups.items():
+        retained = X[np.linalg.norm(X, axis=1) > EPSILON]
+        if len(retained):
+            prepared[key] = (retained, retained.mean(axis=0))
+    if len(prepared) < 2:
+        return {}
+
+    metrics = {}
+    for metric, explanation in DISTANCES.items():
+        centers, statistics = [], []
+        for key, (X, center) in prepared.items():
+            if metric != 'euclidean' and np.linalg.norm(center) <= EPSILON:
+                continue
+            d = distance(metric, X, center)
+            centers.append(center)
+            statistics.append(dict(name=names[key], n=len(d), mean=float(d.mean()), std=float(d.std()),
+                                   median=float(np.median(d))))
+        if len(centers) < 2:
+            metrics[metric] = dict(explanation=explanation, within=statistics, between=[], separability=[],
+                                   closest=None, note='至少两个类别中心须具有非零范数才能比较光谱方向。')
+            continue
+        centers = np.asarray(centers)
+        pairs = [distance(metric, centers, center).tolist() for center in centers]
+        for i, row in enumerate(pairs):
+            row[i] = 0.0
+        ratios = []
+        closest = None
+        for i, row in enumerate(pairs):
+            values = []
+            for j, value in enumerate(row):
+                denominator = (statistics[i]['std'] + statistics[j]['std']) / 2
+                separation = value / denominator if i != j and denominator > EPSILON else None
+                values.append(separation)
+                if j > i and separation is not None and (closest is None or separation < closest['ratio']):
+                    closest = dict(first=statistics[i]['name'], second=statistics[j]['name'],
+                                   distance=value, ratio=separation)
+            ratios.append(values)
+        metrics[metric] = dict(explanation=explanation, within=statistics, between=pairs, separability=ratios,
+                               closest=closest, note=None)
+    return metrics
+
+
+def band_scores(groups, positions):
+    count, classes = sum(map(len, groups.values())), len(groups)
+    if classes < 2 or count <= classes:
+        return None, [], []
+    means = np.stack([X.mean(axis=0) for X in groups.values()])
+    sizes = np.asarray([len(X) for X in groups.values()])
+    mean = np.average(means, axis=0, weights=sizes)
+    between = (sizes[:, None] * (means - mean)**2).sum(axis=0) / (classes - 1)
+    within = sum(np.square(X - center).sum(axis=0) for X, center in zip(groups.values(), means)) / (count - classes)
+    # Compare variances in squared spectral units. Suppress floating-point residue of constant bands.
+    floor = (np.maximum(1.0, np.max(np.abs(means), axis=0)) * EPSILON)**2
+    scores = np.divide(between, within, out=np.zeros_like(between), where=within > floor)
+    order = np.argsort(-scores, kind='stable')[:10]
+    top = [dict(band=int(i)+1, position=float(positions[i]), score=float(scores[i])) for i in order if scores[i] > 0]
+    ranges = []
+    for band in sorted(row['band'] for row in top):
+        position = float(positions[band-1])
+        if ranges and ranges[-1]['last_band'] == band - 1:
+            ranges[-1].update(last_band=band, stop=position)
+        else:
+            ranges.append(dict(first_band=band, last_band=band, start=position, stop=position))
+    return scores, top, ranges
+
+
+def analyze(source, *, check=lambda: None):
+    sample = ObservationSample()
+    for X, labels in source.batches:
+        check()
+        sample.add(X, labels)
+    if not sample.n:
+        raise DataError('DATA_PROFILE_INPUT_REQUIRED', '当前来源没有可分析的观测。')
+    labels = sorted(key for key in sample.counts if key is not None)
+    names = {None: '无分类标签'}
+    for i, label in enumerate(labels, 1):
+        name = public_name(label, f'类别 {i}')
+        names[label] = name if name not in names.values() else f'{name}（类别 {i}）'
+    groups = {key: sample.rows[key][0] for key in labels if key in sample.rows}
+    valid = sum(sample.valid.values())
+    axis = source.waves if source.waves is not None else np.arange(1, source.features+1, dtype=float)
+    # Keep all finite observations in the distribution; only distances require nonzero norms.
+    distributions = [dict(name=names[key], count=sample.counts[key], fraction=sample.counts[key]/sample.n,
+                          valid_count=sample.valid[key], selected_count=len(sample.rows[key][0]) if key in sample.rows else 0)
+                     for key in [*labels, *([None] if None in sample.counts else [])]]
+    class_counts = [sample.counts[key] for key in groups]
+    imbalance = max(class_counts)/min(class_counts) if len(class_counts) >= 2 else None
+    distances = distance_summary(groups, names)
+    scores, top, ranges = band_scores(groups, axis)
+    # Mixed labeled/unlabeled datasets display only the known class curves.
+    if labels:
+        curves = [(names[key], X) for key, X in groups.items()]
+    else:
+        curves = [('Overall', sample.rows[None][0])] if valid else []
+    equal = not bool(grid_hint(source.waves)) if source.waves is not None and len(source.waves) >= 2 else None
+    summary = dict(source_name=source.name, source_note=source.note, notice=NOTICE, total_count=sample.n, valid_count=valid,
+                   feature_count=source.features, wavelength_range_nm=[float(axis.min()), float(axis.max())] if source.waves is not None else None,
+                   equidistant=equal, sg_ready=equal is True and source.features >= 3, classes=distributions,
+                   sampled=any(count > CAP for count in sample.valid.values()), cap_per_class=CAP, seed=SEED,
+                   imbalance_ratio=imbalance, imbalanced=imbalance is not None and imbalance >= 3.0,
+                   quality=dict(nan_rows=sample.nan, inf_rows=sample.inf, zero_variance_rows=sample.flat,
+                                all_zero_rows=sample.zero, small_norm_rows=sample.small_norm),
+                   distances=distances, distance_note=None if distances else SKIPPED,
+                   top_bands=top, high_score_ranges=ranges,
+                   band_note=None if scores is not None else '逐波段 F 值需要至少两个有效类别，且有效观测数大于类别数。')
+    return summary, axis, curves, scores
+
+
+def plots(folder, axis, curves, scores, *, physical):
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .report import _label_font
+
+    xlabel = 'Wavelength (nm)' if physical else 'Feature index'
+    for name, ylabel in zip(PLOTS, ('Mean +/- population SD', 'ANOVA F')):
+        if name == PLOTS[1] and scores is None:
+            continue
+        figure = Figure(figsize=(9, 4), constrained_layout=True)
+        FigureCanvasAgg(figure)
+        ax = figure.subplots()
+        ax.set(xlabel=xlabel, ylabel=ylabel)
+        ax.grid(alpha=.2)
+        if name == PLOTS[0]:
+            for label, X in curves:
+                mean, std = X.mean(axis=0), X.std(axis=0)
+                line, = ax.plot(axis, mean, label=f'{label} (n={len(X)})')
+                ax.fill_between(axis, mean-std, mean+std, color=line.get_color(), alpha=.14)
+            if curves:
+                ax.legend(prop=_label_font(label for label, _ in curves))
+            else:
+                ax.text(.5, .5, 'No finite spectra', ha='center', transform=ax.transAxes)
+        else:
+            ax.plot(axis, scores, color='#1260a1')
+        figure.savefig(guard.resolve_write(folder/name, kind='DATA_PROFILE_PLOT'), dpi=120)
+        yield name
+
+
+class DataProfiles:
+    def __init__(self, dialogue, csv_store, sessions):
+        self.dialogue, self.csv_store, self.sessions = dialogue, csv_store, sessions
+        self.paths, self.database = dialogue.service.paths, dialogue.database
+        with connect_database(self.database) as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS data_profile_run (
+                profile_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id),
+                session_id TEXT NOT NULL REFERENCES agent_session(id), source_kind TEXT NOT NULL,
+                created_at REAL NOT NULL, digests_json TEXT NOT NULL)''')
+
+    def table_options(self, project):
+        with connect_database(self.database) as db:
+            rows = db.execute("SELECT id,name FROM spectral_table WHERE project_id=? "
+                              "AND json_extract(document,'$.storage_kind')='csv_v3' ORDER BY created_at DESC,id LIMIT 21",
+                              (project,)).fetchall()
+        return [dict(table_id=row[0], name=public_name(row[1], '项目 CSV')) for row in rows]
+
+    def _csv(self, table_id):
+        dataset = self.csv_store.read(table_id, cache=False)
+        axis, features = dataset.metadata.axis, dataset.X.shape[1]
+        waves = wavelength_axis(axis.wavelengths, axis.wavelength_unit, features) if axis.axis_kind == 'wavelength' else None
+        labels = dataset.table.y if dataset.metadata.targets.kind == 'classification' else None
+        labels = [None if value is None else str(value) for value in labels] if labels is not None else None
+        return ProfileInput(public_name(dataset.record['name'], '项目 CSV'), features, waves,
+                            blocks(dataset.X, labels), '校验 SA-CSV-3 原表，保留其声明的数值阶段。')
+
+    def _draft(self, record, check):
+        from .inputs import load_input
+
+        if not (record and record['active'] and record['run_status'] == 'idle' and record['document'].get('train')):
+            raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先准备当前训练草稿的训练侧数据。')
+        config = self.dialogue._config(record, training_only=True)
+        check()
+        samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
+        waves = np.asarray(config.wavelengths_nm)
+        labels = [config.classes[int(value)] for value in samples.y]
+        return ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
+                            '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。')
+
+    def _workspace(self, project, check):
+        from .workspace_training import confirmed_cube_ids
+        from spectrumagent.exports import snapshots
+
+        with connect_database(self.database) as db:
+            cubes = confirmed_cube_ids(db)
+            labels = {row[0]:row[1] for row in db.execute(
+                'SELECT id,name FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0', (project,))}
+
+        def batches():
+            expected = None
+            for cube in cubes:
+                check()
+                snap = snapshots.capture(self.sessions, cube)
+                data, _ = self.sessions.registry.readable(cube, raw=False)
+                raw_axis = tuple(data.wavelengths)
+                features = data.shape[2]
+                unit = data.metadata.get('wavelength units')
+                waves = wavelength_axis(raw_axis, unit, features)
+                signature = (features, tuple(waves) if waves is not None else (unit, raw_axis))
+                if expected is None:
+                    expected = signature
+                    yield features, waves
+                elif signature != expected:
+                    raise DataError('DATA_PROFILE_AXIS_MISMATCH', '已标注原图的波长轴不一致，请先建立已对齐波长的训练方案。')
+                raster = snap.label_map
+                if raster.shape != data.shape[:2]:
+                    raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。')
+                indexed = {int(key):labels[value] for key,value in snap.label_index.items() if value in labels}
+                indices = list(indexed)
+                for start in range(0, data.shape[0], 32):
+                    check()
+                    end = min(start+32, data.shape[0])
+                    block = raster[start:end]
+                    keep = np.isin(block, indices)
+                    if keep.any():
+                        spectra = data.read_region(start, end, 0, data.shape[1])[keep]
+                        if np.iscomplexobj(spectra):
+                            raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                        yield spectra, [indexed[int(key)] for key in block[keep]]
+                snapshots.check(self.sessions, snap)
+
+        stream = batches()
+        first = next(stream, None)
+        if first is None:
+            raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先保存本项目的前景区域标注。')
+        features, waves = first
+        return ProfileInput('工作台已保存标注', features, waves, stream, '统计已保存的前景标注像元，使用 HDR 缩放后的原图数值。')
+
+    def run(self, owner, source_kind=None, table_id=None, *, check=lambda: None):
+        with connect_database(self.database) as db:
+            project = projects.require_project(db, projects.current(db))
+            projects.require(db, 'session', owner)
+        if table_id is not None and source_kind not in (None, 'project_csv'):
+            raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
+        kind = 'project_csv' if table_id else source_kind
+        if kind in (None, 'project_csv') and table_id is None:
+            options = self.table_options(project)
+            if len(options) > 1:
+                return dict(status='needs_source', candidate_tables_json=encode(options[:20]), more_tables=len(options)>20,
+                            message='项目中有多张 CSV，请指定要体检的表。')
+            if options:
+                kind, table_id = 'project_csv', options[0]['table_id']
+            elif kind == 'project_csv':
+                raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先导入一张项目 CSV。')
+        record = self.dialogue._read(owner)
+        if kind is None:
+            kind = 'active_draft' if record and record['active'] and record['run_status']=='idle' and record['document'].get('train') else 'workspace_annotations'
+        try:
+            if kind == 'project_csv':
+                data = self._csv(table_id)
+            elif kind == 'active_draft':
+                data = self._draft(record, check)
+            else:
+                data = self._workspace(project, check)
+            summary, axis, curves, scores = analyze(data, check=check)
+            identifier = str(uuid4())
+            folder = self.folder(project, identifier)
+            summary.update(profile_id=identifier, source_kind=kind, plots=list(PLOTS if scores is not None else PLOTS[:1]))
+            # Validate JSON before generating files, including finite arithmetic.
+            encode(summary)
+            guard.mkdir(folder, parents=True)
+            try:
+                check()
+                names = list(plots(folder, axis, curves, scores, physical=data.waves is not None))
+                write_json(folder/'summary.json', summary)
+                digests = {name:sha256(folder/name) for name in ['summary.json', *names]}
+                check()
+                with connect_database(self.database) as db:
+                    db.execute('INSERT INTO data_profile_run VALUES(?,?,?,?,?,?)',
+                               (identifier, project, owner, kind, time(), encode(digests)))
+            except BaseException:
+                guard.rmtree(folder)
+                raise
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            raise DataError('DATA_PROFILE_INPUT_INVALID', '无法生成体检，请核对光谱输入、波长轴、数值范围及项目输出目录。') from None
+        return tool_summary(summary)
+
+    def folder(self, project, identifier):
+        try:
+            if str(UUID(identifier)) != identifier:
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            raise projects.denied() from None
+        try:
+            root = output_root(self.paths, project)
+        except DataError as error:
+            if error.code != 'ACTION_OUTPUT_UNAVAILABLE':
+                raise
+            raise DataError('DATA_PROFILE_OUTPUT_UNAVAILABLE', '请先在项目设置中指定可用的输出目录，再运行数据体检。') from None
+        return safe_path(root, f'exports/data-profiles/{identifier}')
+
+    def file(self, owner, identifier, name):
+        with connect_database(self.database) as db:
+            project = projects.require_project(db, projects.current(db))
+            projects.require(db, 'session', owner)
+            row = db.execute('SELECT digests_json FROM data_profile_run WHERE profile_id=? AND project_id=? AND session_id=?',
+                             (identifier, project, owner)).fetchone()
+        digest = json.loads(row[0]).get(name) if row else None
+        if not digest:
+            raise projects.denied()
+        try:
+            path = safe_path(self.folder(project, identifier), name)
+            with path.open('rb') as stream:
+                raw = stream.read(16 * 1024 * 1024 + 1)
+            if len(raw) > 16 * 1024 * 1024 or content_sha256(raw).hexdigest() != digest:
+                raise ValueError
+            return raw
+        except (ValueError, OSError):
+            raise DataError('DATA_PROFILE_ARTIFACT_CHANGED', '体检产物缺失或已变化，请重新生成。') from None
+
+    def summary(self, owner, identifier):
+        return json.loads(self.file(owner, identifier, 'summary.json'))
+
+    def plot(self, owner, identifier, name):
+        if name not in PLOTS:
+            raise projects.denied()
+        return dict(name=name, png_base64=base64.b64encode(self.file(owner, identifier, name)).decode('ascii'))
+
+
+def tool_summary(summary):
+    details = {key: summary[key] for key in (
+        'source_name', 'source_kind', 'source_note', 'notice', 'feature_count', 'wavelength_range_nm',
+        'equidistant', 'sg_ready', 'sampled', 'cap_per_class', 'seed', 'imbalanced', 'imbalance_ratio', 'quality',
+        'top_bands', 'high_score_ranges', 'distance_note', 'band_note')}
+    details['class_count'] = len(summary['classes'])
+    details['classes'] = summary['classes'][:20]
+    details['distances'] = {key: {**{field: metric[field] for field in ('explanation', 'closest', 'note')},
+                                  'within': metric['within'][:20]}
+                            for key, metric in summary['distances'].items()}
+    return dict(profile_id=summary['profile_id'], source_kind=summary['source_kind'], status='succeeded',
+                total_count=summary['total_count'], valid_count=summary['valid_count'], facts_json=encode(details))

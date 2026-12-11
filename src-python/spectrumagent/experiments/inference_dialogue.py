@@ -706,10 +706,28 @@ class InferenceDialogue:
                 self.base.set_focus(db, owner, 'inference', result['model_id'], result['inference_run_id'])
             return result
 
+    def cancel_draft(self, owner):
+        with self.lock:
+            row = self.read(owner)
+            if not row:
+                return False
+            if row['run_id']:
+                state = self.service.status(row['document']['model_id'], row['run_id'], owner=owner)
+                if state['status'] in {'queued', 'running'}:
+                    raise DataError('INFERENCE_RUNNING', '后台推理正在运行，请在推理任务卡点击“取消推理”。')
+                return False
+            if not row['active']:
+                return False
+            self._close_draft(owner)
+            return True
+
     def cancel(self, owner):
         row = self.read(owner)
         if row and row['run_id']:
             self.service.cancel(owner,row['document']['model_id'],row['run_id'])
+        self._close_draft(owner)
+
+    def _close_draft(self, owner):
         with connect_database(self.database) as db:
             db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?',(owner,))
             db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))

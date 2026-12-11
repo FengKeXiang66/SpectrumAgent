@@ -111,6 +111,11 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         next_intent: Option<String>,
     },
+    DataProfileRun {
+        source_kind: DataProfileSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        table_id: Option<String>,
+    },
     CsvStartTraining {
         table_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +126,14 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         model_id: Option<String>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataProfileSource {
+    ProjectCsv,
+    WorkspaceAnnotations,
+    ActiveDraft,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -364,6 +377,10 @@ impl UiAction {
                 canonical_id(review_token)?;
                 boundary(matches!(next_intent.as_deref(), None | Some("training" | "inference")))
             }
+            Self::DataProfileRun { source_kind, table_id } => {
+                optional_id(table_id.as_deref())?;
+                boundary(table_id.is_none() || matches!(source_kind, DataProfileSource::ProjectCsv))
+            }
             Self::CsvStartTraining { table_id, test_table_id } => {
                 canonical_id(table_id)?;
                 optional_id(test_table_id.as_deref())
@@ -417,6 +434,28 @@ mod csv_action_tests {
             let mut body = accepted.clone();
             body[key] = json!(value);
             assert!(action(body).is_err());
+        }
+    }
+
+    #[test]
+    fn data_profile_action_accepts_only_known_sources_and_canonical_table_ids() {
+        let id = "43103baa-1c5d-4bcd-8263-27120be03fd0";
+        for expected in [
+            json!({"kind":"data_profile_run","source_kind":"project_csv","table_id":id}),
+            json!({"kind":"data_profile_run","source_kind":"workspace_annotations"}),
+            json!({"kind":"data_profile_run","source_kind":"active_draft"}),
+        ] {
+            let action: UiAction = serde_json::from_value(expected.clone()).unwrap();
+            assert!(action.validate().is_ok());
+            assert_eq!(serde_json::to_value(action).unwrap(),expected);
+        }
+        for request in [
+            json!({"kind":"data_profile_run","source_kind":"path","table_id":id}),
+            json!({"kind":"data_profile_run","source_kind":"project_csv","table_id":"../table.csv"}),
+            json!({"kind":"data_profile_run","source_kind":"workspace_annotations","table_id":id}),
+            json!({"kind":"data_profile_run","source_kind":"project_csv","path":"data.csv"}),
+        ] {
+            assert!(!serde_json::from_value::<UiAction>(request).is_ok_and(|action| action.validate().is_ok()));
         }
     }
 

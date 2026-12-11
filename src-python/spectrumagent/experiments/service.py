@@ -87,7 +87,8 @@ class ExperimentModel:
 
     def fit(self, X, y):
         components = getattr(self.config.model, "n_components", None)
-        features = self.pipeline.fit_transform(X, y, default_components=components)
+        features = self.pipeline.fit_transform(X, y, default_components=components,
+                                               wavelengths_nm=self.config.wavelengths_nm)
         kind = getattr(self.config.model, "kind", "plsda")
         if kind == "plsda":
             rank = int(np.linalg.matrix_rank(features-features.mean(axis=0)))

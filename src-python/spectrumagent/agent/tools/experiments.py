@@ -6,7 +6,36 @@ from pydantic import Field, FiniteFloat, ValidationError, model_validator
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
-from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
+from spectrumagent.experiments.data_profile import SourceKind
+from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
+
+
+ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
+
+
+class DataProfileQuery(ToolInput):
+    source_kind: SourceKind | None = None
+    table_id: ExperimentId | None = None
+
+    @model_validator(mode='after')
+    def table_source_matches(self):
+        if self.table_id and self.source_kind not in (None, 'project_csv'):
+            raise ValueError('仅项目 CSV 可指定表编号')
+        return self
+
+
+class AdviceOnly(ToolInput):
+    advice: DraftAdvice | None = None
+
+
+class StudyResultQuery(ToolInput):
+    study_id: ExperimentId | None = None
+    limit: Annotated[int, Field(ge=1, le=20)] = 10
+
+
+class StudyAdoptDraft(AdviceOnly):
+    study_id: ExperimentId | None = None
+    candidate_id: Annotated[int, Field(ge=1)] | None = None
 
 
 class ArchiveDraft(ToolInput):
@@ -42,6 +71,7 @@ class ImageDraft(ToolInput):
     members: list[ImageReference] | None = None
     neighborhood: int | None = None
     sampling_stride: Annotated[int, Field(ge=1)] | None = None
+    non_overlapping: bool | None = None
     max_per_class: Annotated[int, Field(ge=1)] | None = None
     sampling_seed: Annotated[int, Field(ge=0, le=2**32-1)] | None = None
     wavelength_unit: Literal['nm', 'um'] | None = None
@@ -133,7 +163,18 @@ class BandSelectDraft(ToolInput):
     n_components: Annotated[int, Field(ge=1)] | None = None
 
 
-PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelectDraft], Field(discriminator='op')]
+class BandAggregateDraft(ToolInput):
+    op: Literal['band_aggregate']
+    mode: Literal['count', 'width_nm', 'intervals'] | None = None
+    reducer: Literal['mean', 'median'] | None = None
+    target_bands: Annotated[int, Field(ge=2)] | None = None
+    width_nm: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    start_nm: FiniteFloat | None = None
+    stop_nm: FiniteFloat | None = None
+    intervals: list[WavelengthInterval] | None = None
+
+
+PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelectDraft, BandAggregateDraft], Field(discriminator='op')]
 
 
 class PreprocessingEdit(ToolInput):
@@ -284,7 +325,79 @@ def study_prepare(dialogue, args):
 
 
 def register_experiments(registry, dialogue):
+    from ..llm import _json
+
+    def draft_resume(args):
+        owner = owner_session.get()
+        record = dialogue._read(owner)
+        focus = dialogue.focus(owner)
+        if not ((record and record['document']) or (focus and focus[0] == 'experiment') or dialogue.selected(owner)):
+            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '当前没有训练方案。请先新建方案或打开已归档的实验。')
+        dialogue.resume_training(owner, require_edit=True)
+        return {'draft_changed': False, 'study_preview_invalidated': dialogue.study.cancel_preview(owner),
+                'draft_advice': args.advice}
+
+    def study_cancel(args):
+        owner = owner_session.get()
+        manager = dialogue.study
+        with manager.lock:
+            if manager.has_active(owner):
+                raise DataError('STUDY_RUNNING', '后台寻优正在运行，请在寻优任务卡点击“取消寻优”。')
+            cancelled = manager.cancel_preview(owner)
+        return {'cancelled_preview': cancelled, 'draft_advice': args.advice}
+
+    def study_result(args):
+        owner = owner_session.get()
+        manager = dialogue.study
+        state = manager.status(owner, args.study_id) if args.study_id else manager.latest(owner)
+        if not state:
+            return {'status': 'unavailable', 'answer': '当前会话尚无寻优任务。'}
+        summary = {key: state[key] for key in ('study_id', 'status')}
+        if state['status'] == 'succeeded':
+            from ..single_loop import redact_values
+            result = manager.result(owner, state['study_id'])
+            summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
+            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'error') if key in row}
+                    for row in result['candidates'][:args.limit]]
+            summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
+        return summary
+
+    def study_adopt(args):
+        owner = owner_session.get()
+        manager = dialogue.study
+        identifier = args.study_id
+        if identifier is None:
+            latest = manager.latest(owner, succeeded=True)
+            if latest is None:
+                raise DataError('STUDY_NOT_FOUND', '当前会话尚无成功的寻优结果。')
+            identifier = latest['study_id']
+        result = manager.result(owner, identifier)
+        choice = args.candidate_id if args.candidate_id is not None else (result.get('best') or result.get('recommended'))
+        if choice is None:
+            raise DataError('STUDY_CHOICE_INVALID', '本次寻优没有有效候选可供采用。')
+        manager.adopt(owner, identifier, choice)
+        return {'draft_notice': f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。',
+                'draft_advice': args.advice}
+
+    def data_profile(args):
+        from ..tool_context import request_control
+
+        control = request_control.get()
+        return dialogue.data_profiles.run(owner_session.get(), args.source_kind, args.table_id,
+                                          check=control.check if control else lambda: None)
+
     registry.experiment_dialogue = dialogue
+    registry.register('experiments.data_profile', DataProfileQuery,
+                      '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
+                      '已知具体项目 CSV 时传 table_id；多表时让用户选择。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
+    registry.register('experiments.draft_resume', AdviceOnly,
+                      '回到已有训练方案编辑，或从已聚焦的归档恢复草稿。保留归档，只切换草稿，不训练。', draft_resume)
+    registry.register('experiments.study_cancel', AdviceOnly,
+                      '只取消本会话待确认的寻优预览。后台任务只能由用户在任务卡取消。', study_cancel)
+    registry.register('experiments.study_result', StudyResultQuery,
+                      '只读查询寻优状态及按已保存排名排列的前 limit 个候选。省略 study_id 查询本会话最新任务。', study_result)
+    registry.register('experiments.study_adopt', StudyAdoptDraft,
+                      '采用已评测候选并生成正式训练草稿。省略编号时取最近一次成功寻优的最高分候选，不启动训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
     from .inference import register_inference
@@ -300,7 +413,6 @@ def register_experiments(registry, dialogue):
                       lambda args: dialogue.compare(args.first_id, args.second_id))
     def get_draft(_):
         owner = owner_session.get()
-        from ..llm import _json
         from ..single_loop import draft_metadata
         return {key: _json(value) if isinstance(value, (dict, list)) else value
                 for key, value in draft_metadata(dialogue, owner).items()}
@@ -327,5 +439,6 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.draft_update', DraftUpdate,
                       '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
                       'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
-                      'SG缺参允许留空以便追问。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
+                      'SG缺参允许留空以便追问。波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）'
+                      '取均值或中位数。不得猜测聚合基准或缺失参数。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
                       lambda args: dialogue.update(owner_session.get(), args, resume_focused=True))

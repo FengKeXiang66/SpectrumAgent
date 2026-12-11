@@ -125,6 +125,8 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
           disabled={!canAct} onClick={() => send({ kind: 'csv_start_training', table_id })}>用此 CSV 新建训练方案</button>}
         <button className={next === 'inference' ? 'draft-primary' : undefined}
           disabled={!canAct} onClick={() => send({ kind: 'inference_from_csv', table_id })}>用已归档模型预测此表</button>
+        <button type="button" disabled={!canAct}
+          onClick={() => send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
       </div>
     </section>;
   }

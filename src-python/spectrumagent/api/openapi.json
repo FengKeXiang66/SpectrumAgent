@@ -10909,6 +10909,117 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/data-profiles/{profile_id}": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Data Profile Summary",
+        "operationId": "data_profile_summary_api_v1_agent_sessions__session_id__data_profiles__profile_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Profile Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/data-profiles/{profile_id}/plots/{name}": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Data Profile Plot",
+        "operationId": "data_profile_plot_api_v1_agent_sessions__session_id__data_profiles__profile_id__plots__name__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Profile Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/experiments/{task_id}/result": {
       "get": {
         "tags": [
@@ -13476,6 +13587,9 @@
               },
               {
                 "$ref": "#/components/schemas/InferenceFromCsvAction"
+              },
+              {
+                "$ref": "#/components/schemas/DataProfileRunAction"
               }
             ],
             "title": "Ui Action",
@@ -13487,6 +13601,7 @@
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
                 "csv_start_training": "#/components/schemas/CsvTrainingAction",
+                "data_profile_run": "#/components/schemas/DataProfileRunAction",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
                 "experiment_explain": "#/components/schemas/ArchiveAction",
                 "inference_adjust": "#/components/schemas/InferenceAdjustment",
@@ -14411,6 +14526,111 @@
           "axis_sha256"
         ],
         "title": "Axis"
+      },
+      "BandAggregate": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "band_aggregate",
+            "title": "Op"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "count",
+              "width_nm",
+              "intervals"
+            ],
+            "title": "Mode"
+          },
+          "reducer": {
+            "type": "string",
+            "enum": [
+              "mean",
+              "median"
+            ],
+            "title": "Reducer",
+            "default": "mean"
+          },
+          "target_bands": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Bands"
+          },
+          "width_nm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Nm"
+          },
+          "start_nm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Nm"
+          },
+          "stop_nm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Nm"
+          },
+          "intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array",
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "type": "array",
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intervals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "mode"
+        ],
+        "title": "BandAggregate"
       },
       "BandResponse": {
         "properties": {
@@ -16145,6 +16365,43 @@
         ],
         "title": "CustomRequest"
       },
+      "DataProfileRunAction": {
+        "properties": {
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "project_csv",
+              "workspace_annotations",
+              "active_draft"
+            ],
+            "title": "Source Kind"
+          },
+          "table_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Id"
+          },
+          "kind": {
+            "type": "string",
+            "const": "data_profile_run",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_kind",
+          "kind"
+        ],
+        "title": "DataProfileRunAction"
+      },
       "DatasetQuery": {
         "properties": {
           "table_id": {
@@ -17014,12 +17271,16 @@
                 },
                 {
                   "$ref": "#/components/schemas/BandSelect"
+                },
+                {
+                  "$ref": "#/components/schemas/BandAggregate"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
                   "absorbance": "#/components/schemas/Absorbance",
+                  "band_aggregate": "#/components/schemas/BandAggregate",
                   "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
                   "continuum": "#/components/schemas/Continuum",
@@ -17234,6 +17495,11 @@
             "minimum": 1.0,
             "title": "Sampling Stride",
             "default": 1
+          },
+          "non_overlapping": {
+            "type": "boolean",
+            "title": "Non Overlapping",
+            "default": false
           },
           "max_per_class": {
             "anyOf": [
@@ -22805,12 +23071,16 @@
                 },
                 {
                   "$ref": "#/components/schemas/BandSelect"
+                },
+                {
+                  "$ref": "#/components/schemas/BandAggregate"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
                   "absorbance": "#/components/schemas/Absorbance",
+                  "band_aggregate": "#/components/schemas/BandAggregate",
                   "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
                   "continuum": "#/components/schemas/Continuum",
@@ -23459,12 +23729,16 @@
                 },
                 {
                   "$ref": "#/components/schemas/BandSelect"
+                },
+                {
+                  "$ref": "#/components/schemas/BandAggregate"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
                   "absorbance": "#/components/schemas/Absorbance",
+                  "band_aggregate": "#/components/schemas/BandAggregate",
                   "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
                   "continuum": "#/components/schemas/Continuum",

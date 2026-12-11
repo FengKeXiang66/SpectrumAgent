@@ -14,13 +14,15 @@ from spectrumagent.experiments.inputs import split_check_text
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .tool_context import owner_session
 from .tools import NoArguments, Reference, ToolInput
+from .tools.experiments import ExperimentId
 
 EXPERIMENT_READS = frozenset({
     'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
+    'experiments.study_result', 'experiments.data_profile',
 })
 EXPERIMENT_WRITES = frozenset({
     'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.study_prepare',
-    'experiments.pairing_preview',
+    'experiments.pairing_preview', 'experiments.draft_resume', 'experiments.study_cancel', 'experiments.study_adopt',
     'experiments.paired_training_prepare', 'experiments.group_split_preview', 'experiments.workspace_training_prepare',
 })
 RESULTS_READS = frozenset({
@@ -29,10 +31,10 @@ RESULTS_READS = frozenset({
 })
 RESULTS_WRITES = frozenset({'experiments.sample_evaluation_update'})
 INFERENCE_TOOLS = frozenset({
-    'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update',
+    'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update', 'experiments.inference_cancel',
     'experiments.history_list',
 })
-WRITES = EXPERIMENT_WRITES | RESULTS_WRITES | {'experiments.inference_update'}
+WRITES = EXPERIMENT_WRITES | RESULTS_WRITES | {'experiments.inference_update', 'experiments.inference_cancel'}
 READS = EXPERIMENT_READS | RESULTS_READS | (INFERENCE_TOOLS - WRITES)
 KITS = {
     'experiment': EXPERIMENT_READS | EXPERIMENT_WRITES,
@@ -64,7 +66,9 @@ def source_path_key(path):
 
 
 CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
-按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；preprocess_recipe 配方；regression 定量回归；admin 数据源、导入、删除和系统设置。
+按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；admin 数据源、导入、删除和系统设置。
+分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
+只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。多张表未指明时询问用户选哪张。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
@@ -80,7 +84,6 @@ RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，�
 
 SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
 Sources = Annotated[list[SourceRef], Field(min_length=1)]
-ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
 
 
 class PairingPreview(ToolInput):
@@ -478,8 +481,21 @@ class SingleLoop:
         """Publish the existing desktop cards after a local tool completes."""
         from .experiment_flow import result_answer
 
+        if name == 'experiments.inference_cancel':
+            cancelled = summary['cancelled_draft']
+            answer = '已退出未提交的推理草稿。' if cancelled else '当前没有待取消的推理草稿。'
+            answer = '\n\n'.join(filter(None, (answer, summary.get('inference_advice'), note)))
+            return 'experiments.inference_draft_cancelled' if cancelled else None, {}, answer, False
+        if name == 'experiments.study_cancel':
+            cancelled = summary['cancelled_preview']
+            notice = '已取消待确认的寻优方案。' if cancelled else '当前没有待确认的寻优预览。'
+            record = self.dialogue._read(self.owner) if cancelled else None
+            if not (record and record['active'] and record['run_status'] == 'idle' and record['document']):
+                return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
+            summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
-                    'experiments.workspace_training_prepare'}:
+                    'experiments.workspace_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
+                    'experiments.study_adopt'}:
             changed = summary.get('draft_changed')
             view = self.dialogue.presented(self.owner, turn, check=check, include_changes=changed is not False)
             if 'auto_delta_nm' in summary:

@@ -5,6 +5,8 @@ from pydantic import Field, FiniteFloat, StringConstraints, ValidationError, mod
 
 from spectrumagent.data import DataError
 from .sample_evaluation import Form, MappingRow
+from .tools.experiments import DataProfileQuery
+from spectrumagent.experiments.data_profile import SourceKind
 from .tools import ToolInput
 from .tools.inference import BrightnessDraft, InlineInferenceAdjustment, NoForeground, QualityDraft
 
@@ -200,11 +202,16 @@ class InferenceFromCsvAction(ToolInput):
     model_id: Uuid | None = None
 
 
+class DataProfileRunAction(DataProfileQuery):
+    kind: Literal['data_profile_run']
+    source_kind: SourceKind
+
+
 UiAction = Annotated[
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
-    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction,
+    CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
     Field(discriminator='kind'),
 ]
 
@@ -222,7 +229,7 @@ LABELS = {
     'study_confirm': '确认寻优', 'inference_confirm': '确认推理',
     'inference_view_latest': '查看上次推理结果', 'inference_restart': '新建推理方案',
     'inference_adjust': '应用推理参数微调', 'sample_evaluation_submit': '声明实物评价并生成报告',
-    'csv_import_update': '更新 CSV 导入声明',
+    'csv_import_update': '更新 CSV 导入声明', 'data_profile_run': '查看数据分布与类间差异',
     'csv_import_confirm': '确认导入 CSV', 'csv_start_training': '用此 CSV 新建训练方案', 'inference_from_csv': '用已归档模型预测此表',
 }
 
@@ -278,6 +285,33 @@ def update_csv_import(machine, content, action):
         yield 'clarify', {'question': answer, 'step_count': 1, 'task_result': 'needs_input'}
 
 
+def run_data_profile(machine, content, action):
+    from spectrumagent.data.validation import safe_error
+
+    owner = machine.session_id
+    row = machine.store.new_round(owner, content, [], 'running')
+    control = getattr(machine, 'control', None)
+    yield 'progress', {'phase': 'tool', 'tool': 'experiments.data_profile'}
+    try:
+        result = machine.tools.experiment_dialogue.data_profiles.run(
+            owner, action.source_kind, action.table_id, check=control.check if control else lambda: None)
+    except DataError as error:
+        machine.store.round_status(row['id'], 'error')
+        yield 'error', {'code': error.code, 'detail': safe_error(error).get('detail', '无法读取所选数据。')}
+        return
+    if result['status'] == 'succeeded':
+        card = {key:result[key] for key in ('profile_id', 'source_kind', 'total_count', 'valid_count')}
+        yield machine._step_event(machine.store.add_step(row, 'experiments.data_profile_presentation', {}, 'ok', card, 0))
+        answer = '数据体检已完成，请查看分布、质量与差异分析。'
+        event, payload = 'done', {'content':answer, 'step_count':1}
+    else:
+        answer = result['message'] + ' 可在「项目 CSV」中为目标表点击「查看数据分布与类间差异」。'
+        event, payload = 'clarify', {'question':answer, 'step_count':0}
+    machine.store.save_answer(row['id'], answer)
+    machine.store.round_status(row['id'], 'done')
+    yield event, payload
+
+
 def dispatch(machine, action):
     from .experiment_flow import generate as experiment
     from .inference_flow import generate as inference
@@ -287,6 +321,10 @@ def dispatch(machine, action):
     if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
     content = label(action)
+    if kind == 'data_profile_run':
+        if getattr(machine.tools, 'work', False):
+            raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话查看数据体检。')
+        return run_data_profile(machine, content, DataProfileRunAction.model_validate(action))
     if kind == 'annotation_complete':
         intake = machine.tools.data_intake
         if not intake: raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')

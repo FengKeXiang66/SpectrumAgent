@@ -117,6 +117,9 @@ class ExperimentArchive:
             # Old archives can lack the discriminator in both the JSON and the pickle.
             for document in (config, saved_config):
                 document['model'] = {'kind': 'plsda', **document['model']}
+                for role in ('train', 'test'):
+                    if document[role]['kind'] == 'roi_images':
+                        document[role].setdefault('non_overlapping', False)
             if saved_config != config:
                 raise ValueError('model/config mismatch')
             if not np.array_equal(model.classes_, sorted(map(int, metadata['classes']))):

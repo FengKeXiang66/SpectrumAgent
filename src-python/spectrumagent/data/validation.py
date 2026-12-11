@@ -62,7 +62,7 @@ _SEGMENTS = frozenset('''
     sample_evaluation minimum_valid mapping evaluation_target study_selection definition_digest scoring
     archive_id edit folds seed components_min components_max sg_windows profiles normalizations include_current_preprocessing
     model_kinds svm_kernels svm_c rf_n_estimators rf_max_depths grouping sample_mode sample_minimum_valid
-    test_numbers band_select vip spa top_k plsda svm rf kernel C gamma class_weight n_estimators max_depth min_samples_leaf random_state
+    test_numbers band_aggregate reducer target_bands width_nm intervals band_select vip spa top_k plsda svm rf kernel C gamma class_weight n_estimators max_depth min_samples_leaf random_state
     quality min_mean min_std max_zero_fraction saturation
     foreground brightness_edges none wavelengths_nm threshold left_min right_min edge_search_columns
     edge_bad_fraction edge_low edge_high exclusions exclusions_ref name_fragments prefixes
@@ -119,6 +119,22 @@ def safe_error(error):
         return result
     if error.code == 'STUDY_PREPARE_INVALID':
         return {**result, 'detail': error.payload.detail}
+    state_messages = {
+        'EXPERIMENT_DRAFT_REQUIRED': '当前没有训练方案。请先新建方案或打开已归档的实验。',
+        'STUDY_RUNNING': '后台寻优正在运行，请在寻优任务卡点击“取消寻优”。',
+        'INFERENCE_RUNNING': '后台推理正在运行，请在推理任务卡点击“取消推理”。',
+        'STUDY_NOT_FOUND': '当前会话没有可用的寻优结果。',
+        'STUDY_NOT_READY': '寻优尚无完整结果。',
+        'STUDY_CHOICE_INVALID': '请选择有效的已评测候选。',
+    }
+    state_messages.update({
+        'DATA_PROFILE_INPUT_REQUIRED': '请先导入项目 CSV、保存 ENVI 区域标注，或准备当前训练草稿。',
+        'DATA_PROFILE_INPUT_INVALID': '无法生成体检，请核对光谱输入、波长轴、数值范围及项目输出目录。',
+        'DATA_PROFILE_AXIS_MISMATCH': '已标注原图的波长轴不一致，请先建立已对齐波长的训练方案。',
+        'DATA_PROFILE_OUTPUT_UNAVAILABLE': '请先在项目设置中指定可用的输出目录，再运行数据体检。',
+    })
+    if error.code in state_messages:
+        return {**result, 'detail': state_messages[error.code]}
     if error.code in SAMPLE_EVALUATION_ERRORS:
         return {**result, 'detail': SAMPLE_EVALUATION_ERRORS[error.code]}
     if error.code in REGRESSION_PLAN_ERRORS:

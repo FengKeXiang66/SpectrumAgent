@@ -764,6 +764,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
                         'experiments.workspace_training_prepare', 'experiments.study_prepare', 'experiments.inference_update',
                     } else model_note
+                    if error and call['name'] in {'experiments.study_cancel', 'experiments.inference_cancel',
+                                                  'experiments.draft_resume', 'experiments.study_adopt',
+                                                  'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
+                        yield from single_receipt((None, {}, result['detail'], True))
+                        return
+                    if not error and call['name'] == 'experiments.data_profile' and result.get('status') == 'succeeded':
+                        summary = {key: result[key] for key in ('profile_id', 'source_kind', 'total_count', 'valid_count')}
+                        yield machine._step_event(store.add_step(row, 'experiments.data_profile_presentation', {}, 'ok', summary, 0))
+                    if not error and call['name'] == 'experiments.study_cancel' and result.get('cancelled_preview'):
+                        yield machine._step_event(store.add_step(row, 'experiments.study_preview_cancelled', {}, 'ok', {}, 0))
                     if not error and call is calls[-1] and (receipt := single.receipt(call['name'], result, turn_id, note, check_request)):
                         yield from single_receipt(receipt)
                         return
