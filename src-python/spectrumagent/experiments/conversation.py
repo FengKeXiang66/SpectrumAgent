@@ -86,6 +86,15 @@ def edit_preprocessing(document, edits):
     return steps
 
 
+def saved_native_wavelengths_nm(document):
+    axis = document.get('axis') or {}
+    if axis.get('kind') == 'saved_native':
+        unit = axis.get('declared_unit') or (document.get('train') or {}).get('wavelength_unit')
+        if unit in ('nm', 'um'):
+            return np.asarray(axis['wavelengths']) * (1000 if unit == 'um' else 1)
+    return None
+
+
 def prerequisite_hints(document, topic, *, proposal=None):
     axis = document.get('axis') or {}
     train = document.get('train') or {}
@@ -99,6 +108,8 @@ def prerequisite_hints(document, topic, *, proposal=None):
                 hint = '需先设置等间距目标波长网格（起点、终点、步长）'
                 if train.get('kind') == 'roi_images':
                     hint += '，并核对映射窗口和最近波长容差'
+                elif document.get('csv_selection'):
+                    hint += '。项目 CSV 可直接重采样，例如说“按原数据最小到最大波长重采样，步长 2 nm”'
                 hints.append(hint)
             steps = [s for s in document.get('preprocessing', []) if s['op'] == 'savgol']
             fields = ('window', 'polyorder', 'derivative', 'delta_nm')
@@ -270,9 +281,11 @@ def describe(document):
     if axis.get('kind') == 'grid':
         lines.append(f"目标波长：{axis['start_nm']:g}至{axis['stop_nm']:g} nm，间隔{axis['step_nm']:g} nm")
     elif axis.get('kind') == 'saved_native':
-        scope = '训练原图' if axis.get('train_only') else '原图'
-        lines.append(f"目标波长：沿用{scope}共享的 {len(axis['wavelengths'])} 个波段")
-        hint = grid_hint(np.asarray(axis['wavelengths']) * (1000 if axis.get('declared_unit')=='um' else 1))
+        scope = '项目 CSV 共享' if document.get('csv_selection') else '训练原图共享' if axis.get('train_only') else '原图共享'
+        waves = saved_native_wavelengths_nm(document)
+        span = f'（{waves[0]:g}–{waves[-1]:g} nm）' if waves is not None and len(waves) else ''
+        lines.append(f"目标波长：沿用{scope}的 {len(axis['wavelengths'])} 个波段{span}")
+        hint = grid_hint(waves) if waves is not None else ''
         if hint:
             lines.append(hint)
         if axis.get('train_only'):
@@ -933,7 +946,7 @@ class ExperimentDialogue:
             self._save_resumed_training(db, session_id, previous, record)
         return record['base_experiment_id']
 
-    def view(self, session_id):
+    def view(self, session_id, *, include_changes=True):
         record = self._read(session_id)
         if record is None:
             raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供本次训练测试的输入或发起数值实验')
@@ -971,7 +984,7 @@ class ExperimentDialogue:
             plan = '基于归档实验 ' + record['base_experiment_id'] + ' 修改。\n' + plan
         previous = record['previous_document_json']
         changes = draft_changes(json.loads(previous) if previous else None, record['document'])
-        if changes:
+        if include_changes and changes:
             plan += '\n本轮变更\n' + '\n'.join('• '+change for change in changes)
         if config is not None:
             waves = config.wavelengths_nm
@@ -1333,6 +1346,7 @@ class ExperimentDialogue:
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('sampling_stride', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
+        changed = bool(document != record['document'] or reset)
         invalidated_study = False
         if check:
             check()
@@ -1347,7 +1361,7 @@ class ExperimentDialogue:
                 self._save_resumed_training(db, session_id, original, record)
                 revision = record['revision']
                 current = record
-            if document != record['document'] or reset:
+            if changed:
                 db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,reviewed_revision=NULL,"
                            "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
                            "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
@@ -1357,7 +1371,8 @@ class ExperimentDialogue:
                             None if reset else current['base_experiment_id'], session_id))
                 invalidated_study = self.study.discard_preview(db, session_id)
                 self.clear_confirmation(db, session_id)
-        view = self.view(session_id)
+        view = self.view(session_id, include_changes=changed)
+        view['draft_changed'] = changed
         if advice:
             view['draft_advice'] = self.redact(session_id, advice)
         if auto_delta is not None:
@@ -1374,8 +1389,8 @@ class ExperimentDialogue:
             view['unapplied_notes'] = self.redact(session_id, '\n'.join(lines))
         return view
 
-    def presented(self, session_id, turn, *, check=None):
-        view = self.view(session_id)
+    def presented(self, session_id, turn, *, check=None, include_changes=True):
+        view = self.view(session_id, include_changes=include_changes)
         if view['can_run']:
             config = self._config(self._read(session_id))
             try:

@@ -9,7 +9,8 @@ from pydantic import Field, FiniteFloat
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.experiments.classifiers import MODEL_NAMES
-from spectrumagent.experiments.conversation import PATHS, describe
+from spectrumagent.experiments.conversation import PATHS, describe, saved_native_wavelengths_nm
+from spectrumagent.experiments.inputs import split_check_text
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .tool_context import owner_session
 from .tools import NoArguments, Reference, ToolInput
@@ -72,7 +73,8 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
 RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
-解读现有结果用 experiments.explain_result，解读 PLS-DA 回归系数/VIP、随机森林波段重要性或线性 SVM 波段权重均用 topic=coefficients。
+回答指标、过拟合或训练与测试差异时，用 experiments.explain_result(topic="result") 读取事实，直接针对用户问题作答，无需先调用 history_select 打开整张结果卡。混淆行是真值，counts 按 labels 的预测类顺序排列。不能单凭分数推断原因。
+解读 PLS-DA 回归系数/VIP、随机森林波段重要性或线性 SVM 波段权重均用 experiments.explain_result(topic="coefficients")。
 实物报告通过 experiments.sample_evaluation_get 打开表单，不先调用 experiments.history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 experiments.sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
 
 
@@ -119,6 +121,11 @@ def draft_metadata(dialogue, owner):
     if csv := document.get('csv_selection'):
         summary['csv_selection'] = {**csv, 'groups': [{key: value for key, value in group.items() if key != 'id'}
                                                      for group in csv['groups']]}
+    waves = document.get('wavelengths_nm') or (document.get('axis') or {}).get('wavelengths_nm')
+    if not waves:
+        waves = saved_native_wavelengths_nm(document)
+    if waves is not None and len(waves):
+        summary.update(wavelength_range_nm=[float(min(waves)), float(max(waves))], wavelength_count=len(waves))
     return redact_values(summary, lambda value: ABSOLUTE_FRAGMENT.sub('本地输入源', value))
 
 
@@ -128,6 +135,22 @@ def redact_values(value, redact):
     if isinstance(value, list):
         return [redact_values(item, redact) for item in value]
     return redact(value) if isinstance(value, str) else value
+
+
+def archived_result_facts(result):
+    metrics = {}
+    for role in ('train', 'test'):
+        score = result['metrics'][role]
+        labels = score['confusion_labels']
+        metrics[role] = {key: score[key] for key in ('n', 'correct', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')
+                         if key in score}
+        metrics[role]['confusion'] = {'labels': labels, 'rows': [
+            {'true_label': label, 'counts': row} for label, row in zip(labels, score['confusion'])]}
+    config = result['config']
+    model = config['model']
+    return {'experiment_id': result['experiment_id'], 'metrics': metrics, 'classes': config['classes'],
+            'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
+            'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
 
 
 def register_tools(registry, dialogue):
@@ -192,12 +215,12 @@ def register_tools(registry, dialogue):
 
     def explain(args):
         owner = owner_session.get()
+        focus = dialogue.focus(owner)
         if args.topic == 'coefficients':
-            focus = dialogue.focus(owner)
             result = (dialogue.service.get(args.experiment_id) if args.experiment_id else
                       dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment' else dialogue.result(owner))
             if not result or result.get('status') != 'succeeded':
-                return {'answer': '请先选择一项已完成的归档实验。'}
+                return {'topic': 'coefficients', 'answer': '请先选择一项已完成的归档实验。'}
             identifier = result['experiment_id']
             config = result['config']
             processing = ' → '.join(step['op'] for step in config['preprocessing']) or '无'
@@ -244,8 +267,18 @@ def register_tools(registry, dialogue):
                         lines.append('PCA 分量属于变换后的特征空间，无法直接对应原始波长权重。')
                     elif kind == 'svm' and model.get('kernel') == 'rbf':
                         lines.append('RBF 核 SVM 无直接对应原始波长的线性权重。')
-            return {'answer': '\n'.join(lines), 'archived_experiment_id': identifier, 'status': 'succeeded'}
-        return {'answer': explain_result(dialogue, owner, '', experiment_id=args.experiment_id)}
+            return {'topic': 'coefficients', 'answer': '\n'.join(lines), 'archived_experiment_id': identifier, 'status': 'succeeded'}
+        if not args.experiment_id and (focus is None or focus[0] == 'inference'):
+            inference = dialogue.inference.read(owner) if focus is None else None
+            if focus or inference and inference['run_id']:
+                return {'topic': 'result', 'answer': dialogue.redact(owner, explain_result(dialogue, owner, ''))}
+        identifier = args.experiment_id or (focus[1] if focus else None)
+        result = dialogue.service.get(identifier) if identifier else dialogue.result(owner)
+        if not result or result.get('status') != 'succeeded':
+            return {'topic': 'result', 'answer': '请先选择一项已完成的训练测试实验，或查询已完成的推理结果。'}
+        facts = redact_values(archived_result_facts(result),
+                              lambda value: ABSOLUTE_FRAGMENT.sub('本地输入源', dialogue.redact(owner, value)))
+        return {'topic': 'result', 'facts_json': _json(facts)}
 
     registry.register('experiments.pairing_preview', PairingPreview,
                       '预览用户给定的训练和测试 ENVI / ROI 配对。只接收当前 S 引用，不启动计算。', pair)
@@ -351,6 +384,7 @@ class SingleLoop:
                 '先读experiments.draft_get获得真实revision。',
                 '系统上下文 experiment_draft.revision、preprocessing、model、classes 和 test_usage 是当前草稿状态。'
                 '已有活跃草稿时直接用 experiments.draft_update、experiments.workspace_split、experiments.csv_split 或 experiments.study_prepare，无需先调用 experiments.draft_get。'
+                '用户说沿用原数据起止波长时，使用已核验的 wavelength_range_nm 与 wavelength_count，不猜单位，不外推。'
                 '有 focused_experiment_id 且没有草稿时，这些操作会以该归档为起点，保留原归档。'
                 '用户明确用新数据新建实验时，draft_update 传 reset=true。')
             prompts.extend([prompt, _json(context)])
@@ -446,18 +480,26 @@ class SingleLoop:
 
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
                     'experiments.workspace_training_prepare'}:
-            view = self.dialogue.presented(self.owner, turn, check=check)
+            changed = summary.get('draft_changed')
+            view = self.dialogue.presented(self.owner, turn, check=check, include_changes=changed is not False)
             if 'auto_delta_nm' in summary:
                 view['auto_delta_nm'] = summary['auto_delta_nm']
             card = self.dialogue.draft_presentation(self.owner, view, check)
             if summary.get('study_preview_invalidated'):
                 card['study_preview_invalidated'] = True
-            notes = '\n\n'.join(filter(None, [summary.get('draft_notice'), summary.get('unapplied_notes'),
-                                              summary.get('draft_advice'), note]))
-            answer = f"当前实验方案（修订 {view['revision']}）：\n{view['plan']}\n\n{view['question']}"
-            if notes:
+            if changed is not None:
+                card['draft_changed'] = changed
+            if changed is False:
+                card.pop('draft_changes', None)
+            unapplied = summary.get('unapplied_notes')
+            if unapplied:
+                card['draft_unapplied'] = self.redact(unapplied.removeprefix('本轮未生效请求\n'))
+            if advice := summary.get('draft_advice'):
+                card['draft_advice'] = self.redact(advice)
+            if notes := '\n\n'.join(dict.fromkeys(filter(None, (summary.get('draft_notice'), note if note != advice else None)))):
                 card['draft_notes'] = self.redact(notes)
-                answer = card['draft_notes'] + '\n\n' + answer
+            plan = f"当前实验方案（修订 {view['revision']}）：\n{view['plan']}\n\n{view['question']}"
+            answer = '\n\n'.join(filter(None, (unapplied, card.get('draft_advice'), card.get('draft_notes'), plan)))
             return 'experiments.draft_presentation', card, answer, True
         if name == 'experiments.csv_import_draft':
             state = self.dialogue.csv_import.read(self.owner, summary['source_ref'])
@@ -468,13 +510,25 @@ class SingleLoop:
 
             return 'experiments.csv_import_presentation', card, review_answer(card), True
         if name == 'experiments.study_prepare':
-            return 'experiments.study_preview', {k: v for k, v in summary.items() if k != 'study_reply'}, summary['study_reply'], True
+            card = {k: v for k, v in summary.items() if k not in {'study_reply', 'study_advice'}}
+            if advice := summary.get('study_advice'):
+                card['study_advice'] = self.redact(advice)
+            if note and note != advice:
+                card['study_notes'] = self.redact(note)
+            answer = '\n\n'.join(filter(None, (card.get('study_advice'), card.get('study_notes'), summary['study_reply'])))
+            return 'experiments.study_preview', card, answer, True
         if name == 'experiments.inference_update':
             view = self.inference.presented(self.owner, turn, check=check, previous_document=self.previous_inference)
-            card = {'inference_card_json': _json(view['presentation'])}
+            presentation = view['presentation']
+            if advice := summary.get('inference_advice'):
+                presentation['advice'] = self.redact(advice)
+            if note and note != advice:
+                presentation['notes'] = self.redact(note)
+            card = {'inference_card_json': _json(presentation)}
             if view.get('probe'):
                 card['foreground_probe'] = True
-            return 'experiments.inference_presentation', card, view['plan'] + '\n\n' + view['question'], True
+            answer = '\n\n'.join(filter(None, (presentation.get('advice'), presentation.get('notes'), view['plan'], view['question'])))
+            return 'experiments.inference_presentation', card, answer, True
         if name in {'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update'}:
             from .sample_evaluation import report_reply
             return None, {}, report_reply(summary, saved=name == 'experiments.sample_evaluation_update'), False
@@ -487,6 +541,8 @@ class SingleLoop:
         if name == 'experiments.group_split_preview':
             card = {k: v for k, v in summary.items() if k != 'answer'}
             return 'experiments.group_split', card, '数据划分 · ' + summary['answer'], True
-        if name in {'experiments.explain_result', 'experiments.pairing_preview'}:
-            return None, {}, summary['answer'], name == 'experiments.pairing_preview'
+        if name == 'experiments.explain_result' and summary.get('topic') == 'coefficients':
+            return None, {}, summary['answer'], False
+        if name == 'experiments.pairing_preview':
+            return None, {}, summary['answer'], True
         return None

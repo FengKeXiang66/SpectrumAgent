@@ -531,6 +531,7 @@ class InferenceDialogue:
             if row['run_id'] and self.service.status(row['document']['model_id'],row['run_id'])['status'] in {'queued','running'}:
                 raise DataError('EXPERIMENT_BUSY','推理正在运行，不能修改其方案')
             patch = provided(args.model_dump(mode='json',exclude_unset=True))
+            advice = patch.pop('advice', None)
             patch.pop('expected_revision');reset = patch.pop('reset',False)
             previous={} if reset else provided(row['document'])
             if reset and 'model_id' not in patch and row['document'].get('model_id'):
@@ -576,7 +577,10 @@ class InferenceDialogue:
                                (json.dumps(doc,ensure_ascii=False),owner))
                     self.base.clear_confirmation(db, owner)
                     db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))
-        return self.view(owner)
+        view = self.view(owner)
+        if advice:
+            view['inference_advice'] = self.redact(owner, advice)
+        return view
 
     def presented(self, owner, turn, *, check=None, previous_document=None):
         view = self.view(owner,structured=True,previous_document=previous_document)

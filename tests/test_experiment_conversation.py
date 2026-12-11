@@ -133,8 +133,13 @@ def test_batch_preprocessing_appends_in_user_order(application, tmp_path, steps,
 @pytest.mark.parametrize('suggestion', [r'参考 C:\data\secret.csv', '/tmp/secret.csv', r'参考 \\server\share\secret.csv'])
 def test_draft_advice_rejects_local_absolute_paths(suggestion):
     from pydantic import ValidationError
-    with pytest.raises(ValidationError, match='参数建议须省略本机路径'):
-        DraftUpdate(expected_revision=0, advice=suggestion)
+    from spectrumagent.agent.tools.inference import InferenceUpdate
+    from spectrumagent.experiments.schema import StudySpec
+
+    for schema, fields in ((DraftUpdate, {'expected_revision': 0}), (StudySpec, {}),
+                           (InferenceUpdate, {'expected_revision': 0})):
+        with pytest.raises(ValidationError, match='方案答复须省略本机路径'):
+            schema(advice=suggestion, **fields)
 
 
 @pytest.mark.parametrize('fields', [
@@ -199,7 +204,8 @@ def test_unapplied_metric_report_is_shown_and_is_not_part_of_the_draft(applicati
     card = next(payload['result_summary'] for kind, payload in events
                 if kind == 'step' and payload['tool'] == 'experiments.draft_presentation')
     assert '本轮未生效请求' in events[-1][1]['question']
-    assert all(value in card['draft_notes'] for value in ('AUC', '未实现', 'balanced_accuracy'))
+    assert card['draft_changed'] and all(value in card['draft_unapplied'] for value in ('AUC', '未实现', 'balanced_accuracy'))
+    assert 'draft_notes' not in card
     dialogue = application.state.agent_tools.experiment_dialogue
     assert dialogue._read(session)['document'] == {'additional_metrics': ['kappa']}
 

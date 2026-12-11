@@ -123,7 +123,9 @@
 .assistant-project-destination { flex: 0 0 100%; margin: 0; font-size: 11px; line-height: 1.6; color: #536373; overflow-wrap: anywhere; }
 .intake-project { padding: 6px 8px; border-radius: 5px; background: #edf6fa; color: #305c70; font-size: 11px; }
 .draft-review p { margin: 0 0 8px; white-space: pre-wrap; }
-.draft-review .draft-notes { white-space: pre-line; }
+.draft-unapplied { background: #fff4dc; color: #684b22; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+.draft-unapplied ul { margin: 4px 0 0; padding-inline-start: 20px; white-space: pre-line; }
+.draft-advice { background: #eef6fc; color: #234e69; border-radius: 6px; padding: 8px 10px; white-space: pre-line; }
 .inference-adjustment { margin: 12px 0; padding: 10px; border: 1px solid #d7e5ee; border-radius: 8px; background: #fbfdff; }
 .inference-adjustment fieldset { min-width: 0; margin: 0 0 8px; padding: 6px 0 0; border: 0; }
 .inference-adjustment legend { padding: 0; font-weight: 650; color: #244a63; }

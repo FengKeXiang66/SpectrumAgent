@@ -347,12 +347,17 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
         assert 'experiments.inference_get' in names(tools)
         assert any(m['role'] == 'user' and 'I1' in m['content'] for m in messages)
         return tool('experiments.inference_update', {'expected_revision': 1, 'model_id': identifier,
-                    'input': {**options, 'source_refs': ['I1']}})
+                    'advice': '无真值推理无需标签。', 'input': {**options, 'source_refs': ['I1']}}).model_copy(
+                        update={'content': '本轮已按已选模型配置。'})
 
     model = Model(enable('inference'), update)
-    events = send(single_app, sid, f'用模型 {identifier} 对 "{path}" 做分类推理', model)
+    events = send(single_app, sid, f'用模型 {identifier} 对 "{path}" 做分类推理，推理需要提供标签吗？', model)
     receipt = card(events, 'experiments.inference_presentation')
-    assert receipt and json.loads(receipt['inference_card_json'])['ready'], events
+    preview = json.loads(receipt['inference_card_json'])
+    assert preview['ready'] and preview['advice'] == '无真值推理无需标签。', events
+    assert preview['notes'] == '本轮已按已选模型配置。'
+    assert all(preview[key] in events[-1][1]['question'] for key in ('advice', 'notes'))
+    assert 'advice' not in inference.read(sid)['document'] and len(model.requests) == 2
     assert all(str(path) not in json.dumps(messages, ensure_ascii=False) for messages, _ in model.requests)
     assert inference.read(sid)['run_id'] is None
 
@@ -667,8 +672,79 @@ def test_draft_update_shows_advice_but_does_not_guess_parameters(single_app, tmp
     }))
     events = send(single_app, sid, '改用线性 SVM，C 推荐取多少？', model)
     presentation = card(events, 'experiments.draft_presentation')
-    assert '建议先尝试 C=1。\n如果要比较' in presentation['draft_notes']
+    assert '建议先尝试 C=1。\n如果要比较' in presentation['draft_advice']
+    assert '建议先尝试' in events[-1][1]['question'] and len(model.requests) == 1
     assert '建议先尝试' not in presentation['draft_changes']
     document = base._read(sid)['document']
     assert document['model'] == {'kind': 'svm', 'kernel': 'linear'}
     assert 'advice' not in document and 'draft_advice' not in document and not presentation['draft_ready']
+
+
+
+def test_unchanged_draft_displays_unapplied_requests_without_old_diff(single_app, tmp_path):
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    revision = base._read(sid)['revision']
+    prior = base.update(sid, DraftUpdate(expected_revision=revision, name='前一轮的新名称'))
+    assert '本轮变更' in prior['plan']
+    model = Model(tool('experiments.draft_update', {
+        'expected_revision': prior['revision'],
+        'unapplied_requests': [{'topic':'metrics', 'requested':'增加 AUC', 'reason':'当前未实现'}],
+        'advice': '可以先用宏平均 F1 衡量各类的识别表现。',
+    }).model_copy(update={'content':'方案参数保持原样。'}))
+    events = send(single_app, sid, '加 AUC，无法添加时说明可看的指标', model)
+    preview = card(events, 'experiments.draft_presentation')
+    assert preview['draft_revision'] == prior['revision'] and preview['draft_changed'] is False
+    assert 'draft_changes' not in preview and '本轮变更' not in events[-1][1]['question']
+    assert '增加 AUC' in preview['draft_unapplied'] and '增加 AUC' not in preview['draft_notes']
+    assert preview['draft_notes'] == '方案参数保持原样。' and '宏平均 F1' in preview['draft_advice']
+
+
+def test_freeform_result_explanation_reaches_model_with_verified_facts(single_app, tmp_path):
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    config, _ = patch_for(tmp_path)
+    config['model'] = dict(kind='rf', n_estimators=11, max_depth=3, min_samples_leaf=2)
+    result = base.service.run(ExperimentConfig.model_validate(config))
+    identifier = result['experiment_id']
+
+    def explain(messages, tools):
+        prompt = system_messages(messages)
+        assert '无需先调用 history_select' in prompt
+        return tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'result'})
+
+    def answer(messages, tools):
+        rows = [json.loads(m['content']) for m in messages if m['role'] == 'tool']
+        facts = json.loads(next(row['facts_json'] for row in rows if 'facts_json' in row))
+        assert facts['model']['kind'] == 'rf'
+        assert [facts['model'][key] for key in ('n_estimators', 'max_depth', 'min_samples_leaf')] == [11, 3, 2]
+        assert facts['preprocessing'] == result['config']['preprocessing']
+        assert '划分核验' in facts['split_check_text'] and str(tmp_path) not in json.dumps(facts)
+        for role in ('train', 'test'):
+            archived = result['metrics'][role]
+            score = facts['metrics'][role]
+            assert all(score[key] == archived[key] for key in ('n', 'accuracy', 'macro_f1'))
+            assert [row['counts'] for row in score['confusion']['rows']] == archived['confusion']
+        return say('这次训练得分来自参与拟合的样本，泛化表现请结合留出测试看。')
+
+    model = Model(enable('results'), explain, answer)
+    events = send(single_app, sid, '为什么这个实验训练得分比测试高？', model)
+    assert len(model.requests) == 3 and '参与拟合的样本' in events[-1][1]['content']
+    assert 'archived_experiment_id' not in card(events, 'experiments.explain_result')
+    assert card(events, 'experiments.history_select') is None
+
+
+def test_study_prepare_shows_advice_without_persisting_it(single_app, tmp_path):
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    model = Model(tool('experiments.study_prepare', {
+        'folds': 2, 'components_min': 1, 'components_max': 1,
+        'advice': 'L2 把每条光谱的向量长度缩放为 1。',
+    }).model_copy(update={'content': '已按两折核验。'}))
+    events = send(single_app, sid, '准备两折寻优，L2 是什么？', model)
+    preview = card(events, 'experiments.study_preview')
+    assert preview['study_advice'] == 'L2 把每条光谱的向量长度缩放为 1。'
+    assert preview['study_notes'] == '已按两折核验。'
+    assert all(preview[key] in events[-1][1]['question'] for key in ('study_advice', 'study_notes'))
+    from backend.database import connect_database
+    with connect_database(base.database) as db:
+        assert 'advice' not in base.study._active_preview(sid, db)['spec']
+    assert len(model.requests) == 1 and base.confirmation(sid)[0] == 'study'

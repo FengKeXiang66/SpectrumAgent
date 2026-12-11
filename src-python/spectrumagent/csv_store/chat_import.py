@@ -136,7 +136,7 @@ def mapping_review(probe, spec, summary):
     stage = spec.get('values_stage')
     quantity = spec.get('values_quantity') or QUANTITIES.get(stage)
     if not stage:
-        missing['values_stage'] = '请声明光谱值的物理含义，例如反射率、吸光度或原始 DN。'
+        missing['values_stage'] = '请声明光谱值的物理含义，例如反射率、吸光度或原始光强 / DN。'
     elif stage in ('raw_dn', 'reflectance', 'absorbance', 'preprocessed') and quantity != QUANTITIES[stage]:
         missing['values_quantity'] = '物理量与声明的数据阶段不一致，请核对。'
     finite_waves = waves and len(waves) == len(refs) and all(math.isfinite(w) for w in waves)

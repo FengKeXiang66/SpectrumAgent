@@ -9,7 +9,7 @@ const layouts: Record<string, string> = {
 };
 
 const quantities: Record<string, string> = {
-  dn: '原始 DN', reflectance: '反射率', absorbance: '吸光度', intensity: '强度',
+  dn: '原始光强 / DN', reflectance: '反射率', absorbance: '吸光度', intensity: '强度',
   transformed: '预处理后数值', unknown: '物理量未知',
 };
 
@@ -29,7 +29,7 @@ type ReviewChoices = Pick<Update, 'wavelength_unit' | 'values_stage' | 'ordinary
 
 const wavelengthUnits = [['nm', 'nm'], ['um', 'µm']] as const;
 const valueStages = [
-  ['raw_dn', '原始 DN'], ['reflectance', '反射率'], ['absorbance', '吸光度'],
+  ['raw_dn', '原始光强 / DN'], ['reflectance', '反射率'], ['absorbance', '吸光度'],
   ['preprocessed', '预处理后数值'], ['unknown', '物理含义未知'],
 ] as const;
 

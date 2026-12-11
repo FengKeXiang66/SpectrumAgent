@@ -11834,6 +11834,20 @@
           "experiments.study_prepare": {
             "additionalProperties": false,
             "properties": {
+              "advice": {
+                "anyOf": [
+                  {
+                    "description": "同轮修改方案并提出任何问题时，在此简明回答。保存后直接出卡，不会再调用模型。禁止含本机路径或代填未确认的参数。",
+                    "maxLength": 600,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Advice"
+              },
               "archive_id": {
                 "anyOf": [
                   {

@@ -6,7 +6,7 @@ from pydantic import Field, FiniteFloat, ValidationError, model_validator
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
-from spectrumagent.experiments.schema import Absorbance, Center, Continuum, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
+from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
 
 
 class ArchiveDraft(ToolInput):
@@ -166,7 +166,7 @@ class DraftUpdate(ToolInput):
     model: ModelDraft | None = None
     axis: Annotated[Union[ArchiveAxis, GridAxis, CropAxis], Field(discriminator='kind')] | None = None
     unapplied_requests: list[UnappliedRequest] | None = None
-    advice: Annotated[str, Field(min_length=1, max_length=600, description='用户边改参边提问或请教缺项建议时的简明回复，禁止含本机路径，不可代替用户写入未确认参数')] | None = None
+    advice: DraftAdvice | None = None
     additional_metrics: list[Metric] | None = None
     test_usage: Literal['independent_test', 'development_regression'] | None = None
     sample_evaluation: SampleDefinition | None = None
@@ -177,10 +177,6 @@ class DraftUpdate(ToolInput):
                  'preprocessing' in self.model_fields_set, self.reset)
         if sum(modes) > 1:
             raise ValueError('单项编辑、批量编辑、替换预处理清单和重置只能选一种')
-        if self.advice:
-            from spectrumagent.experiments.conversation import PATHS
-            if PATHS.search(self.advice) or '\\\\' in self.advice:
-                raise ValueError('参数建议须省略本机路径')
         return self
 
 
@@ -282,6 +278,8 @@ def study_prepare(dialogue, args):
         raise DataError('STUDY_PREPARE_INVALID', dialogue.redact(owner, str(error))) from None
     except (OSError, KeyError, TypeError):
         raise DataError('STUDY_PREPARE_INVALID', '寻优来源无法读取，请核对训练草稿或归档实验。') from None
+    if args.advice:
+        card['study_advice'] = dialogue.redact(owner, args.advice)
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
 
 

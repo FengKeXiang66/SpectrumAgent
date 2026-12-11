@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.database import connect_database
 from backend.identity import EngineIdentity
 from test_experiment_conversation import application, machine_for, patch_for, ScriptedModel, tool, wait_task, workspace
 from test_experiments import config_for
@@ -839,9 +840,10 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
         'unapplied_requests': [{'topic':'savgol', 'requested':'加一阶 SG 导数', 'reason':'原生波长轴非等距'}],
     })
     edited = list(machine_for(application,cropped_owner,ScriptedModel(sg)).message(content='添加一阶 SG 导数'))
-    note = next(payload['result_summary']['draft_notes'] for kind,payload in edited
+    note = next(payload['result_summary']['draft_unapplied'] for kind,payload in edited
                 if kind=='step' and payload['tool']=='experiments.draft_presentation')
-    assert all(value in note for value in ('未生效', '一阶 SG', '等间距目标波长网格', '映射窗口', '最近波长容差'))
+    assert all(value in note for value in ('一阶 SG', '等间距目标波长网格', '映射窗口', '最近波长容差'))
+    assert '本轮未生效请求' in edited[-1][1]['question']
     assert base._read(cropped_owner)['document'] == saved_native['document']
     view = base.update(cropped_owner, DraftUpdate(expected_revision=saved_native['revision'],
         preprocessing_edits=[{'action':'append', 'step':{'op':op}} for op in ('l2','savgol')]))
@@ -974,3 +976,30 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
         base.service.run(config, expected_sources=sources)
     assert changed.value.code == 'EXPERIMENT_INPUT_CHANGED'
     assert 'IMG 内容与配对清单不一致' in changed.value.payload.detail
+
+
+
+@pytest.mark.parametrize('model', [
+    dict(kind='rf', n_estimators=13),
+    dict(kind='svm', kernel='linear', C=3.0),
+])
+def test_study_inherits_archived_classifier_when_no_model_is_requested(application, tmp_path, model):
+    base = application.state.agent_tools.experiment_dialogue
+    owner = AgentStore(base.database).create_session()['id']
+    config = config_for(tmp_path)
+    config['model'] = model
+    archived = base.service.run(ExperimentConfig.model_validate(config))
+    folder = base.service.folder(archived['experiment_id'])
+    before = (folder/'config.json').read_bytes()
+    spec = dict(archive_id=archived['experiment_id'], folds=2, profiles=['raw'], normalizations=['none'])
+    reply, _ = base.study.prepare_structured(owner,str(uuid4()),spec,structured=True)
+    with connect_database(base.database) as db:
+        draft = base.study._active_preview(owner, db)
+    assert draft['options']['model_kinds'] == [model['kind']]
+    assert any(all(candidate.get(key)==value for key,value in model.items())
+               for candidate in draft['options']['other_models'])
+    assert 'PLS-DA 潜变量' not in reply
+    explicit, _ = base.study.prepare_structured(owner,str(uuid4()),
+        {**spec, 'components_min':1, 'components_max':1},structured=True)
+    assert 'PLS-DA 潜变量 1 至 1' in explicit
+    assert (folder/'config.json').read_bytes() == before
