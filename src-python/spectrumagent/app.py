@@ -173,6 +173,11 @@ def create_app(paths, identity):
     from spectrumagent.prediction.api import router as prediction_router
     app.state.prediction = Prediction(app.state.csv_intake, app.state.csv_modeling)
     app.include_router(prediction_router(app.state.prediction))
+    from spectrumagent.project_results import ProjectResults
+    from spectrumagent.api.project_results import make_router as make_project_results_router, make_overview_router
+    app.state.project_results = ProjectResults(app.state, paths.database)
+    app.include_router(make_project_results_router(app.state.project_results))
+    app.include_router(make_overview_router(app.state.project_results))
     from spectrumagent import projects
     with projects.maintenance():
         app.state.task_protocol.recover()

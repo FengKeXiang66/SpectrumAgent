@@ -90,9 +90,9 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         assert.equal(navigation?.stage, mode === 'external_annotations' ? 'preprocess' : undefined);
         if (mode === 'streamed' || mode === 'buffered') {
           const html = renderToStaticMarkup(createElement(Dashboard, {
-            records: state.records, catalogPhase: state.phase, catalogError: '', runs: [],
-            loading: false, error: '', status: { phase: 'Ready', generation_id: 1 },
-            onOpenData() {}, onOpenRun() {}, onContinueAnnotation() {},
+            records: state.records, catalogPhase: state.phase, catalogError: '', projectName:'测试', detail:true,
+            results:{data:null,loading:false,error:''}, status: { phase: 'Ready', generation_id: 1 },
+            onOpenData() {}, onOpenResult() {}, onOpenResults() {}, onAssistant() {}, onContinueAnnotation() {},
           }));
           assert.match(html, /已登记 11 个数据集/);
           // A later selected-cube name refresh must retain all imported rows.
@@ -105,13 +105,23 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
     await t.test('dashboard hides stale counts while loading or after catalog failure', () => {
       for (const phase of ['loading', 'error']) {
         const html = renderToStaticMarkup(createElement(Dashboard, {
-          records: rows.slice(0, 1), catalogPhase: phase, catalogError: '目录读取失败', runs: [],
-          loading: false, error: '', status: { phase: 'Ready', generation_id: 1 },
-          onOpenData() {}, onOpenRun() {}, onContinueAnnotation() {},
+          records: rows.slice(0, 1), catalogPhase: phase, catalogError: '目录读取失败', projectName:'测试', detail:true,
+          results:{data:null,loading:false,error:''}, status: { phase: 'Ready', generation_id: 1 },
+          onOpenData() {}, onOpenResult() {}, onOpenResults() {}, onAssistant() {}, onContinueAnnotation() {},
         }));
         assert.doesNotMatch(html, /已登记 1 个数据集/);
         assert.match(html, phase === 'loading' ? /正在读取已登记数据集/ : /目录读取失败/);
       }
+    });
+    await t.test('project selection reports success only after catalog restoration and handles rejection', async () => {
+      let session,complete=false;
+      function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot',onCatalogChanged:async()=>{complete=true;}});return null;}
+      renderToStaticMarkup(createElement(Probe));
+      assert.equal(await session.changeProject('test-project'),true);assert.equal(complete,true);
+      const original=agent.selectProject;
+      agent.selectProject=async()=>{throw Error('selection rejected');};
+      try{assert.equal(await session.changeProject('other-project'),false);}
+      finally{agent.selectProject=original;}
     });
     await t.test('intake cards expose only actions appropriate to the current stage and disable history', () => {
       const card = { id, stage: 'choose_mode', mode: null, image_names: ['plastic'], annotation_names: [], classes: [],

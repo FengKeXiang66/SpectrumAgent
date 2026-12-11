@@ -294,15 +294,16 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const rows=await refreshSessions();
     if(rows?.[0]) await openSession(rows[0].id);
   };
-  const changeProject = async (id:string) => {
-    if (id===projectRef.current) return;
+  const changeProject = async (id:string):Promise<boolean> => {
+    if (id===projectRef.current) return true;
     const operation=beginSessionChange();
-    if (!operation) return;
+    if (!operation) return false;
     setLoading(true); setProjectError(null);
     try {
       await agent.selectProject(id);
       await openProject(id);
-    } catch(error) {setProjectError(requestError(error));}
+      return projectRef.current===id;
+    } catch(error) {setProjectError(requestError(error));return false;}
     finally {setLoading(false);endSessionChange(operation);}
   };
   const deleteProject = async (id:string, name:string, token:string) => {

@@ -5,8 +5,8 @@ import RegressionCharts from '../components/modeling/RegressionCharts';
 import ClassificationResults from '../components/modeling/ClassificationResults';
 import '../components/modeling/modeling.css';
 
-export default function S08({ runId, onOpen, onBackToList, onClose }: {
-  runId: string | null; onOpen(id: string): void; onBackToList(): void; onClose(): void;
+export default function S08({ runId, onOpen, onBackToList, onClose, backLabel='返回建模屏' }: {
+  runId: string | null; onOpen(id: string): void; onBackToList(): void; onClose(): void; backLabel?:string;
 }) {
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [listLoading, setListLoading] = useState(true), [listError, setListError] = useState('');
@@ -54,7 +54,7 @@ export default function S08({ runId, onOpen, onBackToList, onClose }: {
     return () => { live = false; };
   }, [runId]);
   return <section className="model-panel ui-page" aria-label="结果屏">
-    <header><button onClick={onClose}>返回建模屏</button><h2>{runId === null ? '结果与指标' : result?.task === 'classification' ? '分类结果' : '回归结果'}</h2>
+    <header><button onClick={onClose}>{backLabel}</button><h2>{runId === null ? '结果与指标' : result?.task === 'classification' ? '分类结果' : '回归结果'}</h2>
       {runId !== null && <button onClick={onBackToList}>返回列表</button>}
     </header>
     {runId === null ? <section aria-label="训练运行列表">

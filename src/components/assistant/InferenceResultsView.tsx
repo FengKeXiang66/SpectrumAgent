@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { agent, type InferenceResult } from './api';
+import {projectResults} from '../project-results/api';
 
 type Row = InferenceResult['files'][number];
 export type OpenInferenceView = (result:InferenceResult,fileIndex?:number)=>void;
@@ -65,7 +66,7 @@ export function InferenceFileTable({result,rows,onSelect,selected}:{result:Infer
   </table></div>;
 }
 
-function FileImages({sessionId,result,row}:{sessionId:string;result:InferenceResult;row:Row}) {
+function FileImages({sessionId,result,row,projectId}:{sessionId:string;result:InferenceResult;row:Row;projectId?:string}) {
   const [images,setImages] = useState<{input?:string;prediction?:string}>({});
   const [failed,setFailed] = useState<string[]>([]);
   const {model_id,run_id} = result;
@@ -74,12 +75,12 @@ function FileImages({sessionId,result,row}:{sessionId:string;result:InferenceRes
   useEffect(()=>{
     let active = true;
     for(const kind of (hasInput?['input','prediction']:['prediction']) as ('input'|'prediction')[]){
-      void agent.inferencePlot(sessionId,model_id,run_id,index,kind)
+      void (projectId?projectResults.plot(projectId,run_id,`${kind}-${index}.png`,'inference'):agent.inferencePlot(sessionId,model_id,run_id,index,kind))
         .then(value=>{if(active)setImages(previous=>({...previous,[kind]:'data:image/png;base64,'+value.png_base64}));})
         .catch(()=>{if(active)setFailed(previous=>[...previous,kind]);});
     }
     return ()=>{active=false;};
-  },[sessionId,model_id,run_id,index,hasInput]);
+  },[sessionId,model_id,run_id,index,hasInput,projectId]);
   const image = (kind:'input'|'prediction',title:string) => <figure><figcaption>{title}</figcaption>
     {images[kind]?<img className="experiment-plot" src={images[kind]} alt={title}/>
       :<p>{failed.includes(kind)?'读取失败或校验未通过。':'正在读取预览…'}</p>}
@@ -102,7 +103,7 @@ function FileImages({sessionId,result,row}:{sessionId:string;result:InferenceRes
   </section>;
 }
 
-export default function InferenceViewer({sessionId,result,fileIndex}:{sessionId:string;result:InferenceResult;fileIndex?:number}) {
+export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{sessionId:string;result:InferenceResult;fileIndex?:number;projectId?:string}) {
   const [search,setSearch] = useState('');
   const [vote,setVote] = useState('');
   const [page,setPage] = useState(()=>Math.max(0,Math.floor(result.files.findIndex(row=>row.file_index===fileIndex)/20)));
@@ -130,6 +131,6 @@ export default function InferenceViewer({sessionId,result,fileIndex}:{sessionId:
       <span>{rows.length?('第 '+(page+1)+' / '+Math.ceil(rows.length/20)+' 页 · '+rows.length+' 个文件'):'0 个文件'}</span>
       <button disabled={(page+1)*20>=rows.length} onClick={()=>{setPage(page+1);setSelected(undefined);}}>下一页</button>
     </div>
-    {result.kind==='envi'&&row&&<FileImages key={row.file_index} sessionId={sessionId} result={result} row={row}/>}
+    {result.kind==='envi'&&row&&<FileImages key={row.file_index} sessionId={sessionId} result={result} row={row} projectId={projectId}/>}
   </section>;
 }

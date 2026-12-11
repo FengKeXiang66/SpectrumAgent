@@ -34,8 +34,8 @@
 | 表 | 涉及文件 | SQL 字符串数 |
 |---|---:|---:|
 | `agent_regression_plan` | 1 | 11 |
-| `agent_session` | 29 | 89 |
-| `agent_session_archive` | 7 | 10 |
+| `agent_session` | 30 | 93 |
+| `agent_session_archive` | 8 | 12 |
 | `agent_session_scope` | 4 | 10 |
 | `agent_step_plan` | 1 | 7 |
 | `annotation_auto_job` | 1 | 9 |
@@ -43,9 +43,9 @@
 | `annotation_preparation` | 1 | 9 |
 | `annotation_sam_candidate` | 3 | 18 |
 | `annotation_sam_view` | 1 | 3 |
-| `business_operation` | 20 | 45 |
+| `business_operation` | 21 | 46 |
 | `business_operation_event` | 1 | 3 |
-| `business_operation_intent` | 13 | 22 |
+| `business_operation_intent` | 14 | 24 |
 | `business_submission` | 3 | 6 |
 | `chat_csv_review` | 1 | 6 |
 | `classification_evaluation` | 3 | 6 |
@@ -76,16 +76,16 @@
 | `preprocess_recipe` | 4 | 14 |
 | `preprocess_recipe_version` | 13 | 32 |
 | `preprocess_run` | 18 | 27 |
-| `project` | 19 | 46 |
+| `project` | 20 | 47 |
 | `project_recipe` | 3 | 9 |
-| `project_resource` | 3 | 12 |
+| `project_resource` | 4 | 13 |
 | `project_trash` | 1 | 4 |
 | `recipe_draft` | 2 | 9 |
 | `recipe_execution_confirmation` | 4 | 11 |
 | `sample_label` | 3 | 9 |
 | `sample_target` | 3 | 6 |
 | `spectral_table` | 4 | 12 |
-| `spectral_table_run` | 5 | 9 |
+| `spectral_table_run` | 6 | 10 |
 | `study_draft` | 3 | 8 |
 | `training_job` | 5 | 11 |
 | `training_run` | 12 | 27 |
@@ -747,6 +747,15 @@
 | `src-python/spectrumagent/preprocess/submissions.py:207` · `get` | business_operation_intent | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT project_id,session_id FROM business_operation_intent WHERE operation_id=?` |
 | `src-python/spectrumagent/preprocess/submissions.py:212` · `get` | operator_action | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT 1 FROM sqlite_master WHERE name='operator_action'` |
 | `src-python/spectrumagent/preprocess/submissions.py:213` · `get` | operator_action | 编号读取/校验 | cube/annotation/run 父链校验；配方 builtin 或 project_recipe | 跨项目配方拒绝；模板只读；重启不改归属 | `SELECT project_id,session_id FROM operator_action WHERE action_id=?` |
+| `src-python/spectrumagent/project_results.py:54` · `overview` | project | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT created_at FROM project WHERE id=?` |
+| `src-python/spectrumagent/project_results.py:55` · `overview` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT MAX(updated_at) FROM agent_session WHERE project_id=?` |
+| `src-python/spectrumagent/project_results.py:73` · `items` | agent_session, agent_session_archive | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT s.id,s.title,a.session_id FROM agent_session s LEFT JOIN agent_session_archive a ON a.session_id=s.id WHERE s.project_id=?` |
+| `src-python/spectrumagent/project_results.py:75` · `items` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT t.session_id,t.snapshot FROM experiment_task t JOIN agent_session s ON s.id=t.session_id WHERE s.project_id=?` |
+| `src-python/spectrumagent/project_results.py:76` · `items` | project_resource | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT resource_id FROM project_resource WHERE project_id=? AND kind='study'` |
+| `src-python/spectrumagent/project_results.py:77` · `items` | spectral_table_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,document FROM spectral_table_run WHERE project_id=?` |
+| `src-python/spectrumagent/project_results.py:78` · `items` | business_operation, business_operation_intent | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT o.operation_id,o.status,o.created_at,o.receipt_json,i.session_id,i.document_json FROM business_operation o JOIN business_op` |
+| `src-python/spectrumagent/project_results.py:165` · `find` | agent_session, agent_session_archive | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT t.session_id,s.title,a.session_id FROM experiment_task t JOIN agent_session s ON s.id=t.session_id LEFT JOIN agent_session_` |
+| `src-python/spectrumagent/project_results.py:194` · `detail` | business_operation_intent | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT document_json FROM business_operation_intent WHERE operation_id=? AND project_id=?` |
 | `src-python/spectrumagent/projects.py:46` · `has_running_stage_work` | business_operation, business_operation_intent | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT o.executor_id FROM business_operation_intent i JOIN business_operation o USING(operation_id) WHERE i.` |
 | `src-python/spectrumagent/projects.py:51` · `has_running_stage_work` | operator_action | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT executor FROM operator_action WHERE` |
 | `src-python/spectrumagent/projects.py:59` · `has_active_work` | business_operation, business_operation_intent | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM business_operation_intent i JOIN business_operation o USING(operation_id) WHERE i.project_id=? AND o.status IN ('reg` |

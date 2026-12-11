@@ -5,6 +5,7 @@ import { agent, type ExperimentResult } from './api';
 import { InferenceHistory } from './InferenceTaskCard';
 import type { OpenInferenceView } from './InferenceResultsView';
 import SampleEvaluationCard from './SampleEvaluationCard';
+import {projectResults} from '../project-results/api';
 
 const number=(value:number|null|undefined)=>value==null?'未定义':value.toFixed(6);
 const scoreNotes:Record<string,string>={
@@ -14,16 +15,16 @@ const scoreNotes:Record<string,string>={
 };
 const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
-type ResultProps = Reference & {sessionId:string;enabled:boolean;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
-function Plot({sessionId,taskId,experimentId,name,enabled}:ResultProps & {name:string}) {
+type ResultProps = Reference & {sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
+function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps & {name:string}) {
   const [image,setImage]=useState(''),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
     let active=true;setImage('');setError('');
-    if(enabled)void (experimentId!==undefined?agent.archivedExperimentPlot(sessionId,experimentId,name):agent.experimentPlot(sessionId,taskId,name)).then(value=>{
+    if(enabled)void (projectId&&experimentId?projectResults.plot(projectId,experimentId,name):experimentId!==undefined?agent.archivedExperimentPlot(sessionId,experimentId,name):agent.experimentPlot(sessionId,taskId,name)).then(value=>{
       if(active){if(value.name!==name){setError('曲线身份不一致');return;}setImage('data:image/png;base64,'+value.png_base64);}
     }).catch(()=>{if(active)setError('曲线读取失败或产物校验未通过。');});
     return()=>{active=false;};
-  },[sessionId,taskId,experimentId,name,enabled,retry]);
+  },[sessionId,taskId,experimentId,name,enabled,retry,projectId]);
   const alt=name==='wavelength_importance.png'?'关键波段权重图':
     name.includes('processed')?'各类别处理后均值与标准差曲线':'各类别输入均值与标准差曲线';
   return error?<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取曲线</button></p>
@@ -72,29 +73,32 @@ export function sampleEvaluationRevisions(entries: readonly ChatEntry[]) {
   return revisions;
 }
 
-export default function ExperimentResults({sessionId,taskId,experimentId,enabled,openSampleForm,onInfer,onAction,onInferenceView}:ResultProps) {
+export default function ExperimentResults({sessionId,taskId,experimentId,enabled,projectId,initialResult,openSampleForm,onInfer,onAction,onInferenceView}:ResultProps) {
   const [result,setResult]=useState<ExperimentResult|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [role,setRole]=useState<'train'|'test'>('test'),[stage,setStage]=useState<'input'|'processed'>('input');
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
   useEffect(()=>{
     let active=true;setResult(null);setError('');
-    if(enabled)void (experimentId!==undefined?agent.archivedExperimentResult(sessionId,experimentId):agent.experimentResult(sessionId,taskId)).then(value=>{if(active)setResult(value);})
+    if(!enabled)return;
+    const read=projectId&&experimentId?(retry===0&&initialResult?Promise.resolve(initialResult):projectResults.detail(projectId,{kind:'experiment',id:experimentId}).then(v=>v.data as ExperimentResult)):
+      experimentId!==undefined?agent.archivedExperimentResult(sessionId,experimentId):agent.experimentResult(sessionId,taskId);
+    if(enabled)void read.then(value=>{if(active)setResult(value);})
       .catch(()=>{if(active)setError('结果读取失败或产物校验未通过，未显示未经核验的数据。');});
     return()=>{active=false;};
-  },[sessionId,taskId,experimentId,enabled,retry]);
+  },[sessionId,taskId,experimentId,enabled,retry,projectId,initialResult]);
   const revisions = useContext(SampleEvaluationRevisions);
   const loadedId = result?.experiment_id;
   const savedRevision = result?.sample_evaluation?.revision;
   const incomingRevision = loadedId ? revisions.get(loadedId) : undefined;
   useEffect(() => {
-    if (!enabled || !loadedId || incomingRevision === undefined || incomingRevision <= (savedRevision ?? -1)) return;
+    if (projectId || !enabled || !loadedId || incomingRevision === undefined || incomingRevision <= (savedRevision ?? -1)) return;
     let active = true;
     void agent.archivedExperimentResult(sessionId, loadedId).then(next => {
       if (!active || !next.sample_evaluation || next.sample_evaluation.revision < incomingRevision) return;
       setResult(current => current?.experiment_id === next.experiment_id ? {...current,sample_evaluation:next.sample_evaluation} : current);
     }).catch(() => { if (active) setMessage('实物评价已保存，但暂时无法刷新结果。'); });
     return () => { active = false; };
-  }, [enabled, sessionId, loadedId, savedRevision, incomingRevision]);
+  }, [enabled, sessionId, loadedId, savedRevision, incomingRevision, projectId]);
   async function save(kind:'report'|'bundle') {
     if(!result||saving)return;
     setSaving(true);setMessage('');
@@ -111,7 +115,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   }
   if(error)return <p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取结果</button></p>;
   if(!result)return <p role="status">正在读取本地实验结果…</p>;
-  const reference=experimentId!==undefined?{experimentId}:{taskId};
+  const reference=experimentId!==undefined?{experimentId,projectId}:{taskId};
   const score=result.metrics[role],max=Math.max(1,...score.confusion.flat());
   return <section className="experiment-results" aria-label="实验结果">
     <h4>{result.name} · 训练与测试结果</h4>
@@ -127,7 +131,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <pre>{JSON.stringify({输入阶段:result.model.input_stage,预处理:result.model.preprocessing,模型参数:result.model.parameters},null,2)}</pre>
       <p>模型保留训练时拟合的预处理参数。推理复用此方案，不重新训练。</p>
     </details>
-    <InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>
+    {!projectId&&<InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>}
     <div role="group" aria-label="评价数据选择">
       <button aria-pressed={role==='train'} onClick={()=>setRole('train')}>训练集拟合</button>
       <button aria-pressed={role==='test'} onClick={()=>setRole('test')}>测试数据</button>
@@ -147,7 +151,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     </tbody></table></div>
     <p>颜色按全矩阵最大计数缩放。</p>
     {result.sample_evaluation&&<SampleEvaluationCard key={`${sessionId}:${result.experiment_id}`} initial={result.sample_evaluation}
-      experimentId={result.experiment_id} sessionId={sessionId} classes={result.classes} enabled={enabled} openForm={openSampleForm} onAction={onAction}/>}
+      experimentId={result.experiment_id} sessionId={sessionId} classes={result.classes} enabled={enabled&&!projectId} openForm={openSampleForm} onAction={projectId?undefined:onAction}/>}
     <h4>各类别代表性曲线</h4>
     <div role="group" aria-label="光谱处理阶段"><button aria-pressed={stage==='input'} onClick={()=>setStage('input')}>输入光谱</button><button aria-pressed={stage==='processed'} onClick={()=>setStage('processed')}>处理后曲线</button></div>
     <p>横轴：{stage==='processed'&&result.processed_axis==='component'?'PCA主成分序号':'波长（nm）'}。按每个观测等权求均值，阴影为总体标准差（ddof=0）。</p>
@@ -156,9 +160,9 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <Plot sessionId={sessionId} {...reference} name={`${role}_${stage}.png`} enabled={enabled}/>
     <p>图例编号：{Object.entries(result.classes).map(([id,name])=>`${id}=${name}`).join('，')}</p>
     <WavelengthImportance sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
-    <button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>
+    {!projectId&&<><button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>
     <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
-    <p>导出包包含报告、指标、混淆矩阵、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p>
+    <p>导出包包含报告、指标、混淆矩阵、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p></>}
     <div role="group" aria-label="后续操作">
       {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>解释测试混淆情况</button>
         <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button></>}

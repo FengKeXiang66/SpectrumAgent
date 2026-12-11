@@ -227,6 +227,10 @@ pub enum AgentRequest {
     SpectralTables { action: String, #[serde(default)] body: Option<Value> },
     SpectralTableDownload { table_id: String, filename: String, destination: String },
     ListProjects {},
+    ProjectsOverview {},
+    ProjectResults { project_id: String, offset: Option<u32>, limit: Option<u32>, category: Option<String>, status: Option<String>, search: Option<String> },
+    ProjectResult { project_id: String, kind: String, id: String },
+    ProjectResultPlot { project_id: String, kind: String, id: String, name: String },
     LocalExchange { id: String, body: Value },
     CreateProject { name: String, output_root: String },
     SelectProject { project_id: String },
@@ -404,7 +408,24 @@ impl AgentRequest {
                     Ok(())
                 } else { Err(invalid_request()) }
             }
-            Self::ListProjects {} | Self::ProjectMigrationPreview {} => Ok(()),
+            Self::ListProjects {} | Self::ProjectsOverview {} | Self::ProjectMigrationPreview {} => Ok(()),
+            Self::ProjectResults { project_id, limit, category, status, search, .. } => {
+                uuid(project_id)?; page_limit(limit, 50)?; bounded_text(search, 300)?; bounded_text(status, 32)?;
+                if category.as_ref().is_some_and(|v| !["training","study","inference","preprocessing","extraction"].contains(&v.as_str())) {return Err(invalid_request());}
+                Ok(())
+            }
+            Self::ProjectResult { project_id, kind, id } => {
+                uuid(project_id)?; uuid(id)?;
+                if !["experiment","experiment_task","study","inference","csv_model","prediction","preprocessing","extraction","legacy_model"].contains(&kind.as_str()) {return Err(invalid_request());}
+                Ok(())
+            }
+            Self::ProjectResultPlot { project_id, kind, id, name } => {
+                uuid(project_id)?; uuid(id)?;
+                let inference_name = name.strip_prefix("input-").or_else(||name.strip_prefix("prediction-"))
+                    .and_then(|s|s.strip_suffix(".png")).is_some_and(|s|!s.is_empty()&&s.len()<=6&&s.bytes().all(|c|c.is_ascii_digit()));
+                if !(kind=="experiment"&&["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png"].contains(&name.as_str()) || kind=="inference"&&inference_name) {return Err(invalid_request());}
+                Ok(())
+            }
             Self::LocalExchange { id, body } => {
                 uuid(id)?;
                 if !body.is_object() || serde_json::to_vec(body).map_err(|_| invalid_request())?.len() > 65536 { return Err(invalid_request()); }
@@ -689,6 +710,10 @@ impl AgentRequest {
                 ("/api/v1/agent/spectral-tables".into(), Method::GET, None)
             } else { (format!("/api/v1/agent/spectral-tables/{action}"), Method::POST, body.clone()) },
             Self::ListProjects {} => ("/api/v1/agent/projects".into(), Method::GET, None),
+            Self::ProjectsOverview {} => ("/api/v1/agent/projects/overview".into(), Method::GET, None),
+            Self::ProjectResults { project_id, .. } => (format!("/api/v1/agent/projects/{project_id}/results"), Method::GET, None),
+            Self::ProjectResult { project_id, kind, id } => (format!("/api/v1/agent/projects/{project_id}/results/{kind}/{id}"), Method::GET, None),
+            Self::ProjectResultPlot { project_id, kind, id, name } => (format!("/api/v1/agent/projects/{project_id}/results/{kind}/{id}/plots/{name}"), Method::GET, None),
             Self::InferenceReportLocation { id, model_id, run_id } => (
                 format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences/{run_id}/report-location"), Method::GET, None),
             Self::LocalExchange { id, body } => (format!("/api/v1/agent/sessions/{id}/local-exchanges"), Method::POST, Some(body.clone())),
@@ -852,6 +877,13 @@ impl AgentRequest {
         {
             let mut q = url.query_pairs_mut();
             match self {
+                Self::ProjectResults { offset, limit, category, status, search, .. } => {
+                    if let Some(v) = offset {q.append_pair("offset", &v.to_string());}
+                    if let Some(v) = limit {q.append_pair("limit", &v.to_string());}
+                    if let Some(v) = category {q.append_pair("category", v);}
+                    if let Some(v) = status {q.append_pair("status", v);}
+                    if let Some(v) = search {q.append_pair("search", v);}
+                }
                 Self::OperatorPrompts { cube_id: Some(cube), .. } => { q.append_pair("cube_id", cube); }
                 Self::PreprocessingEditor { kind, cube_id, .. } => {
                     q.append_pair("kind", kind);
@@ -1453,6 +1485,37 @@ mod streaming_tests {
         assert_eq!(url.path(), format!("/api/v1/agent/sessions/{id}/messages"));
         assert_eq!(method, Method::POST);
         assert_eq!(forwarded, Some(body));
+        Ok(())
+    }
+
+    #[test]
+    fn project_results_use_bounded_read_only_project_routes() -> Result<(), super::ForwardError> {
+        use super::{parse_request, Method};
+        use serde_json::json;
+        let id="12345678-0000-4000-8000-123456789abc";
+        let (url, method, body)=parse_request(json!({"op":"projects_overview"}))?.destination(12345)?;
+        assert_eq!(url.path(),"/api/v1/agent/projects/overview");
+        assert_eq!(method,Method::GET);assert!(body.is_none());
+        assert!(parse_request(json!({"op":"projects_overview","project_id":id})).is_err());
+        let (url, method, body)=parse_request(json!({"op":"project_results","project_id":id,"offset":20,"limit":20,"category":"training","search":"PE / PET"}))?.destination(12345)?;
+        assert_eq!(url.path(),format!("/api/v1/agent/projects/{id}/results"));
+        assert_eq!(method,Method::GET);assert!(body.is_none());
+        assert!(url.query_pairs().any(|(k,v)|k=="search"&&v=="PE / PET"));
+        for kind in ["experiment","experiment_task","study","inference","csv_model","prediction","preprocessing","extraction","legacy_model"] {
+            let (url,method,body)=parse_request(json!({"op":"project_result","project_id":id,"kind":kind,"id":id}))?.destination(12345)?;
+            assert_eq!(url.path(),format!("/api/v1/agent/projects/{id}/results/{kind}/{id}"));
+            assert_eq!(method,Method::GET);assert!(body.is_none());
+        }
+        for invalid in [
+            json!({"op":"project_results","project_id":id,"limit":51}),
+            json!({"op":"project_results","project_id":id,"url":"https://other"}),
+            json!({"op":"project_result","project_id":id,"kind":"execute","id":id}),
+            json!({"op":"project_result","project_id":id,"kind":"experiment","id":"../other"}),
+            json!({"op":"project_result_plot","project_id":id,"kind":"experiment","id":id,"name":"model.joblib"}),
+            json!({"op":"project_result_plot","project_id":id,"kind":"inference","id":id,"name":"prediction-../file.png"})
+        ] { assert!(parse_request(invalid).is_err()); }
+        let (url,_,_)=parse_request(json!({"op":"project_result_plot","project_id":id,"kind":"inference","id":id,"name":"prediction-0.png"}))?.destination(12345)?;
+        assert_eq!(url.path(),format!("/api/v1/agent/projects/{id}/results/inference/{id}/plots/prediction-0.png"));
         Ok(())
     }
 
