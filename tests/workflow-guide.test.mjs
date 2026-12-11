@@ -86,6 +86,14 @@ test('historical or invalidated cards cannot reactivate, and verified task resul
   assert.ok(report.actions.every(item => !item.prompt.includes('使用模型')));
 });
 
+test('each downstream stage links back to editing preprocessing and training', () => {
+  const completed = step('study', {study_id:'study', status:'succeeded'});
+  for (const entries of [[study], [completed], [archive], [inference(true)]]) {
+    assert.ok(get(entries).actions.some(item => item.label === '返回修改预处理与训练方案' && item.prompt === '回到训练方案编辑'));
+  }
+  assert.ok(get([archive]).actions.some(item => item.label === '基于归档实验数据寻优'));
+});
+
 test('the unified guide proposes CSV splitting and marks selection complete', () => {
   const grouped = get([step('draft_presentation',{csv_selection:true,csv_grouped:true,input_kind:'npz',needs_test:true})]);
   assert.equal(grouped.steps[1].label,'标注／选表');
@@ -125,7 +133,14 @@ test('the panel fills only the composer and preserves the original input across 
       return renderToStaticMarkup(createElement(CsvWorkflowProvider, {session:value},
         createElement(Panel, {session:value, onFill() {}})));
     };
-    assert.match(render([ready], null, true), /当前阶段可用算子与模型/);
+    const enviGuide = render([ready], null, true);
+    const csvGuide = render([step('draft_presentation', {draft_ready:true, csv_selection:true})], null, true);
+    assert.match(enviGuide, /当前阶段可用算子与模型/);
+    assert.match(csvGuide, /重采样为等距波长/);
+    assert.doesNotMatch(enviGuide, /重采样为等距波长/);
+    const npzGuide = render([step('draft_presentation', {draft_ready:true, input_kind:'npz'})], null, true);
+    assert.doesNotMatch(npzGuide, /重采样为等距波长/);
+    assert.doesNotMatch(enviGuide + csvGuide, /采样步长/);
     assert.match(render([ready], null, true), /波段与取谱.*预处理算子.*分类模型/s);
     assert.match(render([ready], null, true), /即填即用.*可追问参数/s);
     assert.match(render([ready], null, false), /<button[^>]*disabled=""[^>]*><span>确认执行训练/);

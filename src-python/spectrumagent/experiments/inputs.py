@@ -229,7 +229,7 @@ def archives(spec, target, check=None):
 
 
 def image_samples(spec, target, classes, progress=None):
-    from scipy.ndimage import minimum_filter, maximum_filter
+    from scipy.ndimage import find_objects, minimum_filter, maximum_filter
 
     arrays, labels, origins, manifest, excluded = [], [], [], {}, 0
     for file_index, member in enumerate(spec.members, 1):
@@ -253,6 +253,7 @@ def image_samples(spec, target, classes, progress=None):
         weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
         regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"])
         center_mask = regions > 0
+        radius = spec.neighborhood // 2
         order = None
         if member.centers_path:
             centers = record_source(member.centers_path, manifest, progress)
@@ -265,11 +266,23 @@ def image_samples(spec, target, classes, progress=None):
                 if not 0 <= row < dataset.shape[0] or not 0 <= col < dataset.shape[1] or regions[row, col] == 0:
                     raise DataError("EXPERIMENT_ROI_INVALID", "指定中心越界或不在ROI内")
                 center_mask[row, col] = True
+        elif spec.non_overlapping and radius:
+            center_mask = np.zeros_like(regions, dtype=bool)
+            region_index = regions
+            if roi.suffix.lower() == '.npz':
+                # Stored maps may use sparse region IDs. Bound find_objects by the
+                # count of regions, not by the largest external ID.
+                ids, inverse = np.unique(regions, return_inverse=True)
+                region_index = inverse.reshape(regions.shape) + int(ids[0] != 0)
+            for region_id, bounds in enumerate(find_objects(region_index), 1):
+                if bounds is None:
+                    continue
+                rows, cols = (slice(span.start + radius, span.stop - radius, spec.neighborhood) for span in bounds)
+                center_mask[rows, cols] |= region_index[rows, cols] == region_id
         elif spec.sampling_stride > 1:
             center_mask = np.zeros(dataset.shape[:2], bool)
             stride = spec.sampling_stride
             center_mask[::stride, ::stride] = regions[::stride, ::stride] > 0
-        radius = spec.neighborhood // 2
         member_rows = {}
         for first in range(0, dataset.shape[0], 32):
             if progress:

@@ -9,6 +9,23 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
 
 
+ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
+
+
+class AdviceOnly(ToolInput):
+    advice: DraftAdvice | None = None
+
+
+class StudyResultQuery(ToolInput):
+    study_id: ExperimentId | None = None
+    limit: Annotated[int, Field(ge=1, le=20)] = 10
+
+
+class StudyAdoptDraft(AdviceOnly):
+    study_id: ExperimentId | None = None
+    candidate_id: Annotated[int, Field(ge=1)] | None = None
+
+
 class ArchiveDraft(ToolInput):
     kind: Literal['npz']
     source_refs: list[Reference] | None = None
@@ -42,6 +59,7 @@ class ImageDraft(ToolInput):
     members: list[ImageReference] | None = None
     neighborhood: int | None = None
     sampling_stride: Annotated[int, Field(ge=1)] | None = None
+    non_overlapping: bool | None = None
     max_per_class: Annotated[int, Field(ge=1)] | None = None
     sampling_seed: Annotated[int, Field(ge=0, le=2**32-1)] | None = None
     wavelength_unit: Literal['nm', 'um'] | None = None
@@ -284,7 +302,69 @@ def study_prepare(dialogue, args):
 
 
 def register_experiments(registry, dialogue):
+    from ..llm import _json
+
+    def draft_resume(args):
+        owner = owner_session.get()
+        record = dialogue._read(owner)
+        focus = dialogue.focus(owner)
+        if not ((record and record['document']) or (focus and focus[0] == 'experiment') or dialogue.selected(owner)):
+            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '当前没有训练方案。请先新建方案或打开已归档的实验。')
+        dialogue.resume_training(owner, require_edit=True)
+        return {'draft_changed': False, 'study_preview_invalidated': dialogue.study.cancel_preview(owner),
+                'draft_advice': args.advice}
+
+    def study_cancel(args):
+        owner = owner_session.get()
+        manager = dialogue.study
+        with manager.lock:
+            if manager.has_active(owner):
+                raise DataError('STUDY_RUNNING', '后台寻优正在运行，请在寻优任务卡点击“取消寻优”。')
+            cancelled = manager.cancel_preview(owner)
+        return {'cancelled_preview': cancelled, 'draft_advice': args.advice}
+
+    def study_result(args):
+        owner = owner_session.get()
+        manager = dialogue.study
+        state = manager.status(owner, args.study_id) if args.study_id else manager.latest(owner)
+        if not state:
+            return {'status': 'unavailable', 'answer': '当前会话尚无寻优任务。'}
+        summary = {key: state[key] for key in ('study_id', 'status')}
+        if state['status'] == 'succeeded':
+            from ..single_loop import redact_values
+            result = manager.result(owner, state['study_id'])
+            summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
+            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'error') if key in row}
+                    for row in result['candidates'][:args.limit]]
+            summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
+        return summary
+
+    def study_adopt(args):
+        owner = owner_session.get()
+        manager = dialogue.study
+        identifier = args.study_id
+        if identifier is None:
+            latest = manager.latest(owner, succeeded=True)
+            if latest is None:
+                raise DataError('STUDY_NOT_FOUND', '当前会话尚无成功的寻优结果。')
+            identifier = latest['study_id']
+        result = manager.result(owner, identifier)
+        choice = args.candidate_id if args.candidate_id is not None else (result.get('best') or result.get('recommended'))
+        if choice is None:
+            raise DataError('STUDY_CHOICE_INVALID', '本次寻优没有有效候选可供采用。')
+        manager.adopt(owner, identifier, choice)
+        return {'draft_notice': f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。',
+                'draft_advice': args.advice}
+
     registry.experiment_dialogue = dialogue
+    registry.register('experiments.draft_resume', AdviceOnly,
+                      '回到已有训练方案编辑，或从已聚焦的归档恢复草稿。保留归档，只切换草稿，不训练。', draft_resume)
+    registry.register('experiments.study_cancel', AdviceOnly,
+                      '只取消本会话待确认的寻优预览。后台任务只能由用户在任务卡取消。', study_cancel)
+    registry.register('experiments.study_result', StudyResultQuery,
+                      '只读查询寻优状态及按已保存排名排列的前 limit 个候选。省略 study_id 查询本会话最新任务。', study_result)
+    registry.register('experiments.study_adopt', StudyAdoptDraft,
+                      '采用已评测候选并生成正式训练草稿。省略编号时取最近一次成功寻优的最高分候选，不启动训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
     from .inference import register_inference
@@ -300,7 +380,6 @@ def register_experiments(registry, dialogue):
                       lambda args: dialogue.compare(args.first_id, args.second_id))
     def get_draft(_):
         owner = owner_session.get()
-        from ..llm import _json
         from ..single_loop import draft_metadata
         return {key: _json(value) if isinstance(value, (dict, list)) else value
                 for key, value in draft_metadata(dialogue, owner).items()}

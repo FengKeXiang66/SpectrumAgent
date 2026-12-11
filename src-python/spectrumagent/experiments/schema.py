@@ -88,6 +88,7 @@ class ImageInput(InputModel):
     members: Annotated[list[ImageMember], Field(min_length=1)]
     neighborhood: Annotated[int, Field(ge=1)]
     sampling_stride: Annotated[int, Field(ge=1)] = 1
+    non_overlapping: bool = False
     max_per_class: Annotated[int, Field(ge=1)] | None = None
     sampling_seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
     wavelength_unit: Literal["nm", "um"]
@@ -105,7 +106,12 @@ class ImageInput(InputModel):
 
     @model_validator(mode="after")
     def sampling_matches(self):
-        if self.sampling_stride != 1 and any(member.centers_path for member in self.members):
+        if self.neighborhood == 1:
+            self.non_overlapping = False
+        explicit_centers = any(member.centers_path for member in self.members)
+        if self.non_overlapping and (explicit_centers or self.sampling_stride != 1):
+            raise ValueError("无重叠邻域不能与显式中心列表或大于 1 的采样步长共用")
+        if self.sampling_stride != 1 and explicit_centers:
             raise ValueError("显式中心列表不能同时使用采样步长")
         return self
 

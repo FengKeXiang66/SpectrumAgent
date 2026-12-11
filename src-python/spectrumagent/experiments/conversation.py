@@ -184,11 +184,13 @@ def draft_changes(previous, current):
         old,new = previous.get(role) or {},current.get(role) or {}
         if old.get('kind')==new.get('kind')=='roi_images':
             fields = {'sampling_stride':f'{title}采样步长','neighborhood':f'{title}空间邻域',
+                      'non_overlapping':f'{title}无重叠邻域',
                       'wavelength_unit':f'{title}原图波长单位','mapping_window_nm':f'{title}映射窗口（nm）',
                       'nearest_tolerance_nm':f'{title}最近通道容差（nm）'}
             if role=='train':
                 fields.update(max_per_class='每类上限',sampling_seed='抽样种子')
-            defaults = {'sampling_stride':(1,'未设置'),'max_per_class':(None,'不限'),'sampling_seed':(42,'未设置')}
+            defaults = {'sampling_stride':(1,'未设置'),'max_per_class':(None,'不限'),'sampling_seed':(42,'未设置'),
+                        'non_overlapping':(False,'关闭')}
             fields_changed(old.get('quality') or {},new.get('quality') or {},
                            {key:title+label for key,label in {'min_mean':'最低均值','min_std':'最低标准差',
                               'max_zero_fraction':'零值比例上限','saturation':'饱和上限'}.items()},
@@ -243,12 +245,18 @@ def describe(document):
                          + ' nm；最近通道容差 ' + str(spec.get('nearest_tolerance_nm', '待补充')) + ' nm')
             quality = spec.get('quality', {})
             lines.append('  质量筛选：' + '，'.join(key + '=' + str(value) for key, value in quality.items()))
-            if not any(member.get('centers_ref') for member in members):
-                lines.append(f"  采样步长：{spec.get('sampling_stride', 1)} 像元，行列从图像左上角起按等间距取候选中心")
+            if spec.get('sampling_stride', 1) > 1 and not any(member.get('centers_ref') for member in members):
+                lines.append(f"  采样步长：{spec['sampling_stride']} 像元，行列从图像左上角起按等间距取候选中心")
             if spec.get('max_per_class') is not None:
                 lines.append(f"  每类最多抽样 {spec['max_per_class']} 个合格中心，种子 {spec.get('sampling_seed',42)}。实际数量取谱后统计。")
-        lines.append('  空间邻域：' + str(spec.get('neighborhood', '待补充')) + '；评价单位：'
-                     + unit_names.get(spec.get('evaluation_unit'), '待补充'))
+        neighborhood = spec.get('neighborhood')
+        spatial = '空间邻域：' + str(neighborhood if neighborhood is not None else '待补充')
+        if spec.get('kind') == 'roi_images':
+            if neighborhood == 1 and spec.get('sampling_stride', 1) == 1:
+                spatial = '单像元取谱'
+            elif neighborhood and neighborhood > 1 and spec.get('non_overlapping'):
+                spatial = f'空间邻域：{neighborhood}×{neighborhood}（各标注区域内互不重叠，能取尽取）'
+        lines.append('  ' + spatial + '；评价单位：' + unit_names.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
     lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in classes) or '待补充'))
     operations = {'savgol': 'SG', 'l2': 'L2归一化', 'center': '训练集均值中心化', 'standard_scale': '训练集标准化', 'snv': 'SNV', 'pca': 'PCA',
@@ -660,6 +668,7 @@ class ExperimentDialogue:
         with connect_database(self.database) as db:
             projects.check_document(db, record.get('document') or {})
         document = deepcopy(record['document'])
+        document.pop('resume_pending_revision', None)
         if document.pop('csv_selection', None):
             from .csv_training import verify_snapshot
             try:
@@ -938,12 +947,19 @@ class ExperimentDialogue:
                     record['revision'], record['base_experiment_id'], session_id))
         self.clear_confirmation(db, session_id)
 
-    def resume_training(self, session_id, *, archive_id=None, study_only=False):
+    def resume_training(self, session_id, *, archive_id=None, study_only=False, require_edit=False):
         previous = self._read(session_id)
         record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only)
+        needs_edit = require_edit and record['base_experiment_id'] and (
+            not previous or previous['run_status'] == 'succeeded' or previous['revision'] != record['revision'])
+        if needs_edit:
+            record['document']['resume_pending_revision'] = record['revision']
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self._save_resumed_training(db, session_id, previous, record)
+            if needs_edit and previous and previous['revision'] == record['revision']:
+                db.execute('UPDATE experiment_dialogue SET document_json=? WHERE session_id=?',
+                           (json.dumps(record['document'], ensure_ascii=False), session_id))
         return record['base_experiment_id']
 
     def view(self, session_id, *, include_changes=True):
@@ -1007,14 +1023,18 @@ class ExperimentDialogue:
                 question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长、映射窗口及最近通道容差）。'
         else:
             question = '请核对以上方案；回复“确认执行”启动本次训练测试，或直接说明要修改的内容。'
-        if record['run_status'] != 'idle':
+        awaiting_edit = shown.get('resume_pending_revision') == record['revision']
+        if awaiting_edit:
+            question = ('已切回训练方案编辑（原归档结果保留）。请在右侧或对话中修改预处理、模型或划分参数，'
+                        '更新后即可重新确认训练。')
+        elif record['run_status'] != 'idle':
             question = {'succeeded': '本方案已经完成，可查询实验结果；如需重新实验，请明确新建实验。',
                         'running': '本方案已提交，尚无已核验终态；不会自动重复训练。',
                         'cancelled': '本方案已取消，已完成产物保留；请修改方案或明确新建实验后重新确认。',
                         'failed': '上次提交失败。可查询实验结果、修改参数，或明确新建实验后重新核对方案。'}[record['run_status']]
         return {'revision': record['revision'], 'status': 'needs_input' if issues else 'needs_confirmation',
                 'plan': self.redact(session_id, plan), 'question': self.redact(session_id, question),
-                'missing_count': len(issues), 'can_run': config is not None and record['run_status'] == 'idle',
+                'missing_count': len(issues), 'can_run': config is not None and record['run_status'] == 'idle' and not awaiting_edit,
                 'run_status': record['run_status'], 'experiment_id': record['experiment_id'], 'can_study': can_study}
 
     def workspace_selection(self, session_id):
@@ -1278,6 +1298,18 @@ class ExperimentDialogue:
                 (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
             from .csv_training import STUDY_OVERLAP
             raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
+        for role in ('train', 'test'):
+            spec = patch.get(role)
+            if not spec or spec.get('kind') != 'roi_images':
+                continue
+            neighborhood = spec.get('neighborhood')
+            if neighborhood == 1:
+                spec['non_overlapping'] = False
+            elif neighborhood is not None and neighborhood > 1 and 'sampling_stride' not in spec:
+                spec.setdefault('non_overlapping', True)
+                spec['sampling_stride'] = 1
+            elif spec.get('sampling_stride', 1) > 1:
+                spec.setdefault('non_overlapping', False)
         if (record['document'].get('split_id') or record['document'].get('workspace_selection')) and not reset:
             extraction = {}
             sampling = {}
@@ -1344,7 +1376,7 @@ class ExperimentDialogue:
                                   reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
         auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch or csv_grid else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
-                               for key in ('sampling_stride', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
+                               for key in ('sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
         changed = bool(document != record['document'] or reset)
         invalidated_study = False

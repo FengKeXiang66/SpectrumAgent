@@ -214,9 +214,11 @@ def html_report(result):
                     '。保存副本为 split_plan.json。</p>')
         for role, title in (('train', '训练'), ('test', '测试')):
             spec = config[role]
-            body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，'
-                        f'{spec["neighborhood"]}×{spec["neighborhood"]} 邻域，'
-                        f'采样步长 {spec["sampling_stride"]} 像元。</p>')
+            neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
+            sampling = (f'{neighborhood}×{neighborhood} 邻域，各标注区域内互不重叠'
+                        if spec.get('non_overlapping') else '单像元取谱' if neighborhood == stride == 1
+                        else f'{neighborhood}×{neighborhood} 邻域，采样步长 {stride} 像元')
+            body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
     for role in ("train", "test"):
         score = result["metrics"][role]
         sampling = result.get('datasets', {}).get(role, {}).get('sampling')

@@ -16196,6 +16196,11 @@
             "title": "Sampling Stride",
             "default": 1
           },
+          "non_overlapping": {
+            "type": "boolean",
+            "title": "Non Overlapping",
+            "default": false
+          },
           "max_per_class": {
             "anyOf": [
               {

@@ -119,6 +119,16 @@ def safe_error(error):
         return result
     if error.code == 'STUDY_PREPARE_INVALID':
         return {**result, 'detail': error.payload.detail}
+    state_messages = {
+        'EXPERIMENT_DRAFT_REQUIRED': '当前没有训练方案。请先新建方案或打开已归档的实验。',
+        'STUDY_RUNNING': '后台寻优正在运行，请在寻优任务卡点击“取消寻优”。',
+        'INFERENCE_RUNNING': '后台推理正在运行，请在推理任务卡点击“取消推理”。',
+        'STUDY_NOT_FOUND': '当前会话没有可用的寻优结果。',
+        'STUDY_NOT_READY': '寻优尚无完整结果。',
+        'STUDY_CHOICE_INVALID': '请选择有效的已评测候选。',
+    }
+    if error.code in state_messages:
+        return {**result, 'detail': state_messages[error.code]}
     if error.code in SAMPLE_EVALUATION_ERRORS:
         return {**result, 'detail': SAMPLE_EVALUATION_ERRORS[error.code]}
     if error.code in REGRESSION_PLAN_ERRORS:

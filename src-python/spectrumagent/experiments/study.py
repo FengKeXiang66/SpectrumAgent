@@ -61,7 +61,13 @@ def sampling_text(spec):
     if spec.kind == 'npz':
         return '采样步长沿用已取谱 NPZ · 每类上限不限（沿用输入）'
     limit = spec.max_per_class
-    text = f'采样步长 {spec.sampling_stride} 像元 · 每类上限 {limit if limit is not None else "不限"}'
+    if spec.non_overlapping:
+        geometry = f'空间邻域：{spec.neighborhood}×{spec.neighborhood}（各标注区域内互不重叠，能取尽取）'
+    elif spec.sampling_stride > 1:
+        geometry = f'采样步长 {spec.sampling_stride} 像元'
+    else:
+        geometry = '单像元取谱' if spec.neighborhood == 1 else f'空间邻域：{spec.neighborhood}×{spec.neighborhood}'
+    text = f'{geometry} · 每类上限 {limit if limit is not None else "不限"}'
     return text + (f' · 抽样种子 {spec.sampling_seed}' if limit is not None else '')
 
 
@@ -954,11 +960,13 @@ class StudyService:
             except (OSError,ValueError,KeyError):
                 continue
 
-    def latest(self, owner):
+    def latest(self, owner, *, succeeded=False):
         states = []
         for path in self.root.glob('*/status.json'):
             try:
-                states.append(self.status(owner,path.parent.name))
+                state = self.status(owner,path.parent.name)
+                if not succeeded or state['status'] == 'succeeded':
+                    states.append(state)
             except (DataError,OSError,ValueError):
                 continue
         return max(states,key=lambda state:state['started_at'],default=None)
@@ -1006,7 +1014,10 @@ class StudyService:
         if plan['config'].get('sample_evaluation'):
             current_config=current_config.model_copy(update={'sample_evaluation':SampleDefinition.model_validate(plan['config']['sample_evaluation'])})
         current_train = normalize_config(current_config,training_only=True).train.model_dump(mode='json')
-        if current_train != plan['config']['train']:
+        saved_train = plan['config']['train']
+        if saved_train['kind'] == 'roi_images':
+            saved_train = {'non_overlapping': False, **saved_train}
+        if current_train != saved_train:
             raise DataError('STUDY_SOURCE_CHANGED','训练目录成员已变化，请重新寻优')
         document = deepcopy(snapshot['document'])
         if 'sample_specification' in plan:
