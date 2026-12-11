@@ -13,9 +13,16 @@ from .models import Mapping
 from .store import Bundle, fail, json_bytes, json_value, sha
 
 
-def external_rows(raw, encoding):
-    text=raw.decode(encoding)
-    all_rows=list(csv.reader(StringIO(text,newline=''),strict=True))
+def csv_records(stream, delimiter):
+    return csv.reader(stream, delimiter=delimiter, strict=True)
+
+
+def external_rows(raw, encoding, *, delimiter=',', header_row=0):
+    with StringIO(raw.decode(encoding), newline='') as stream:
+        for _ in range(header_row):
+            if not stream.readline():
+                break
+        all_rows = list(csv_records(stream, delimiter))
     if len(all_rows)<2 or not all_rows[0] or len(set(all_rows[0]))!=len(all_rows[0]) or any(not c for c in all_rows[0]):
         fail('CSV 表头须非空且不重复；必须至少一行数据')
     header,rows=all_rows[0],all_rows[1:]
@@ -43,7 +50,7 @@ def number(token, dtype, missing):
 
 def fragments(raw, mapping, source_id):
     mapping=Mapping.model_validate(mapping)
-    header,rows=external_rows(raw,mapping.encoding)
+    header,rows=external_rows(raw,mapping.encoding,delimiter=mapping.delimiter,header_row=mapping.header_row)
     columns=[*mapping.feature_columns,*[v for v in (mapping.target_column,mapping.sample_column,mapping.batch_column,mapping.source_column) if v is not None]]
     if any(c not in header for c in columns):fail('映射列不在固定原文件中')
     index={key:header.index(key) for key in header}

@@ -53,6 +53,7 @@ POLICIES.update({
     'experiments.sample_evaluation_get':'global', 'experiments.sample_evaluation_update':'global',
     'modeling.regression_plan_get':'global', 'modeling.regression_plan_update':'global',
     'modeling.regression_plan_review':'global', 'modeling.regression_plan_execute':'global',
+    'experiments.csv_probe':'global', 'experiments.csv_import_draft':'global',
     'experiments.draft_get':'global', 'experiments.draft_update':'global', 'experiments.input_inspect':'global',
     'experiments.workspace_split':'global', 'experiments.csv_split':'global', 'experiments.study_prepare':'global',
     'experiments.history_list':'global', 'experiments.history_select':'global', 'experiments.history_compare':'global',
@@ -116,8 +117,16 @@ class ScopedToolRegistry:
     def capture_intent(self, content, workspace, state):
         self.user_content = content
         from .authorization import AnnotationAuthorization
+        from spectrumagent.experiments.conversation import PATHS
         recipe_only=(state.get('recipe_editing') or '配方' in content) and not re.search(r'标注|分割|超像素|扩散',content)
-        if not recipe_only:
+        csv_import = getattr(self.experiment_dialogue, 'csv_import', None)
+        paths = [match['quoted'] or match['bare'] for match in PATHS.finditer(content)]
+        csv_only = bool(paths) and all(path.lower().endswith('.csv') for path in paths)
+        canvas_requested = re.search(r'画布|选区|超像素|扩散|视觉分割|(?<![A-Za-z])SAM(?![A-Za-z])',
+                                     PATHS.sub(' ', content), re.I)
+        csv_review = (not self.work and csv_import is not None and not canvas_requested
+                      and (csv_only or csv_import.has_pending(self.session_id)))
+        if not recipe_only and not csv_review:
             try:
                 AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state)
             except DataError as error:

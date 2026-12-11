@@ -32,6 +32,11 @@ export type UiAction =
       mapping: { source_ref: string; sample_id: string }[]; mapping_csv?: string | null }
   | { kind: 'split_action'; action: 'view' | 'confirm' | 'baseline'; split_id?: string }
   | { kind: 'center_action'; action: 'verify' | 'train'; preview_id?: string }
+  | { kind: 'csv_import_update'; source_ref: string; expected_sha256: string; target_col_ref?: string;
+      unlabeled_confirmed?: boolean; wavelength_unit?: 'nm'|'um';
+      values_stage?: 'raw_dn'|'reflectance'|'absorbance'|'preprocessed'|'unknown';
+      ordinary_without_complete_batches?: boolean; next_intent?: 'training'|'inference' }
+  | { kind: 'csv_import_confirm'; operation_ref: string; review_token: string; next_intent?: 'training'|'inference' }
   | { kind: 'csv_start_training'; table_id: string; test_table_id?: string }
   | { kind: 'inference_from_csv'; table_id: string; model_id?: string };
 
@@ -55,7 +60,7 @@ export function actionLabel(action: UiAction): string {
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',
-      csv_start_training:'用此 CSV 新建训练方案',inference_from_csv:'用已归档模型预测此表',
+      csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',csv_start_training:'用此 CSV 新建训练方案',inference_from_csv:'用已归档模型预测此表',
     }[action.kind];
   }
 }

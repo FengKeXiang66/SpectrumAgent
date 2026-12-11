@@ -133,6 +133,9 @@
 .adjustment-grid input::placeholder { color: #7b8794; opacity: 1; }
 .adjustment-grid input:disabled { background: #f3f6f9; }
 .draft-todo { font-weight: 600; }
+.csv-import-review > strong { display: block; margin-bottom: 8px; }
+.csv-import-checks { padding: 7px 10px; margin: 8px 0; border-radius: 6px; background: #fff4dc; color: #684b22; }
+.csv-import-checks ul { margin: 4px 0 0; padding-left: 18px; }
 .draft-summary { color: #536373; }
 .assistant-bar .draft-primary { text-align: left; background: #e7f3f7; border-color: #b9dbe6; color: #0a5670; }
 .draft-primary small { display: block; margin-top: 3px; font-size: 11px; line-height: 1.35; }
@@ -345,8 +348,16 @@
 .spectral-tables input,.spectral-tables select,.spectral-tables textarea { padding: 6px; max-width: 100%; box-sizing: border-box; }
 .spectral-tables input[type=checkbox] { justify-self: start; }
 .spectral-preview { max-height: 230px; overflow: auto; }
-.spectral-tables table { border-collapse: collapse; font-size: 12px; }
-.spectral-tables td,.spectral-tables th { border: 1px solid #d6dfe6; padding: 4px 8px; white-space: nowrap; }
+.csv-import-review .spectral-preview { margin-top: 8px; }
+.csv-review-options { margin: 8px 0; padding: 8px 10px; border: 1px solid #d6dfe6; border-radius: 6px; }
+.csv-review-options fieldset { min-width: 0; margin: 0 0 6px; padding: 0; border: 0; }
+.csv-review-options legend { font-weight: 600; }
+.csv-review-target { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
+.csv-review-target select { max-width: 100%; }
+.csv-review-radios { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.csv-review-options small { display: block; margin-top: 4px; color: #536373; }
+.spectral-tables table, .spectral-preview table { border-collapse: collapse; font-size: 12px; }
+.spectral-tables td, .spectral-tables th, .spectral-preview td, .spectral-preview th { border: 1px solid #d6dfe6; padding: 4px 8px; white-space: nowrap; }
 .spectral-tables [role=alert] { color: #ad2424; }
 .extraction-panel { margin: 8px 12px; padding: 12px; border: 1px solid #b6cadd; border-radius: 8px; background: #f7fafc; }
 .extraction-panel summary { cursor: pointer; font-weight: 650; color: #234e70; }

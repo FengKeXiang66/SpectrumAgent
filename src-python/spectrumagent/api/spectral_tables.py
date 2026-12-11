@@ -23,6 +23,17 @@ class Inspect(Input):
     encoding: Literal['utf-8-sig','gb18030'] = 'utf-8-sig'
 
 
+class ProbePreview(Input):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    session_id: str
+    source_ref: str = Field(pattern=r'^S[1-9][0-9]{0,8}$')
+    encoding: Literal['utf-8-sig','gb18030'] | None = None
+    delimiter: Literal[',','\t',';'] | None = None
+    header_row: int | None = Field(default=None,ge=0)
+    expected_sha256: str | None = Field(default=None,pattern=r'^[0-9a-f]{64}$')
+    preview_rows: int = Field(default=5,ge=0,le=10)
+
+
 class Import(Inspect):
     session_id: str
     source_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
@@ -75,6 +86,11 @@ def make_router(paths,service=None):
         caller=Caller(project_id=projects.session_project(paths.database,session_id),session_id=session_id,
                       principal='authenticated-desktop-user',channel='native-csv')
         return request.app.state.csv_intake,caller
+    @router.post('/probe-preview')
+    def probe_preview(body:ProbePreview, request:Request):
+        return request.app.state.agent_tools.experiment_dialogue.csv_import.preview(
+            body.session_id,body.source_ref,**body.model_dump(exclude={'session_id','source_ref'}))
+
     @router.post('/prepare')
     def prepare(body:Prepare,request:Request):
         worker,caller=intake(request,body.session_id)

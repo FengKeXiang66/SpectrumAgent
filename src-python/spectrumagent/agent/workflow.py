@@ -291,7 +291,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # what the model may actually call. Prompt and examples still come from the skill.
         tools = machine.tools.snapshot()
         available_names = {tool['function']['name'] for tool in tools}
-        single = unified.SingleLoop(machine, tools) if getattr(machine.tools, 'experiment_dialogue', None) else None
+        single = unified.SingleLoop(machine, tools, content) if getattr(machine.tools, 'experiment_dialogue', None) else None
         enabled_kits = set(single.kits) if single else set()
         active_regression = getattr(machine.tools, 'has_active_regression_plan', lambda: False)()
         state = memory.upgrade_context(store.context(session_id))

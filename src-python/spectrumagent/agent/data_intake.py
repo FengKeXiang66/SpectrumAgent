@@ -75,10 +75,10 @@ class DatasetIntake:
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
-        if (paths and all(Path(path).suffix.lower() == '.csv' for path in paths)
-                and not re.search(r'如何|怎么|是否|能否|不要|不用', text)
-                and not re.search(r'分组|划分|清单|manifest|映射|实物|目标值|连续量|测量值|排除|配对|中心|原图|标注|推理', text, re.I)):
-            return self.generate(machine, content, 'csv_table', None)
+        from .single_loop import plain_csv_request
+        csv_request = plain_csv_request(text, paths)
+        # Give explicit workbench actions priority over generic CSV intake.
+
         state = self.read(machine.session_id)
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
@@ -116,8 +116,6 @@ class DatasetIntake:
             return self.generate(machine, content, 'create_labels' if names else 'open_labels', state, label_payload=json.dumps(names))
         if VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
-        # Explicit training/test, Study, NPZ and inference requests keep their
-        # established experiment routes. A generic path does not select those.
         explicit_experiment = bool(workspace_training_requested(text)
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
                                    or any(Path(path).suffix.lower() == '.npz' for path in paths))
@@ -132,6 +130,8 @@ class DatasetIntake:
         if state and state['imported_ids'] and text in {'进入预处理', '开始预处理', '进入标注', '下一步进入标注',
                 '配置预处理与训练', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}:
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
+        if csv_request:
+            return None  # Let the main loop inspect the CSV.
         if active and not new_request and not explicit_experiment and not discussion and (paths or choice or text in {'与原图同目录', '标注与原图同目录', '检查同目录标注', '取消数据导入'}):
             action = '检查同目录标注' if '同目录' in text else '取消数据导入' if text == '取消数据导入' else 'collect'
             return self.generate(machine, content, action, state, paths=paths, choice=choice)
@@ -390,9 +390,6 @@ class DatasetIntake:
                                 **({'data_intake': self.card(state)} if state and card else {}))
         try:
             check()
-            if action == 'csv_table':
-                yield finish('这是 CSV 光谱表或特征表，请在上方“项目 CSV”（CSV 光谱表）入口核对并完成列映射导入，无需图像标注。带分类标签的表可点击“用此 CSV 新建训练方案”，进入统一预处理、Study 寻优与训练；也可用归档模型预测。',card=False)
-                return
             if action in TRAIN_ACTIONS:
                 if (expected_id or command) and (not state or (expected_id or command[2]) != state['id']):
                     yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)

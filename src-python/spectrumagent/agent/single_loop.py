@@ -1,6 +1,7 @@
 """Experiment and inference tools for the workflow loop."""
 import json
-from pathlib import Path
+import re
+from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat
@@ -14,10 +15,10 @@ from .tool_context import owner_session
 from .tools import NoArguments, Reference, ToolInput
 
 EXPERIMENT_READS = frozenset({
-    'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
+    'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
 })
 EXPERIMENT_WRITES = frozenset({
-    'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.study_prepare',
+    'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.study_prepare',
     'experiments.pairing_preview',
     'experiments.paired_training_prepare', 'experiments.group_split_preview', 'experiments.workspace_training_prepare',
 })
@@ -49,12 +50,25 @@ WORKSPACE_ADDITIONS = {
     }),
 }
 
+def plain_csv_request(text, paths):
+    """Match a CSV attachment for ordinary import, excluding explicit auxiliary requests."""
+    return (bool(paths) and all(Path(path).suffix.lower() == '.csv' for path in paths)
+            and not re.search(r'不要|不用', text)
+            and not re.search(r'清单|manifest|实物|目标值|连续量|测量值|排除|配对|中心|原图|推理', text, re.I))
+
+
+def source_path_key(path):
+    windows = PureWindowsPath(path)
+    return windows if windows.is_absolute() else path
+
+
 CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
 按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；preprocess_recipe 配方；regression 定量回归；admin 数据源、导入、删除和系统设置。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
+“本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
-CSV 光谱表可在顶部“项目 CSV”核对列并导入；选表后从“用此 CSV 新建训练方案”进入统一分类流程，或用归档模型预测。ENVI 六种提取方法也在“项目 CSV”作为独立导出工具。
+用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。ENVI 六种提取方法也在“项目 CSV”作为独立导出工具。
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
 RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
@@ -247,7 +261,7 @@ def register_tools(registry, dialogue):
 
 
 class SingleLoop:
-    def __init__(self, machine, tools):
+    def __init__(self, machine, tools, content=None):
         from .sample_evaluation import recent_form
 
         self.machine = machine
@@ -262,6 +276,18 @@ class SingleLoop:
         infer = self.inference.read(self.owner)
         if 'experiments.draft_get' in self.names and ((draft and draft['active']) or self.study):
             self.kits.add('experiment')
+        if {'experiments.csv_probe', 'experiments.csv_import_draft'} <= self.names:
+            csv_import = getattr(self.dialogue, 'csv_import', None)
+            if csv_import is not None and csv_import.has_pending(self.owner):
+                self.kits.add('experiment')
+            elif content:
+                paths = [match['quoted'] or match['bare'] for match in PATHS.finditer(content)]
+                text = PATHS.sub(' ', content)
+                if plain_csv_request(text, paths):
+                    from spectrumagent.experiments.inference_dialogue import INTENT
+
+                    if not INTENT.search(text):
+                        self.kits.add('experiment')
         if 'experiments.sample_evaluation_get' in self.names and self.form:
             self.kits.add('results')
         if 'experiments.inference_get' in self.names and infer and infer['active'] and not infer['run_id']:
@@ -271,16 +297,20 @@ class SingleLoop:
         self.previous_inference = (infer or {}).get('document', {})
         self.confirmation = self.dialogue.confirmation(self.owner)
         self.sources = {}
+        self.csv_names = set()
 
     def bind(self, raw, kits):
-        paths = bool(PATHS.search(raw))
+        found = [match['quoted'] or match['bare'] for match in PATHS.finditer(raw)]
+        paths = bool(found)
+        self.csv_names.update(PureWindowsPath(path).name for path in found if path.lower().endswith('.csv'))
         if 'experiment' in kits and 'experiments.draft_update' in self.names and 'experiment' not in self.captured:
             from spectrumagent.experiments.inference_dialogue import INTENT
 
             draft = self.dialogue._read(self.owner)
             archived_inference = draft and draft['run_status'] != 'idle' and (
                 'inference' in kits or INTENT.search(PATHS.sub(' ', raw)))
-            if not archived_inference and (paths or not draft):
+            csv_only = paths and all(path.lower().endswith('.csv') for path in found)
+            if (not archived_inference or csv_only) and (paths or not draft):
                 self.dialogue.capture(self.owner, raw, pairing=True)
             self.captured.add('experiment')
         if 'inference' in kits and 'experiments.inference_update' in self.names and 'inference' not in self.captured:
@@ -298,6 +328,8 @@ class SingleLoop:
         self.sources = {kit: record['sources'] for kit, record in (
             ('experiment', self.dialogue._read(self.owner)), ('inference', self.inference.read(self.owner))
         ) if record}
+        self.csv_names.update(PureWindowsPath(path).name for refs in self.sources.values()
+                              for path in refs.values() if path.lower().endswith('.csv'))
 
     def system(self, kits):
         from .experiment_flow import EXPERIMENT_PROMPT
@@ -336,25 +368,32 @@ class SingleLoop:
     def redact(self, value):
         # Replace complete captured paths before masking any other path, including
         # UNC paths and paths in older tool receipts.
-        if '/' not in value and '\\' not in value:
-            return value
-        for paths in self.sources.values():
-            for ref, path in sorted(paths.items(), key=lambda item: -len(item[1])):
-                value = value.replace(json.dumps(path, ensure_ascii=False)[1:-1], ref).replace(path, ref)
-        return ABSOLUTE_FRAGMENT.sub('本地输入源', value)
+        if '/' in value or '\\' in value:
+            refs = {}
+            for paths in self.sources.values():
+                for ref, path in sorted(paths.items(), key=lambda item: -len(item[1])):
+                    value = value.replace(json.dumps(path, ensure_ascii=False)[1:-1], ref).replace(path, ref)
+                    refs.setdefault(source_path_key(path), ref)
+            if refs:
+                value = PATHS.sub(lambda match: refs.get(source_path_key(match['quoted'] or match['bare']), match[0]), value)
+            value = ABSOLUTE_FRAGMENT.sub('本地输入源', value)
+        for name in sorted(self.csv_names, key=len, reverse=True):
+            if name.lower() in value.lower():
+                value = re.sub(re.escape(name), '本地 CSV 文件', value, flags=re.I)
+        return value
 
     def messages(self, messages, raw, kits):
         refs = {}
         for kit, sources in self.sources.items():
             if kit in kits:
                 for ref, path in sources.items():
-                    refs.setdefault(path, {})[kit] = ref
+                    refs.setdefault(source_path_key(path), {}).setdefault(kit, ref)
 
         def label(match):
-            roles = refs.get(match['quoted'] or match['bare'], {})
+            roles = refs.get(source_path_key(match['quoted'] or match['bare']), {})
             if len(roles) == 2:
                 return f"同一输入源（推理引用 {roles['inference']}；实验引用 {roles['experiment']}）"
-            return next(iter(roles.values()), '本地输入源')
+            return next(iter(roles.values()), '本地 CSV 输入源' if (match['quoted'] or match['bare']).lower().endswith('.csv') else '本地输入源')
 
         safe = PATHS.sub(label, raw)
         # _messages appends this turn's tool exchanges after the current user message.
@@ -420,6 +459,14 @@ class SingleLoop:
                 card['draft_notes'] = self.redact(notes)
                 answer = card['draft_notes'] + '\n\n' + answer
             return 'experiments.draft_presentation', card, answer, True
+        if name == 'experiments.csv_import_draft':
+            state = self.dialogue.csv_import.read(self.owner, summary['source_ref'])
+            if imported := (state.get('native') or {}).get('imported'):
+                return 'experiments.csv_import_presentation', imported, '此 CSV 已导入，可在卡片中选择下一步。', False
+            card = state['card']
+            from spectrumagent.csv_store.chat_import import review_answer
+
+            return 'experiments.csv_import_presentation', card, review_answer(card), True
         if name == 'experiments.study_prepare':
             return 'experiments.study_preview', {k: v for k, v in summary.items() if k != 'study_reply'}, summary['study_reply'], True
         if name == 'experiments.inference_update':

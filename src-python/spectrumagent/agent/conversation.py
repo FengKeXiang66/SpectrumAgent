@@ -16,7 +16,7 @@ HISTORY_CHAR_BUDGET = 48000
 def _scalar_summary(value):
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'path', 'filename', 'partial_confirmation_token', 'geometry', 'spectra'}
+            and key not in {'path', 'filename', 'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref', 'draft_token', 'expected_sha256', 'geometry', 'spectra'}
             and not _egress_blocked({key: item})}
 
 

@@ -210,8 +210,8 @@ class CsvIntake:
 
 Only an explicit new_import_intent user action may create another root import.
 """
-        request=body.model_dump(mode='json')
-        request.pop('ordinary_without_complete_batches');request.pop('client_request_id');request.pop('new_import_intent')
+        request=body.model_dump(mode='json',exclude={'ordinary_without_complete_batches','client_request_id','new_import_intent'})
+        if body.mapping is not None:request['mapping']=body.mapping.request_fields()
         for key in ('path','metadata_path','evidence_path'):
             if request['source'].get(key):request['source'][key]=os.path.normcase(str(Path(request['source'][key]).resolve()))
         request_sha=digest(request)
@@ -350,7 +350,7 @@ Only an explicit new_import_intent user action may create another root import.
                 writer.writerow([str(arrays['sample_ids'][i]),str(arrays['y'][i]) if len(arrays['y']) else '',
                     *[number_text(v,arrays['X'].dtype.name) for v in row.tolist()]])
             raw=stream.getvalue().encode('utf-8')
-            mapping=mapping.model_copy(update={'encoding':'utf-8-sig'})
+            mapping=mapping.model_copy(update={'encoding':'utf-8-sig','delimiter':',','header_row':0})
             parent=dict(kind='legacy_dataset',schema_version=None,project_id=caller.project_id,artifact_id=record['id'],snapshot_id=None,data_fingerprint=None,content_sha256=record['sha256'])
             return external_bundle(raw,mapping,project=caller.project_id,artifact=artifact,source_id=source['reference_id'],ordinary=ordinary,legacy_parent=parent,legacy_arrays=arrays)
         return external_bundle(raw,config,project=caller.project_id,artifact=artifact,source_id=source['reference_id'],ordinary=ordinary)

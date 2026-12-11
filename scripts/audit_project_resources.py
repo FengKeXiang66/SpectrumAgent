@@ -16,7 +16,7 @@ project project_trash project_resource agent_step_plan inference_draft inference
 business_operation business_submission recipe_draft recipe_execution_confirmation agent_session_archive
 operator_action_card operator_action operator_action_member operator_action_event
 configuration_draft configuration_draft_active business_operation_intent business_operation_event
-csv_publication csv_intake_source csv_user_operation csv_intake_review csv_intake_request'''.split())
+chat_csv_review csv_publication csv_intake_source csv_user_operation csv_intake_review csv_intake_request'''.split())
 
 
 def enforcement(path, function, sql):

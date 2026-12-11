@@ -11,6 +11,12 @@ test('assistant transport forwards typed actions without turning them into text'
   });
   assert.equal(actionLabel({kind:'intake_select_mode', intake_id:'internal-id', mode:'unlabeled'}), '按未标注直接导入');
   assert.equal(actionLabel({kind:'study_adopt',study_id:'internal-id',candidate_id:42}), '采用候选 42');
+  const confirmation = {kind:'csv_import_confirm',operation_ref:'csv-ui:operation',review_token:'review',next_intent:'training'};
+  assert.equal(actionLabel(confirmation), '确认导入 CSV');
+  assert.deepEqual(requests.sendMessage('session',{ui_action:confirmation}).body,{ui_action:confirmation});
+  const update = {kind:'csv_import_update',source_ref:'S1',expected_sha256:'a'.repeat(64),wavelength_unit:'um'};
+  assert.equal(actionLabel(update), '更新 CSV 导入声明');
+  assert.deepEqual(requests.sendMessage('session',{ui_action:update}).body,{ui_action:update});
   assert.equal(actionLabel({kind:'csv_start_training',table_id:'table'}), '用此 CSV 新建训练方案');
   assert.equal(actionLabel({kind:'inference_from_csv',table_id:'table'}), '用已归档模型预测此表');
   assert.deepEqual(requests.sendMessage('session',{content:'好的，确认训练吧'}).body,{content:'好的，确认训练吧'});
@@ -18,6 +24,7 @@ test('assistant transport forwards typed actions without turning them into text'
 
 test('card handlers issue actions and keep separate draft composer affordances', async () => {
   const contracts = {
+    CsvImportCard: ['csv_import_update','csv_import_confirm','csv_start_training','inference_from_csv'],
     DataIntakeCard: ['intake_select_mode','intake_create_labels'],
     AssistantBar: ['session.sendAction','experiment_confirm','study_confirm','study_switch_target'],
     ExperimentResults: ['experiment_explain','study_from_archive'],
@@ -36,5 +43,6 @@ test('card handlers issue actions and keep separate draft composer affordances',
   const assistant = await readFile(new URL('../src/components/assistant/AssistantBar.tsx', import.meta.url),'utf8');
   assert.match(assistant,/editDraft\('使用模型 '/);
   assert.match(assistant,/event\.preventDefault\(\); void request\(\{content\}\)/);
+  assert.match(assistant,/experiments\.csv_import_presentation/);
   assert.doesNotMatch(assistant,/CsvWorkflow|pipelineCardActionAllowed|ExtractionPanelView/);
 });

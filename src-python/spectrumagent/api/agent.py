@@ -10,7 +10,7 @@ from starlette.responses import Response
 from spectrumagent.agent.llm import OpenAICompatibleClient, _json
 from spectrumagent.agent.state import AgentStore, StateMachine
 from spectrumagent.agent.ui_actions import UiAction
-from spectrumagent.agent.tools.experiments import CsvSplit, WorkspaceSplit
+from spectrumagent.agent.tools.experiments import CsvImportDraft, CsvProbe, CsvSplit, WorkspaceSplit
 from spectrumagent.experiments.schema import StudySpec
 from spectrumagent.agent.skill import active_skill, ensure_workflow_skill, _write
 from backend.database import connect_database
@@ -676,7 +676,9 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         return history.cancel(session_id, request_id)
 
     @router.post("/sessions/{session_id}/messages", response_class=StreamingResponse,
-                 openapi_extra={"x-agent-tools": {"experiments.workspace_split": WorkspaceSplit.model_json_schema(),
+                 openapi_extra={"x-agent-tools": {"experiments.csv_probe": CsvProbe.model_json_schema(),
+                                                  "experiments.csv_import_draft": CsvImportDraft.model_json_schema(),
+                                                  "experiments.workspace_split": WorkspaceSplit.model_json_schema(),
                                                   "experiments.csv_split": CsvSplit.model_json_schema(),
                                                    "experiments.study_prepare": StudySpec.model_json_schema()}},
                  responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}})
