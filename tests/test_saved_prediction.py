@@ -52,6 +52,40 @@ def request(worker,caller,model_id,X,config,tmp_path):
             input_level='raw',transform_fingerprint=descriptor['raw_transform']))
 
 
+def test_http_prediction_accepts_csv_model_in_named_project_and_rejects_other_resources(csv_env,tmp_path):
+    from backend.database import connect_database
+    from spectrumagent import projects
+
+    app,intake,initial=csv_env
+    store=projects.Projects(intake.database)
+    project=store.create('Named CSV project',output_root=str(tmp_path/'named-output'))['id']
+    store.select(project)
+    owner=app.state.agent_sessions.create(project_id=project)['id']
+    env=(app,intake,initial.model_copy(update={'project_id':project,'session_id':owner}))
+    worker,caller,model,_,X,config=trained(env,tmp_path,version=3)
+    sid=app.state.agent_sessions.create(project_id=project)['id']
+    caller=caller.model_copy(update={'session_id':sid})
+    body=request(worker,caller,model,X[:2],config,tmp_path)
+    with TestClient(app,headers={'Authorization':'Bearer '+app.state.testing_identity.token}) as client:
+        root='/api/v1/agent/prediction'
+        view=client.post(root+'/prepare',json=body)
+        assert view.status_code==200,view.text
+        grant=dict(session_id=sid,operation_ref=view.json()['operation_ref'],review_token=view.json()['review_token'])
+        done=client.post(root+'/commit',json=grant)
+        assert done.status_code==200 and done.json()['task']['status']=='succeeded',done.text
+        assert len(done.json()['prediction']['preview'])==2
+        with connect_database(intake.database) as db:
+            table=db.execute('SELECT id FROM spectral_table WHERE project_id=? LIMIT 1',(project,)).fetchone()[0]
+        for identifier in (table,str(uuid4())):
+            rejected=client.post(root+'/prepare',json={**body,'model_id':identifier,'client_request_id':str(uuid4())})
+            assert rejected.status_code==404,rejected.text
+        other=store.create('Foreign CSV project',output_root=str(tmp_path/'foreign-output'))['id']
+        store.select(other)
+        foreign=app.state.agent_sessions.create(project_id=other)['id']
+        rejected=client.post(root+'/prepare',json={**body,'session_id':foreign,'client_request_id':str(uuid4())})
+        assert rejected.status_code==404,rejected.text
+
+
 def test_saved_prediction_accepts_only_verified_pre_cap_classifiers(csv_env,tmp_path,monkeypatch):
     from spectrumagent.csv_modeling.results import Artifacts
 

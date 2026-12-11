@@ -204,6 +204,17 @@ def owned(db, kind, identifier):
         for table, domain in [('model_registry', 'model'), ('classification_model', 'classification_model')]:
             if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone() and db.execute(f'SELECT 1 FROM {table} WHERE id=?', (str(identifier),)).fetchone():
                 return owned(db, domain, identifier)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='spectral_table_run'").fetchone():
+            row = db.execute('SELECT project_id,document FROM spectral_table_run WHERE id=?', (str(identifier),)).fetchone()
+            if row:
+                try:
+                    document = json.loads(row[1])
+                except (ValueError, TypeError):
+                    return False
+                # Ownership only: the prediction adapter still verifies the
+                # original task, all artifact hashes and the frozen estimator.
+                return bool(row[0] == project and isinstance(document, dict) and
+                            document.get('protocol') in {'csv-model/1', 'csv-model/2', 'csv-model/3'})
         return owned(db, 'experiment', identifier)
     direct = {'cube': 'dataset_registry', 'label': 'label', 'schema': 'label_schema',
               'classification_model': 'classification_model', 'target': 'sample_target',

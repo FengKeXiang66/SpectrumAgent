@@ -252,6 +252,7 @@ pwsh -NoProfile -File '.\scripts\build_release.ps1'
 脚本使用现有 Python、Node、Cargo、NSIS 和 WebView2 工具缓存，执行 PyInstaller 冻结、包内 JSON 校验、完整后端资源暂存和 Tauri NSIS 构建。
 该发布入口要求仓库内已有 `.venv`、`.toolchains/node24.19.0-npm10.8.2`、完整 Cargo 离线缓存，以及 `src-tauri/target/.tauri/NSIS/Bin/makensis.exe` 等打包工具。它们不会随 Git 克隆提供，前面的开发安装步骤也不会自动准备全部离线打包缓存。
 资源暂存核对逐文件 SHA256，并把旧资源移入本次构建目录备份；禁止只替换 `app.exe` 或混用不同批次资源。
+封装前，`scripts/release_resources.py` 会将 `src-tauri/target/release/resources/backend` 的旧目录备份为本批次的 `prior-release-backend`，再同步本次完整后端，避免增量构建残留已移除的 DLL。封装后仍严格核对冻结产物、Release 目录和 NSIS 实际引用的全部文件；缺失、额外或变化的文件都会使打包失败，日志会列出差异文件名。
 生产外壳必须启用 `custom-protocol`；发布脚本已包含该特性及 Cargo `--locked --offline`。
 新的日志、备份和安装包写入 `artifacts/releases/0.4.2-<时间戳>/`，最终路径由 `SUCCESS:` 输出。
 Cargo 离线模式不保证 WebView2 安装器封装完全离线，工具准备可能需要网络；失败时检查该批次日志。

@@ -179,118 +179,13 @@ Run-Step 'freeze' $python @('-m','PyInstaller','--noconfirm',"$root\scripts\back
 $frozen = "$buildRoot\engine-dist\app"
 # Packaging needs resource staging even when the historical verification suite
 # is absent. Keep that production operation here, independent of test fixtures.
-$resourceScript = @'
-import hashlib
-import json
-from pathlib import Path, PureWindowsPath
-import re
-import shutil
-import sys
-
-operation, workspace, payload, output = sys.argv[1:]
-root = Path(workspace).resolve()
-source = Path(payload)
-build_root = Path(output)
-
-def checked(path):
-    path = Path(path).absolute()
-    if path == root or not path.is_relative_to(root):
-        raise ValueError(f"Packaging path must stay within workspace: {path}")
-    for item in (path, *path.parents):
-        if item == root:
-            break
-        if item.is_symlink() or item.is_junction():
-            raise ValueError(f"Linked packaging path: {item}")
-    if not path.resolve().is_relative_to(root):
-        raise ValueError(f"Resolved packaging path escapes workspace: {path}")
-    return path
-
-source, build_root = checked(source), checked(build_root)
-destination = checked(root / 'src-tauri' / 'resources' / 'backend')
-backup = checked(build_root / 'prior-resources-backend')
-prepared = checked(build_root / 'staged-backend')
-if operation == 'restore':
-    destination.rename(prepared)
-    if backup.exists():
-        backup.rename(destination)
-    print('Restored the original source resource tree')
-    sys.exit(0)
-
-def sha(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-def inventory(directory):
-    entries = []
-    for path in sorted(directory.rglob('*')):
-        checked(path)
-        if path.is_file():
-            entries.append({'path': path.relative_to(directory).as_posix(),
-                            'bytes': path.stat().st_size, 'sha256': sha(path)})
-    if not entries:
-        raise ValueError(f"Empty backend payload: {directory}")
-    return entries
-
-originals = list((root / 'src-python' / 'spectrumagent').rglob('*.json'))
-if not originals or not (source / 'app.exe').is_file():
-    raise ValueError('Backend executable or source package JSON resources missing')
-for original in originals:
-    relative = original.relative_to(root / 'src-python' / 'spectrumagent')
-    frozen_data = checked(source / '_internal' / 'spectrumagent' / relative)
-    if not frozen_data.is_file() or sha(original) != sha(frozen_data):
-        raise ValueError(f"Frozen JSON missing or different: {relative}")
-expected = inventory(source)
-if operation == 'stage':
-    if backup.exists():
-        raise ValueError('Refuse to overwrite a previous backend backup')
-    shutil.copytree(source, prepared)
-    if inventory(prepared) != expected:
-        raise ValueError('Staged backend byte inventory differs')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        inventory(destination)
-        destination.rename(backup)
-    try:
-        prepared.rename(destination)
-    except OSError:
-        if backup.exists():
-            backup.rename(destination)
-        raise
-elif operation == 'bundled':
-    if inventory(destination) != expected:
-        raise ValueError('Bundled backend byte inventory differs from stage')
-    nsi = source.parent.parent / 'nsis' / 'x64' / 'installer.nsi'
-    script = checked(nsi).read_text('utf-8-sig')
-    targets = {}
-    for name, path in re.findall(r'^\s*File /a "/oname=([^"]+)" "([^"]+)"', script, re.MULTILINE):
-        file = PureWindowsPath(name)
-        if file.is_relative_to(PureWindowsPath('resources/backend')):
-            relative = file.relative_to(PureWindowsPath('resources/backend')).as_posix()
-            if relative in targets:
-                raise ValueError(f'Duplicate NSIS backend file: {relative}')
-            targets[relative] = checked(Path(path))
-    if set(targets) != {entry['path'] for entry in expected}:
-        raise ValueError('NSIS resource directives do not match the complete backend inventory')
-    for entry in expected:
-        if sha(targets[entry['path']]) != entry['sha256']:
-            raise ValueError(f"NSIS source file differs: {entry['path']}")
-    webview = re.search(r'^!define WEBVIEW2INSTALLERPATH "([^"]+)"', script, re.MULTILINE)
-    if ('!define ARCH "x64"' not in script or '!define INSTALLWEBVIEW2MODE "offlineInstaller"' not in script or not webview
-            or not checked(webview[1].replace('$$', '$').replace('$\\`', '`')).is_file()
-            or 'File "/oname=$TEMP\\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"' not in script):
-        raise ValueError('NSIS installer does not embed the offline WebView2 runtime')
-    shutil.copyfile(nsi, build_root / 'installer.nsi')
-else:
-    raise ValueError(f"Unknown resource operation: {operation}")
-(build_root / f'{operation}-inventory.json').write_text(
-    json.dumps({'source': str(source), 'files': expected}, ensure_ascii=False, indent=2) + '\n', 'utf-8')
-print(f'{operation}: verified {len(expected)} files and {len(originals)} JSON resources')
-'@
 $resourceHelper = Join-Path $buildRoot 'verify_resources.py'
-Write-Utf8 $resourceHelper $resourceScript
+Copy-Item -LiteralPath "$PSScriptRoot\release_resources.py" -Destination $resourceHelper
 Run-Step 'stage' $python @('-B',$resourceHelper,'stage',$root,$frozen,$buildRoot)
 
 try {
+# Release resources must be an exact tree, including removals from prior builds.
+Run-Step 'prepare-bundled' $python @('-B',$resourceHelper,'prepare-bundled',$root,$frozen,$buildRoot)
 # Preserve the previous installer before the bundler regenerates that filename.
 $installerName = "$($config.productName)_$($config.version)_x64-setup.exe"
 $installer = Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis\$installerName"
@@ -305,7 +200,7 @@ if (Test-Path -LiteralPath $installer) {
 Run-Step 'tauri-build' $node (@($npm,'run','tauri','--','build','--features','custom-protocol','--bundles','nsis','--ci','--no-binary-patching') + $tauriConfigArgs + @('--') + $cargoArgs)
 if (-not (Test-Path -LiteralPath $installer)) { throw "Installer missing: $installer" }
 $bundled = "$env:CARGO_TARGET_DIR\release\resources\backend"
-Run-Step 'bundled-assets' $python @('-B',$resourceHelper,'bundled',$root,$bundled,$buildRoot)
+Run-Step 'bundled-assets' $python @('-B',$resourceHelper,'bundled',$root,$frozen,$buildRoot)
 $smoke = Join-Path $buildRoot 'frozen-smoke'
 New-Item -ItemType Directory -Path $smoke | Out-Null
 Run-Step 'frozen-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$frozen\app.exe","$smoke\frozen")

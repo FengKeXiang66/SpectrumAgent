@@ -86,7 +86,7 @@
 | `sample_label` | 3 | 9 |
 | `sample_target` | 3 | 6 |
 | `spectral_table` | 5 | 13 |
-| `spectral_table_run` | 6 | 10 |
+| `spectral_table_run` | 6 | 12 |
 | `study_draft` | 3 | 8 |
 | `training_job` | 5 | 11 |
 | `training_run` | 12 | 27 |
@@ -774,60 +774,62 @@
 | `src-python/spectrumagent/projects.py:142` · `current` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1` |
 | `src-python/spectrumagent/projects.py:151` · `require_project` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM project WHERE id=?` |
 | `src-python/spectrumagent/projects.py:186` · `session_project` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM agent_session WHERE id=?` |
-| `src-python/spectrumagent/projects.py:215` · `owned` | preprocess_recipe, project_recipe | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM preprocess_recipe r WHERE r.id=? AND (r.builtin=1 OR EXISTS(SELECT 1 FROM project_recipe p WHERE p.recipe_id=r.id AN` |
-| `src-python/spectrumagent/projects.py:219` · `owned` | preprocess_recipe_version | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT recipe_id FROM preprocess_recipe_version WHERE id=?` |
-| `src-python/spectrumagent/projects.py:234` · `owned` | training_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT cube_ids FROM training_run WHERE id=?` |
-| `src-python/spectrumagent/projects.py:238` · `owned` | classification_evaluation | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT run_id FROM classification_evaluation WHERE id=?` |
-| `src-python/spectrumagent/projects.py:241` · `owned` | classification_export | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT evaluation_id FROM classification_export WHERE id=?` |
-| `src-python/spectrumagent/projects.py:244` · `owned` | training_job | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT body FROM training_job WHERE id=?` |
-| `src-python/spectrumagent/projects.py:253` · `owned` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_resource'` |
-| `src-python/spectrumagent/projects.py:255` · `owned` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM project_resource WHERE kind=? AND resource_id=?` |
-| `src-python/spectrumagent/projects.py:263` · `owned` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1` |
-| `src-python/spectrumagent/projects.py:274` · `register` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `Claim once inside the resource's transaction; never transfer ownership. Repeated registration in the same project is safe, but a c` |
-| `src-python/spectrumagent/projects.py:280` · `register` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_resource'` |
-| `src-python/spectrumagent/projects.py:285` · `register` | project_resource | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `INSERT INTO project_resource(kind,resource_id,project_id) VALUES (?,?,?) ON CONFLICT(kind,resource_id) DO NOTHING` |
-| `src-python/spectrumagent/projects.py:287` · `register` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM project_resource WHERE kind=? AND resource_id=?` |
-| `src-python/spectrumagent/projects.py:344` · `initialize` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM project LIMIT 1` |
-| `src-python/spectrumagent/projects.py:363` · `initialize` | agent_session, project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `ALTER TABLE agent_session ADD COLUMN project_id TEXT REFERENCES project(id)` |
-| `src-python/spectrumagent/projects.py:364` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM agent_session WHERE project_id IS NULL LIMIT 1` |
-| `src-python/spectrumagent/projects.py:366` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `UPDATE agent_session SET project_id=? WHERE project_id IS NULL` |
-| `src-python/spectrumagent/projects.py:369` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE INDEX IF NOT EXISTS session_project_list ON agent_session(project_id,updated_at,id)` |
-| `src-python/spectrumagent/projects.py:370` · `initialize` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TABLE IF NOT EXISTS desktop_project ( singleton INTEGER PRIMARY KEY CHECK(singleton=1), project_id TEXT NOT NULL REFERENCES` |
-| `src-python/spectrumagent/projects.py:375` · `initialize` | project_trash | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM sqlite_master WHERE name='project_trash'` |
-| `src-python/spectrumagent/projects.py:376` · `initialize` | project_trash | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM project_trash LIMIT 1` |
-| `src-python/spectrumagent/projects.py:378` · `initialize` | project, project_resource | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TABLE IF NOT EXISTS project_resource ( kind TEXT NOT NULL CHECK(kind IN ('experiment','study')), resource_id TEXT NOT NULL,` |
-| `src-python/spectrumagent/projects.py:381` · `initialize` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT id FROM project ORDER BY created_at,id LIMIT 1` |
-| `src-python/spectrumagent/projects.py:385` · `initialize` | project_recipe | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM sqlite_master WHERE name='project_recipe'` |
-| `src-python/spectrumagent/projects.py:386` · `initialize` | preprocess_recipe, project_recipe | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `INSERT OR IGNORE INTO project_recipe(project_id,recipe_id,selected_at) SELECT ?,id,? FROM preprocess_recipe r WHERE builtin=0 AND ` |
-| `src-python/spectrumagent/projects.py:389` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TRIGGER IF NOT EXISTS session_project_required BEFORE INSERT ON agent_session WHEN NEW.project_id IS NULL BEGIN SELECT RAIS` |
-| `src-python/spectrumagent/projects.py:391` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TRIGGER IF NOT EXISTS session_project_immutable BEFORE UPDATE OF project_id ON agent_session WHEN NEW.project_id IS NOT OLD` |
-| `src-python/spectrumagent/projects.py:408` · `backup_before_migration` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM agent_session LIMIT 1` |
-| `src-python/spectrumagent/projects.py:423` · `list` | agent_session, dataset_registry, project | 列表 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT p.id,p.name, (SELECT COUNT(*) FROM dataset_registry d WHERE d.project_id=p.id) AS dataset_count, (SELECT COUNT(*) FROM agen` |
-| `src-python/spectrumagent/projects.py:427` · `list` | spectral_table | 列表 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='spectral_table'` |
-| `src-python/spectrumagent/projects.py:428` · `list` | spectral_table | 列表 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id,COUNT(*) FROM spectral_table GROUP BY project_id` |
-| `src-python/spectrumagent/projects.py:447` · `create` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT name FROM project` |
-| `src-python/spectrumagent/projects.py:450` · `create` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `INSERT INTO project(id,name,created_at) VALUES(?,?,?)` |
-| `src-python/spectrumagent/projects.py:451` · `create` | label_schema | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `INSERT INTO label_schema(id,project_id,name,tree_path,field_type,created_at) VALUES(?,?,'材料','材料','enum',?)` |
-| `src-python/spectrumagent/projects.py:470` · `_preview` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,name FROM project WHERE id=?` |
-| `src-python/spectrumagent/projects.py:476` · `_preview` | spectral_table | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='spectral_table'` |
-| `src-python/spectrumagent/projects.py:477` · `_preview` | spectral_table | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT COUNT(*) FROM spectral_table WHERE project_id=?` |
-| `src-python/spectrumagent/projects.py:478` · `_preview` | spectral_table_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT COUNT(*) FROM spectral_table_run WHERE project_id=?` |
-| `src-python/spectrumagent/projects.py:504` · `_purge` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,updated_at FROM agent_session WHERE project_id=? ORDER BY id` |
-| `src-python/spectrumagent/projects.py:514` · `_purge` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,updated_at FROM agent_session WHERE project_id=? ORDER BY id` |
-| `src-python/spectrumagent/projects.py:534` · `_purge_committed` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT resource_id FROM project_resource WHERE project_id=? AND kind='experiment'` |
-| `src-python/spectrumagent/projects.py:535` · `_purge_committed` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_resource'` |
-| `src-python/spectrumagent/projects.py:536` · `_purge_committed` | dataset_registry | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM dataset_registry WHERE project_id=?` |
-| `src-python/spectrumagent/projects.py:553` · `_purge_committed` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM project WHERE id<>? ORDER BY created_at,id LIMIT 1` |
-| `src-python/spectrumagent/projects.py:560` · `_purge_committed` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `DELETE FROM project WHERE id=?` |
-| `src-python/spectrumagent/projects.py:601` · `_drop_delete_guards` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `Remove append-only delete guards for this transaction only. Sessions, task evidence and execution intents are append-only during n` |
-| `src-python/spectrumagent/projects.py:616` · `_purge_rows` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `Delete every row owned by one project, then any row left orphaned. Ownership is spread over direct ``project_id``/``cube_id``/``se` |
-| `src-python/spectrumagent/projects.py:627` · `_purge_rows` | dataset_registry | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM dataset_registry WHERE project_id=?` |
-| `src-python/spectrumagent/projects.py:628` · `_purge_rows` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM agent_session WHERE project_id=?` |
-| `src-python/spectrumagent/projects.py:667` · `migration_preview` | dataset_registry | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,project_id,payload FROM dataset_registry ORDER BY rowid` |
-| `src-python/spectrumagent/projects.py:668` · `migration_preview` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,project_id FROM agent_session` |
-| `src-python/spectrumagent/projects.py:670` · `migration_preview` | label | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,project_id,code,name FROM label WHERE deleted_at IS NULL` |
-| `src-python/spectrumagent/projects.py:682` · `purge_trash` | project_trash | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_trash'` |
-| `src-python/spectrumagent/projects.py:684` · `purge_trash` | project_trash | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM project_trash ORDER BY deleted_at,project_id` |
+| `src-python/spectrumagent/projects.py:207` · `owned` | spectral_table_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='spectral_table_run'` |
+| `src-python/spectrumagent/projects.py:208` · `owned` | spectral_table_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id,document FROM spectral_table_run WHERE id=?` |
+| `src-python/spectrumagent/projects.py:226` · `owned` | preprocess_recipe, project_recipe | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM preprocess_recipe r WHERE r.id=? AND (r.builtin=1 OR EXISTS(SELECT 1 FROM project_recipe p WHERE p.recipe_id=r.id AN` |
+| `src-python/spectrumagent/projects.py:230` · `owned` | preprocess_recipe_version | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT recipe_id FROM preprocess_recipe_version WHERE id=?` |
+| `src-python/spectrumagent/projects.py:245` · `owned` | training_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT cube_ids FROM training_run WHERE id=?` |
+| `src-python/spectrumagent/projects.py:249` · `owned` | classification_evaluation | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT run_id FROM classification_evaluation WHERE id=?` |
+| `src-python/spectrumagent/projects.py:252` · `owned` | classification_export | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT evaluation_id FROM classification_export WHERE id=?` |
+| `src-python/spectrumagent/projects.py:255` · `owned` | training_job | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT body FROM training_job WHERE id=?` |
+| `src-python/spectrumagent/projects.py:264` · `owned` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_resource'` |
+| `src-python/spectrumagent/projects.py:266` · `owned` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM project_resource WHERE kind=? AND resource_id=?` |
+| `src-python/spectrumagent/projects.py:274` · `owned` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1` |
+| `src-python/spectrumagent/projects.py:285` · `register` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `Claim once inside the resource's transaction; never transfer ownership. Repeated registration in the same project is safe, but a c` |
+| `src-python/spectrumagent/projects.py:291` · `register` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_resource'` |
+| `src-python/spectrumagent/projects.py:296` · `register` | project_resource | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `INSERT INTO project_resource(kind,resource_id,project_id) VALUES (?,?,?) ON CONFLICT(kind,resource_id) DO NOTHING` |
+| `src-python/spectrumagent/projects.py:298` · `register` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM project_resource WHERE kind=? AND resource_id=?` |
+| `src-python/spectrumagent/projects.py:355` · `initialize` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM project LIMIT 1` |
+| `src-python/spectrumagent/projects.py:374` · `initialize` | agent_session, project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `ALTER TABLE agent_session ADD COLUMN project_id TEXT REFERENCES project(id)` |
+| `src-python/spectrumagent/projects.py:375` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM agent_session WHERE project_id IS NULL LIMIT 1` |
+| `src-python/spectrumagent/projects.py:377` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `UPDATE agent_session SET project_id=? WHERE project_id IS NULL` |
+| `src-python/spectrumagent/projects.py:380` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE INDEX IF NOT EXISTS session_project_list ON agent_session(project_id,updated_at,id)` |
+| `src-python/spectrumagent/projects.py:381` · `initialize` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TABLE IF NOT EXISTS desktop_project ( singleton INTEGER PRIMARY KEY CHECK(singleton=1), project_id TEXT NOT NULL REFERENCES` |
+| `src-python/spectrumagent/projects.py:386` · `initialize` | project_trash | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM sqlite_master WHERE name='project_trash'` |
+| `src-python/spectrumagent/projects.py:387` · `initialize` | project_trash | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM project_trash LIMIT 1` |
+| `src-python/spectrumagent/projects.py:389` · `initialize` | project, project_resource | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TABLE IF NOT EXISTS project_resource ( kind TEXT NOT NULL CHECK(kind IN ('experiment','study')), resource_id TEXT NOT NULL,` |
+| `src-python/spectrumagent/projects.py:392` · `initialize` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT id FROM project ORDER BY created_at,id LIMIT 1` |
+| `src-python/spectrumagent/projects.py:396` · `initialize` | project_recipe | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT 1 FROM sqlite_master WHERE name='project_recipe'` |
+| `src-python/spectrumagent/projects.py:397` · `initialize` | preprocess_recipe, project_recipe | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `INSERT OR IGNORE INTO project_recipe(project_id,recipe_id,selected_at) SELECT ?,id,? FROM preprocess_recipe r WHERE builtin=0 AND ` |
+| `src-python/spectrumagent/projects.py:400` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TRIGGER IF NOT EXISTS session_project_required BEFORE INSERT ON agent_session WHEN NEW.project_id IS NULL BEGIN SELECT RAIS` |
+| `src-python/spectrumagent/projects.py:402` · `initialize` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `CREATE TRIGGER IF NOT EXISTS session_project_immutable BEFORE UPDATE OF project_id ON agent_session WHEN NEW.project_id IS NOT OLD` |
+| `src-python/spectrumagent/projects.py:419` · `backup_before_migration` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM agent_session LIMIT 1` |
+| `src-python/spectrumagent/projects.py:434` · `list` | agent_session, dataset_registry, project | 列表 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT p.id,p.name, (SELECT COUNT(*) FROM dataset_registry d WHERE d.project_id=p.id) AS dataset_count, (SELECT COUNT(*) FROM agen` |
+| `src-python/spectrumagent/projects.py:438` · `list` | spectral_table | 列表 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='spectral_table'` |
+| `src-python/spectrumagent/projects.py:439` · `list` | spectral_table | 列表 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id,COUNT(*) FROM spectral_table GROUP BY project_id` |
+| `src-python/spectrumagent/projects.py:458` · `create` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT name FROM project` |
+| `src-python/spectrumagent/projects.py:461` · `create` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `INSERT INTO project(id,name,created_at) VALUES(?,?,?)` |
+| `src-python/spectrumagent/projects.py:462` · `create` | label_schema | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `INSERT INTO label_schema(id,project_id,name,tree_path,field_type,created_at) VALUES(?,?,'材料','材料','enum',?)` |
+| `src-python/spectrumagent/projects.py:481` · `_preview` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,name FROM project WHERE id=?` |
+| `src-python/spectrumagent/projects.py:487` · `_preview` | spectral_table | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='spectral_table'` |
+| `src-python/spectrumagent/projects.py:488` · `_preview` | spectral_table | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT COUNT(*) FROM spectral_table WHERE project_id=?` |
+| `src-python/spectrumagent/projects.py:489` · `_preview` | spectral_table_run | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT COUNT(*) FROM spectral_table_run WHERE project_id=?` |
+| `src-python/spectrumagent/projects.py:515` · `_purge` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,updated_at FROM agent_session WHERE project_id=? ORDER BY id` |
+| `src-python/spectrumagent/projects.py:525` · `_purge` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,updated_at FROM agent_session WHERE project_id=? ORDER BY id` |
+| `src-python/spectrumagent/projects.py:545` · `_purge_committed` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT resource_id FROM project_resource WHERE project_id=? AND kind='experiment'` |
+| `src-python/spectrumagent/projects.py:546` · `_purge_committed` | project_resource | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_resource'` |
+| `src-python/spectrumagent/projects.py:547` · `_purge_committed` | dataset_registry | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM dataset_registry WHERE project_id=?` |
+| `src-python/spectrumagent/projects.py:564` · `_purge_committed` | project | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM project WHERE id<>? ORDER BY created_at,id LIMIT 1` |
+| `src-python/spectrumagent/projects.py:571` · `_purge_committed` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `DELETE FROM project WHERE id=?` |
+| `src-python/spectrumagent/projects.py:612` · `_drop_delete_guards` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `Remove append-only delete guards for this transaction only. Sessions, task evidence and execution intents are append-only during n` |
+| `src-python/spectrumagent/projects.py:627` · `_purge_rows` | project | 写入 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `Delete every row owned by one project, then any row left orphaned. Ownership is spread over direct ``project_id``/``cube_id``/``se` |
+| `src-python/spectrumagent/projects.py:638` · `_purge_rows` | dataset_registry | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM dataset_registry WHERE project_id=?` |
+| `src-python/spectrumagent/projects.py:639` · `_purge_rows` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id FROM agent_session WHERE project_id=?` |
+| `src-python/spectrumagent/projects.py:678` · `migration_preview` | dataset_registry | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,project_id,payload FROM dataset_registry ORDER BY rowid` |
+| `src-python/spectrumagent/projects.py:679` · `migration_preview` | agent_session | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,project_id FROM agent_session` |
+| `src-python/spectrumagent/projects.py:681` · `migration_preview` | label | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT id,project_id,code,name FROM label WHERE deleted_at IS NULL` |
+| `src-python/spectrumagent/projects.py:693` · `purge_trash` | project_trash | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT 1 FROM sqlite_master WHERE name='project_trash'` |
+| `src-python/spectrumagent/projects.py:695` · `purge_trash` | project_trash | 编号读取/校验 | 可信项目上下文；显式项目管理/只读迁移预览 | HTTP 绑定、迁移预览、历史迁移 | `SELECT project_id FROM project_trash ORDER BY deleted_at,project_id` |
 | `src-python/spectrumagent/spectral_tables.py:50` · `__init__` | agent_session, project, spectral_table | 结构/维护 | 可信原生操作经 N02/N07a；CSV 权威读取；历史 NPZ 只读；旧数值入口明确拒绝；表及历史结果按 project_id | test_spectral_tables/test_csv_primary_store：实际发布、身份保持、下载、跨项目、只读及未适配拒绝 | `CREATE TABLE IF NOT EXISTS spectral_table ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id), session_id TEXT ` |
 | `src-python/spectrumagent/spectral_tables.py:54` · `__init__` | agent_session, project, spectral_table, spectral_table_run | 结构/维护 | 可信原生操作经 N02/N07a；CSV 权威读取；历史 NPZ 只读；旧数值入口明确拒绝；表及历史结果按 project_id | test_spectral_tables/test_csv_primary_store：实际发布、身份保持、下载、跨项目、只读及未适配拒绝 | `CREATE TABLE IF NOT EXISTS spectral_table_run ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id), session_id T` |
 | `src-python/spectrumagent/spectral_tables.py:68` · `list` | spectral_table | 列表 | 可信原生操作经 N02/N07a；CSV 权威读取；历史 NPZ 只读；旧数值入口明确拒绝；表及历史结果按 project_id | test_spectral_tables/test_csv_primary_store：实际发布、身份保持、下载、跨项目、只读及未适配拒绝 | `SELECT document FROM spectral_table WHERE project_id=? ORDER BY created_at,id` |
