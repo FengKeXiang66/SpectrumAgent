@@ -12,7 +12,7 @@ preprocess_recipe preprocess_recipe_version project_recipe preprocess_run
 training_run classification_model classification_evaluation classification_export
 training_job experiment_dialogue model_registry inference_run sample_target
 agent_session agent_session_scope dataset_intake agent_regression_plan study_draft annotation_sam_view annotation_sam_candidate
-project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run
+project project_trash project_resource agent_step_plan inference_draft inference_foreground_probe inference_restart_request spectral_table spectral_table_run data_profile_run
 business_operation business_submission recipe_draft recipe_execution_confirmation agent_session_archive
 operator_action_card operator_action operator_action_member operator_action_event
 configuration_draft configuration_draft_active business_operation_intent business_operation_event
@@ -44,6 +44,8 @@ def enforcement(path, function, sql):
         return '可信项目上下文；显式项目管理/只读迁移预览', 'HTTP 绑定、迁移预览、历史迁移'
     if '/storage/recycle.py' in path:
         return '预览/执行先验 cube；依赖闭包再次校验项目', 'UUID 拒绝；完整删除回归'
+    if path.endswith('/experiments/data_profile.py'):
+        return '项目内读取权威输入；体检产物同时按会话、项目和 UUID 核验；摘要与 PNG 校验登记摘要', 'test_data_profile：只读输入、范围隔离、数据隐私'
     if '/experiments/' in path:
         return '会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源', '归档与后台任务；逐步计划；分类/推理回归'
     if '/modeling/' in path or path.endswith('/tools/modeling.py') or path.endswith('/regression_plan.py'):

@@ -34,7 +34,7 @@
 | 表 | 涉及文件 | SQL 字符串数 |
 |---|---:|---:|
 | `agent_regression_plan` | 1 | 11 |
-| `agent_session` | 28 | 88 |
+| `agent_session` | 29 | 89 |
 | `agent_session_archive` | 7 | 10 |
 | `agent_session_scope` | 4 | 10 |
 | `agent_step_plan` | 1 | 7 |
@@ -55,6 +55,7 @@
 | `csv_intake_source` | 7 | 20 |
 | `csv_publication` | 1 | 6 |
 | `csv_user_operation` | 8 | 34 |
+| `data_profile_run` | 1 | 3 |
 | `dataset_intake` | 2 | 3 |
 | `dataset_registry` | 35 | 71 |
 | `experiment_dialogue` | 5 | 29 |
@@ -62,7 +63,7 @@
 | `inference_foreground_probe` | 1 | 4 |
 | `inference_restart_request` | 2 | 9 |
 | `inference_run` | 3 | 9 |
-| `label` | 17 | 45 |
+| `label` | 18 | 46 |
 | `label_alias` | 3 | 4 |
 | `label_schema` | 7 | 18 |
 | `model_registry` | 2 | 10 |
@@ -73,7 +74,7 @@
 | `preprocess_recipe` | 4 | 14 |
 | `preprocess_recipe_version` | 13 | 32 |
 | `preprocess_run` | 18 | 27 |
-| `project` | 18 | 45 |
+| `project` | 19 | 46 |
 | `project_recipe` | 3 | 9 |
 | `project_resource` | 3 | 12 |
 | `project_trash` | 1 | 4 |
@@ -81,7 +82,7 @@
 | `recipe_execution_confirmation` | 4 | 11 |
 | `sample_label` | 3 | 9 |
 | `sample_target` | 3 | 6 |
-| `spectral_table` | 4 | 12 |
+| `spectral_table` | 5 | 13 |
 | `spectral_table_run` | 5 | 9 |
 | `study_draft` | 3 | 8 |
 | `training_job` | 5 | 11 |
@@ -325,10 +326,10 @@
 | `src-python/spectrumagent/annotation/session.py:582` · `assign_samples` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT project_id FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/annotation/session.py:585` · `assign_samples` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) VALUES (?,?,?,?,?)` |
 | `src-python/spectrumagent/annotation/session.py:600` · `sample_labels` | dataset_registry, label, sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT sl.cube_id,l.* FROM sample_label sl JOIN label l ON l.id=sl.label_id AND l.project_id=sl.project_id JOIN dataset_registry d` |
-| `src-python/spectrumagent/api/agent.py:589` · `local_exchange` | agent_session_archive | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM agent_session_archive WHERE session_id=?` |
-| `src-python/spectrumagent/api/agent.py:603` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET updated_at=? WHERE id=?` |
-| `src-python/spectrumagent/api/agent.py:604` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET title=? WHERE id=? AND title=''` |
-| `src-python/spectrumagent/api/agent.py:728` · `runtime` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT s.id, v.name FROM agent_session s JOIN skill_version v ON v.id=s.skill_version_id` |
+| `src-python/spectrumagent/api/agent.py:599` · `local_exchange` | agent_session_archive | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM agent_session_archive WHERE session_id=?` |
+| `src-python/spectrumagent/api/agent.py:613` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET updated_at=? WHERE id=?` |
+| `src-python/spectrumagent/api/agent.py:614` · `local_exchange` | agent_session | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE agent_session SET title=? WHERE id=? AND title=''` |
+| `src-python/spectrumagent/api/agent.py:738` · `runtime` | agent_session | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT s.id, v.name FROM agent_session s JOIN skill_version v ON v.id=s.skill_version_id` |
 | `src-python/spectrumagent/api/annotations.py:392` · `colors` | label | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,color_hex FROM label` |
 | `src-python/spectrumagent/api/annotations.py:399` · `working_view` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT project_id FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/api/models.py:186` · `classification_download` | classification_export | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT path,sha256 FROM classification_export WHERE id=?` |
@@ -477,6 +478,11 @@
 | `src-python/spectrumagent/experiments/csv_training.py:241` · `_save` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)` |
 | `src-python/spectrumagent/experiments/csv_training.py:242` · `_save` | experiment_dialogue | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL` |
 | `src-python/spectrumagent/experiments/csv_training.py:247` · `_save` | inference_draft | 写入 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `UPDATE inference_draft SET active=0 WHERE session_id=?` |
+| `src-python/spectrumagent/experiments/data_profile.py:272` · `__init__` | agent_session, data_profile_run, project | 结构/维护 | 项目内读取权威输入；体检产物同时按会话、项目和 UUID 核验；摘要与 PNG 校验登记摘要 | test_data_profile：只读输入、范围隔离、数据隐私 | `CREATE TABLE IF NOT EXISTS data_profile_run ( profile_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id), sessio` |
+| `src-python/spectrumagent/experiments/data_profile.py:279` · `table_options` | spectral_table | 编号读取/校验 | 项目内读取权威输入；体检产物同时按会话、项目和 UUID 核验；摘要与 PNG 校验登记摘要 | test_data_profile：只读输入、范围隔离、数据隐私 | `SELECT id,name FROM spectral_table WHERE project_id=? AND json_extract(document,'$.storage_kind')='csv_v3' ORDER BY created_at DES` |
+| `src-python/spectrumagent/experiments/data_profile.py:313` · `_workspace` | label | 编号读取/校验 | 项目内读取权威输入；体检产物同时按会话、项目和 UUID 核验；摘要与 PNG 校验登记摘要 | test_data_profile：只读输入、范围隔离、数据隐私 | `SELECT id,name FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0` |
+| `src-python/spectrumagent/experiments/data_profile.py:395` · `run` | data_profile_run | 写入 | 项目内读取权威输入；体检产物同时按会话、项目和 UUID 核验；摘要与 PNG 校验登记摘要 | test_data_profile：只读输入、范围隔离、数据隐私 | `INSERT INTO data_profile_run VALUES(?,?,?,?,?,?)` |
+| `src-python/spectrumagent/experiments/data_profile.py:422` · `file` | data_profile_run | 编号读取/校验 | 项目内读取权威输入；体检产物同时按会话、项目和 UUID 核验；摘要与 PNG 校验登记摘要 | test_data_profile：只读输入、范围隔离、数据隐私 | `SELECT digests_json FROM data_profile_run WHERE profile_id=? AND project_id=? AND session_id=?` |
 | `src-python/spectrumagent/experiments/inference_dialogue.py:55` · `__init__` | agent_session, inference_draft | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `CREATE TABLE IF NOT EXISTS inference_draft ( session_id TEXT PRIMARY KEY REFERENCES agent_session(id), revision INTEGER NOT NULL D` |
 | `src-python/spectrumagent/experiments/inference_dialogue.py:61` · `__init__` | inference_draft | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `ALTER TABLE inference_draft ADD COLUMN previous_document_json TEXT` |
 | `src-python/spectrumagent/experiments/inference_dialogue.py:62` · `__init__` | agent_session, inference_foreground_probe | 结构/维护 | 会话绑定；归档/Study 由 project_resource 校验；草稿重验父资源 | 归档与后台任务；逐步计划；分类/推理回归 | `CREATE TABLE IF NOT EXISTS inference_foreground_probe ( session_id TEXT PRIMARY KEY REFERENCES agent_session(id), revision INTEGER` |

@@ -404,6 +404,16 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         data = results.export(session_id, None, kind, experiment_id=experiment_id)
         return Response(data, media_type='application/octet-stream')
 
+    @router.get('/sessions/{session_id}/data-profiles/{profile_id}')
+    def data_profile_summary(session_id: UUIDText, profile_id: UUIDText):
+        dialogue = experiment_archive(session_id).dialogue
+        return dialogue.data_profiles.summary(session_id, profile_id)
+
+    @router.get('/sessions/{session_id}/data-profiles/{profile_id}/plots/{name}')
+    def data_profile_plot(session_id: UUIDText, profile_id: UUIDText, name: str):
+        dialogue = experiment_archive(session_id).dialogue
+        return dialogue.data_profiles.plot(session_id, profile_id, name)
+
     @router.get('/sessions/{session_id}/experiments/{task_id}/result')
     def experiment_result(session_id: UUIDText, task_id: UUIDText):
         return experiment_results(session_id).summary(session_id, task_id)

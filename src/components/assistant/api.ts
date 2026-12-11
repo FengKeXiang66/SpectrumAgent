@@ -91,6 +91,29 @@ export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch:
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
 export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
+export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png';
+export type DataProfileMetric = 'sam_deg' | 'cosine' | 'euclidean';
+export type DataProfileDistance = {
+  explanation: string; note: string | null;
+  within: {name:string; n:number; mean:number; std:number; median:number}[];
+  between: number[][];
+  separability: (number|null)[][];
+  closest: {first:string; second:string; ratio:number} | null;
+};
+export type DataProfile = {
+  profile_id:string;
+  source_kind:'project_csv'|'workspace_annotations'|'active_draft';
+  source_name:string; source_note:string; notice:string;
+  total_count:number; valid_count:number; feature_count:number;
+  wavelength_range_nm:[number,number]|null; equidistant:boolean|null; sg_ready:boolean;
+  sampled:boolean; cap_per_class:number; seed:number; imbalanced:boolean; imbalance_ratio:number|null;
+  classes:{name:string;count:number;fraction:number;valid_count:number;selected_count:number}[];
+  quality:{nan_rows:number;inf_rows:number;zero_variance_rows:number;all_zero_rows:number;small_norm_rows:number};
+  distances:Partial<Record<DataProfileMetric,DataProfileDistance>>; distance_note:string|null;
+  top_bands:{band:number;position:number;score:number}[];
+  high_score_ranges:{first_band:number;last_band:number;start:number;stop:number}[];
+  band_note:string|null; plots:DataProfilePlotName[];
+};
 export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root:string} | {op:'select_project';project_id:string}
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
@@ -110,6 +133,8 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | {op:'pairing_file';id:string;preview_id:string;index:number;kind:'hdr'|'annotation'}
   | {op:'select_experiment';id:string;experiment_id:string}
   | {op:'compare_experiments';id:string;first_id:string;second_id:string}
+  | {op:'data_profile';id:string;profile_id:string}
+  | {op:'data_profile_plot';id:string;profile_id:string;name:DataProfilePlotName}
   | {op:'archived_experiment_result';id:string;experiment_id:string}
   | {op:'archived_experiment_plot';id:string;experiment_id:string;name:string}
   | {op:'archived_experiment_export';id:string;experiment_id:string;kind:'report'|'bundle';destination:string}
@@ -220,6 +245,9 @@ export function agentClient(send: InvokeAgent = invoke) {
     experimentHistory:(id:string,offset=0)=>forward<ExperimentHistory>({op:'experiment_history',id,offset,limit:20}),
     selectExperiment:(id:string,experiment_id:string)=>forward<{archived_experiment_id:string;status:string}>({op:'select_experiment',id,experiment_id}),
     compareExperiments:(id:string,first_id:string,second_id:string)=>forward<ExperimentComparison>({op:'compare_experiments',id,first_id,second_id}),
+    dataProfile:(id:string,profile_id:string)=>forward<DataProfile>({op:'data_profile',id,profile_id}),
+    dataProfilePlot:(id:string,profile_id:string,name:DataProfilePlotName)=>
+      forward<{name:DataProfilePlotName;png_base64:string}>({op:'data_profile_plot',id,profile_id,name}),
     archivedExperimentResult:(id:string,experiment_id:string)=>forward<ExperimentResult>({op:'archived_experiment_result',id,experiment_id}),
     archivedExperimentPlot:(id:string,experiment_id:string,name:string)=>forward<{name:string;png_base64:string}>({op:'archived_experiment_plot',id,experiment_id,name}),
     archivedExperimentExport:(id:string,experiment_id:string,kind:'report'|'bundle',destination:string)=>forward<{saved:boolean;bytes:number}>({op:'archived_experiment_export',id,experiment_id,kind,destination}),

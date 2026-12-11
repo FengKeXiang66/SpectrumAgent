@@ -18,7 +18,7 @@ from .tools.experiments import ExperimentId
 
 EXPERIMENT_READS = frozenset({
     'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
-    'experiments.study_result',
+    'experiments.study_result', 'experiments.data_profile',
 })
 EXPERIMENT_WRITES = frozenset({
     'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.study_prepare',
@@ -68,6 +68,7 @@ def source_path_key(path):
 CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
 按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；admin 数据源、导入、删除和系统设置。
 分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
+只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。多张表未指明时询问用户选哪张。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。

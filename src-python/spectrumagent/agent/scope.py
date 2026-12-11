@@ -49,7 +49,7 @@ POLICIES = {
     'experiments.workspace_training_prepare': 'global',
     'experiments.draft_resume': 'global', 'experiments.study_cancel': 'global',
     'experiments.study_result': 'global', 'experiments.study_adopt': 'global',
-    'experiments.inference_cancel': 'global',
+    'experiments.inference_cancel': 'global', 'experiments.data_profile': 'global',
 }
 
 POLICIES.update({

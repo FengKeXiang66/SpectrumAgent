@@ -127,6 +127,12 @@ def safe_error(error):
         'STUDY_NOT_READY': '寻优尚无完整结果。',
         'STUDY_CHOICE_INVALID': '请选择有效的已评测候选。',
     }
+    state_messages.update({
+        'DATA_PROFILE_INPUT_REQUIRED': '请先导入项目 CSV、保存 ENVI 区域标注，或准备当前训练草稿。',
+        'DATA_PROFILE_INPUT_INVALID': '无法生成体检，请核对光谱输入、波长轴、数值范围及项目输出目录。',
+        'DATA_PROFILE_AXIS_MISMATCH': '已标注原图的波长轴不一致，请先建立已对齐波长的训练方案。',
+        'DATA_PROFILE_OUTPUT_UNAVAILABLE': '请先在项目设置中指定可用的输出目录，再运行数据体检。',
+    })
     if error.code in state_messages:
         return {**result, 'detail': state_messages[error.code]}
     if error.code in SAMPLE_EVALUATION_ERRORS:

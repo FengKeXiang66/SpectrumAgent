@@ -6,10 +6,22 @@ from pydantic import Field, FiniteFloat, ValidationError, model_validator
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
+from spectrumagent.experiments.data_profile import SourceKind
 from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
+
+
+class DataProfileQuery(ToolInput):
+    source_kind: SourceKind | None = None
+    table_id: ExperimentId | None = None
+
+    @model_validator(mode='after')
+    def table_source_matches(self):
+        if self.table_id and self.source_kind not in (None, 'project_csv'):
+            raise ValueError('仅项目 CSV 可指定表编号')
+        return self
 
 
 class AdviceOnly(ToolInput):
@@ -356,7 +368,17 @@ def register_experiments(registry, dialogue):
         return {'draft_notice': f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。',
                 'draft_advice': args.advice}
 
+    def data_profile(args):
+        from ..tool_context import request_control
+
+        control = request_control.get()
+        return dialogue.data_profiles.run(owner_session.get(), args.source_kind, args.table_id,
+                                          check=control.check if control else lambda: None)
+
     registry.experiment_dialogue = dialogue
+    registry.register('experiments.data_profile', DataProfileQuery,
+                      '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
+                      '已知具体项目 CSV 时传 table_id；多表时让用户选择。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
     registry.register('experiments.draft_resume', AdviceOnly,
                       '回到已有训练方案编辑，或从已聚焦的归档恢复草稿。保留归档，只切换草稿，不训练。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,

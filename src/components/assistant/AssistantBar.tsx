@@ -21,6 +21,7 @@ import type { OpenInferenceView } from './InferenceResultsView';
 import StudyCard from './StudyCard';
 import ForegroundProbeCard from './ForegroundProbeCard';
 import DataIntakeCard from './DataIntakeCard';
+import DataProfileCard from './DataProfileCard';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
@@ -293,6 +294,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
             </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
             <li key={`result:${index}`} className="agent-msg agent-msg-ai" data-event="local-result"><ResultCard summary={entry.data.result_summary}/></li>,
+            entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.data_profile_presentation'&&
+              typeof entry.data.result_summary.profile_id==='string'&&session.active&&
+              <li key={'profile:'+entry.data.result_summary.profile_id} className="agent-msg agent-msg-ai"><div className="agent-bubble">
+                <DataProfileCard sessionId={session.active.id} profileId={entry.data.result_summary.profile_id} enabled={enabled}/>
+              </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
               <li key={`experiment:${entry.data.result_summary.experiment_task_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">

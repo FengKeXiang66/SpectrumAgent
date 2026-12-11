@@ -249,6 +249,8 @@ pub enum AgentRequest {
     CompareExperiments { id: String, first_id: String, second_id: String },
     ArchivedExperimentResult { id: String, experiment_id: String },
     ArchivedExperimentPlot { id: String, experiment_id: String, name: String },
+    DataProfile { id: String, profile_id: String },
+    DataProfilePlot { id: String, profile_id: String, name: String },
     ArchivedExperimentExport { id: String, experiment_id: String, kind: String, destination: String },
     ExperimentResult { id: String, task_id: String },
     ExperimentPlot { id: String, task_id: String, name: String },
@@ -487,6 +489,15 @@ impl AgentRequest {
                 uuid(id)?; uuid(experiment_id)
             }
             Self::CompareExperiments { id, first_id, second_id } => { uuid(id)?; uuid(first_id)?; uuid(second_id) }
+            Self::DataProfile { id, profile_id } => { uuid(id)?; uuid(profile_id) }
+            Self::DataProfilePlot { id, profile_id, name } => {
+                uuid(id)?;
+                uuid(profile_id)?;
+                if !matches!(name.as_str(), "mean_curves.png" | "band_separability.png") {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
             Self::ExperimentResult { id, task_id } => { uuid(id)?; uuid(task_id) }
             Self::ExperimentPlot { id, task_id, name } | Self::ArchivedExperimentPlot { id, experiment_id: task_id, name } => {
                 uuid(id)?; uuid(task_id)?;
@@ -736,6 +747,8 @@ impl AgentRequest {
             Self::ArchivedExperimentResult { id, experiment_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/result"), Method::GET, None),
             Self::ArchivedExperimentPlot { id, experiment_id, name } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/plots/{name}"), Method::GET, None),
             Self::ArchivedExperimentExport { id, experiment_id, kind, .. } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/export/{kind}"), Method::GET, None),
+            Self::DataProfile { id, profile_id } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}"), Method::GET, None),
+            Self::DataProfilePlot { id, profile_id, name } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}/plots/{name}"), Method::GET, None),
             Self::ExperimentResult { id, task_id } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/result"), Method::GET, None),
             Self::ExperimentPlot { id, task_id, name } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/plots/{name}"), Method::GET, None),
             Self::ExperimentExport { id, task_id, kind, .. } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/export/{kind}"), Method::GET, None),
@@ -1437,6 +1450,34 @@ mod streaming_tests {
         ] {
             assert!(parse_request(json!({"op":"send_message","id":id,"body":invalid})).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn data_profile_routes_are_fixed_and_validate_identifiers_and_plot_names() -> Result<(), super::ForwardError> {
+        use super::{parse_request, Method};
+        use serde_json::json;
+        let id = "12345678-0000-4000-8000-123456789abc";
+        let profile = "32145678-0000-4000-8000-123456789abc";
+        let root = format!("/api/v1/agent/sessions/{id}/data-profiles/{profile}");
+        let (url, method, body) = parse_request(json!({"op":"data_profile","id":id,"profile_id":profile}))?.destination(12345)?;
+        assert_eq!(url.path(), root);
+        assert_eq!(method, Method::GET);
+        assert!(body.is_none());
+        for name in ["mean_curves.png", "band_separability.png"] {
+            let (url, method, body) = parse_request(json!({"op":"data_profile_plot","id":id,"profile_id":profile,"name":name}))?.destination(12345)?;
+            assert_eq!(url.path(), format!("{root}/plots/{name}"));
+            assert_eq!(method, Method::GET);
+            assert!(body.is_none());
+        }
+        for invalid in [
+            json!({"op":"data_profile","id":id,"profile_id":"../outside"}),
+            json!({"op":"data_profile_plot","id":"bad","profile_id":profile,"name":"mean_curves.png"}),
+            json!({"op":"data_profile_plot","id":id,"profile_id":profile,"name":"../summary.json"}),
+            json!({"op":"data_profile_plot","id":id,"profile_id":profile,"name":"other.png"}),
+        ] {
+            assert!(parse_request(invalid).is_err());
+        }
+        Ok(())
     }
 
     #[test]

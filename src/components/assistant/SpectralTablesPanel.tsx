@@ -20,6 +20,8 @@ export function CsvTableActions({table,disabled,send,onConversation,onPreview}:{
     <button type="button" disabled={disabled}
       onClick={()=>{onConversation?.();void send({kind:'inference_from_csv',table_id:table.id});}}>用已归档模型预测此表</button>
     <button type="button" onClick={onPreview}>查看数据集与统计</button>
+    <button type="button" disabled={disabled}
+      onClick={()=>{onConversation?.();void send({kind:'data_profile_run',source_kind:'project_csv',table_id:table.id});}}>查看数据分布与类间差异</button>
   </div>;
 }
 export function parseWavelengthHeaders(columns: string[]) {

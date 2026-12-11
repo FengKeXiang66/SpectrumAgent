@@ -1,0 +1,218 @@
+"""Project-scoped diagnostics and a tool receipt with aggregate facts only."""
+import base64
+import csv
+from io import StringIO
+import json
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.experiments import data_profile as profile
+from test_csv_primary_store import application, csv_env, commit, external, mapping, workspace
+from test_csv_unified_workflow import publish
+from test_experiment_conversation import ChatResult, ScriptedModel, enable_kit, machine_for, tool
+from test_workspace_training import imported
+
+CARD = 'experiments.data_profile_presentation'
+TOOL = 'experiments.data_profile'
+WAVES = [1010., 1020., 1030., 1040.]
+
+
+def receipt(events, name=CARD):
+    return next(data['result_summary'] for event, data in events if event=='step' and data['tool']==name)
+
+
+def spectra():
+    centers = np.array([[1.,2.,3.,4.],[1.06,2.01,3.,4.03],[2.,8.,3.,1.]])
+    variants = np.array([[-.02,-.01,0,.01], [.04,.01,0,-.01],
+                         [-.04,-.001,0,-.05], [.02,.001,0,.05]])
+    return np.concatenate([center + variants for center in centers]), ['A']*4+['B']*4+['C']*4
+
+
+def publish_profile(env, tmp_path, X, labels):
+    features = ['a','b','c','d']
+    settings = mapping(target='classification' if labels is not None else 'none')
+    settings['feature_columns'] = features
+    settings['axis'].update(axis_kind='wavelength', feature_count=4, wavelengths=WAVES, wavelength_unit='nm')
+    out = StringIO(newline='')
+    writer = csv.writer(out)
+    writer.writerow(features + (['y'] if labels is not None else []))
+    for i, row in enumerate(X):
+        values = [None if np.isnan(value) else value for value in row]
+        writer.writerow(values + ([labels[i]] if labels is not None else []))
+    body = external(env, tmp_path, raw=out.getvalue().encode(), config=settings)
+    table = commit(env, body)['dataset']['id']
+    return table, body.source.path
+
+
+def data_service(app):
+    return app.state.agent_tools.experiment_dialogue.data_profiles
+
+
+def send(app, owner, model=None, **kwargs):
+    return list(machine_for(app, owner, model or ScriptedModel()).message(**kwargs))
+
+
+def test_multiclass_project_csv_matches_distances_and_bands(csv_env, tmp_path):
+    app, worker, caller = csv_env
+    service = data_service(app)
+    X, y = spectra()
+    table, source = publish_profile(csv_env, tmp_path, X, y)
+    from pathlib import Path
+    original = Path(source).read_bytes()
+    result = service.run(caller.session_id, 'project_csv', table)
+    report = service.summary(caller.session_id, result['profile_id'])
+    assert report['wavelength_range_nm'] == [WAVES[0], WAVES[-1]] and report['sg_ready']
+    assert report['total_count'] == report['valid_count'] == 12
+    assert all(row['count'] == row['selected_count'] == 4 for row in report['classes'])
+    A, B, C = X.reshape(3, 4, 4)
+    means = [group.mean(axis=0) for group in (A,B,C)]
+    cosine = np.dot(*means[:2])/(np.linalg.norm(means[0])*np.linalg.norm(means[1]))
+    expected = {'sam_deg':float(np.degrees(np.arccos(cosine))), 'cosine':1-cosine,
+                'euclidean':float(np.linalg.norm(means[0]-means[1]))}
+    for key,value in expected.items():
+        row = report['distances'][key]
+        assert row['between'][0][1] == pytest.approx(value, abs=1e-10)
+        assert row['between'][0][0] == 0
+        assert row['closest']['first'] == 'A' and row['closest']['second'] == 'B'
+        assert row['separability'][0][1] == pytest.approx(value/((row['within'][0]['std']+row['within'][1]['std'])/2))
+    np.testing.assert_allclose(profile.distance('sam_deg', A, means[1]),
+                               profile.distance('sam_deg', 3*A, 8*means[1]), atol=1e-10)
+    assert report['top_bands'][0]['position'] == 1020.
+    assert all(row['position'] != 1030. for row in report['top_bands'])
+    assert any(row['first_band'] < row['last_band'] for row in report['high_score_ranges'])
+    for name in profile.PLOTS:
+        image = base64.b64decode(service.plot(caller.session_id,result['profile_id'],name)['png_base64'])
+        assert image[:8] == b'\x89PNG\r\n\x1a\n' and len(image) > 1000
+    assert Path(source).read_bytes() == original
+    assert not list((worker.store.root()/'cache'/'csv-v3').glob(table))
+
+
+def test_workspace_sampling_reads_only_saved_labels(csv_env, tmp_path, monkeypatch):
+    app, _, _ = csv_env
+    folder = tmp_path/'envi'
+    folder.mkdir()
+    sid, base, _ = imported(app, folder, count=2, prepare_training=False)
+    service = data_service(app)
+    before = base._read(sid)
+    monkeypatch.setattr(profile,'CAP',7)
+    one = service.summary(sid, service.run(sid,'workspace_annotations')['profile_id'])
+    two = service.summary(sid, service.run(sid,'workspace_annotations')['profile_id'])
+    assert one['source_kind']=='workspace_annotations' and one['sampled'] and one['seed']==42
+    assert one['cap_per_class']==7 and one['valid_count']>14
+    assert {row['selected_count'] for row in one['classes']}=={7}
+    assert all(row['valid_count']>7 for row in one['classes'])
+    for key in ('classes','quality','distances','top_bands'):
+        assert one[key]==two[key]
+    assert base._read(sid)==before
+
+
+@pytest.mark.parametrize('labels', [None,['A','A','A','A']])
+def test_unlabelled_and_single_class_csv_keeps_missing_and_zero_counts(csv_env,tmp_path,labels):
+    app, _, caller = csv_env
+    X = np.array([[1.,2.,3.,4.],[0.,0.,0.,0.],[1.,np.nan,2.,3.],[3.,3.,3.,3.]])
+    table,_ = publish_profile(csv_env,tmp_path,X,labels)
+    service = data_service(app)
+    report = service.summary(caller.session_id,service.run(caller.session_id,'project_csv',table)['profile_id'])
+    assert report['valid_count']==3 and report['total_count']==4
+    assert report['quality']==dict(nan_rows=1,inf_rows=0,zero_variance_rows=2,all_zero_rows=1,small_norm_rows=1)
+    assert report['plots']==['mean_curves.png'] and report['distances']=={} and report['top_bands']==[]
+    assert '无标签或单类' in report['distance_note']
+    # Canonical CSV rejects infinities; a native spectral array can still contain them.
+    source = profile.ProfileInput('synthetic',4,None,[(np.array([[1.,2.,3.,np.inf]]),None)],'')
+    inf = profile.analyze(source)[0]
+    assert inf['quality']['inf_rows']==1 and inf['valid_count']==0
+
+
+def test_active_draft_profile_never_reads_holdout(csv_env, tmp_path, monkeypatch):
+    from test_single_loop_agent import seeded
+    from pathlib import Path
+
+    app, _, _ = csv_env
+    owner, base, config, _ = seeded(app,tmp_path)
+    holdout = Path(config['test']['paths'][0])
+    before = base._read(owner)
+    load = np.load
+
+    def checked(path,*args,**kwargs):
+        assert not isinstance(path,(str,Path)) or Path(path)!=holdout
+        return load(path,*args,**kwargs)
+
+    monkeypatch.setattr(np,'load',checked)
+    service = data_service(app)
+    result = service.run(owner,'active_draft')
+    assert result['source_kind']=='active_draft' and base._read(owner)==before
+    assert base.confirmation(owner) is None and base.tasks.latest(owner) is None
+
+
+def test_scoped_http_summary_plot_and_local_action(csv_env,tmp_path):
+    app,worker,caller = csv_env
+    X,y = spectra()
+    table,_ = publish_profile(csv_env,tmp_path,X,y)
+    model = ScriptedModel()
+    events = send(app,caller.session_id,model,ui_action={'kind':'data_profile_run','source_kind':'project_csv','table_id':table})
+    identifier = receipt(events)['profile_id']
+    assert not model.requests and events[-1][0]=='done'
+    same = app.state.agent_sessions.create(project_id=caller.project_id)['id']
+    foreign = projects.Projects(worker.database).create('foreign')['id']
+    foreign_sid = app.state.agent_sessions.create(project_id=foreign)['id']
+    prefix = '/api/v1/agent/sessions'
+    with TestClient(app,headers={'Authorization':'Bearer '+app.state.testing_identity.token}) as client:
+        url = f'{prefix}/{caller.session_id}/data-profiles/{identifier}'
+        assert client.get(url).json()['total_count']==12
+        assert client.get(url+'/plots/mean_curves.png').json()['name']=='mean_curves.png'
+        for sid in (same,foreign_sid):
+            other = f'{prefix}/{sid}/data-profiles/{identifier}'
+            for path in (other,other+'/plots/mean_curves.png'):
+                assert client.get(path).status_code in (403,404)
+        assert client.get(url+'/plots/summary.json').status_code==404
+        assert client.get(url+'/plots/%2E%2E%2Fsummary.json').status_code==404
+
+
+def test_conversation_requests_profile_only_on_demand_and_clarifies_multiple_tables(csv_env,tmp_path):
+    app,worker,caller = csv_env
+    X,y = spectra()
+    X[0,0] = .1234567894321
+    table, path = publish_profile(csv_env,tmp_path,X,y)
+    as_text = lambda value: ChatResult(content=value,finish_reason='stop')
+    idle = ScriptedModel(as_text('你好。'))
+    assert send(app,caller.session_id,idle,content='你好')[-1][0]=='done'
+    assert len(idle.requests[0][1])==5
+
+    def answer(messages):
+        tool_data = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
+        facts = json.loads(tool_data['facts_json'])
+        assert facts['distances']['sam_deg']['closest']['first']=='A'
+        assert 'between' not in facts['distances']['sam_deg']
+        assert facts['distances']['sam_deg']['closest']['distance'] > 0
+        assert len(facts['distances']['euclidean']['within']) == 3
+        assert tool_data['valid_count']==12 and facts['top_bands'][0]['position']==1020.
+        return as_text('按光谱角看，A 与 B 目前最接近。')
+
+    model = ScriptedModel(enable_kit('experiment'), tool(TOOL,{}), answer)
+    events = send(app,caller.session_id,model,content='帮我做数据体检，哪些类别最接近？')
+    assert receipt(events)['valid_count']==12 and events[-1][0]=='done'
+    assert events[-1][1]['content']=='按光谱角看，A 与 B 目前最接近。'
+    with connect_database(worker.database) as db:
+        steps = [row[0] for row in db.execute('SELECT result_summary FROM agent_step WHERE session_id=?',(caller.session_id,))]
+    for outbound in (json.dumps(model.requests,ensure_ascii=False),json.dumps(steps,ensure_ascii=False)):
+        for forbidden in (str(tmp_path),str(path),'1234567894321','png_base64','data:image','iVBORw0KGgo'):
+            assert forbidden not in outbound
+
+    second = publish(csv_env,tmp_path,seed=17)
+
+    def choose(messages):
+        tool_data = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
+        assert tool_data['status']=='needs_source'
+        assert {row['table_id'] for row in json.loads(tool_data['candidate_tables_json'])}=={table,second}
+        return as_text('项目有两张表。请指定要体检的 CSV。')
+
+    model = ScriptedModel(enable_kit('experiment'),tool(TOOL,{}),choose)
+    events = send(app,caller.session_id,model,content='看看项目里数据质量如何')
+    assert '请指定' in events[-1][1]['content']
+    assert all(event!='step' or data['tool']!=CARD for event,data in events)
+    with connect_database(worker.database) as db:
+        assert db.execute('SELECT COUNT(*) FROM data_profile_run').fetchone()[0]==1

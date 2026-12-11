@@ -142,6 +142,8 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       <div className="work-actions">
         {card.ready_count > 0 && <button className="draft-primary" disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}
         {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>提取为 CSV（6 种方法）</button>}
+        {card.ready_count > 0 && <button type="button" disabled={!canAct}
+          onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
         {card.annotation_retry && <button disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
         <button type="button" className={card.labels?.length ? undefined : 'draft-primary'} disabled={!canAct} aria-expanded={labelForm}
           onClick={() => { setError(''); setLabelForm(value => !value); }}>{card.labels?.length ? '添加标签' : '创建标签'}</button>
