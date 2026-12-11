@@ -7,7 +7,7 @@ from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import SourceKind
-from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec
+from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
@@ -163,7 +163,18 @@ class BandSelectDraft(ToolInput):
     n_components: Annotated[int, Field(ge=1)] | None = None
 
 
-PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelectDraft], Field(discriminator='op')]
+class BandAggregateDraft(ToolInput):
+    op: Literal['band_aggregate']
+    mode: Literal['count', 'width_nm', 'intervals'] | None = None
+    reducer: Literal['mean', 'median'] | None = None
+    target_bands: Annotated[int, Field(ge=2)] | None = None
+    width_nm: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    start_nm: FiniteFloat | None = None
+    stop_nm: FiniteFloat | None = None
+    intervals: list[WavelengthInterval] | None = None
+
+
+PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum, BandSelectDraft, BandAggregateDraft], Field(discriminator='op')]
 
 
 class PreprocessingEdit(ToolInput):
@@ -428,5 +439,6 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.draft_update', DraftUpdate,
                       '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
                       'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
-                      'SG缺参允许留空以便追问。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
+                      'SG缺参允许留空以便追问。波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）'
+                      '取均值或中位数。不得猜测聚合基准或缺失参数。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
                       lambda args: dialogue.update(owner_session.get(), args, resume_focused=True))

@@ -13488,6 +13488,111 @@
         ],
         "title": "Axis"
       },
+      "BandAggregate": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "const": "band_aggregate",
+            "title": "Op"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "count",
+              "width_nm",
+              "intervals"
+            ],
+            "title": "Mode"
+          },
+          "reducer": {
+            "type": "string",
+            "enum": [
+              "mean",
+              "median"
+            ],
+            "title": "Reducer",
+            "default": "mean"
+          },
+          "target_bands": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Bands"
+          },
+          "width_nm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Nm"
+          },
+          "start_nm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Nm"
+          },
+          "stop_nm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Nm"
+          },
+          "intervals": {
+            "anyOf": [
+              {
+                "items": {
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array",
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "type": "array",
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intervals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "mode"
+        ],
+        "title": "BandAggregate"
+      },
       "BandResponse": {
         "properties": {
           "id": {
@@ -16127,12 +16232,16 @@
                 },
                 {
                   "$ref": "#/components/schemas/BandSelect"
+                },
+                {
+                  "$ref": "#/components/schemas/BandAggregate"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
                   "absorbance": "#/components/schemas/Absorbance",
+                  "band_aggregate": "#/components/schemas/BandAggregate",
                   "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
                   "continuum": "#/components/schemas/Continuum",
@@ -21859,12 +21968,16 @@
                 },
                 {
                   "$ref": "#/components/schemas/BandSelect"
+                },
+                {
+                  "$ref": "#/components/schemas/BandAggregate"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
                   "absorbance": "#/components/schemas/Absorbance",
+                  "band_aggregate": "#/components/schemas/BandAggregate",
                   "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
                   "continuum": "#/components/schemas/Continuum",
@@ -22513,12 +22626,16 @@
                 },
                 {
                   "$ref": "#/components/schemas/BandSelect"
+                },
+                {
+                  "$ref": "#/components/schemas/BandAggregate"
                 }
               ],
               "discriminator": {
                 "propertyName": "op",
                 "mapping": {
                   "absorbance": "#/components/schemas/Absorbance",
+                  "band_aggregate": "#/components/schemas/BandAggregate",
                   "band_select": "#/components/schemas/BandSelect",
                   "center": "#/components/schemas/Center",
                   "continuum": "#/components/schemas/Continuum",

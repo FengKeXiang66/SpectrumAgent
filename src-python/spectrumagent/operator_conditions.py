@@ -186,6 +186,16 @@ def assess(adapter, op, model, params, context, semantics):
             pending.append('runtime: 训练均值参考方差及每条谱斜率须超过 epsilon')
             # Reference variance is checked during fitting; frozen replay still
             # checks each new spectrum's slope in the real implementation.
+    if op == 'band_aggregate':
+        check('axis_kind', '波段聚合需要物理波长轴，须在 PCA 和波段选择前执行', lambda v: v == 'wavelength')
+        axis = need('axis_values', '须提供当前物理波长以核对分箱')
+        if axis is not None and not parameter_pending:
+            from spectrumagent.experiments.schema import aggregate_bins
+
+            try:
+                aggregate_bins(axis, model.model_validate(model_params))
+            except ValueError as error:
+                failures.append('axis_values: ' + str(error))
     if op == 'band_select':
         if adapter == 'experiments.pipeline':
             check('axis_kind', '实验方案波段选择需要物理波长；PCA 后未开放', lambda v: v == 'wavelength')

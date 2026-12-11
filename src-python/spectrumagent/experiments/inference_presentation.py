@@ -3,6 +3,21 @@ def number(value):
     return f'{value:.6g}'
 
 
+def band_aggregate_text(step, count=None):
+    mode = step.get('mode')
+    if mode == 'count' and (target := step.get('target_bands')) is not None:
+        basis = f'按目标波段数 {target}'
+    elif mode == 'width_nm' and (width := step.get('width_nm')) is not None:
+        basis = f'按宽度 {number(width)} nm'
+    elif mode == 'intervals' and (intervals := step.get('intervals')):
+        basis = f'自定义 {len(intervals)} 个区间'
+    else:
+        basis = {'count': '待补目标波段数', 'width_nm': '待补波段宽度（nm）', 'intervals': '待补自定义波段区间'}.get(mode, '待补波段聚合基准')
+    reducer = '中位数' if step.get('reducer') == 'median' else '均值'
+    output = f' → {count} 个波段' if count is not None else ''
+    return f'波段聚合（{basis}，{reducer}{output}）'
+
+
 def pipeline(steps):
     names = {'l2':'L2 归一化','center':'中心化','standard_scale':'标准化','snv':'SNV',
              'absorbance':'吸光度变换','msc':'MSC 散射校正','continuum':'连续统去除'}
@@ -15,6 +30,8 @@ def pipeline(steps):
         elif op == 'band_select':
             settings = [f'{key}={step[key]}' for key in ('top_k','threshold','n_components') if step.get(key) is not None]
             parts.append('特征波段选择 (' + ', '.join([step['method'].upper(), *settings]) + ')')
+        elif op == 'band_aggregate':
+            parts.append(band_aggregate_text(step))
         elif op == 'pca':
             parts.append(f"PCA ({step['n_components']} 分量)")
         else:

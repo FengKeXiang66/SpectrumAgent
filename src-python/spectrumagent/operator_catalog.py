@@ -53,6 +53,7 @@ EXPERIMENT_KERNELS = (
     Kernel('msc', 'msc', 'MSC', 'SpectralPipeline._step'),
     Kernel('continuum', 'continuum_removal', 'Continuum', 'SpectralPipeline._step'),
     Kernel('band_select', '', 'BandSelect', 'select_bands'),
+    Kernel('band_aggregate', 'band_aggregate', 'BandAggregate', 'SpectralPipeline._step'),
 )
 IMAGE_ADAPTERS = ('preprocess.image_run', 'preprocess.matrix',
                   'modeling.regression', 'modeling.classification')
@@ -74,6 +75,8 @@ def image_bindings():
 
 
 def _kernel(adapter, op):
+    if op == 'band_aggregate' and adapter != 'experiments.pipeline':
+        return None
     kernels = IMAGE_KERNELS if adapter in IMAGE_ADAPTERS else EXPERIMENT_KERNELS if adapter in EXPERIMENT_ADAPTERS else ()
     return next((row for row in kernels if row.op == op), None)
 
@@ -198,6 +201,7 @@ def _semantics(adapter, op, variant):
         'emsc': '显式 reference + 1 + t^1..order，t=linspace(0,1,bands)，polynomial_order 默认2；设计矩阵须满列秩',
         'continuum': 'band_index 上 upper hull/端点直线；convex_hull/linear；零包络或非有限行变 NaN' if image else 'band_index 上 upper hull/端点直线；convex_hull/endpoints；abs(baseline)<=epsilon 或非有限结果拒绝',
         'absorbance': '-log10；clip 默认true、epsilon默认1e-6；表格须声明 reflectance，实验输入语义由调用者负责',
+        'band_aggregate': '按目标数等分连续波段、按固定宽度分箱或按显式区间选取；逐谱取均值或中位数，冻结索引和原波长均值作为中心',
         'band_select': 'VIP：训练标签至少两类，PLS VIP 稳定降序筛 threshold/top_k 后至少2列；SPA：中心化矩阵薄 QR、多起点逐次投影，要求足够独立列；冻结升序索引，保持物理波长',
     }[op]
     if adapter == 'preprocess.image_run' and op == 'standardize' and variant.get('method') == 'standard':
@@ -208,8 +212,10 @@ def _semantics(adapter, op, variant):
         detail += '；表格建模未限制 PCA 前顺序，当前选择的是输入矩阵列，组件列不具物理波长含义'
     if op == 'standardize' and variant.get('method') is None:
         fitted, scope = None, 'conditional_on_method'
+    if op == 'band_aggregate':
+        fitted, scope = True, 'input_wavelength_axis'
     return dict(fit_required=fitted, fit_scope=scope, mathematics=detail,
-                output_axis='component' if op in ('pca', 'mnf', 'ica') else ('selected_physical_bands' if adapter == 'experiments.pipeline' else 'selected_input_columns') if op == 'band_select' else 'explicit_source_or_target' if op in ('crop', 'resample') else 'preserve',
+                output_axis='component' if op in ('pca', 'mnf', 'ica') else ('selected_physical_bands' if adapter == 'experiments.pipeline' else 'selected_input_columns') if op == 'band_select' else 'aggregated_physical_bands' if op == 'band_aggregate' else 'explicit_source_or_target' if op in ('crop', 'resample') else 'preserve',
                 missing_policy=('finite_rows_fit_nonfinite_rows_to_nan' if op in ('pca', 'mnf', 'ica') else 'operator_specific_propagation_no_imputation') if image else 'finite_input_and_output_required',
                 infinity_policy='no_imputation; follow kernel and guard; nonfinite fitted state cannot be exported' if image else 'reject',
                 b01='automatic_once_from_raw_DN' if adapter == 'preprocess.image_run' else 'not_automatically_applied')
@@ -295,6 +301,8 @@ def catalog(adapter=None):
             continue
         kernels = IMAGE_KERNELS if path in IMAGE_ADAPTERS else EXPERIMENT_KERNELS if path in EXPERIMENT_ADAPTERS else ()
         for kernel in kernels:
+            if _kernel(path, kernel.op) is None:
+                continue
             for variant in _variants(path, kernel.op):
                 row = describe(path, kernel.op, variant)
                 row['selector'] = variant

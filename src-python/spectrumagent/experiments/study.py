@@ -428,7 +428,8 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         for fold, (train, validation) in enumerate(folds, 1):
             progress(candidate=candidate_id, total=total, component=components, model_label=model_label, fold=fold, folds=len(folds))
             pipe = SpectralPipeline(steps)
-            X = pipe.fit_transform(data.X[train], data.y[train], default_components=components)
+            X = pipe.fit_transform(data.X[train], data.y[train], default_components=components,
+                                   wavelengths_nm=config.wavelengths_nm)
             V = pipe.transform(data.X[validation])
             rank = np.linalg.matrix_rank(X-X.mean(axis=0)) if check_rank else None
             transformed.append((X, V, data.y[train], data.y[validation], rank))

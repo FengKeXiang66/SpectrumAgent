@@ -1,8 +1,10 @@
 """The complete numerical contract; dataset roles are never inferred from names."""
+from fractions import Fraction
+from math import ceil
 from typing import Annotated, Literal, Union
 
 import numpy as np
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 
 class InputModel(BaseModel):
@@ -191,7 +193,78 @@ class BandSelect(InputModel):
         return self
 
 
-Step = Annotated[Union[SG, L2, Center, Standard, SNV, PCA, Absorbance, MSC, Continuum, BandSelect], Field(discriminator="op")]
+# JSON arrays represent interval pairs even when the surrounding Python model is strict.
+WavelengthInterval = Annotated[tuple[FiniteFloat, FiniteFloat],
+                               BeforeValidator(lambda value: tuple(value) if isinstance(value, list) else value)]
+
+
+class BandAggregate(InputModel):
+    op: Literal["band_aggregate"]
+    mode: Literal["count", "width_nm", "intervals"]
+    reducer: Literal["mean", "median"] = "mean"
+    target_bands: Annotated[int, Field(ge=2)] | None = None
+    width_nm: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    start_nm: FiniteFloat | None = None
+    stop_nm: FiniteFloat | None = None
+    intervals: Annotated[list[WavelengthInterval], Field(min_length=2)] | None = None
+
+    @model_validator(mode="after")
+    def valid_mode(self):
+        required = {"count": "target_bands", "width_nm": "width_nm", "intervals": "intervals"}[self.mode]
+        if getattr(self, required) is None:
+            raise ValueError({
+                "count": "按目标波段数聚合须提供目标波段数",
+                "width_nm": "按固定宽度聚合须提供波段宽度（nm）",
+                "intervals": "按自定义区间聚合须提供至少两个波段区间",
+            }[self.mode])
+        allowed = {required} | ({"start_nm", "stop_nm"} if self.mode == "width_nm" else set())
+        fields = ("target_bands", "width_nm", "start_nm", "stop_nm", "intervals")
+        if any(getattr(self, field) is not None for field in fields if field not in allowed):
+            raise ValueError("波段聚合参数须与所选基准一致")
+        if self.start_nm is not None and self.stop_nm is not None and self.start_nm >= self.stop_nm:
+            raise ValueError("波段聚合起点须小于终点")
+        if self.intervals:
+            if any(low >= high for low, high in self.intervals):
+                raise ValueError("每个波段区间的起点须小于终点")
+            if any(previous[1] >= following[0] for previous, following in zip(self.intervals, self.intervals[1:])):
+                raise ValueError("自定义波段区间须按起点递增且严格不相交")
+        return self
+
+
+def aggregate_bins(wavelengths_nm, step: BandAggregate) -> tuple[list[list[int]], list[float]]:
+    waves = np.asarray(wavelengths_nm, dtype=np.float64)
+    if waves.ndim != 1 or len(waves) < 2 or not np.isfinite(waves).all() or np.any(waves[1:] <= waves[:-1]):
+        raise ValueError("波段聚合需要严格递增且有限的物理波长轴")
+    if step.mode == "count":
+        if not 2 <= step.target_bands < len(waves):
+            raise ValueError("目标波段数须至少为 2，且小于输入波段数")
+        groups = [part.tolist() for part in np.array_split(np.arange(len(waves)), step.target_bands)]
+    elif step.mode == "width_nm":
+        lo = float(waves[0]) if step.start_nm is None else step.start_nm
+        hi = float(waves[-1]) if step.stop_nm is None else step.stop_nm
+        if lo >= hi or lo > waves[-1] or hi < waves[0]:
+            raise ValueError("波段聚合起点须小于终点，范围须与输入波长有交集")
+        # Use decimal boundaries and visit populated bins only, even with a very small width.
+        start, stop, width = (Fraction(str(value)) for value in (lo, hi, step.width_nm))
+        last_bin = ceil((stop - start) / width) - 1
+        bins = {}
+        for index in np.flatnonzero((waves >= lo) & (waves <= hi)).tolist():
+            offset = Fraction(str(waves[index])) - start
+            bins.setdefault(min(offset // width, last_bin), []).append(index)
+        groups = list(bins.values())
+        if len(groups) < 2:
+            raise ValueError("固定宽度聚合需要至少两个非空波段箱")
+    else:
+        groups = []
+        for low, high in step.intervals:
+            group = np.flatnonzero((waves >= low) & (waves <= high)).tolist()
+            if not group:
+                raise ValueError(f"自定义区间 {low:g}–{high:g} nm 内没有波段")
+            groups.append(group)
+    return groups, [float(waves[group].mean()) for group in groups]
+
+
+Step = Annotated[Union[SG, L2, Center, Standard, SNV, PCA, Absorbance, MSC, Continuum, BandSelect, BandAggregate], Field(discriminator="op")]
 
 
 class PLSDAConfig(InputModel):
@@ -338,9 +411,15 @@ class ExperimentConfig(InputModel):
         for step in self.preprocessing:
             if step.op == "savgol":
                 if axis is None or not np.allclose(np.diff(axis), step.delta_nm, rtol=1e-8, atol=1e-10):
-                    raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差")
+                    raise ValueError("SG的delta_nm须匹配等间隔波长轴，且SG须在PCA和波段选择前执行。原生通道不等步长时，请先设置等间隔目标波长网格及映射窗口和最近波长容差。波段聚合后的中心波长也须等间隔")
                 if step.window > len(axis):
                     raise ValueError("SG窗口不得大于输入波段数")
+            if step.op == "band_aggregate":
+                if axis is None:
+                    raise ValueError("波段聚合需要物理波长轴，须在 PCA 和波段选择前执行")
+                _, centers = aggregate_bins(axis, step)
+                axis = np.asarray(centers)
+                band_limit = len(axis)
             if step.op == "band_select":
                 if band_limit is None:
                     raise ValueError("波段选择须在 PCA 前执行，输入必须对应物理波长")

@@ -68,6 +68,7 @@ const operator = (label: string, prompt: string, asks = false): GuideAction =>
 
 export const operatorGroups = [
   { title: '波段与取谱', actions: [
+    operator('波段聚合', '添加波段聚合，按宽度 20 nm 取均值'),
     operator('裁剪波段范围', '波段范围改成 1210–1675 nm'),
     operator('重采样为等距波长', '按原数据最小到最大波长重采样，步长 2 nm'),
     operator('空间邻域', '空间邻域改成 3×3'),
