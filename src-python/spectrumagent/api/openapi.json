@@ -12945,7 +12945,8 @@
                       "enum": [
                         "plsda",
                         "svm",
-                        "rf"
+                        "rf",
+                        "cnn1d"
                       ],
                       "type": "string"
                     },
@@ -13032,6 +13033,40 @@
                   }
                 ],
                 "title": "Rf Max Depths"
+              },
+              "cnn_epochs": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maximum": 500,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Cnn Epochs"
+              },
+              "cnn_learning_rates": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "exclusiveMinimum": 0,
+                      "maximum": 1,
+                      "type": "number"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Cnn Learning Rates"
               },
               "grouping": {
                 "anyOf": [
@@ -15061,6 +15096,107 @@
           "box"
         ],
         "title": "BoxSeed"
+      },
+      "CNN1DConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "cnn1d",
+            "title": "Kind"
+          },
+          "epochs": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Epochs"
+          },
+          "conv_channels": {
+            "items": {
+              "type": "integer",
+              "maximum": 256.0,
+              "minimum": 4.0
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Conv Channels"
+          },
+          "kernel_sizes": {
+            "items": {
+              "type": "integer",
+              "maximum": 15.0,
+              "minimum": 3.0
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Kernel Sizes"
+          },
+          "dropout": {
+            "type": "number",
+            "maximum": 0.7,
+            "minimum": 0.0,
+            "title": "Dropout",
+            "default": 0.2
+          },
+          "batch_size": {
+            "type": "integer",
+            "maximum": 1024.0,
+            "minimum": 4.0,
+            "title": "Batch Size",
+            "default": 64
+          },
+          "learning_rate": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Learning Rate",
+            "default": 0.001
+          },
+          "weight_decay": {
+            "type": "number",
+            "maximum": 0.1,
+            "minimum": 0.0,
+            "title": "Weight Decay",
+            "default": 0.0001
+          },
+          "class_weight": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "balanced"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class Weight"
+          },
+          "device": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "cpu",
+              "cuda"
+            ],
+            "title": "Device",
+            "default": "auto"
+          },
+          "random_state": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Random State",
+            "default": 42
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "epochs"
+        ],
+        "title": "CNN1DConfig"
       },
       "CatalogQuery": {
         "properties": {
@@ -17306,12 +17442,16 @@
               },
               {
                 "$ref": "#/components/schemas/RandomForestConfig"
+              },
+              {
+                "$ref": "#/components/schemas/CNN1DConfig"
               }
             ],
             "title": "Model",
             "discriminator": {
               "propertyName": "kind",
               "mapping": {
+                "cnn1d": "#/components/schemas/CNN1DConfig",
                 "plsda": "#/components/schemas/PLSDAConfig",
                 "rf": "#/components/schemas/RandomForestConfig",
                 "svm": "#/components/schemas/SVMConfig"

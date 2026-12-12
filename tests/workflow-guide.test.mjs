@@ -138,6 +138,9 @@ test('the panel fills only the composer and preserves the original input across 
     assert.match(enviGuide, /当前阶段可用算子与模型/);
     assert.match(csvGuide, /重采样为等距波长/);
     assert.match(enviGuide, /波段聚合/);
+    assert.match(enviGuide, /1D-CNN（深度学习）/);
+    const cnn = operatorGroups.find(group => group.title === '分类模型').actions.find(action => action.label === '1D-CNN（深度学习）');
+    assert.equal(cnn.prompt, '模型改用 1D-CNN');
     assert.match(csvGuide, /波段聚合/);
     const bands = operatorGroups.find(group => group.title === '波段与取谱');
     assert.equal(bands.actions.find(action => action.label === '波段聚合').prompt, '添加波段聚合，按宽度 20 nm 取均值');

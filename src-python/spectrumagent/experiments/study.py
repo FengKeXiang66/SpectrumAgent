@@ -21,7 +21,7 @@ from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimato
 from .inputs import check_sources, load_input, sha256
 from .pipeline import SpectralPipeline
 from .sample_evaluation import FIXED_COHORT_SCORING
-from .schema import ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
+from .schema import CNN1DConfig, ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
 from .service import read_json, save_arrays, write_json
 
 CONFIRM = confirmation_command(r'确认(?P<exploratory>探索性)?(?:运行)?\s*(?:寻优|Study)')
@@ -71,7 +71,8 @@ def sampling_text(spec):
     return text + (f' · 抽样种子 {spec.sampling_seed}' if limit is not None else '')
 
 
-MODEL_ALIASES = {'pls-da': 'plsda', 'plsda': 'plsda', 'svm': 'svm', 'rf': 'rf', '随机森林': 'rf'}
+MODEL_ALIASES = {'pls-da': 'plsda', 'plsda': 'plsda', 'svm': 'svm', 'rf': 'rf', '随机森林': 'rf',
+                 'cnn1d': 'cnn1d', '1d-cnn': 'cnn1d', '1dcnn': 'cnn1d', 'cnn': 'cnn1d', '一维卷积': 'cnn1d'}
 PROFILES = {'raw': '原谱', 'sg1': 'SG1', 'sg2': 'SG2', 'absorbance': '吸光度', 'continuum': '连续统'}
 NORMALIZATIONS = {'none': '无', 'l2': 'L2', 'snv': 'SNV', 'msc': 'MSC'}
 
@@ -90,7 +91,7 @@ def classifier_spec(text, inherited_kinds=None):
     names = values('模型候选')
     if names is not None:
         if any(name not in MODEL_ALIASES for name in names):
-            raise ValueError('模型候选可用 PLS-DA、SVM、RF（随机森林）')
+            raise ValueError('模型候选可用 PLS-DA、SVM、RF（随机森林）、1D-CNN')
         spec['model_kinds'] = list(dict.fromkeys(MODEL_ALIASES[name] for name in names))
     kinds = spec.get('model_kinds', inherited_kinds or ['plsda'])
 
@@ -119,7 +120,7 @@ def classifier_spec(text, inherited_kinds=None):
     return spec
 
 
-def classifier_settings(spec):
+def classifier_settings(spec, *, current_model=None):
     kinds = list(dict.fromkeys(spec.get('model_kinds', ['plsda'])))
     other_models = []
     if 'svm' in kinds:
@@ -132,6 +133,15 @@ def classifier_settings(spec):
         depths = dict.fromkeys(spec.get('rf_max_depths', [None]))
         other_models.extend(RandomForestConfig(kind='rf', n_estimators=count, max_depth=depth).model_dump()
                             for count in trees for depth in depths)
+    if 'cnn1d' in kinds:
+        current = current_model or {}
+        base = {key: value for key, value in current.items()
+                if key in CNN1DConfig.model_fields and value is not None} if current.get('kind') == 'cnn1d' else {}
+        epochs = dict.fromkeys(spec.get('cnn_epochs', [20]))
+        rates = dict.fromkeys(spec.get('cnn_learning_rates', [1e-3]))
+        other_models.extend(CNN1DConfig.model_validate({
+            **base, 'kind': 'cnn1d', 'epochs': count, 'learning_rate': rate,
+        }).model_dump() for count in epochs for rate in rates)
     return kinds, other_models
 
 
@@ -157,6 +167,9 @@ def model_description(params):
     if kind == 'svm':
         kernel, cost = params['kernel'], params['C']
         return f'SVM · {kernel} · C={cost:g}', [1, int(kernel=='rbf'), cost]
+    if kind == 'cnn1d':
+        epochs, rate = params['epochs'], params['learning_rate']
+        return f'1D-CNN · {epochs} 轮 · lr={rate:g}', [3, epochs]
     count, depth = params['n_estimators'], params['max_depth']
     label = f'RF · {count}树'
     if depth is not None:
@@ -212,12 +225,12 @@ def options(text, waves, current, default_target='pixel'):
     return structured_options(legacy_spec(text), waves, current, default_target)
 
 
-def structured_options(spec, waves, current, default_target='pixel'):
+def structured_options(spec, waves, current, default_target='pixel', *, current_model=None):
     folds = spec.get('folds', 3)
     if not 2 <= folds <= 10:
         raise ValueError('折数须为 2 至 10')
     seed = spec.get('seed', 42)
-    model_kinds, other_models = classifier_settings(spec)
+    model_kinds, other_models = classifier_settings(spec, current_model=current_model)
     low = spec.get('components_min', 2)
     high = spec.get('components_max', min(16, len(waves)))
     if ('plsda' in model_kinds and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
@@ -484,9 +497,14 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                             row['error'] = f"第 {index} 折的 " + svm_convergence_warning(params.get('max_iter', SVM_MAX_ITER))
                             break
                     else:
-                        fit_estimator(model, kind, X, y, labels)
+                        fit_estimator(model, kind, X, y, labels, check=progress)
                     estimations = [labels[responses_for(model, kind, samples, labels).argmax(axis=1)] for samples in (X,V)]
-                except (ValueError, DataError, FloatingPointError, np.linalg.LinAlgError):
+                except (ValueError, DataError, FloatingPointError, np.linalg.LinAlgError) as error:
+                    if isinstance(error, DataError) and error.code == 'STUDY_CANCELLED':
+                        raise
+                    if isinstance(error, DataError) and kind == 'cnn1d':
+                        row.update(error=error.payload.detail, error_code=error.code)
+                        break
                     row['error'] = f'第 {index} 折的 {MODEL_NAMES[kind]} 拟合或预测无效'
                     break
                 precision, recall, f1, _ = precision_recall_fscore_support(
@@ -529,8 +547,12 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                            cv_f1=float(means[2]),cv_accuracy=float(means[3]),cv_f1_sd=float(stds[2]),cv_accuracy_sd=float(stds[3]))
     valid = [row for row in rows if 'cv_f1' in row]
     if not valid:
+        if any(row.get('error_code') == 'CNN1D_RUNTIME_UNAVAILABLE' for row in rows):
+            from .cnn1d import RUNTIME_UNAVAILABLE
+            raise DataError('CNN1D_RUNTIME_UNAVAILABLE', RUNTIME_UNAVAILABLE)
         if target!='sample':
-            warning = next((row['error'] for row in rows if row.get('error_code') == 'svm_not_converged'), '')
+            warning = next((row['error'] for row in rows if row.get('error_code') == 'svm_not_converged'
+                            or row['model_kind'] == 'cnn1d' and 'error_code' in row), '')
             raise ValueError('没有能在全部折评测的候选，请调整范围' + ('。'+warning if warning else ''))
     ranked = sorted(valid,key=lambda row:(-row['cv_f1'],row['model_complexity'],len(row['preprocessing']),row['id']))
     best = ranked[0] if ranked else None
@@ -696,10 +718,10 @@ class StudyService:
         rows = []
         config = self.dialogue._config(record, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
         explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
-                           'rf_n_estimators', 'rf_max_depths'}
+                           'rf_n_estimators', 'rf_max_depths', 'cnn_epochs', 'cnn_learning_rates'}
+        model = record['document'].get('model') or {}
         if not changing and explicit_models.isdisjoint(patch):
             # The training-only config uses a PLS placeholder. Read the actual model from the draft.
-            model = record['document'].get('model') or {}
             if model.get('kind') == 'rf':
                 patch['model_kinds'] = ['rf']
                 if (trees := model.get('n_estimators')) is not None:
@@ -710,6 +732,10 @@ class StudyService:
                     patch['svm_kernels'] = list(dict.fromkeys(('linear', 'rbf', kernel)))
                 if (cost := model.get('C')) is not None:
                     patch['svm_c'] = sorted({1.0, 10.0, cost})
+        if model.get('kind') == 'cnn1d' and not changing and not (explicit_models - {'cnn_epochs', 'cnn_learning_rates'}) & patch.keys():
+            patch.setdefault('model_kinds', ['cnn1d'])
+            patch.setdefault('cnn_epochs', sorted({20, model.get('epochs') or 20}))
+            patch.setdefault('cnn_learning_rates', sorted({1e-3, model.get('learning_rate') or 1e-3}))
         from .evaluation_definition import normalize_config, training_digest
         from .schema import SampleDefinition, StudySelection
         inherited = self.service.sample_evaluations.declared(record['base_experiment_id']) if resumed and record['base_experiment_id'] else None
@@ -732,7 +758,8 @@ class StudyService:
         grouping, fold_note = None, ''
         try:
             settings = structured_options(patch, config.wavelengths_nm, record['document'].get('preprocessing', []),
-                               config.study_selection.evaluation_target if config.study_selection else 'pixel')
+                               config.study_selection.evaluation_target if config.study_selection else 'pixel',
+                               current_model=model)
             grouping = group_kind(config, settings)
             support = study_group_support(config, rows, grouping)
             if settings['evaluation_target']=='pixel' and 'folds' not in patch and support and min(support.values()) == 2:
@@ -794,7 +821,10 @@ class StudyService:
                        '同时展示观测级 pooled OOF 排名与逐实物投票。小样本排名差异不代表显著优劣。')
         notice += ' 折间标准差仅作波动参考；最高分优先，同分依次比较模型复杂度、算子数及候选编号。'
         if len(settings['model_kinds']) > 1:
-            notice += ' 跨模型同分按 PLS-DA、SVM、随机森林顺序；各模型内部按参数复杂度升序。'
+            priority = 'PLS-DA、SVM、随机森林'
+            if 'cnn1d' in settings['model_kinds']:
+                priority += '、1D-CNN'
+            notice += f' 跨模型同分按 {priority} 顺序；各模型内部按参数复杂度升序。'
         sampling = sampling_text(config.train)
         axis_notice = hint+'\n' if hint else ''
         models = model_candidates(config, settings)

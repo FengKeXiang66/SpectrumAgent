@@ -326,6 +326,14 @@ def describe(document, *, wavelengths_nm=None):
         limit = model.get('max_iter', SVM_MAX_ITER)
         iterations = f'，最大迭代 {limit}' if limit != SVM_MAX_ITER else ''
         lines.append(f"SVM：核函数 {kernel}，C {model.get('C', '待补充')}{gamma}，类别权重 {model.get('class_weight') or '无'}{iterations}")
+    elif kind == 'cnn1d':
+        channels = '、'.join(map(str, model.get('conv_channels', [16, 32])))
+        kernels = '、'.join(map(str, model.get('kernel_sizes', [5, 3])))
+        lines.append(f"1D-CNN：训练轮数 {model.get('epochs', '待补充')}，学习率 {model.get('learning_rate', 1e-3):g}，"
+                     f"卷积通道 {channels}，卷积核宽 {kernels}，Dropout {model.get('dropout', .2):g}，"
+                     f"批大小 {model.get('batch_size', 64)}，权重衰减 {model.get('weight_decay', 1e-4):g}，"
+                     f"设备 {model.get('device', 'auto')}，类别权重 {model.get('class_weight') or '无'}，"
+                     f"随机种子 {model.get('random_state', 42)}")
     elif kind == 'rf':
         lines.append(f"随机森林：树数 {model.get('n_estimators', '待补充')}，最大深度 {model.get('max_depth') or '不限'}，"
                      f"叶节点最少样本 {model.get('min_samples_leaf', 1)}，类别权重 {model.get('class_weight') or '无'}，"
@@ -364,6 +372,8 @@ def field_name(location):
              'scale': '模型内部缩放', 'max_iter': '最大迭代次数', 'window': '窗口长度',
              'polyorder': '多项式阶数', 'derivative': '导数阶数', 'delta_nm': '波长步长（nm）',
              'band_select': '特征波段选择', 'method': '波段选择方法', 'top_k': '保留波段数', 'threshold': 'VIP 阈值',
+             'cnn1d': '1D-CNN', 'epochs': '训练轮数', 'conv_channels': '卷积通道', 'kernel_sizes': '卷积核宽',
+             'dropout': 'Dropout', 'batch_size': '批大小', 'learning_rate': '学习率', 'weight_decay': '权重衰减', 'device': '设备',
              'band_aggregate': '波段聚合', 'reducer': '聚合方式',
              'target_bands': '目标波段数', 'width_nm': '波段宽度（nm）', 'intervals': '自定义波段区间',
              'start_nm': '起点波长（nm）', 'stop_nm': '终点波长（nm）',
@@ -1159,7 +1169,7 @@ class ExperimentDialogue:
             details = [line.partition('：')[2] for line in preprocessing]
             summary.append('预处理：' + ' → '.join(text if text.startswith('波段聚合') else text.split('，', 1)[0]
                                                 for text in details))
-        model = next((line for line in plan_lines if line.startswith(('PLS-DA：', 'SVM：', '随机森林：'))), '')
+        model = next((line for line in plan_lines if line.startswith(('PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])
         checks = view.get('split_checks')

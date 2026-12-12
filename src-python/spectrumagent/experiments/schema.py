@@ -37,11 +37,13 @@ class StudySpec(InputModel):
     normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc']], Field(min_length=1)] | None = None
     center: bool | None = None
     include_current_preprocessing: bool | None = None
-    model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf']], Field(min_length=1)] | None = None
+    model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf', 'cnn1d']], Field(min_length=1)] | None = None
     svm_kernels: Annotated[list[Literal['linear', 'rbf']], Field(min_length=1)] | None = None
     svm_c: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=1)] | None = None
     rf_n_estimators: Annotated[list[Annotated[int, Field(ge=1, le=1000)]], Field(min_length=1)] | None = None
     rf_max_depths: Annotated[list[Annotated[int, Field(ge=1)] | None], Field(min_length=1)] | None = None
+    cnn_epochs: Annotated[list[Annotated[int, Field(ge=1, le=500)]], Field(min_length=1)] | None = None
+    cnn_learning_rates: Annotated[list[Annotated[FiniteFloat, Field(gt=0, le=1)]], Field(min_length=1)] | None = None
     grouping: Literal['auto', 'sample', 'batch', 'image'] | None = None
     evaluation_target: Literal['pixel', 'sample'] | None = None
     sample_mode: Literal['IMAGE', 'MAPPED', 'MIXED'] | None = None
@@ -307,7 +309,33 @@ class RandomForestConfig(InputModel):
     random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
 
 
-ClassifierConfig = Annotated[Union[PLSDAConfig, SVMConfig, RandomForestConfig], Field(discriminator="kind")]
+CNNChannels = Annotated[list[Annotated[int, Field(ge=4, le=256)]], Field(min_length=1, max_length=4)]
+CNNKernels = Annotated[list[Annotated[int, Field(ge=3, le=15)]], Field(min_length=1, max_length=4)]
+
+
+class CNN1DConfig(InputModel):
+    kind: Literal["cnn1d"]
+    epochs: Annotated[int, Field(ge=1, le=500)]
+    conv_channels: CNNChannels = Field(default_factory=lambda: [16, 32])
+    kernel_sizes: CNNKernels = Field(default_factory=lambda: [5, 3])
+    dropout: Annotated[FiniteFloat, Field(ge=0., le=.7)] = .2
+    batch_size: Annotated[int, Field(ge=4, le=1024)] = 64
+    learning_rate: Annotated[FiniteFloat, Field(gt=0., le=1.)] = 1e-3
+    weight_decay: Annotated[FiniteFloat, Field(ge=0., le=.1)] = 1e-4
+    class_weight: Literal["balanced"] | None = None
+    device: Literal["auto", "cpu", "cuda"] = "auto"
+    random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
+
+    @model_validator(mode="after")
+    def convolution_layers(self):
+        if len(self.conv_channels) != len(self.kernel_sizes):
+            raise ValueError("卷积通道列表与卷积核宽列表的长度必须一致")
+        if any(kernel % 2 == 0 for kernel in self.kernel_sizes):
+            raise ValueError("1D-CNN 卷积核宽必须是奇数")
+        return self
+
+
+ClassifierConfig = Annotated[Union[PLSDAConfig, SVMConfig, RandomForestConfig, CNN1DConfig], Field(discriminator="kind")]
 
 
 class SplitManifest(InputModel):
@@ -408,6 +436,7 @@ class ExperimentConfig(InputModel):
             raise ValueError("训练与测试的评价单位必须一致")
         axis = np.asarray(self.wavelengths_nm)
         band_limit = len(axis)
+        pca_components = None
         for step in self.preprocessing:
             if step.op == "savgol":
                 if axis is None or not np.allclose(np.diff(axis), step.delta_nm, rtol=1e-8, atol=1e-10):
@@ -428,7 +457,11 @@ class ExperimentConfig(InputModel):
                         raise ValueError("波段选择 top_k 不得超过输入波段数")
                     band_limit = step.top_k
             if step.op == "pca":
+                pca_components = step.n_components
                 band_limit = None
             if step.op in ("pca", "band_select"):
                 axis = None
+        features = band_limit if band_limit is not None else pca_components
+        if self.model.kind == "cnn1d" and features is not None and features < 4:
+            raise ValueError("1D-CNN 至少需要 4 个输入波段或特征")
         return self

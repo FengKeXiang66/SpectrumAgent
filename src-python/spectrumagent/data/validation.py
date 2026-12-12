@@ -63,6 +63,7 @@ _SEGMENTS = frozenset('''
     archive_id edit folds seed components_min components_max sg_windows profiles normalizations include_current_preprocessing
     model_kinds svm_kernels svm_c rf_n_estimators rf_max_depths grouping sample_mode sample_minimum_valid
     test_numbers band_aggregate reducer target_bands width_nm intervals band_select vip spa top_k plsda svm rf kernel C gamma class_weight n_estimators max_depth min_samples_leaf random_state
+    cnn1d cnn_epochs cnn_learning_rates epochs conv_channels kernel_sizes dropout batch_size learning_rate weight_decay device
     quality min_mean min_std max_zero_fraction saturation
     foreground brightness_edges none wavelengths_nm threshold left_min right_min edge_search_columns
     edge_bad_fraction edge_low edge_high exclusions exclusions_ref name_fragments prefixes
@@ -117,6 +118,9 @@ def safe_error(error):
         if refs:
             result['available_refs'] = refs
         return result
+    if error.code == 'CNN1D_RUNTIME_UNAVAILABLE':
+        from spectrumagent.experiments.cnn1d import RUNTIME_UNAVAILABLE
+        return {**result, 'detail': RUNTIME_UNAVAILABLE}
     if error.code == 'STUDY_PREPARE_INVALID':
         return {**result, 'detail': error.payload.detail}
     state_messages = {

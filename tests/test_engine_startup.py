@@ -21,7 +21,7 @@ identity = EngineIdentity()
 with TestClient(create_app(paths, identity)) as client:
     assert client.get('/health').json()['boot_id'] == identity.boot_id
     assert not any(paths.testdata.iterdir())
-    unexpected = {'sklearn', 'scipy', 'skimage', 'matplotlib'} & sys.modules.keys()
+    unexpected = {'sklearn', 'scipy', 'skimage', 'matplotlib', 'torch'} & sys.modules.keys()
     assert not unexpected, unexpected
     response = client.get('/smoke', headers={'Authorization': 'Bearer ' + identity.token})
     assert response.status_code == 200 and response.json()['bands'] == 8, response.text

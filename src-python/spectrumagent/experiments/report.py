@@ -256,6 +256,9 @@ def html_report(result):
         if importance.get("selected_wavelengths_nm"):
             selected = '、'.join(f'{value:g}' for value in importance["selected_wavelengths_nm"])
             body.append(f'<details><summary>冻结入选波段（nm）</summary><p>{selected}</p></details>')
+    elif result['config']['model'].get('kind') == 'cnn1d':
+        from .cnn1d import NO_LINEAR_WEIGHTS
+        body.append(f'<p>{NO_LINEAR_WEIGHTS}</p>')
     return ('<!doctype html><html lang="zh"><meta charset="utf-8"><title>光谱实验结果</title>'
             '<style>body{font:16px sans-serif;max-width:1100px;margin:30px auto;padding:20px}'
             'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px}img{max-width:100%}</style>'

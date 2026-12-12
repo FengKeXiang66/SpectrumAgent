@@ -94,6 +94,7 @@ export const operatorGroups = [
   { title: '分类模型', actions: [
     operator('PLS-DA', '模型改用 PLS-DA', true),
     operator('SVM', '模型改用 SVM', true),
+    operator('1D-CNN（深度学习）', '模型改用 1D-CNN', true),
     operator('随机森林', '模型改用随机森林', true),
   ] },
   { title: '寻优与分析', actions: [

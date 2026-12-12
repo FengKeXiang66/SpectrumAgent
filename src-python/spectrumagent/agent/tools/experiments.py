@@ -7,7 +7,7 @@ from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import SourceKind
-from spectrumagent.experiments.schema import Absorbance, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
+from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
@@ -91,7 +91,7 @@ class SGDraft(ToolInput):
 
 
 class ModelDraft(ToolInput):
-    kind: Literal["plsda", "svm", "rf"] | None = None
+    kind: Literal["plsda", "svm", "rf", "cnn1d"] | None = None
     n_components: int | None = None
     scale: bool | None = None
     max_iter: int | None = Field(default=None, description='PLS-DA 的正整数迭代上限，或 SVM 的迭代上限（100–1000000，默认 20000）。')
@@ -105,6 +105,15 @@ class ModelDraft(ToolInput):
     max_depth: Annotated[int, Field(ge=1)] | None = None
     min_samples_leaf: Annotated[int, Field(ge=1)] | None = None
     random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] | None = None
+
+    epochs: Annotated[int, Field(ge=1, le=500)] | None = None
+    conv_channels: CNNChannels | None = None
+    kernel_sizes: CNNKernels | None = None
+    dropout: Annotated[FiniteFloat, Field(ge=0., le=.7)] | None = None
+    batch_size: Annotated[int, Field(ge=4, le=1024)] | None = None
+    learning_rate: Annotated[FiniteFloat, Field(gt=0., le=1.)] | None = None
+    weight_decay: Annotated[FiniteFloat, Field(ge=0., le=.1)] | None = None
+    device: Literal["auto", "cpu", "cuda"] | None = None
 
 
 class PCADraft(ToolInput):

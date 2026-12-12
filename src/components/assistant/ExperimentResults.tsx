@@ -11,6 +11,7 @@ const number=(value:number|null|undefined)=>value==null?'未定义':value.toFixe
 const scoreNotes:Record<string,string>={
   uncalibrated_pls_response:'PLS 响应未经概率校准。',
   uncalibrated_svm_margin:'SVM 决策分数不是概率。',
+  uncalibrated_cnn_logit:'1D-CNN 输出为网络原始分类响应（logits），未经概率校准。',
   rf_tree_vote_fraction:'随机森林分数为各树叶节点类别频率的平均值，未经概率校准。',
 };
 const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};

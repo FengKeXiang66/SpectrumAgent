@@ -85,7 +85,7 @@ class ExperimentModel:
         self.score_definition = SCORE_DEFINITIONS[config.model.kind]
         self.estimator = make_estimator(config.model.kind, config.model.model_dump())
 
-    def fit(self, X, y):
+    def fit(self, X, y, *, check=None):
         components = getattr(self.config.model, "n_components", None)
         features = self.pipeline.fit_transform(X, y, default_components=components,
                                                wavelengths_nm=self.config.wavelengths_nm)
@@ -96,8 +96,10 @@ class ExperimentModel:
                 raise DataError("EXPERIMENT_LV_INVALID", "潜变量数量超出训练样本或特征秩", rank=rank)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            fit_estimator(self.estimator, kind, features, y, self.classes_)
+            fit_estimator(self.estimator, kind, features, y, self.classes_, check=check)
         self.fit_warnings = [str(item.message) for item in caught]
+        if kind == "cnn1d":
+            self.fit_warnings.extend(self.estimator.fit_warnings_)
         if kind == "svm" and getattr(self.estimator, "fit_status_", 0) != 0:
             self.fit_warnings.append(svm_convergence_warning(self.estimator.max_iter) + '。')
         return features
@@ -301,7 +303,8 @@ class ExperimentService:
         model = ExperimentModel(config)
         if progress:
             progress('training')
-        train_features = model.fit(train.X, train.y)
+        train_features = (model.fit(train.X, train.y, check=on_detail) if config.model.kind == "cnn1d"
+                          else model.fit(train.X, train.y))
         if progress:
             progress('testing')
         test_features = model.pipeline.transform(test.X)
@@ -355,6 +358,8 @@ class ExperimentService:
                   "environment": {"python": platform.python_version(), "numpy": np.__version__,
                                   "scipy": scipy.__version__, "sklearn": sklearn.__version__, "joblib": joblib.__version__},
                   "code_sha256": {p.name: sha256(p) for p in sorted(Path(__file__).parent.glob("*.py"))}}
+        if config.model.kind == "cnn1d":
+            result["environment"].update(torch=model.estimator.torch_version_, cnn1d_device=model.estimator.training_device_)
         if processed_wavelengths is not None:
             result["processed_wavelengths_nm"] = processed_wavelengths
             importance = wavelength_importance(model.estimator, processed_wavelengths, config.classes)

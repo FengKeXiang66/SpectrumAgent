@@ -266,7 +266,10 @@ def register_tools(registry, dialogue):
                     lines.append('完整重要性图见实验结果卡。')
                 else:
                     lines.append('本实验未生成逐波段重要性。')
-                    if any(step['op'] == 'pca' for step in config['preprocessing']):
+                    if kind == 'cnn1d':
+                        from spectrumagent.experiments.cnn1d import NO_LINEAR_WEIGHTS
+                        lines.append(NO_LINEAR_WEIGHTS)
+                    elif any(step['op'] == 'pca' for step in config['preprocessing']):
                         lines.append('PCA 分量属于变换后的特征空间，无法直接对应原始波长权重。')
                     elif kind == 'svm' and model.get('kernel') == 'rbf':
                         lines.append('RBF 核 SVM 无直接对应原始波长的线性权重。')

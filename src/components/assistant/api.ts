@@ -5,7 +5,7 @@ export type StudyStatus = {study_id:string;status:'queued'|'running'|'succeeded'
   phase:string;candidate?:number;total?:number;component?:number|null;model_label?:string;fold?:number;folds?:number;
   file_index?:number;file_total?:number;rows_done?:number;rows_total?:number;error?:string};
 export type StudyCandidate = {id:number;name:string;n_components?:number|null;preprocessing:{op:string;[key:string]:unknown}[];
-  model_kind?:'plsda'|'svm'|'rf';model_label?:string;model_complexity?:number[];
+  model_kind?:'plsda'|'svm'|'rf'|'cnn1d';model_label?:string;model_complexity?:number[];
   model_params?:Record<string,number|boolean|string|null>;
   evaluation_target?:'sample'|'pixel';pixel_rank?:number;sample_rank?:number;rank_change?:number|null;
   pixel_oof_f1?:number;pixel_oof_accuracy?:number;pixel_fold_f1?:number;pixel_fold_f1_sd?:number;

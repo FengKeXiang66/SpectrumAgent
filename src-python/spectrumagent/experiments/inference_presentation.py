@@ -50,6 +50,9 @@ def display_groups(document, model, waiting=False):
 
     field('模型与输入','归档模型',document,'model_id',
           lambda value:f"{model['name']} · {value[:8]}" if model else value[:8])
+    parameters = model.get('parameters') or {}
+    if parameters.get('kind') == 'cnn1d':
+        field('模型与输入','模型类型',parameters,'kind',lambda _: f"1D-CNN · {parameters['epochs']} 轮")
     field('模型与输入','输入格式',spec,'kind',lambda value:{'npz':'NPZ 光谱','envi':'ENVI 原图','csv':'CSV 光谱表'}.get(value,value))
     if spec.get('table_ids'):
         field('模型与输入','输入源',spec,'table_ids',lambda ids:'、'.join(f'项目 CSV {identifier[:8]}' for identifier in ids))

@@ -8,13 +8,15 @@ SCORE_DEFINITIONS = {
     "plsda": "uncalibrated_pls_response",
     "svm": "uncalibrated_svm_margin",
     "rf": "rf_tree_vote_fraction",
+    "cnn1d": "uncalibrated_cnn_logit",
 }
 SCORE_NOTES = {
     SCORE_DEFINITIONS["plsda"]: "PLS响应不是概率。",
     SCORE_DEFINITIONS["svm"]: "SVM 决策分数不是概率。",
+    SCORE_DEFINITIONS["cnn1d"]: "1D-CNN 输出为网络原始分类响应（logits），未经概率校准。",
     SCORE_DEFINITIONS["rf"]: "随机森林分数为各树叶节点类别频率的平均值，未经概率校准。",
 }
-MODEL_NAMES = {"plsda": "PLS-DA", "svm": "SVM", "rf": "随机森林"}
+MODEL_NAMES = {"plsda": "PLS-DA", "svm": "SVM", "rf": "随机森林", "cnn1d": "1D-CNN"}
 SVM_MAX_ITER = 20_000
 
 
@@ -31,11 +33,17 @@ def make_estimator(kind, parameters):
         from sklearn.svm import SVC
         parameters.setdefault("max_iter", SVM_MAX_ITER)
         return SVC(**parameters, decision_function_shape="ovr", break_ties=True)
+    if kind == "cnn1d":
+        from .cnn1d import SpectralCNN1DClassifier
+        return SpectralCNN1DClassifier(**parameters)
     from sklearn.ensemble import RandomForestClassifier
     return RandomForestClassifier(**parameters, n_jobs=1)
 
 
-def fit_estimator(estimator, kind, features, y, classes):
+def fit_estimator(estimator, kind, features, y, classes, *, check=None):
+    if kind == "cnn1d":
+        estimator.fit(features, y, classes=classes, check=check)
+        return
     target = (y[:, None] == classes).astype(float) if kind == "plsda" else y
     estimator.fit(features, target)
 
@@ -55,6 +63,8 @@ def responses_for(estimator, kind, features, classes):
             responses = margins
     elif kind == "rf":
         responses = estimator.predict_proba(features)
+    elif kind == "cnn1d":
+        responses = estimator.decision_function(features)
     else:
         responses = estimator.predict(features)
 
