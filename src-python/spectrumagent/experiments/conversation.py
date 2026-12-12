@@ -15,6 +15,7 @@ from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint
 from .inference_presentation import band_aggregate_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
+from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
 
 
 # Quote paths containing spaces. Bare paths terminate at Chinese punctuation.
@@ -260,9 +261,10 @@ def describe(document, *, wavelengths_nm=None):
             lines.append(title + '：待补充')
             continue
         if spec.get('kind') == 'npz':
-            lines.append(title + '：NPZ输入源 ' + '、'.join(spec.get('source_refs', [])))
+            lines.append(title + '：光谱归档 ' + '、'.join(spec.get('source_refs', [])))
             lines.append('  光谱字段 ' + spec.get('spectra_key', '待补充') + '，标签字段 ' + spec.get('labels_key', '待补充')
-                         + '，波长字段 ' + spec.get('wavelengths_key', '待补充'))
+                         + '，波长字段 ' + spec.get('wavelengths_key', '待补充')
+                         + '（' + ('µm' if spec.get('wavelength_unit') == 'um' else 'nm') + '）')
             if spec.get('groups_key'):
                 lines.append('  分组字段 ' + spec['groups_key'])
             stages = {'spectra': '未做空间平均的光谱矩阵', 'neighborhood_mean': '已完成邻域均值的光谱矩阵'}
@@ -357,7 +359,7 @@ def describe(document, *, wavelengths_nm=None):
     elif axis.get('kind') == 'archived_axis':
         lines.append(f"目标波长：沿用归档中的 {len(axis['wavelengths_nm'])} 个波段")
     else:
-        lines.append('目标波长：' + ('读取' + ('训练' if axis['role'] == 'train' else '测试') + 'NPZ波长字段（单位nm）' if axis else '待补充'))
+        lines.append('目标波长：' + ('读取' + ('训练' if axis['role'] == 'train' else '测试') + '归档波长字段并换算为 nm' if axis else '待补充'))
     lines.append('额外指标：' + '、'.join(document.get('additional_metrics', [])))
     lines.append('测试用途：' + {'independent_test': '新的独立测试', 'development_regression': '既有数据开发复现核验'}.get(document.get('test_usage'), '待补充'))
     return '\n'.join(lines)
@@ -631,8 +633,8 @@ class ExperimentDialogue:
     @staticmethod
     def _archives(path):
         files = archive_files(path)
-        if not files or any(p.suffix.lower() != '.npz' for p in files):
-            raise ValueError('需要NPZ文件或包含NPZ文件的目录；原图请显式配对HDR与ROI')
+        if not files:
+            raise ValueError('需要 NPZ 或 MAT 文件；原图请显式配对 HDR 与 ROI')
         return files
 
     def inspect(self, session_id, source_ref):
@@ -640,21 +642,26 @@ class ExperimentDialogue:
         try:
             path = self._source(record, source_ref)
             result = {'source_ref': source_ref, 'available': True, 'kind': 'directory' if path.is_dir() else path.suffix.lower().lstrip('.')}
-            if path.is_dir() or path.suffix.lower() == '.npz':
+            if path.is_dir() or is_archive_path(path):
                 files = self._archives(path)
                 result.update(file_count=len(files), inspected_files=min(3, len(files)), truncated=len(files) > 3)
                 for index, file in enumerate(files[:3], 1):
-                    with np.load(file, allow_pickle=False) as archive:
-                        result[f'file_{index}_keys'] = self.redact(session_id, '、'.join(archive.files))
-                        for number, key in enumerate(archive.files[:12], 1):
-                            array = archive[key]
-                            prefix = f'file_{index}_field_{number}'
-                            result[prefix + '_name'] = self.redact(session_id, key)
-                            result[prefix + '_shape'] = ' × '.join(map(str, array.shape))
-                            result[prefix + '_dtype'] = str(array.dtype)
+                    archive = inspect_archive(file)
+                    fields = archive['fields'][:12]
+                    result[f'file_{index}_format'] = archive['format']
+                    result[f'file_{index}_keys'] = self.redact(session_id, '、'.join(item['name'] for item in fields))
+                    for number, item in enumerate(fields, 1):
+                        prefix = f'file_{index}_field_{number}'
+                        result[prefix + '_name'] = self.redact(session_id, item['name'])
+                        result[prefix + '_shape'] = ' × '.join(map(str, item['shape']))
+                        for field in ('dtype', 'is_3d_cube', 'supported', 'note'):
+                            result[prefix + '_' + field] = item[field]
             return result
-        except (ValueError, OSError, KeyError, TypeError):
-            return {'source_ref': source_ref, 'available': False, 'detail': '输入不可读或不是受支持的NPZ；请核对文件、目录及输入类型'}
+        except DataError as error:
+            return {'source_ref': source_ref, 'available': False, 'detail': error.payload.detail}
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            detail = str(error) if str(error).startswith(('目录内同时', 'MAT ')) else '输入不可读或不是受支持的 NPZ 或 MAT；请核对文件、目录及输入类型'
+            return {'source_ref': source_ref, 'available': False, 'detail': detail}
 
     def source_summary(self, session_id):
         record = self._read(session_id)
@@ -685,17 +692,17 @@ class ExperimentDialogue:
             return np.asarray(axis['wavelengths_nm'])
         spec = document.get(axis['role'], {})
         if spec.get('kind') != 'npz' or not spec.get('paths') or not spec.get('wavelengths_key'):
-            raise DraftIssue('从NPZ读取波长轴需要先明确该角色的数据源与波长字段')
+            raise DraftIssue('从 NPZ 或 MAT 读取波长轴需要先明确该角色的数据源与波长字段')
         waves = None
         for path in spec['paths']:
             for file in self._archives(Path(path)):
-                with np.load(file, allow_pickle=False) as archive:
-                    current = archive[spec['wavelengths_key']]
-                    if current.ndim != 1 or not np.issubdtype(current.dtype, np.number) or not np.isfinite(current).all():
-                        raise ValueError('NPZ波长轴须为有限的一维数值')
-                    if waves is not None and not np.array_equal(current, waves):
-                        raise ValueError('所选输入源的波长轴不一致')
-                    waves = current.copy()
+                key = spec['wavelengths_key']
+                current = wavelengths_nm(load_archive_arrays(file, [key])[key], spec.get('wavelength_unit') or 'nm')
+                if waves is not None and not np.array_equal(current, waves):
+                    raise ValueError('所选输入源的波长轴不一致')
+                waves = current
+        if waves is None:
+            raise DraftIssue('没有找到可读取波长轴的 NPZ 或 MAT 输入。')
         return waves.astype(float)
 
     def _fill_sg_delta(self, document, record):
@@ -793,7 +800,16 @@ class ExperimentDialogue:
                 continue
             if spec.get('kind') == 'npz':
                 refs = spec.pop('source_refs', [])
-                spec['paths'] = [str(self._source(record, ref)) for ref in refs]
+                paths = [self._source(record, ref) for ref in refs]
+                archive_root = (self.service.paths.exports / 'archive-splits').resolve()
+                for path in paths:
+                    if path.is_relative_to(archive_root):
+                        from .archive_split import verify_snapshot
+
+                        if path.parent.parent != archive_root or path.name != role + '.npz':
+                            raise DraftIssue('请使用切分工具为当前训练或测试侧生成的文件引用。')
+                        verify_snapshot(path, None, spec.get('archive_split_manifest_sha256'), self.database)
+                spec['paths'] = [str(path) for path in paths]
             elif spec.get('kind') == 'roi_images':
                 for member in spec.get('members', []):
                     if selection:
@@ -843,7 +859,7 @@ class ExperimentDialogue:
             if document.get(role, {}).get('kind') == 'npz':
                 for key in ('labels_key', 'wavelengths_key'):
                     if not document[role].get(key):
-                        raise DraftIssue(f'{role}.{key}：请明确NPZ标签与波长字段，或先检查输入源')
+                        raise DraftIssue(f'{role}.{key}：请明确归档标签与波长字段，或先检查输入源')
         if training_only and 'train' in document:
             document['test'] = deepcopy(document['train'])
             document['test'].pop('max_per_class', None)
@@ -1155,7 +1171,7 @@ class ExperimentDialogue:
                 if spec.get('kind') == 'roi_images' and spec.get('members'):
                     sizes.append(f"{title} {len(spec['members'])} 幅")
                 elif spec.get('kind') == 'npz' and spec.get('source_refs'):
-                    sizes.append(f"{title} {len(spec['source_refs'])} 个 NPZ 来源")
+                    sizes.append(f"{title} {len(spec['source_refs'])} 个光谱归档来源")
                 elif key == 'test' and pictures:
                     sizes.append('测试待划分')
             if sizes:

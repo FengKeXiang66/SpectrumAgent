@@ -20,7 +20,7 @@ export function formatDroppedPaths(existing: string, paths: readonly string[]): 
   const quoted = paths.map(path => `"${path}"`).join(' ');
   if (existing.trim()) return (existing.trimEnd() + ' ' + quoted).trimStart();
   if (paths.every(path => /\.csv$/i.test(path))) return '导入并检查 CSV ' + quoted;
-  if (paths.every(path => /\.npz$/i.test(path))) return '检查光谱文件 ' + quoted;
+  if (paths.every(path => /\.(npz|mat)$/i.test(path))) return '检查光谱文件 ' + quoted;
   const basename = paths[0].split(/[\\/]/).pop() ?? '';
   if (paths.length === 1 && (/\.hdr$/i.test(basename) || !basename.includes('.')))
     return '导入路径 ' + quoted + ' 下的数据';

@@ -14121,6 +14121,27 @@
             "title": "Wavelengths Key",
             "default": "wavelengths_nm"
           },
+          "wavelength_unit": {
+            "type": "string",
+            "enum": [
+              "nm",
+              "um"
+            ],
+            "title": "Wavelength Unit",
+            "default": "nm"
+          },
+          "archive_split_manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Split Manifest Sha256"
+          },
           "groups_key": {
             "anyOf": [
               {

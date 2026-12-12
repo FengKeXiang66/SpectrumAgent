@@ -56,6 +56,8 @@ class ArchiveInput(InputModel):
     spectra_key: str
     labels_key: str = "y"
     wavelengths_key: str = "wavelengths_nm"
+    wavelength_unit: Literal['nm', 'um'] = 'nm'
+    archive_split_manifest_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')] | None = None
     groups_key: str | None = None
     csv_group_kind: Literal['confirmed_sample', 'source', 'batch', 'row'] | None = None
     input_stage: Literal["spectra", "neighborhood_mean"]

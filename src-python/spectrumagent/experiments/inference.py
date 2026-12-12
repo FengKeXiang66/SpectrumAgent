@@ -30,6 +30,7 @@ from spectrumagent.storage import guard as storage
 from . import inference_report
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .inputs import CheckedStream, file_snapshot, record_source, check_sources, mapping_weights, sha256
+from .mat_io import archive_files, load_archive_arrays, spectra_matrix, wavelengths_nm
 from .schema import InputModel, Quality
 from .exclusions import ExclusionRules
 from .service import write_json, read_json, save_arrays
@@ -90,6 +91,7 @@ class NPZInference(InputModel):
     paths: Annotated[list[str], Field(min_length=1)]
     spectra_key: str
     wavelengths_key: str
+    wavelength_unit: Literal['nm', 'um'] = 'nm'
     input_stage: Literal['spectra', 'neighborhood_mean']
     neighborhood: Annotated[int, Field(ge=1)]
     evaluation_unit: Literal['spectrum', 'center_pixel']
@@ -168,7 +170,15 @@ def file_entries(spec, check=None):
             raise DataError('INFERENCE_INPUT_INVALID', '推理输入须为存在的绝对文件或目录路径')
         if check:
             check()
-        if path.is_dir():
+        if spec.kind == 'npz':
+            try:
+                entries = archive_files(path)
+                if not entries:
+                    raise ValueError('没有找到 NPZ 或 MAT 推理文件。')
+                files.extend((entry, path if path.is_dir() else None) for entry in entries)
+            except ValueError as error:
+                raise DataError('INFERENCE_INPUT_INVALID', str(error)) from None
+        elif path.is_dir():
             found = []
             for entry in path.rglob('*' + extension):
                 if check:
@@ -179,7 +189,11 @@ def file_entries(spec, check=None):
         else:
             files.append((path, None))
     resolved = [path.resolve() for path,_ in files]
-    if not resolved or len(resolved) != len(set(resolved)) or any(path.suffix.lower() != extension for path in resolved):
+    suffixes = {path.suffix.lower() for path in resolved}
+    if spec.kind == 'npz' and len(suffixes) > 1:
+        raise DataError('INFERENCE_INPUT_INVALID', '同一次推理不能混用 NPZ 和 MAT 文件，请分别提交。')
+    allowed = {'.mat', '.npz'} if spec.kind == 'npz' else {extension}
+    if not resolved or len(resolved) != len(set(resolved)) or not suffixes <= allowed:
         raise DataError('INFERENCE_INPUT_INVALID', '没有找到对应格式的输入，或包含重复文件')
     return [(real, path, root) for real,(path,root) in zip(resolved,files)]
 
@@ -213,13 +227,19 @@ def envi_mapping(path, spec, target):
 
 
 def npz_values(path, spec, target, check=None):
-    with path.open('rb') as stream:
-        with np.load(CheckedStream(stream,check) if check else stream, allow_pickle=False) as archive:
-            X, waves = archive[spec.spectra_key].copy(), archive[spec.wavelengths_key].copy()
+    try:
+        archive = load_archive_arrays(path, [spec.spectra_key, spec.wavelengths_key], check=check)
+        X = spectra_matrix(archive[spec.spectra_key])
+        waves = wavelengths_nm(archive[spec.wavelengths_key], spec.wavelength_unit)
+    except (ValueError, DataError) as error:
+        if isinstance(error, DataError) and error.code != 'EXPERIMENT_INPUT_INVALID':
+            raise
+        detail = error.payload.detail if isinstance(error, DataError) else str(error)
+        raise DataError('INFERENCE_INPUT_INVALID', detail) from None
     if (waves.shape != (len(target),) or not np.array_equal(waves, target)):
-        raise DataError('INFERENCE_AXIS_INVALID', '推理NPZ波长必须与模型目标波长逐项一致，不能按列号猜测')
-    if X.ndim != 2 or X.shape[1] != len(target) or not len(X) or X.dtype.kind not in 'iuf' or not np.isfinite(X).all():
-        raise DataError('INFERENCE_INPUT_INVALID', '推理光谱须为非空、有限且通道数匹配的二维数值矩阵')
+        raise DataError('INFERENCE_AXIS_INVALID', '推理光谱的波长必须与模型目标波长逐项一致，不能按列号猜测')
+    if X.shape[1] != len(target):
+        raise DataError('INFERENCE_INPUT_INVALID', '推理光谱矩阵的列数须与波长数一致')
     return X
 
 

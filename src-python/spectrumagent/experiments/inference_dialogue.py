@@ -6,7 +6,6 @@ import re
 from threading import RLock
 from uuid import uuid4
 
-import numpy as np
 from pydantic import ValidationError
 
 from backend.database import connect_database
@@ -190,9 +189,12 @@ class InferenceDialogue:
     def _inspect_source(self, owner, ref, path):
         if not path.is_absolute() or not path.exists():
             raise ValueError('unavailable source')
-        npzs = sorted(path.rglob('*.npz')) if path.is_dir() else ([path] if path.suffix.lower()=='.npz' else [])
+        from .mat_io import archive_files, inspect_archive
+
+        archives = archive_files(path)
         headers = sorted(path.rglob('*.hdr')) if path.is_dir() else ([path] if path.suffix.lower()=='.hdr' else [])
-        result = {'source_ref':ref,'npz_files':len(npzs),'envi_files':len(headers)}
+        result = {'source_ref':ref, 'npz_files':sum(file.suffix.lower()=='.npz' for file in archives),
+                  'mat_files':sum(file.suffix.lower()=='.mat' for file in archives),'envi_files':len(headers)}
         csvs = sorted(path.rglob('*.csv')) if path.is_dir() else ([path] if path.suffix.lower()=='.csv' else [])
         if csvs:
             from .csv_inference import describe
@@ -200,11 +202,14 @@ class InferenceDialogue:
             columns = info.pop('csv_columns')
             result.update(csv_files=len(csvs), csv_columns_json=json.dumps(
                 [self.redact(owner,column) for column in columns], ensure_ascii=False), **info)
-        if npzs:
-            with np.load(npzs[0],allow_pickle=False) as data:
-                for i,key in enumerate(data.files[:12],1):
-                    result[f'field_{i}_name'] = self.redact(owner,key)
-                    result[f'field_{i}_shape'] = ' × '.join(map(str,data[key].shape))
+        if archives:
+            data = inspect_archive(archives[0])
+            result['archive_format'] = data['format']
+            for i, item in enumerate(data['fields'][:12], 1):
+                result[f'field_{i}_name'] = self.redact(owner, item['name'])
+                result[f'field_{i}_shape'] = ' × '.join(map(str,item['shape']))
+                for field in ('dtype', 'supported', 'is_3d_cube', 'note'):
+                    result[f'field_{i}_{field}'] = item[field]
         if headers:
             from spectrumagent.data.readers import open_envi
             from spectrumagent.data.readers.header import key_name
@@ -416,12 +421,12 @@ class InferenceDialogue:
                          '（沿用归档模型）' if unit==model['evaluation_unit'] else
                          '（与归档模型要求的'+units[model['evaluation_unit']]+'不同）')
             lines=['模型：'+model['name']+'（'+config.model_id+'）',
-                   '输入格式：'+{'npz':'NPZ光谱矩阵','envi':'ENVI原图','csv':'CSV 光谱表'}[config.input.kind],
+                   '输入格式：'+{'npz':'NPZ / MAT 光谱矩阵','envi':'ENVI原图','csv':'CSV 光谱表'}[config.input.kind],
                    '输入源：'+'、'.join(shown['input']['paths']),
                    '空间邻域：'+str(neighborhood)+'×'+str(neighborhood)+'（模型要求'+str(model['neighborhood'])+'×'+str(model['neighborhood'])+'）',
                    '评价单位：'+units[unit]+unit_note]
             if config.input.kind=='npz':
-                lines += ['光谱字段：'+config.input.spectra_key+'；波长字段：'+config.input.wavelengths_key,
+                lines += ['光谱字段：'+config.input.spectra_key+'；波长字段：'+config.input.wavelengths_key+'；波长单位：'+config.input.wavelength_unit,
                           '输入阶段：'+{'spectra':'未做空间平均的光谱矩阵','neighborhood_mean':'已完成邻域均值的光谱矩阵'}[config.input.input_stage]]
             elif config.input.kind=='envi':
                 lines += ['波长单位：'+config.input.wavelength_unit+'；映射窗口：'+str(config.input.mapping_window_nm)+' nm；最近通道容差：'+str(config.input.nearest_tolerance_nm)+' nm',

@@ -183,8 +183,8 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     setPickerError('');
     const ticket = session.currentEpoch();
     try{
-      const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ）':'选择数据文件',directory,multiple:false,
-        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','csv','npz']}]}:{})});
+      const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ / MAT）':'选择数据文件',directory,multiple:false,
+        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','csv','npz','mat']}]}:{})});
       if (!session.isCurrentEpoch(ticket)) return;
       if(typeof selected==='string')editDraft(directory && importing && !contentRef.current.trim() ? '导入路径 "'+selected+'" 下的数据'
         : formatDroppedPaths(contentRef.current, [selected]));

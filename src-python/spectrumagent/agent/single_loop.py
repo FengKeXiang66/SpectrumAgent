@@ -21,7 +21,8 @@ EXPERIMENT_READS = frozenset({
     'experiments.study_result', 'experiments.data_profile',
 })
 EXPERIMENT_WRITES = frozenset({
-    'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.study_prepare',
+    'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split',
+    'experiments.archive_split', 'experiments.study_prepare',
     'experiments.pairing_preview', 'experiments.draft_resume', 'experiments.study_cancel', 'experiments.study_adopt',
     'experiments.paired_training_prepare', 'experiments.group_split_preview', 'experiments.workspace_training_prepare',
 })
@@ -70,7 +71,7 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。多张表未指明时询问用户选哪张。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
-已有 ENVI 与 ROI 标注或 NPZ 可直接走本机实验；只有未标注原图需人工标注时走工作台。可以提供本地路径，实验和推理分别使用本机绑定的 S/I 引用，不猜路径或字段。
+已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
 用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。ENVI 六种提取方法也在“项目 CSV”作为独立导出工具。
@@ -327,6 +328,13 @@ class SingleLoop:
 
                     if not INTENT.search(text):
                         self.kits.add('experiment')
+        if 'experiments.input_inspect' in self.names and content:
+            paths = [match['quoted'] or match['bare'] for match in PATHS.finditer(content)]
+            if paths and all(Path(path).suffix.lower() == '.mat' for path in paths):
+                from spectrumagent.experiments.inference_dialogue import INTENT
+
+                if not INTENT.search(PATHS.sub(' ', content)):
+                    self.kits.add('experiment')
         if 'experiments.sample_evaluation_get' in self.names and self.form:
             self.kits.add('results')
         if 'experiments.inference_get' in self.names and infer and infer['active'] and not infer['run_id']:
@@ -496,7 +504,8 @@ class SingleLoop:
             if not (record and record['active'] and record['run_status'] == 'idle' and record['document']):
                 return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
-        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
+        if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',
+                    'experiments.paired_training_prepare',
                     'experiments.workspace_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
                     'experiments.study_adopt'}:
             changed = summary.get('draft_changed')

@@ -19,6 +19,7 @@ from spectrumagent.storage import guard
 from .confirmation import command as confirmation_command
 from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning
 from .inputs import check_sources, load_input, sha256
+from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
 from .pipeline import SpectralPipeline
 from .sample_evaluation import FIXED_COHORT_SCORING
 from .schema import CNN1DConfig, ExperimentConfig, PLSDAConfig, RandomForestConfig, SVMConfig, StudySpec, grid_hint
@@ -349,14 +350,10 @@ def study_group_support(config, rows, kind):
     spec = config.train
     support = {label:set() for label in config.classes}
     # Use only label and group metadata. Spectral arrays remain unopened.
-    for path in spec.paths:
-        with np.load(path,allow_pickle=False) as archive:
-            labels, groups = archive[spec.labels_key], archive[spec.groups_key]
-        if labels.ndim!=1 or groups.shape!=labels.shape or groups.dtype.kind not in 'iuUS':
-            raise ValueError('NPZ 分组字段须为逐条对应的整型或字符串。')
-        groups = groups.astype(str)
-        if any(not value.strip() for value in groups):
-            raise ValueError('NPZ 分组字段含空组。')
+    for path in (file for source in spec.paths for file in archive_files(source)):
+        archive = load_archive_arrays(path, [spec.labels_key, spec.groups_key])
+        labels = archive_labels(archive[spec.labels_key], config.classes)
+        groups = archive_groups(archive[spec.groups_key], len(labels))
         for label in support:
             support[label].update(np.unique(groups[labels==label]))
     return {config.classes[label]:len(values) for label,values in support.items()}

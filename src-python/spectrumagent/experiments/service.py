@@ -288,6 +288,14 @@ class ExperimentService:
             elif path.parent.parent == (self.paths.exports/'csv-training').resolve():
                 from .csv_training import verified_output
                 item['csv_snapshot_id'] = verified_output(path, item['sha256'], self.paths.database)
+            elif path.parent.parent == (self.paths.exports/'archive-splits').resolve():
+                from .archive_split import verify_snapshot
+                digests = {spec.archive_split_manifest_sha256 for spec in (config.train, config.test)
+                           if spec.kind == 'npz' and spec.archive_split_manifest_sha256 and
+                           any(Path(value).resolve() == path for value in spec.paths)}
+                item['archive_split_id'] = verify_snapshot(path, item['sha256'],
+                                                           next(iter(digests)) if len(digests) == 1 else None,
+                                                           self.paths.database)
             else:
                 external_sources.append(path)
         if external_sources:

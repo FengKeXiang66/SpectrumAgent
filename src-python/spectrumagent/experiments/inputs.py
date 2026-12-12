@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 from spectrumagent.data import DataError
 from spectrumagent.data.readers import open_envi
+from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays, spectra_matrix, wavelengths_nm
 
 WAVELENGTH_UNITS = {
     'nm': ('nm', 'nanometers', 'nanometres'),
@@ -195,7 +196,7 @@ def roi_maps(path, shape, classes, header_hash=None):
     return regions, labels
 
 
-def archives(spec, target, check=None):
+def archives(spec, target, classes, check=None):
     arrays, labels, origins, manifest, seen = [], [], [], {}, set()
     for value in spec.paths:
         path = Path(value)
@@ -205,26 +206,28 @@ def archives(spec, target, check=None):
             if path in seen:
                 raise DataError("EXPERIMENT_INPUT_INVALID", "输入文件重复", path=str(path))
             seen.add(path)
-            with np.load(path, allow_pickle=False) as archive:
-                X, y = archive[spec.spectra_key].copy(), archive[spec.labels_key].copy()
-                waves = archive[spec.wavelengths_key]
-                if waves.shape != (len(target),) or not np.array_equal(waves, target):
-                    raise DataError("EXPERIMENT_AXIS_INVALID", "冻结光谱波长轴不匹配，不能按列号猜测")
-                groups = None
-                if spec.groups_key:
-                    values = archive[spec.groups_key]
-                    if values.shape != y.shape or values.dtype.kind not in 'iuUS':
-                        raise DataError('EXPERIMENT_GROUPS_INVALID', 'NPZ分组字段必须为逐条对应的整型或字符串')
-                    groups = values.astype(str).tolist()
-                    if any(not value.strip() for value in groups):
-                        raise DataError('EXPERIMENT_GROUPS_INVALID', 'NPZ分组字段含空组')
+            if spec.archive_split_manifest_sha256:
+                from .archive_split import verify_snapshot
+                verify_snapshot(path, manifest[str(path)]['sha256'], spec.archive_split_manifest_sha256)
+            keys = [spec.spectra_key, spec.labels_key, spec.wavelengths_key]
+            if spec.groups_key:
+                keys.append(spec.groups_key)
+            archive = load_archive_arrays(path, keys, check=check)
+            X = spectra_matrix(archive[spec.spectra_key])
+            y = archive_labels(archive[spec.labels_key], classes)
+            waves = wavelengths_nm(archive[spec.wavelengths_key], spec.wavelength_unit)
+            if waves.shape != (len(target),) or not np.array_equal(waves, target):
+                raise DataError("EXPERIMENT_AXIS_INVALID", "冻结光谱波长轴不匹配，不能按列号猜测")
+            if X.shape != (len(y), len(waves)):
+                raise ValueError('本字段（光谱）行数须与标签一致，列数须与波长数一致。')
+            groups = archive_groups(archive[spec.groups_key], len(y)) if spec.groups_key else None
             arrays.append(X)
             labels.append(y)
             group_key = 'group_id' if spec.csv_group_kind in ('source', 'batch') else 'sample_id'
             origins.extend({"source": str(path), "index": i, **({group_key:groups[i]} if groups is not None else {})}
                            for i in range(len(y)))
     if not arrays:
-        raise DataError("EXPERIMENT_INPUT_INVALID", "没有找到NPZ输入")
+        raise DataError("EXPERIMENT_INPUT_INVALID", "没有找到 NPZ 或 MAT 输入")
     return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit)
 
 
@@ -342,8 +345,11 @@ def image_samples(spec, target, classes, progress=None):
 
 def load_input(spec, target, classes, progress=None):
     try:
-        data = archives(spec, target, progress) if spec.kind == "npz" else image_samples(spec, target, classes, progress)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        data = archives(spec, target, classes, progress) if spec.kind == "npz" else image_samples(spec, target, classes, progress)
+    except ValueError as error:
+        detail = str(error) if str(error).startswith(('本字段', '检测到三维', 'MAT ', '目录内同时', '无法读取光谱')) else '无法按声明读取输入'
+        raise DataError('EXPERIMENT_INPUT_INVALID', detail) from error
+    except (OSError, KeyError, TypeError) as error:
         raise DataError("EXPERIMENT_INPUT_INVALID", "无法按声明读取输入", reason=str(error)) from error
     if (data.X.ndim != 2 or data.X.shape != (len(data.y), len(target)) or data.y.ndim != 1
             or not len(data.y) or data.X.dtype.kind not in "iuf" or data.y.dtype.kind not in "iu"
@@ -351,10 +357,6 @@ def load_input(spec, target, classes, progress=None):
         raise DataError("EXPERIMENT_INPUT_INVALID", "需要有限二维光谱、同长整数标签和声明类别")
     check_sources(data.sources, progress)
     return data
-
-
-def archive_files(path):
-    return sorted(path.rglob("*.npz")) if path.is_dir() else [path]
 
 
 def sample_ids(spec):
@@ -377,7 +379,7 @@ def split_preflight(config, fingerprints=None, *, check=None):
         if spec.kind == 'npz':
             files.update(source_path(file) for value in spec.paths for file in archive_files(Path(value)))
             if not files:
-                raise DataError('EXPERIMENT_INPUT_INVALID', '没有找到 NPZ 输入')
+                raise DataError('EXPERIMENT_INPUT_INVALID', '没有找到 NPZ 或 MAT 输入')
             content_files.update(files)
         else:
             for member in spec.members:
@@ -392,6 +394,9 @@ def split_preflight(config, fingerprints=None, *, check=None):
             key = str(file)
             if key not in paths:
                 paths[key] = fingerprints[key]['sha256'] if fingerprints is not None else sha256(file, check)
+            if spec.kind == 'npz' and spec.archive_split_manifest_sha256:
+                from .archive_split import verify_snapshot
+                verify_snapshot(file, paths[key], spec.archive_split_manifest_sha256)
         sides.append((files, originals, content_files, *sample_ids(spec)))
     (train, train_images, train_content, train_ids, train_known), (test, test_images, test_content, test_ids, test_known) = sides
     test_by_digest = {}

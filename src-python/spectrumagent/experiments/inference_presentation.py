@@ -53,7 +53,7 @@ def display_groups(document, model, waiting=False):
     parameters = model.get('parameters') or {}
     if parameters.get('kind') == 'cnn1d':
         field('模型与输入','模型类型',parameters,'kind',lambda _: f"1D-CNN · {parameters['epochs']} 轮")
-    field('模型与输入','输入格式',spec,'kind',lambda value:{'npz':'NPZ 光谱','envi':'ENVI 原图','csv':'CSV 光谱表'}.get(value,value))
+    field('模型与输入','输入格式',spec,'kind',lambda value:{'npz':'NPZ / MAT 光谱','envi':'ENVI 原图','csv':'CSV 光谱表'}.get(value,value))
     if spec.get('table_ids'):
         field('模型与输入','输入源',spec,'table_ids',lambda ids:'、'.join(f'项目 CSV {identifier[:8]}' for identifier in ids))
     else:
@@ -69,7 +69,7 @@ def display_groups(document, model, waiting=False):
     field('模型与输入','排除规则引用',spec,'exclusions_ref')
     field('模型与输入','文件排除规则',spec,'exclusions',
           lambda value:f"前缀 {len(value.get('prefixes', []))} 项 · 关键词 {len(value.get('name_fragments', []))} 项 · 编码 {len(value.get('codes', {}))} 项" if value else '未启用')
-    field('光谱处理','原图波长单位',spec,'wavelength_unit',lambda value:'µm' if value=='um' else value)
+    field('光谱处理','输入波长单位',spec,'wavelength_unit',lambda value:'µm' if value=='um' else value)
     for key, label in (('mapping_window_nm','映射窗口'),('nearest_tolerance_nm','最近通道容差')):
         field('光谱处理',label,spec,key,lambda value:number(value)+' nm')
     waves = model.get('wavelengths_nm')

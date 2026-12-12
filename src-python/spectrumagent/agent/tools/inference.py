@@ -24,6 +24,7 @@ class NPZDraft(ToolInput):
     source_refs: list[Reference] | None = None
     spectra_key: str | None = None
     wavelengths_key: str | None = None
+    wavelength_unit: Literal['nm', 'um'] | None = None
     input_stage: Literal['spectra','neighborhood_mean'] | None = None
     neighborhood: int | None = None
     evaluation_unit: Literal['spectrum','center_pixel'] | None = None
@@ -87,7 +88,7 @@ def register_inference(registry, dialogue):
                       '只退出尚未提交的推理草稿。后台推理只能由用户在任务卡取消。', cancel)
     registry.register('experiments.inference_get',NoArguments,'读取本会话推理草稿、修订号、模型与待补字段；不执行预测',
                       lambda args:dialogue.view(owner_session.get()))
-    registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
+    registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
                       lambda args:dialogue.inspect(owner_session.get(),args.source_ref))
     registry.register('experiments.inference_update',InferenceUpdate,
                       '只保存用户给出的推理输入定义，不启动计算；复用归档模型的已拟合预处理。未提及的可选字段省略，null不删除既有值（saturation除外）；评价单位和邻域自动继承。新推理用reset=true；SG等模型参数不能修改。',

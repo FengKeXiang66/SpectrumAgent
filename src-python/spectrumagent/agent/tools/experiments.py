@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Union
 from pydantic import Field, FiniteFloat, ValidationError, model_validator
 
 from . import ToolInput, NoArguments, Reference
-from ..tool_context import owner_session, owner_turn
+from ..tool_context import owner_session, owner_turn, request_control
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import SourceKind
 from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
@@ -44,6 +44,7 @@ class ArchiveDraft(ToolInput):
     spectra_key: str | None = None
     labels_key: str | None = None
     wavelengths_key: str | None = None
+    wavelength_unit: Literal['nm', 'um'] | None = None
     groups_key: str | None = None
     input_stage: Literal['spectra', 'neighborhood_mean'] | None = None
     neighborhood: int | None = None
@@ -289,6 +290,27 @@ class WorkspaceSplit(ToolInput):
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)]
 
 
+class ArchiveSplit(AdviceOnly):
+    source_ref: Reference
+    spectra_key: str
+    labels_key: str
+    wavelengths_key: str
+    wavelength_unit: Literal['nm', 'um']
+    groups_key: str | None = None
+    test_fraction: Annotated[FiniteFloat, Field(ge=0.05, le=0.5)]
+    split_mode: Literal['tail', 'random'] = 'tail'
+    seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
+    input_stage: Literal['spectra', 'neighborhood_mean'] = 'spectra'
+    neighborhood: Annotated[int, Field(ge=1)] = 1
+    evaluation_unit: Literal['spectrum', 'center_pixel'] = 'spectrum'
+
+    @model_validator(mode='after')
+    def stage_matches(self):
+        if self.neighborhood % 2 != 1 or (self.input_stage == 'spectra' and self.neighborhood != 1):
+            raise ValueError('空间邻域须为正奇数，未做空间均值的光谱只支持单谱。')
+        return self
+
+
 class CsvSplit(ToolInput):
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = None
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
@@ -306,6 +328,13 @@ def csv_split(dialogue, args):
     from spectrumagent.experiments.csv_training import split_csv
 
     return split_csv(dialogue, dialogue.service.paths, owner_session.get(), **args.model_dump())
+
+
+def archive_split(dialogue, args):
+    from spectrumagent.experiments.archive_split import prepare
+
+    control = request_control.get()
+    return prepare(dialogue, owner_session.get(), args, check=control.check if control else None)
 
 
 def workspace_split(dialogue, args):
@@ -389,8 +418,6 @@ def register_experiments(registry, dialogue):
                 'draft_advice': args.advice}
 
     def data_profile(args):
-        from ..tool_context import request_control
-
         control = request_control.get()
         return dialogue.data_profiles.run(owner_session.get(), args.source_kind, args.table_id,
                                           check=control.check if control else lambda: None)
@@ -435,6 +462,9 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.csv_split', CsvSplit,
                       '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',
                       lambda args: csv_split(dialogue, args))
+    registry.register('experiments.archive_split', ArchiveSplit,
+                      '从用户指定的单个 NPZ 或 MAT 切分训练测试快照并生成审阅草稿。单位和测试比例必须明确，不启动训练。',
+                      lambda args: archive_split(dialogue, args))
     registry.register('experiments.study_prepare', StudySpec,
                       '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
                       lambda args: study_prepare(dialogue, args))
@@ -443,7 +473,7 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.csv_import_draft', CsvImportDraft, '增量更新 CSV 导入审阅卡，只填用户明确的声明，不发布',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args, draft=True))
     registry.register('experiments.input_inspect', InspectInput,
-                      '检查用户提供的输入源引用；只返回文件类型、NPZ字段及维度，不返回谱值、路径或材质猜测',
+                      '检查用户提供的输入源引用；只返回文件类型、NPZ 或 MAT 字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))
     registry.register('experiments.draft_update', DraftUpdate,
                       '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'

@@ -119,7 +119,7 @@ class DatasetIntake:
             return self.generate(machine, content, 'list', state)
         explicit_experiment = bool(workspace_training_requested(text)
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
-                                   or any(Path(path).suffix.lower() == '.npz' for path in paths))
+                                   or any(Path(path).suffix.lower() in {'.npz', '.mat'} for path in paths))
         active = state and state['stage'] not in {'imported', 'cancelled', 'labels'}
         new_request = bool(IMPORT_REQUEST.search(text))
         discussion = bool(re.search(r'为什么|为何|如何|怎么|是否|能否|能不能|不要(?:再)?导入|先不导入', text))

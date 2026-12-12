@@ -15,12 +15,15 @@ test('drop sanitization preserves order and counts invalid and excess paths sepa
 test('extensions format an empty draft while nonempty text only gets quoted paths appended', () => {
   const csv = 'D:\\中文 目录\\光谱.CSV', csv2 = 'D:\\B.csv';
   const npz = 'D:\\A.NpZ', npz2 = 'D:\\B.npz';
+  const mat = 'D:\\样品.MAT';
   const hdr = 'D:\\A.HDR', dir = 'D:\\项目.v2\\批次 1', json = 'D:\\A.json';
   for (const [input, paths, output] of [
     ['', [csv], '导入并检查 CSV "' + csv + '"'],
     ['  ', [csv, csv2], '导入并检查 CSV "' + csv + '" "' + csv2 + '"'],
     ['', [npz], '检查光谱文件 "' + npz + '"'],
     ['', [npz, npz2], '检查光谱文件 "' + npz + '" "' + npz2 + '"'],
+    ['', [mat], '检查光谱文件 "' + mat + '"'],
+    ['', [npz, mat], '检查光谱文件 "' + npz + '" "' + mat + '"'],
     ['', [hdr], '导入路径 "' + hdr + '" 下的数据'],
     ['', [dir], '导入路径 "' + dir + '" 下的数据'],
     ['', [json], '"' + json + '"'],
@@ -47,7 +50,7 @@ test('welcome offers multi-format file selection and describes dropping paths in
     const {default: Welcome} = await vite.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
     const session = {projectId:'one',projects:[{id:'one',name:'测试项目'}],canSend:true,state:{pending:null}};
     const html = renderToStaticMarkup(createElement(Welcome,{session,onImportFile(){}}));
-    assert.match(html,/选择文件导入（ENVI \/ CSV \/ NPZ）/);
-    assert.match(html,/CSV \/ ENVI \/ NPZ 文件或目录拖入对话区，核对路径后点击发送/);
+    assert.match(html,/选择文件导入（ENVI \/ CSV \/ NPZ \/ MAT）/);
+    assert.match(html,/CSV \/ ENVI \/ NPZ \/ MAT 文件或目录拖入对话区，核对路径后点击发送/);
   } finally { await vite.close(); }
 });
