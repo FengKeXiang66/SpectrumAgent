@@ -41,10 +41,12 @@ test('profile renders matrices, switches selected metric, and gracefully handles
     assert.match(render(selected),/欧氏距离.*受亮度影响/s);
     const buttons=renderToStaticMarkup(createElement(ProfileMetricButtons,{metric:selected,select(){},available}));
     assert.match(buttons,/aria-pressed="true">欧氏距离/);
-    const plain=renderToStaticMarkup(createElement(ProfileDetails,{metric:'sam_deg',
+    const details=renderToStaticMarkup(createElement(ProfileDetails,{profile,metric:selected,onSelectMetric(){}}));
+    assert.match(details,/aria-label="距离指标".*aria-pressed="true">欧氏距离.*<section aria-label="欧氏距离">.*类间中心距离.*Top 差异波段/s);
+    const plain=renderToStaticMarkup(createElement(ProfileDetails,{metric:'sam_deg',onSelectMetric(){},
       profile:{...profile,distances:{},distance_note:'暂无分类标签',top_bands:[],band_note:'无法计算 F 值'}}));
     assert.match(plain,/暂无分类标签.*无法计算 F 值/s);
-    assert.doesNotMatch(plain,/类内样本到本类中心的距离|类间中心距离|Top 差异波段/);
+    assert.doesNotMatch(plain,/距离指标|类内样本到本类中心的距离|类间中心距离|Top 差异波段/);
     assert.match(renderToStaticMarkup(createElement(Card,{sessionId:'one',profileId:'another',enabled:true})),/正在读取体检结果/);
   } finally {await vite.close();}
 });

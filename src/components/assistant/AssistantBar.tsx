@@ -1,4 +1,5 @@
-import { useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { formatDroppedPaths, isDropInside, MAX_DROPPED_PATHS, sanitizeDroppedPaths } from './chat-drop';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -114,8 +115,8 @@ const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:
 
 type AssistantBarProps={session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
-  onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,onOpenExtraction}:AssistantBarProps) {
+  active?:boolean;onOpenExtraction?:()=>void};
+export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -123,18 +124,70 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
-  const editDraft=(prompt:string)=>{setContent(prompt);input.current?.focus();};
+  const container = useRef<HTMLElement>(null);
+  const contentRef = useRef(content);
+  useLayoutEffect(() => { contentRef.current = content; }, [content]);
+  const [dragOver, setDragOver] = useState(false);
+  const editDraft = useCallback((prompt:string) => {
+    contentRef.current = prompt;
+    setContent(prompt);
+    const field = input.current;
+    field?.focus();
+    if (field) requestAnimationFrame(() => {
+      if (document.activeElement === field && field.value === prompt)
+        field.setSelectionRange(prompt.length, prompt.length);
+    });
+  }, [input, setContent]);
+  useEffect(() => {
+    if (!active || !enabled || !session.projectId || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const clear = () => setDragOver(false);
+    window.addEventListener('blur', clear);
+    void (async () => {
+      const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+      if (disposed) return;
+      const stop = await getCurrentWebview().onDragDropEvent(({payload}) => {
+        if (disposed || !container.current) return;
+        if (payload.type === 'leave') return clear();
+        const inside = isDropInside(payload.position, container.current.getBoundingClientRect(), window.devicePixelRatio || 1);
+        if (payload.type !== 'drop') return setDragOver(inside);
+        clear();
+        if (!inside) return;
+        const clean = sanitizeDroppedPaths(payload.paths);
+        if (!clean.paths.length) {
+          setPickerError('没有可填入的路径，请选择非空且不含换行或双引号的路径。');
+          return;
+        }
+        editDraft(formatDroppedPaths(contentRef.current, clean.paths));
+        const notes = [];
+        if (clean.rejected) notes.push(`已忽略 ${clean.rejected} 个无效路径。`);
+        if (clean.truncated) notes.push(`每次最多填入 ${MAX_DROPPED_PATHS} 个路径，另有 ${clean.truncated} 个未填入。`);
+        setPickerError(notes.join(''));
+      });
+      if (disposed) stop();
+      else unlisten = stop;
+    })().catch(() => {
+      if (!disposed) setPickerError('拖放暂不可用，请使用“选择目录”或“选择文件”。');
+    });
+    return () => {
+      disposed = true;
+      window.removeEventListener('blur', clear);
+      unlisten?.();
+      clear();
+    };
+  }, [active, enabled, session.projectId, editDraft]);
   const prepareInference=(modelId:string)=>editDraft('使用模型 '+modelId+' 进行推理，数据目录为');
   const sendAction:SendAction=session.sendAction;
   async function pickPath(directory:boolean, importing = false){
     setPickerError('');
     const ticket = session.currentEpoch();
     try{
-      const selected=await open({title:directory?'选择数据目录':importing?'选择 ENVI 头文件（同目录保留对应数据文件）':'选择数据文件',directory,multiple:false,
-        ...(!directory&&importing?{filters:[{name:'ENVI 头文件',extensions:['hdr']}]}:{})});
+      const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ）':'选择数据文件',directory,multiple:false,
+        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','csv','npz']}]}:{})});
       if (!session.isCurrentEpoch(ticket)) return;
-      if(typeof selected==='string')editDraft(importing && !content.trim() ? '导入路径 "'+selected+'" 下的数据'
-        : (content.trimEnd()+' "'+selected+'"').trimStart());
+      if(typeof selected==='string')editDraft(directory && importing && !contentRef.current.trim() ? '导入路径 "'+selected+'" 下的数据'
+        : formatDroppedPaths(contentRef.current, [selected]));
     }catch{if (session.isCurrentEpoch(ticket)) setPickerError('无法打开文件选择器，请重试。');}
   }
   const renderCheck = (state: { pending: PendingCheck; busy: boolean }) => <section className="agent-check" aria-label="人工确认">
@@ -160,12 +213,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     <div className="assistant-content"><p>请在左侧填写项目名称并选择保存位置，然后点击“创建项目并开始”。</p>
       <p>创建后即可导入 ENVI 数据、进行标注，并在项目中保存导出文件和对话上下文。</p></div>
   </section>;
-  return <section className="assistant-bar" aria-label="S01 助手">
+  return <section className="assistant-bar" ref={container} data-drag-over={dragOver || undefined} aria-label="S01 助手">
     <header className="assistant-heading"><div className="assistant-heading-context"><h2>编排助手</h2>
       <p>项目：<strong>{currentProjectName(session)}</strong><span aria-hidden="true"> / </span>
         当前对话：{session.loading ? '正在加载…' : session.active?.title || (state.entries.length ? '未命名对话' : '新对话')}</p>
     </div>
     </header>
+    {dragOver && <p className="assistant-drop-banner" role="status">松开即可将本地路径填入输入框（不会自动发送）</p>}
     <div className="assistant-content">
     {!state.entries.length && !session.loading && <ProjectWelcome session={session}
       onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}

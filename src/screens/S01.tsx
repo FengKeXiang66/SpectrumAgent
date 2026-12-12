@@ -117,7 +117,7 @@ export default function S01({ session }: { session: AssistantSession }) {
             onClick={()=>openTab(key as WorkTab)}>{title}</button>)}
         </nav>
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
-        <AssistantBar session={session} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
+        <AssistantBar session={session} active={tab === 'guide'} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
           onOpenExtraction={()=>{setExtractionOpen(true);openTab('tables');}}/>
       </div>
       {tab!=='guide'&&<div className="work-panel assistant-main-view">

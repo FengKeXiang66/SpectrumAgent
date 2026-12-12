@@ -15,10 +15,10 @@ export default function ProjectWelcome({session, onImport, onImportFile, onEdit,
     </ol>
     <div className="work-actions">
       <button type="button" disabled={disabled} onClick={onImport}>选择目录导入数据</button>
-      {onImportFile && <button type="button" disabled={disabled} onClick={onImportFile}>选择 ENVI 文件导入</button>}
+      {onImportFile && <button type="button" disabled={disabled} onClick={onImportFile}>选择文件导入（ENVI / CSV / NPZ）</button>}
       <button type="button" disabled={disabled} onClick={() => onEdit('查看已导入的数据')}>查看项目数据</button>
       <button type="button" disabled={disabled} onClick={onHistory}>查看本项目模型与结果</button>
     </div>
-    <p className="project-welcome-note">选择导入入口后，填写路径并发送。继续未完成的步骤，请打开左侧原对话。</p>
+    <p className="project-welcome-note">支持直接将 CSV / ENVI / NPZ 文件或目录拖入对话区，核对路径后点击发送。继续未完成的步骤，请打开左侧原对话。</p>
   </section>;
 }

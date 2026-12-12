@@ -33,9 +33,10 @@ function Matrix({stat,ratio}:{stat:DataProfileDistance;ratio:boolean}) {
   </table></div>;
 }
 
-export function ProfileDetails({profile,metric}:{profile:DataProfile;metric:DataProfileMetric}) {
+export function ProfileDetails({profile,metric,onSelectMetric}:{profile:DataProfile;metric:DataProfileMetric;onSelectMetric?:(value:DataProfileMetric)=>void}) {
   const {quality,wavelength_range_nm:range}=profile;
   const stat = profile.distances[metric];
+  const available = metrics.filter(key => !!profile.distances[key]);
   return <>
     <p><strong>{profile.source_name}</strong> · {sources[profile.source_kind]}</p>
     <p>{profile.source_note}</p>
@@ -55,6 +56,7 @@ export function ProfileDetails({profile,metric}:{profile:DataProfile;metric:Data
         <td>{(row.fraction*100).toFixed(1)}%</td><td>{row.selected_count} / {row.valid_count}</td></tr>)}</tbody>
     </table></div>}
     {profile.distance_note&&<p>{profile.distance_note}</p>}
+    {available.length > 0 && onSelectMetric && <ProfileMetricButtons metric={metric} select={onSelectMetric} available={available}/>}
     {stat&&<section aria-label={metricLabels[metric]}>
       <h4>{metricLabels[metric]}</h4><p>{stat.explanation}</p>
       {stat.note&&<p>{stat.note}</p>}
@@ -119,9 +121,7 @@ export default function DataProfileCard({sessionId,profileId,enabled}:Props) {
     {error&&<p role="alert">{error} <button type="button" disabled={!enabled} onClick={()=>setRetry(retry+1)}>重试</button></p>}
     {!profile&&!error&&<p role="status">{enabled?'正在读取体检结果…':'等待本机引擎恢复。'}</p>}
     {profile&&<>
-      <ProfileDetails profile={profile} metric={metric}/>
-      {metrics.some(key=>profile.distances[key])&&<ProfileMetricButtons metric={metric} select={setMetric}
-        available={metrics.filter(key=>!!profile.distances[key])}/>}
+      <ProfileDetails profile={profile} metric={metric} onSelectMetric={setMetric}/>
       {profile.plots.map(name=><ProfilePlot key={name} name={name} sessionId={sessionId} profileId={profileId} enabled={enabled}/>)}
     </>}
   </section>;

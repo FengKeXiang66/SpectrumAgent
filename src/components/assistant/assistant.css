@@ -204,6 +204,8 @@
 .assistant-references p { margin: 4px 0; }
 
 .assistant-bar { border: 1px solid #e2e7ed; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px #16202a0a; overflow-wrap: anywhere; display: flex; flex-direction: column; flex: 1; min-height: 100px; overflow: hidden; }
+.assistant-bar[data-drag-over="true"] { border-style: dashed; border-color: #1973ad; }
+.assistant-drop-banner { margin: 0; padding: 6px 14px; color: #125779; background: #e8f4fb; font-size: 13px; }
 .assistant-bar h2 { margin: 0; padding: 13px 18px; flex: none; font-size: 15px; font-weight: 600; letter-spacing: .02em; color: #0a5670; }
 .assistant-content { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 16px 18px; background: #f7f9fb; }
 .assistant-content > small { margin-left: 8px; color: #52616a; }
