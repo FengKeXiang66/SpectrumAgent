@@ -695,17 +695,19 @@ class InferenceDialogue:
                     or row['reviewed_revision']!=row['revision'] or row['review_turn']==turn or not row['review']):
                 raise DataError('INFERENCE_CONFIRMATION_REQUIRED','当前没有待确认推理方案。请先展示并审阅新的推理方案。')
             target = ('inference', row['revision'], row['review_turn'])
-            with connect_database(self.database) as db:
-                db.execute('BEGIN IMMEDIATE')
-                if self.base.confirmation(owner, db) != target or confirmation is not None and confirmation != target:
-                    raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '当前推理方案没有等待确认，请重新审阅。')
-                self.base.clear_confirmation(db, owner, 'inference')
+            def claim():
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if self.base.confirmation(owner, db) != target or confirmation is not None and confirmation != target:
+                        raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '当前推理方案没有等待确认，请重新审阅。')
+                    self.base.clear_confirmation(db, owner, 'inference')
+
             config = self.config(owner)
             reviewed = json.loads(row['review'])
             from hashlib import sha256
             if reviewed.get('config_sha256') != sha256(config.model_dump_json().encode()).hexdigest():
                 raise DataError('INFERENCE_SOURCE_CHANGED','推理配置或预设已变化，请重新审阅')
-            result = self.service.submit(owner,config,reviewed)
+            result = self.service.submit(owner, config, reviewed, claim=claim)
             with connect_database(self.database) as db:
                 db.execute('UPDATE inference_draft SET run_id=?,active=0 WHERE session_id=?',(result['inference_run_id'],owner))
                 self.base.set_focus(db, owner, 'inference', result['model_id'], result['inference_run_id'])

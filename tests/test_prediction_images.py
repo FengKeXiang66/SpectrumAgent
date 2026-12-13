@@ -8,7 +8,7 @@ import joblib
 import numpy as np
 import pytest
 from spectral.io import envi
-from test_csv_primary_store import csv_env,application,workspace
+from test_csv_primary_store import frozen_csv_env as csv_env,application,workspace
 from test_spectral_extraction import document,region
 from spectrumagent.annotation.labels import LabelStore,SimpleLabelRequest
 from spectrumagent.csv_store.store import json_bytes

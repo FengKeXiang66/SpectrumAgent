@@ -84,6 +84,11 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert not base.study.has_active(sid)
     action(client, sid, 'study_confirm', study_preview_id=str(uuid4()))
     assert not base.study.has_active(sid)
+    with base.service.lock:
+        busy = action(client, sid, 'study_confirm', study_preview_id=preview['study_preview_id'])
+    retained = step(busy, 'experiments.study_preview_retained')
+    assert retained['retained_study_preview_id'] == preview['study_preview_id']
+    assert not base.study.has_active(sid)
     study = step(action(client, sid, 'study_confirm', study_preview_id=preview['study_preview_id']), 'experiments.study')
     study_id = study['study_id']
     assert until(base.study, sid, study_id)['status'] == 'succeeded'
@@ -91,6 +96,8 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     draft = step(action(client, sid, 'study_adopt', study_id=study_id, candidate_id=result['best']),
                  'experiments.draft_presentation')
     assert draft['draft_ready'] and draft['draft_review_token']
+    query = step(send(client, sid, content='查询寻优结果'), 'experiments.study')
+    assert query['study_query'] and query['study_id'] == study_id
     action(client, sid, 'experiment_confirm', revision=draft['draft_revision'], review_token=str(uuid4()))
     assert not base.tasks.active(sid)
     request = str(uuid4())

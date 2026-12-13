@@ -54,7 +54,7 @@ class ProjectResults:
                         created = db.execute('SELECT created_at FROM project WHERE id=?', (identifier,)).fetchone()[0]
                         updated = db.execute('SELECT MAX(updated_at) FROM agent_session WHERE project_id=?', (identifier,)).fetchone()[0]
                     summaries.append(dict(**project, model_count=sum(r['status']=='succeeded' and
-                        r['kind'] in {'experiment','csv_model','legacy_model'} for r in rows),
+                        r['kind'] in {'experiment','legacy_model'} for r in rows),
                         active_count=sum(r['status'] in {'queued','running','registered'} for r in rows),
                         attention_count=sum(r['status'] in {'failed','interrupted','unreadable','needs_reconciliation'} for r in rows),
                         updated_at=max([timestamp(created), timestamp(updated)]+[r['created_at'] for r in rows]), error=None))
@@ -74,8 +74,7 @@ class ProjectResults:
             tasks = [(r[0], document(r[1])) for r in db.execute(
                 'SELECT t.session_id,t.snapshot FROM experiment_task t JOIN agent_session s ON s.id=t.session_id WHERE s.project_id=?', (project,))]
             studies = [r[0] for r in db.execute("SELECT resource_id FROM project_resource WHERE project_id=? AND kind='study'", (project,))]
-            publications = {r[0]: document(r[1]) for r in db.execute('SELECT id,document FROM spectral_table_run WHERE project_id=?', (project,))}
-            operations = db.execute('''SELECT o.operation_id,o.status,o.created_at,o.receipt_json,i.session_id,i.document_json
+            operations = db.execute('''SELECT o.operation_id,o.status,o.created_at,i.session_id,i.document_json
                 FROM business_operation o JOIN business_operation_intent i USING(operation_id)
                 WHERE i.project_id=? ORDER BY o.created_at,o.operation_id''', (project,)).fetchall()
         rows = []
@@ -123,21 +122,11 @@ class ProjectResults:
                     state.get('started_at'), state.get('session_id'), phase=state.get('phase'))
             except (DataError, OSError, ValueError):
                 add('study', identifier, 'study', '寻优归档不可读', 'unreadable')
-        for identifier, status, created, receipt, sid, raw in operations:
+        for identifier, status, created, sid, raw in operations:
             intent = document(raw).get('intent', {})
             operation, parameters = intent.get('operation', {}), intent.get('parameters', {})
-            adapter = operation.get('adapter')
-            kind, category = {'csv.modeling': ('csv_model', 'training'),
-                'prediction.csv_model': ('prediction', 'inference'),
-                'csv.preprocessing': ('preprocessing', 'preprocessing')}.get(adapter, (None, None))
             if (operation.get('canonical_id') or '').startswith('spectral.extract.'):
-                kind, category = 'extraction', 'extraction'
-            if not kind:
-                continue
-            saved = publications.get(identifier, {})
-            add(kind, identifier, category, saved.get('name') or parameters.get('name') or
-                {'csv_model':'CSV 模型训练', 'prediction':'新数据预测', 'preprocessing':'CSV 预处理', 'extraction':'光谱提取'}[kind],
-                status, created, sid, model=saved.get('model'), metrics=(saved.get('metrics') or {}).get('test', {}))
+                add('extraction', identifier, 'extraction', parameters.get('name') or '光谱提取', status, created, sid)
         # Keep already-saved image regression results discoverable; no new training path.
         for run in self.state.training_runs.list():
             add('legacy_model', run['id'], 'training', '影像'+('回归' if run['task']=='regression' else '分类')+' · '+run['id'][:8],
@@ -198,15 +187,10 @@ class ProjectResults:
             caller = Caller.model_validate(intent['caller'])
             if caller.project_id != project or caller.session_id != row['session_id']:
                 raise projects.denied()
-            if kind == 'csv_model':
-                data = self.state.csv_modeling.artifacts_for(caller, identifier).read(caller, identifier)
-            elif kind == 'prediction':
-                data = self.state.prediction.artifacts.read(caller, identifier)
-            else:
-                from .tasks import ledger
-                with connect_database(self.database) as db:
-                    record = self.state.task_protocol._record(db, caller, identifier)
-                    data = dict(parameters=intent['parameters'], receipt=ledger.receipt(db, record))
+            from .tasks import ledger
+            with connect_database(self.database) as db:
+                record = self.state.task_protocol._record(db, caller, identifier)
+                data = dict(parameters=intent['parameters'], receipt=ledger.receipt(db, record))
         return dict(project_id=project, item=row, data=data)
 
     def plot(self, project, kind, identifier, name):

@@ -75,11 +75,6 @@ def make_router(paths,service=None):
     service=service or SpectralTables(paths)
     router=APIRouter(prefix='/api/v1/agent/spectral-tables',tags=['spectral-tables'])
     router.add_api_route('',service.list,methods=['GET'])
-    def execute(operation,body):
-        try:
-            return operation(body)
-        except ValueError:
-            raise DataError('SPECTRAL_TABLE_PARAMETERS','参数与当前样本、波段或类别数量不兼容，请核对预处理和模型参数') from None
     @router.post('/inspect')
     def inspect(body:Inspect): return service.inspect(body)
     def intake(request,session_id):
@@ -167,10 +162,4 @@ def make_router(paths,service=None):
         raw=service.csv_store.download(body.table_id,body.filename)
         return Response(raw,media_type='application/octet-stream',headers={
             'Content-Disposition':f'attachment; filename="{body.filename}"','X-Content-SHA256':sha(raw)})
-    @router.post('/preprocess')
-    def preprocess(body:Transform): return execute(service.preprocess,body)
-    @router.post('/train')
-    def train(body:Train): return execute(service.train,body)
-    @router.post('/predict')
-    def predict(body:Predict): return execute(service.predict,body)
     return router

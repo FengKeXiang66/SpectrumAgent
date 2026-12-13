@@ -28,10 +28,16 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     if (tool === 'experiments.draft_presentation' || tool === 'experiments.inference_presentation') latestDraft = index;
     if (['experiments.run', 'experiments.inference_run', 'experiments.draft_cancelled',
       'experiments.inference_draft_cancelled'].includes(tool)) latestDraft = -1;
+    const studySubmitted = tool === 'experiments.study' && summary.study_query !== true;
+    if (tool === 'experiments.study_preview' || studySubmitted) latestDraft = -1;
     if (tool === 'experiments.study_preview') latestStudyPreview = index;
-    if (summary.study_preview_invalidated === true ||
-      ['experiments.study', 'experiments.study_preview_cancelled', 'experiments.run'].includes(tool)) latestStudyPreview = -1;
+    if (tool === 'experiments.draft_presentation' ||
+        (tool === 'experiments.inference_presentation' && inferenceDraft(summary)?.editable))
+      latestStudyPreview = -1;
+    if (summary.study_preview_invalidated === true || studySubmitted ||
+      ['experiments.study_preview_cancelled', 'experiments.run'].includes(tool)) latestStudyPreview = -1;
     if (typeof summary.archived_experiment_id === 'string' && (summary.status === undefined || summary.status === 'succeeded')) {
+      studyId = undefined;
       experimentId = summary.archived_experiment_id;
       modelId = typeof summary.model_id === 'string' ? summary.model_id : experimentId;
     }
@@ -52,6 +58,7 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     if (status !== 'succeeded') return;
     const id = observed?.experimentId ?? summary.experiment_id;
     if (typeof id === 'string') {
+      studyId = undefined;
       experimentId = id;
       modelId = typeof summary.model_id === 'string' ? summary.model_id : id;
     }
@@ -125,6 +132,8 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
   const draft = entries[cards.latestDraft];
   const study = entries[cards.latestStudyPreview];
   const intake = entries[cards.latestIntake];
+  if (cards.runningInference) return guide('inference_draft', 4, '请在推理任务卡查看进度和结果。');
+  if (cards.running) return guide('ready_for_training', 3, '请在任务卡查看寻优或训练进度。');
   if (draft?.event === 'step' && draft.data.tool === 'experiments.inference_presentation') {
     const inference = inferenceDraft(draft.data.result_summary);
     if (inference?.editable === true) {
@@ -140,7 +149,6 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     return guide('study_preview', 3, firstLine(study_overview) || '请审阅当前寻优方案。', ...actions,
       action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, action('取消寻优'));
   }
-  if (cards.runningInference) return guide('inference_draft', 4, '请在推理任务卡查看进度和结果。');
   if (draft?.event === 'step' && draft.data.tool === 'experiments.draft_presentation') {
     const { draft_ready, draft_todo, draft_revision, wavelength_label, study_folds } = draft.data.result_summary;
     const todo = firstLine(draft_todo);
@@ -166,6 +174,8 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     if (!suggestions.length) suggestions.push(action('补齐训练方案', '请告诉我当前训练方案还需要补充哪些信息'));
     return guide('training_draft_incomplete', 2, todo || '请核对训练方案缺项。', ...suggestions);
   }
+  if (cards.studyId) return guide('archived_result', 4, '寻优结果已保存。可核对候选后配置正式训练。',
+    action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);
   if (cards.experimentId) return guide('archived_result', 4, '归档实验 ' + cards.experimentId.slice(0, 8) + ' 可供分析。',
     action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'),
     backToTraining,
@@ -173,8 +183,6 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
     action('基于归档实验数据寻优', '基于此数据寻优 ' + cards.experimentId),
     action('使用已归档模型推理', '使用模型 ' + cards.modelId + ' 进行推理，数据目录为 '));
-  if (cards.studyId) return guide('archived_result', 4, '寻优结果已保存。可核对候选后配置正式训练。',
-    action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);
   const receipt = intake?.event === 'done' ? intake.data.data_intake : undefined;
   if (receipt && ['choose_mode', 'need_images', 'need_annotations', 'review', 'labels'].includes(receipt.stage)) {
     const notes = {choose_mode:'请在对话卡中选择导入方式。', need_images:'请补充原图位置。',
@@ -186,12 +194,10 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
   }
   const savedLabels = records.some(record => record.workflow_status === 'need_preprocess' || record.workflow_status === 'ready');
   if ((receipt?.ready_count ?? 0) > 0 || catalogPhase === 'ready' && savedLabels) {
-    return guide('ready_for_training', cards.running ? 3 : 2, cards.running ? '请在任务卡查看寻优或训练进度。' : '本项目已有保存的标注。',
-      ...(cards.running ? [action('查询实验结果')] : [training,
-        action('按名称挑选训练数据', '列出已导入数据，我按名称挑一部分建立分类训练方案'),
-        ...(records.some(record => record.workflow_status === 'need_annotation') ? [annotate] : [])]));
+    return guide('ready_for_training', 2, '本项目已有保存的标注。', training,
+      action('按名称挑选训练数据', '列出已导入数据，我按名称挑一部分建立分类训练方案'),
+      ...(records.some(record => record.workflow_status === 'need_annotation') ? [annotate] : []));
   }
-  if (cards.running) return guide('ready_for_training', 3, '请在任务卡核对寻优或训练状态。', action('查询实验结果'));
   if (receipt?.stage === 'imported' && receipt.imported_count > 0 && receipt.ready_count === 0) {
     return guide('awaiting_annotation', 1, '本次导入的数据尚未保存标注。', listData, annotate);
   }

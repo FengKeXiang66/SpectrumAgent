@@ -217,11 +217,6 @@ pub struct SessionQuery {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
-    Prediction { action: String, body: Value },
-    PredictionDownload { session_id: String, run_id: String, filename: String, destination: String },
-    CsvModeling { action: String, #[serde(default)] body: Option<Value> },
-    CsvModelDownload { session_id: String, run_id: String, filename: String, destination: String },
-    CsvPreprocessing { action: String, #[serde(default)] body: Option<Value> },
     Extractions { action: String, #[serde(default)] body: Option<Value> },
     OperatorPrompts { id: String, action: String, prompt_id: Option<String>, cube_id: Option<String>, body: Option<Value> },
     SpectralTables { action: String, #[serde(default)] body: Option<Value> },
@@ -357,39 +352,6 @@ fn page_limit(limit: &Option<u32>, maximum: u32) -> Result<(), ForwardError> {
 impl AgentRequest {
     fn validate(&self) -> Result<(), ForwardError> {
         match self {
-            Self::Prediction { action, body } => {
-                if !["models","prepare","current","locate","history","review","accept-answer","commit","cancel-draft","cancel","task","reconcile","abandon","result"].contains(&action.as_str()) {return Err(invalid_request());}
-                uuid(body.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
-                Ok(())
-            }
-            Self::PredictionDownload { session_id, run_id, filename, destination } => {
-                uuid(session_id)?; uuid(run_id)?;
-                if !["predictions.csv","result.json","report.html","maps.zip"].contains(&filename.as_str())
-                    || !std::path::Path::new(destination).is_absolute() || destination.len()>4096
-                    || std::path::Path::new(destination).extension()!=std::path::Path::new(filename).extension() {return Err(invalid_request());}
-                Ok(())
-            }
-            Self::CsvModeling { action, body } => {
-                if action=="methods" && body.is_none() { return Ok(()); }
-                if !["inputs","current","prepare","review","accept-answer","commit","task","reconcile","cancel-draft","result","abandon"].contains(&action.as_str()) {return Err(invalid_request());}
-                let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
-                uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
-                Ok(())
-            }
-            Self::CsvModelDownload { session_id, run_id, filename, destination } => {
-                uuid(session_id)?; uuid(run_id)?;
-                if !["model.joblib","split.json","evaluation.json","predictions.csv","training.json","result.json","preprocessing.json","search.json"].contains(&filename.as_str())
-                    || !std::path::Path::new(destination).is_absolute() || destination.len()>4096
-                    || std::path::Path::new(destination).extension()!=std::path::Path::new(filename).extension() {return Err(invalid_request());}
-                Ok(())
-            }
-            Self::CsvPreprocessing { action, body } => {
-                if action=="methods" && body.is_none() { return Ok(()); }
-                if !["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft","abandon"].contains(&action.as_str()) {return Err(invalid_request());}
-                let value=body.as_ref().filter(|v|v.is_object()).ok_or_else(invalid_request)?;
-                uuid(value.get("session_id").and_then(Value::as_str).ok_or_else(invalid_request)?)?;
-                Ok(())
-            }
             Self::Extractions { action, body } => {
                 if action=="methods" && body.is_none() { return Ok(()); }
                 if !["inputs","current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft"].contains(&action.as_str()) {return Err(invalid_request());}
@@ -406,19 +368,19 @@ impl AgentRequest {
                 Ok(())
             }
             Self::SpectralTables { action, body } => {
-                if action == "list" && body.is_none() || ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
+                if action == "list" && body.is_none() || ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download"].contains(&action.as_str()) && body.as_ref().is_some_and(Value::is_object) {
                     Ok(())
                 } else { Err(invalid_request()) }
             }
             Self::ListProjects {} | Self::ProjectsOverview {} | Self::ProjectMigrationPreview {} => Ok(()),
             Self::ProjectResults { project_id, limit, category, status, search, .. } => {
                 uuid(project_id)?; page_limit(limit, 50)?; bounded_text(search, 300)?; bounded_text(status, 32)?;
-                if category.as_ref().is_some_and(|v| !["training","study","inference","preprocessing","extraction"].contains(&v.as_str())) {return Err(invalid_request());}
+                if category.as_ref().is_some_and(|v| !["training","study","inference","extraction"].contains(&v.as_str())) {return Err(invalid_request());}
                 Ok(())
             }
             Self::ProjectResult { project_id, kind, id } => {
                 uuid(project_id)?; uuid(id)?;
-                if !["experiment","experiment_task","study","inference","csv_model","prediction","preprocessing","extraction","legacy_model"].contains(&kind.as_str()) {return Err(invalid_request());}
+                if !["experiment","experiment_task","study","inference","extraction","legacy_model"].contains(&kind.as_str()) {return Err(invalid_request());}
                 Ok(())
             }
             Self::ProjectResultPlot { project_id, kind, id, name } => {
@@ -708,13 +670,6 @@ impl AgentRequest {
     pub fn destination(&self, port: u16) -> Result<(Url, Method, Option<Value>), ForwardError> {
         self.validate()?;
         let (path, method, body) = match self {
-            Self::Prediction { action, body } => (format!("/api/v1/agent/prediction/{action}"),Method::POST,Some(body.clone())),
-            Self::PredictionDownload { session_id, run_id, filename, .. } =>
-                (format!("/api/v1/agent/prediction/sessions/{session_id}/runs/{run_id}/files/{filename}"),Method::GET,None),
-            Self::CsvModeling { action, body } => (format!("/api/v1/agent/csv-modeling/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
-            Self::CsvModelDownload { session_id, run_id, filename, .. } =>
-                (format!("/api/v1/agent/csv-modeling/sessions/{session_id}/runs/{run_id}/files/{filename}"),Method::GET,None),
-            Self::CsvPreprocessing { action, body } => (format!("/api/v1/agent/csv-preprocessing/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::Extractions { action, body } => (format!("/api/v1/agent/extractions/{action}"),if action=="methods" {Method::GET}else{Method::POST},body.clone()),
             Self::SpectralTableDownload { table_id, filename, .. } =>
                 (format!("/api/v1/agent/spectral-tables/{table_id}/files/{filename}"),Method::GET,None),
@@ -1132,8 +1087,7 @@ pub(crate) fn forward_http_scoped(
     let (secrets, error_secrets) = protected;
     // Native CSV workflows carry row metadata and may run over many source files.
     // Identity/structure checks still apply; dataset size is not a transport cap.
-    let csv_workflow = ["/api/v1/agent/extractions/", "/api/v1/agent/spectral-tables/",
-        "/api/v1/agent/csv-preprocessing/", "/api/v1/agent/csv-modeling/", "/api/v1/agent/prediction/"]
+    let csv_workflow = ["/api/v1/agent/extractions/", "/api/v1/agent/spectral-tables/"]
         .iter().any(|prefix| url.path()==prefix.trim_end_matches('/') || url.path().starts_with(prefix));
     let client = crate::http_client::shared(if csv_workflow { "csv-workflow" } else { "agent" }, || {
         let builder = Client::builder()
@@ -1287,12 +1241,6 @@ fn save_experiment_export(identity: &Handshake, url: Url, destination: &str, lim
 
 pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
-    if let AgentRequest::PredictionDownload { destination, .. } = request {
-        return save_experiment_export(identity, url, destination, None);
-    }
-    if let AgentRequest::CsvModelDownload { destination, .. } = request {
-        return save_experiment_export(identity, url, destination, None);
-    }
     if let AgentRequest::SpectralTableDownload { destination, .. } = request {
         return save_experiment_export(identity, url, destination, None);
     }
@@ -1544,7 +1492,7 @@ mod streaming_tests {
         assert_eq!(url.path(),format!("/api/v1/agent/projects/{id}/results"));
         assert_eq!(method,Method::GET);assert!(body.is_none());
         assert!(url.query_pairs().any(|(k,v)|k=="search"&&v=="PE / PET"));
-        for kind in ["experiment","experiment_task","study","inference","csv_model","prediction","preprocessing","extraction","legacy_model"] {
+        for kind in ["experiment","experiment_task","study","inference","extraction","legacy_model"] {
             let (url,method,body)=parse_request(json!({"op":"project_result","project_id":id,"kind":kind,"id":id}))?.destination(12345)?;
             assert_eq!(url.path(),format!("/api/v1/agent/projects/{id}/results/{kind}/{id}"));
             assert_eq!(method,Method::GET);assert!(body.is_none());
@@ -1822,7 +1770,7 @@ mod streaming_tests {
         let (url,method,body)=request.destination(1234)?;
         assert_eq!(url.path(),"/api/v1/agent/spectral-tables");
         assert_eq!(method,Method::GET);assert!(body.is_none());
-        for action in ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download","preprocess","train","predict"] {
+        for action in ["probe-preview","inspect","import","prepare","commit","accept-answer","cancel-draft","review","task","resume","read","download"] {
             let payload=json!({"session_id":"00000000-0000-0000-0000-000000000001"});
             let request=parse_request(json!({"op":"spectral_tables","action":action,"body":payload}))?;
             let (url,method,body)=request.destination(1234)?;
@@ -1877,80 +1825,21 @@ mod streaming_tests {
     }
 
     #[test]
-    fn csv_preprocessing_routes_are_fixed_and_scoped() -> Result<(), ForwardError> {
-        let sid="00000000-0000-0000-0000-000000000001";
-        for action in ["current","prepare","execute","review","accept-answer","commit","task","reconcile","cancel-draft","abandon"] {
-            let payload=json!({"session_id":sid,"operation_ref":"csv-ui:fixed"});
-            let request=parse_request(json!({"op":"csv_preprocessing","action":action,"body":payload}))?;
-            let (url,method,body)=request.destination(1234)?;
-            assert_eq!(url.path(),format!("/api/v1/agent/csv-preprocessing/{action}"));
-            assert_eq!(method,Method::POST);assert_eq!(body,Some(payload));
+    fn retired_csv_services_and_direct_spectral_models_are_unavailable() {
+        let id="00000000-0000-0000-0000-000000000001";
+        for op in ["csv_preprocessing","csv_modeling","prediction"] {
+            assert!(parse_request(json!({"op":op,"action":"prepare","body":{"session_id":id}})).is_err());
         }
-        let (url,method,body)=parse_request(json!({"op":"csv_preprocessing","action":"methods"}))?.destination(1234)?;
-        assert_eq!(url.path(),"/api/v1/agent/csv-preprocessing/methods");assert_eq!(method,Method::GET);assert!(body.is_none());
-        for value in [json!({"op":"csv_preprocessing","action":"../projects","body":{"session_id":sid}}),
-            json!({"op":"csv_preprocessing","action":"prepare","body":{}}),json!({"op":"csv_preprocessing","action":"execute"}),
-            json!({"op":"csv_preprocessing","action":"methods","body":{"session_id":sid}}),
-            json!({"op":"csv_preprocessing","action":"commit","body":{"session_id":"../bad"}}),
-            json!({"op":"csv_preprocessing","action":"commit","body":{"session_id":sid},"handler":"arbitrary"})] {
-            assert!(parse_request(value).is_err());
+        for op in ["csv_model_download","prediction_download"] {
+            let path=std::env::temp_dir().join("result.json");
+            assert!(parse_request(json!({"op":op,"session_id":id,"run_id":id,"filename":"result.json","destination":path})).is_err());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn csv_search_report_uses_the_scoped_model_download_route() -> Result<(), ForwardError> {
-        let sid="00000000-0000-0000-0000-000000000001";
-        let run="00000000-0000-0000-0000-000000000002";
-        let destination=std::env::temp_dir().join("search.json");
-        let request=parse_request(json!({"op":"csv_model_download","session_id":sid,"run_id":run,"filename":"search.json","destination":destination}))?;
-        let (url,method,body)=request.destination(1234)?;
-        assert_eq!(url.path(),format!("/api/v1/agent/csv-modeling/sessions/{sid}/runs/{run}/files/search.json"));
-        assert_eq!(method,Method::GET);assert!(body.is_none());
-        for filename in ["../search.json","arbitrary.json"] {
-            assert!(parse_request(json!({"op":"csv_model_download","session_id":sid,"run_id":run,"filename":filename,"destination":destination})).is_err());
+        for action in ["preprocess","train","predict"] {
+            assert!(parse_request(json!({"op":"spectral_tables","action":action,"body":{"session_id":id}})).is_err());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn csv_modeling_abandon_is_a_fixed_scoped_route() -> Result<(), ForwardError> {
-        let sid="00000000-0000-0000-0000-000000000001";
-        let payload=json!({"session_id":sid,"operation_ref":"csv-ui:fixed","reason":"执行已停止"});
-        let request=parse_request(json!({"op":"csv_modeling","action":"abandon","body":payload}))?;
-        let (url,method,body)=request.destination(1234)?;
-        assert_eq!(url.path(),"/api/v1/agent/csv-modeling/abandon");
-        assert_eq!(method,Method::POST);assert_eq!(body,Some(payload));
-        for value in [json!({"op":"csv_modeling","action":"abandon","body":{"session_id":"../bad"}}),
-            json!({"op":"csv_modeling","action":"abandon"})] {
-            assert!(parse_request(value).is_err());
+        for kind in ["csv_model","prediction","preprocessing"] {
+            assert!(parse_request(json!({"op":"project_result","kind":kind,"project_id":id,"id":id})).is_err());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn prediction_routes_are_scoped_and_downloads_are_fixed() -> Result<(), ForwardError> {
-        let sid="11111111-1111-4111-8111-111111111111";
-        let run="22222222-2222-4222-8222-222222222222";
-        for action in ["models","prepare","current","locate","history","review","accept-answer","commit","cancel-draft","cancel","task","reconcile","abandon","result"] {
-            let r=parse_request(json!({"op":"prediction","action":action,"body":{"session_id":sid}}))?;
-            let (url,method,_)=r.destination(9000)?;
-            assert_eq!(url.path(),format!("/api/v1/agent/prediction/{action}"));
-            assert_eq!(method,Method::POST);
-        }
-        for name in ["predictions.csv","result.json","report.html","maps.zip"] {
-            let destination=format!("C:\\prediction-test\\{name}");
-            let r=parse_request(json!({"op":"prediction_download","session_id":sid,"run_id":run,"filename":name,"destination":destination}))?;
-            let (url,method,_)=r.destination(9000)?;
-            assert_eq!(url.path(),format!("/api/v1/agent/prediction/sessions/{sid}/runs/{run}/files/{name}"));
-            assert_eq!(method,Method::GET);
-        }
-        for value in [json!({"op":"prediction","action":"execute_any_handler","body":{"session_id":sid}}),
-            json!({"op":"prediction","action":"commit","body":{"session_id":"../foreign"}}),
-            json!({"op":"prediction_download","session_id":sid,"run_id":run,"filename":"../model.joblib","destination":"C:\\x.joblib"})] {
-            assert!(parse_request(value).is_err());
-        }
-        Ok(())
     }
 
     #[test]

@@ -130,10 +130,10 @@ class ExtractionService(CsvIntake):
             with connect_database(self.database,timeout=30) as db:
                 db.execute('BEGIN IMMEDIATE');self.protocol._scope(db,caller)
                 if db.execute('SELECT 1 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone():fail('原请求准备中，请重读原请求','CSV_PREPARE_CONFLICT')
-                active=db.execute('SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?',(caller.project_id,caller.session_id)).fetchone()
+                active=self.drafts.active_slot(db, caller.project_id, caller.session_id, replacing=True)
                 if active:
                     done=db.execute('''SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference
-                        JOIN business_operation o ON o.operation_id=i.operation_id WHERE u.draft_id=? AND o.status IN ('succeeded','failed')''',(active[0],)).fetchone()
+                        JOIN business_operation o ON o.operation_id=i.operation_id WHERE u.draft_id=? AND o.status IN ('succeeded','failed')''',(active.scope.draft_id,)).fetchone()
                     if not done:fail('会话已有草稿或未决任务，请继续或明确取消','DRAFT_ACTIVE_EXISTS')
                     db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?',(caller.project_id,caller.session_id))
                 scope=Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=str(uuid4()))

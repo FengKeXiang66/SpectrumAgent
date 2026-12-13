@@ -1565,28 +1565,44 @@ class ExperimentDialogue:
             self.clear_confirmation(db, session_id, 'experiment')
 
     def run_confirmed(self, session_id, content, turn, *, progress=None, on_detail=None, expected_revision=None, accepted_plan=None):
+        record = self._read(session_id)
+        if (not record or (content is None and accepted_plan != ('experiment', record['revision'], record['review_turn']))
+                or (content is not None and not CONFIRM.fullmatch(content.strip()))
+                or record['reviewed_revision'] != record['revision']
+                or record['review_turn'] == turn or not record['review_sources_json']
+                or expected_revision is not None and expected_revision != record['revision']):
+            raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
+        if record['run_status'] == 'succeeded':
+            return self.service.get(record['experiment_id'])
+        if record['run_status'] != 'idle':
+            raise DataError('EXPERIMENT_ALREADY_SUBMITTED', '本方案已提交，先查询已记录结果；不会自动重复训练')
+        target = ('experiment', record['revision'], record['review_turn'])
+        if accepted_plan is not None:
+            if accepted_plan != target:
+                raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '训练方案已更新，请重新审阅。')
+            return self._run_reviewed(session_id, record, progress, on_detail)
+        if self.confirmation(session_id) != target:
+            raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
+        self.service.acquire_compute()
+        try:
+            return self._run_reviewed(session_id, record, progress, on_detail, claim=target)
+        finally:
+            self.service.lock.release()
+
+    def _run_reviewed(self, session_id, record, progress, on_detail, *, claim=None):
+        # File and manifest validation can be slow on network storage.
+        try:
+            config = self._config(record)
+        except DraftIssue as error:
+            raise DataError('EXPERIMENT_INPUT_CHANGED', str(error)) from error
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            record = self._read(session_id, db)
-            if (not record or (content is None and accepted_plan != ('experiment', record['revision'], record['review_turn']))
-                    or (content is not None and not CONFIRM.fullmatch(content.strip()))
-                    or record['reviewed_revision'] != record['revision']
-                    or record['review_turn'] == turn or not record['review_sources_json']
-                    or expected_revision is not None and expected_revision != record['revision']):
-                raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
-            if record['run_status'] == 'succeeded':
-                return self.service.get(record['experiment_id'])
-            if record['run_status'] != 'idle':
-                raise DataError('EXPERIMENT_ALREADY_SUBMITTED', '本方案已提交，先查询已记录结果；不会自动重复训练')
-            target = ('experiment', record['revision'], record['review_turn'])
-            if accepted_plan != target:
-                if self.confirmation(session_id, db) != target:
+            if self._read(session_id, db) != record:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验方案已变更，请重新审阅后确认。')
+            if claim is not None:
+                if self.confirmation(session_id, db) != claim:
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
                 self.clear_confirmation(db, session_id, 'experiment')
-            try:
-                config = self._config(record)
-            except DraftIssue as error:
-                raise DataError('EXPERIMENT_INPUT_CHANGED', str(error)) from error
             db.execute("UPDATE experiment_dialogue SET run_status='running' WHERE session_id=?", (session_id,))
             db.execute('DELETE FROM experiment_selection WHERE session_id=?', (session_id,))
         try:
@@ -1595,7 +1611,7 @@ class ExperimentDialogue:
                 options['progress'] = progress
             if on_detail is not None:
                 options['on_detail'] = on_detail
-            result = self.service.run(config, **options)
+            result = self.service._run_reserved(config, **options)
         except Exception as error:
             identifier = error.payload.context.get('experiment_id') if isinstance(error, DataError) else None
             with connect_database(self.database) as db:

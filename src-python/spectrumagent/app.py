@@ -163,18 +163,6 @@ def create_app(paths, identity):
     from spectrumagent.extraction.api import router as extraction_router
     app.state.extraction = ExtractionService(app.state.annotation_sessions, app.state.csv_intake)
     app.include_router(extraction_router(app.state.extraction))
-    from spectrumagent.csv_preprocessing.service import CsvPreprocessing
-    from spectrumagent.csv_preprocessing.api import router as csv_preprocessing_router
-    app.state.csv_preprocessing = CsvPreprocessing(app.state.csv_intake)
-    app.include_router(csv_preprocessing_router(app.state.csv_preprocessing))
-    from spectrumagent.csv_modeling.service_v2 import ModelingService
-    from spectrumagent.csv_modeling.api import router as csv_modeling_router
-    app.state.csv_modeling = ModelingService(app.state.csv_intake)
-    app.include_router(csv_modeling_router(app.state.csv_modeling))
-    from spectrumagent.prediction.service import Prediction
-    from spectrumagent.prediction.api import router as prediction_router
-    app.state.prediction = Prediction(app.state.csv_intake, app.state.csv_modeling)
-    app.include_router(prediction_router(app.state.prediction))
     from spectrumagent.project_results import ProjectResults
     from spectrumagent.api.project_results import make_router as make_project_results_router, make_overview_router
     app.state.project_results = ProjectResults(app.state, paths.database)

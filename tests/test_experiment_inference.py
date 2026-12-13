@@ -275,6 +275,21 @@ def test_incompatible_or_changed_inputs_cannot_predict(application,tmp_path,monk
     assert state['status']=='failed' and state['error']=='INFERENCE_SOURCE_CHANGED'
 
 
+def test_inference_busy_retains_confirmation(application, tmp_path):
+    model, dialogue = train(application, tmp_path)
+    path, _, _ = input_file(tmp_path)
+    owner = AgentStore(dialogue.database).create_session()['id']
+    prepare(dialogue, owner, model, path)
+    target = dialogue.base.confirmation(owner)
+    before = dialogue.read(owner)
+    with application.state.experiments.lock, pytest.raises(DataError) as caught:
+        dialogue.confirm_action(owner, 'confirm', revision=target[1], review_token=target[2])
+    assert caught.value.code == 'EXPERIMENT_BUSY'
+    assert dialogue.read(owner) == before and dialogue.base.confirmation(owner) == target
+    accepted = dialogue.confirm(owner, '确认推理', 'again')
+    assert wait(dialogue.service, model, accepted['inference_run_id'])['status'] == 'succeeded'
+
+
 def test_inference_cancel_ownership_and_duplicate_confirmation(application,tmp_path,monkeypatch):
     model,dialogue=train(application,tmp_path)
     path,_,_=input_file(tmp_path)

@@ -144,8 +144,11 @@ def test_active_draft_profile_never_reads_holdout(csv_env, tmp_path, monkeypatch
 
     monkeypatch.setattr(np,'load',checked)
     service = data_service(app)
-    result = service.run(owner,'active_draft')
+    table = publish(csv_env, tmp_path)
+    result = service.run(owner)
     assert result['source_kind']=='active_draft' and base._read(owner)==before
+    assert service.run(owner, 'active_draft')['source_kind'] == 'active_draft'
+    assert service.run(owner, table_id=table)['source_kind'] == 'project_csv'
     assert base.confirmation(owner) is None and base.tasks.latest(owner) is None
 
 

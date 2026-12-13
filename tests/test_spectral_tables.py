@@ -104,12 +104,12 @@ def test_old_npz_and_existing_result_access_are_readonly(tables,tmp_path):
     assert service.csv_store.download(record['id'],'data.npz')==original
     with pytest.raises(DataError) as caught:service._load(record['id'])
     assert caught.value.code=='CSV_LEGACY_READONLY'
-    # Existing results remain directly available without invoking the old model.
+    # Retain the historical record without advertising a retired model.
     from uuid import uuid4
     rid=str(uuid4());result=dict(id=rid,kind='model',table_id=record['id'],name='historical result',output_relative='spectra/runs/'+rid,created_at=record['created_at'])
     with connect_database(service.database) as db:
         db.execute('INSERT INTO spectral_table_run VALUES(?,?,?,?,?,?)',(rid,project,sid,record['id'],json.dumps(result),record['created_at']))
-    assert service._record(rid,'spectral_table_run')==result and service.list()['runs']==[result]
+    assert service._record(rid,'spectral_table_run')==result and service.list()['runs']==[]
     assert (root/record['data_relative']).read_bytes()==original
 
 

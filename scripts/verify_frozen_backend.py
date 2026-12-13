@@ -164,103 +164,70 @@ def verify_startup_log(path):
     return elapsed
 
 
-def verify_csv_search(request, source, read_response):
-    """Exercise packaged v3 adapters, all estimators and report recovery via HTTP."""
+def chat_message(read_response, session, content):
+    payload = {'ui_action': content} if isinstance(content, dict) else {'content': content}
+    raw = read_response(f'{SESSIONS}/{session}/messages', {**payload, 'request_id': str(uuid4())})
+    summary, reply = {}, ''
+    for block in raw.split('\n\n'):
+        if not block.strip():
+            continue
+        event, data = block.split('\n', 1)
+        data = json.loads(data.removeprefix('data: '))
+        assert event != 'event: error', data
+        if event == 'event: step':
+            summary.update(data['result_summary'])
+        elif event in {'event: done', 'event: clarify'}:
+            reply = data.get('content', data.get('question', ''))
+    assert reply, raw
+    return summary, reply
+
+def verify_csv_workflow(request, chat, source):
+    """Exercise project CSVs through the desktop's unified confirmation flow."""
     import numpy as np
-    methods = request('/api/v1/agent/csv-modeling/methods')
-    assert methods['search']['configuration_version'] == 3, methods
+
     owner = request(SESSIONS, {})['id']
     rng = np.random.default_rng(42)
-    config = dict(encoding='utf-8-sig', feature_columns=['a', 'b', 'c', 'd', 'e'],
-                  storage_dtype='float64', precision='preserve', target_column='y',
-                  target_kind='classification', target_dtype='utf8', target_unit=None,
-                  sample_column=None, batch_column=None, source_column='source',
-                  grouping_basis='source', grouping_scope_id='frozen-smoke',
-                axis=dict(axis_kind='feature', feature_count=5, wavelengths=None, wavelength_unit=None,
-                          names=list('abcde'), units=['unitless']*5, fingerprint_policy='definition_only', implementation=None, axis_sha256=None),
-                  values=dict(stage='unknown', quantity='unknown', unit=None, scale=None, offset=None,
-                              declaration_source='user', warnings=[]), missing_tokens=[''])
-    for task in ('classification', 'regression'):
-        lines = ['a,b,c,d,e,y,source']
-        for group in range(12):
-            for label in range(2):
-                row = rng.normal(size=5) + label * np.array([1., 2., 0., -1., 2.])
-                y = str(label) if task == 'classification' else str(float(row[0] + 2 * row[1]))
-                lines.append(','.join([*(str(float(v)) for v in row), y, f'group-{group}']))
-        path = source / (task + '.csv')
+    tables = '/api/v1/agent/spectral-tables'
+
+    def publish(name, count, labelled=True):
+        lines = ['a,b,c,d,e' + (',y' if labelled else '')]
+        for i in range(count):
+            row = rng.uniform(.2, .4, size=5) + .2 * (i % 2)
+            lines.append(','.join(map(str, row)) + ((',PE', ',PET')[i % 2] if labelled else ''))
         raw = ('\n'.join(lines) + '\n').encode('utf-8')
+        path = source / (name + '.csv')
         path.write_bytes(raw)
-        mapping = {**config, 'target_kind': task, 'target_dtype': 'utf8' if task == 'classification' else 'float64'}
-        prepared = request('/api/v1/agent/spectral-tables/prepare', dict(session_id=owner,
-            client_request_id=str(uuid4()), source=dict(mode='external', path=str(path), source_sha256=sha256(raw).hexdigest()),
-            name='Frozen ' + task, mapping=mapping, ordinary_without_complete_batches=True))
-        assert prepared['review_token'], prepared
-        table = request('/api/v1/agent/spectral-tables/commit', dict(session_id=owner,
-            operation_ref=prepared['operation_ref'], review_token=prepared['review_token']))['dataset']
-        prepared = request('/api/v1/agent/csv-modeling/prepare', dict(configuration_version=3, session_id=owner,
-            client_request_id=str(uuid4()), table_id=table['id'], name='Frozen search ' + task,
-            parameters=dict(task=task, split_mode='holdout', grouping='source', seed=42, test_fraction=0.25,
-                training_order=['standard_scale'], search_model_mode='automatic', search_folds=3,
-                search_preprocessing=[[], [dict(op='snv', params={})]], search_models=['pls', 'svm', 'rf'],
-                search_components=[1], search_C=[1.0], search_trees=[5])))
-        assert prepared['review_token'], prepared
-        grant = dict(session_id=owner, operation_ref=prepared['operation_ref'], review_token=prepared['review_token'])
-        completed = request('/api/v1/agent/csv-modeling/commit', grant)
-        assert completed['task']['status'] == 'succeeded', completed
-        identifier = completed['run']['id']
-        result = request('/api/v1/agent/csv-modeling/result', dict(session_id=owner, run_id=identifier))
-        report = result['search']
-        assert len(report['candidates']) == 6 and all(c['error'] is None for c in report['candidates']), report
-        assert report['test_used_for_selection'] is False
-        test_rows = set(report['test_row_ids'])
-        for fold in report['folds']:
-            assert not (set(fold['train_row_ids']) | set(fold['validation_row_ids'])) & test_rows
-        assert request(f'/api/v1/agent/csv-modeling/sessions/{owner}/runs/{identifier}/files/search.json') == report
-        assert request('/api/v1/agent/csv-modeling/commit', grant)['task']['task_id'] == completed['task']['task_id']
-        assert request('/api/v1/agent/csv-modeling/current', dict(session_id=owner))['current']['run']['id'] == identifier
-        verify_csv_prediction(request,read_response,source,owner,identifier,lines,config)
-    return 'passed'
+        mapping = dict(encoding='utf-8-sig', feature_columns=list('abcde'), storage_dtype='float64',
+            precision='preserve', target_column='y' if labelled else None, target_unit=None,
+            target_kind='classification' if labelled else 'none', target_dtype='utf8' if labelled else 'none',
+            sample_column=None, batch_column=None, source_column=None, grouping_basis='unknown', grouping_scope_id=None,
+            axis=dict(axis_kind='wavelength', feature_count=5, wavelengths=[1100.,1105.,1110.,1115.,1120.],
+                      wavelength_unit='nm', names=None, units=None, fingerprint_policy='definition_only',
+                      implementation=None, axis_sha256=None),
+            values=dict(stage='reflectance', quantity='reflectance', unit=None, scale=None, offset=None,
+                        declaration_source='user', warnings=[]), missing_tokens=[''])
+        prepared = request(tables + '/prepare', dict(session_id=owner, client_request_id=str(uuid4()),
+            source=dict(mode='external', path=str(path), source_sha256=sha256(raw).hexdigest()),
+            name=name, mapping=mapping, ordinary_without_complete_batches=True))
+        return request(tables + '/commit', dict(session_id=owner, operation_ref=prepared['operation_ref'],
+            review_token=prepared['review_token']))['dataset']['id']
 
-
-def verify_csv_prediction(request,read_response,source,owner,identifier,lines,config):
-    """Actual frozen inference, publication, report download and independent replay."""
-    import sys
-    import csv
-    from io import StringIO
-    sys.path[:0]=[str(ROOT),str(ROOT/'src-python')]
-    import joblib
-    import numpy as np
-    from spectrumagent.experiments.classifiers import responses_for
-    # Reuse the model from a different chat without moving its original task.
-    sid=request(SESSIONS,{})['id']
-    models=request('/api/v1/agent/prediction/models',dict(session_id=sid))['models']
-    descriptor=next(m for m in models if m['id']==identifier)
-    matrix=np.asarray([[float(v) for v in line.split(',')[:5]] for line in lines[1:4]])
-    path=source/('new-'+descriptor['task']+'.csv')
-    path.write_text('a,b,c,d,e\n'+'\n'.join(','.join(map(str,row)) for row in matrix)+'\n','utf-8')
-    ready=request('/api/v1/agent/prediction/prepare',dict(session_id=sid,client_request_id=str(uuid4()),model_id=identifier,
-        name='Frozen saved model inference',source=dict(kind='csv',path=str(path)),
-        mapping=dict(feature_columns=list('abcde'),axis=config['axis'],values=config['values'],input_level='raw',transform_fingerprint=descriptor['raw_transform'])))
-    assert ready['review_token'],ready
-    grant=dict(session_id=sid,operation_ref=ready['operation_ref'],review_token=ready['review_token'])
-    done=request('/api/v1/agent/prediction/commit',grant);assert done['task']['status']=='succeeded',done
-    result=request('/api/v1/agent/prediction/result',dict(session_id=sid,run_id=done['task']['task_id']))
-    model=joblib.load(source.parent/'products'/descriptor['project_id']/'spectra'/'runs'/identifier/'model.joblib')
-    X=model['pipeline'].transform(matrix)
-    if model['task']=='classification':
-        scores=responses_for(model['estimator'],'plsda' if model['model']=='pls' else model['model'],X,np.arange(len(model['classes'])))
-        expected=model['label_encoder'].inverse_transform(np.argmax(scores,axis=1))
-        assert [r['prediction'] for r in result['preview']]==expected.tolist()
-        np.testing.assert_allclose([[float(r['score_'+str(i)]) for i in range(len(model['classes']))] for r in result['preview']],scores,rtol=1e-12,atol=1e-12)
-    else:
-        expected=np.asarray(model['estimator'].predict(X)).reshape(-1)
-        np.testing.assert_allclose([float(r['prediction']) for r in result['preview']],expected,rtol=1e-12,atol=1e-12)
-    assert result['record']['metrics'] is None and result['record']['fit_performed'] is False
-    assert request('/api/v1/agent/prediction/commit',grant)['task']['task_id']==done['task']['task_id']
-    base=f"/api/v1/agent/prediction/sessions/{sid}/runs/{done['task']['task_id']}/files/"
-    assert '未提供真值' in read_response(base+'report.html')
-    exported=list(csv.DictReader(StringIO(read_response(base+'predictions.csv').lstrip('\ufeff'))))
-    assert len(exported)==3 and all(not r['sample_id'] for r in exported)
+    card, reply = chat(owner, dict(kind='csv_start_training', table_id=publish('train', 12),
+                                   test_table_id=publish('test', 6)))
+    assert card['draft_ready'], reply
+    task, _ = chat(owner, dict(kind='experiment_confirm', revision=card['draft_revision'],
+                               review_token=card['draft_review_token']))
+    url = f"{SESSIONS}/{owner}/experiments/{task['experiment_task_id']}"
+    wait_for_task(request, url)
+    model = request(url)['experiment_id']
+    card, reply = chat(owner, dict(kind='inference_from_csv', model_id=model, table_id=publish('infer', 4, False)))
+    draft = json.loads(card['inference_card_json'])
+    assert draft['ready'], reply
+    run, _ = chat(owner, dict(kind='inference_confirm', revision=draft['revision'], review_token=draft['review_token']))
+    url = f"{SESSIONS}/{owner}/experiment-history/{model}/inferences/{run['inference_run_id']}"
+    wait_for_task(request, url)
+    result = request(url + '/result')
+    assert result['kind'] == 'csv' and result['files'][0]['classified'] == 4 and 'accuracy' not in result
 
 
 def verify(executable,output):
@@ -331,20 +298,7 @@ def verify(executable,output):
             return json.loads(read_response(path, body, method))
 
         def chat(session, content):
-            raw = read_response(f'{SESSIONS}/{session}/messages', {'content': content, 'request_id': str(uuid4())})
-            summary, reply = {}, ''
-            for block in raw.split('\n\n'):
-                if not block.strip():
-                    continue
-                event, data = block.split('\n', 1)
-                data = json.loads(data.removeprefix('data: '))
-                assert event != 'event: error', data
-                if event == 'event: step':
-                    summary.update(data['result_summary'])
-                elif event in {'event: done', 'event: clarify'}:
-                    reply = data.get('content', data.get('question', ''))
-            assert reply, raw
-            return summary, reply
+            return chat_message(read_response, session, content)
 
         assert request('/health')['boot_id'] == identity['boot_id']
         checks['startup_stage_ms'] = verify_startup_log(output / 'engine.log')
@@ -384,8 +338,8 @@ def verify(executable,output):
         split_owner = request(SESSIONS, {})['id']
         verify_milp(request, chat, split_owner, source, header)
         checks['frozen_group_split_milp'] = 'passed'
-        checks['frozen_csv_joint_search_classification_and_regression'] = verify_csv_search(request, source, read_response)
-        checks['frozen_saved_csv_prediction_classification_regression_report'] = 'passed'
+        verify_csv_workflow(request, chat, source)
+        checks['frozen_unified_csv_training_and_inference'] = 'passed'
     finally:
         process.terminate()
         try:process.wait(10)

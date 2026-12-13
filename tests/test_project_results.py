@@ -6,7 +6,7 @@ from threading import Event
 import pytest
 from fastapi.testclient import TestClient
 from test_experiment_tasks import application, workspace, prepared, wait_task
-from test_csv_primary_store import csv_env
+from test_csv_primary_store import csv_env, mount_frozen_csv, external, commit
 from test_saved_prediction import trained, request as prediction_request
 from backend.database import connect_database
 from spectrumagent import projects
@@ -180,23 +180,58 @@ def test_study_and_saved_model_inference_are_project_results(application,tmp_pat
     assert result.json()['item']['session_id']==other and result.json()['data']['files']
 
 
-def test_csv_training_and_prediction_share_project_index_and_original_read_guards(csv_env,tmp_path,monkeypatch):
-    app,_,caller=csv_env
+def test_retired_csv_runs_stay_on_disk_but_are_unavailable_after_restart(csv_env,tmp_path):
+    from spectrumagent.app import create_app
+    app,intake,caller=csv_env
+    mount_frozen_csv(app)
     worker,predict_caller,model,saved,X,config=trained(csv_env,tmp_path,version=3)
     body=prediction_request(worker,predict_caller,model,X[:2],config,tmp_path)
     view=worker.prepare(predict_caller,body)
     done=worker.commit(predict_caller,view['operation_ref'],view['review_token'])
     assert done['task']['status']=='succeeded',done
     prediction=done['prediction']['record']['id']
-    c=client(app);root=f'/api/v1/agent/projects/{caller.project_id}/results'
-    # A different current chat is allowed to discover the same project records.
-    app.state.agent_sessions.create(project_id=caller.project_id)
-    def forbidden(*_args,**_kwargs):raise AssertionError('Saved result browsing attempted fitting')
-    monkeypatch.setattr(type(saved['estimator']),'fit',forbidden)
-    page=c.get(root);assert page.status_code==200,page.text
-    assert {r['kind'] for r in page.json()['items']}=={'csv_model','prediction'}
-    summary=c.get(root+f'/csv_model/{model}');assert summary.status_code==200,summary.text
-    assert summary.json()['data']['record']['id']==model and summary.json()['data']['search']
-    result=c.get(root+f'/prediction/{prediction}');assert result.status_code==200,result.text
-    assert len(result.json()['data']['preview'])==2
-    assert c.get(root+f'/csv_model/{prediction}').status_code==404
+    root_dir=tmp_path/'chosen'/caller.project_id
+    files=[root_dir/'spectra'/'runs'/model/'model.joblib',root_dir/'predictions'/prediction/'predictions.csv']
+    originals=[path.read_bytes() for path in files]
+    # Leave a second, unfinished review in the original session before upgrading.
+    again=prediction_request(worker,predict_caller,model,X[2:4],config,tmp_path)
+    again['new_prediction_intent']=True
+    old=worker.prepare(predict_caller,again)
+    sid=caller.session_id
+    assert app.state.agent_tools.clarification_drafts.active(caller.project_id,sid).provider_id=='model.prediction'
+    identity=app.state.testing_identity
+    current_app=create_app(intake.paths,identity)
+    current_app.state.testing_identity=identity
+    c=client(current_app)
+    root=f'/api/v1/agent/projects/{caller.project_id}/results'
+    page=c.get(root)
+    assert page.status_code==200 and page.json()['items']==[]
+    assert c.get('/api/v1/agent/spectral-tables').json()['runs']==[]
+    for kind,identifier in [('csv_model',model),('prediction',prediction),('preprocessing',model)]:
+        assert c.get(root+f'/{kind}/{identifier}').status_code in (400,404,422)
+    session=c.get(f'/api/v1/agent/sessions/{sid}')
+    assert session.status_code==200 and 'configuration_draft' not in session.json()
+    assert current_app.state.agent_tools.clarification_drafts.active(caller.project_id,sid) is None
+    fresh=(current_app,current_app.state.csv_intake,caller)
+    assert commit(fresh,external(fresh,tmp_path))['dataset']['id']
+    with connect_database(intake.database) as db:
+        assert db.execute('SELECT 1 FROM spectral_table_run WHERE id=?',(model,)).fetchone()
+        assert db.execute('SELECT 1 FROM configuration_draft WHERE id=?',(old['draft']['draft_id'],)).fetchone()
+    assert [path.read_bytes() for path in files]==originals
+
+
+def test_only_unified_csv_entry_points_are_registered(application):
+    app=application
+    paths=app.openapi()['paths']
+    c=client(app)
+    for service in ('csv_preprocessing', 'csv_modeling', 'prediction'):
+        assert not hasattr(app.state, service)
+        prefix='/api/v1/agent/'+service.replace('_','-')+'/'
+        assert not any(path.startswith(prefix) for path in paths)
+        assert c.post(prefix+'prepare',json={}).status_code==404
+    for action in ('preprocess','train','predict'):
+        path='/api/v1/agent/spectral-tables/'+action
+        assert path not in paths and c.post(path,json={}).status_code==404
+    for action in ('probe-preview','import','read','commit'):
+        assert '/api/v1/agent/spectral-tables/'+action in paths
+    assert '/api/v1/agent/extractions/prepare' in paths

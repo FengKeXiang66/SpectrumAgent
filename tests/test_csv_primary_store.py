@@ -36,9 +36,35 @@ def denied(code):
     assert caught.value.code==code,caught.value.as_dict()
 
 
+def mount_frozen_csv(app):
+    # Only isolated compatibility tests mount the retired services.
+    from spectrumagent.csv_preprocessing.service import CsvPreprocessing
+    from spectrumagent.csv_preprocessing.api import router as csv_preprocessing_router
+    app.state.csv_preprocessing = CsvPreprocessing(app.state.csv_intake)
+    app.include_router(csv_preprocessing_router(app.state.csv_preprocessing))
+    from spectrumagent.csv_modeling.service_v2 import ModelingService
+    from spectrumagent.csv_modeling.api import router as csv_modeling_router
+    app.state.csv_modeling = ModelingService(app.state.csv_intake)
+    app.include_router(csv_modeling_router(app.state.csv_modeling))
+    from spectrumagent.prediction.service import Prediction
+    from spectrumagent.prediction.api import router as prediction_router
+    app.state.prediction = Prediction(app.state.csv_intake, app.state.csv_modeling)
+    app.include_router(prediction_router(app.state.prediction))
+    return app
+
+
+@pytest.fixture
+def frozen_csv_env(application, tmp_path):
+    return make_csv_env(mount_frozen_csv(application), tmp_path)
+
+
 @pytest.fixture
 def csv_env(application,tmp_path):
-    app=application;paths=app.state.experiments.paths
+    return make_csv_env(application, tmp_path)
+
+
+def make_csv_env(app, tmp_path):
+    paths=app.state.experiments.paths
     with connect_database(paths.database) as db:project=projects.current(db)
     set_project_paths(paths,project,'',str(tmp_path/'chosen'))
     session=app.state.agent_sessions.create(project_id=project)['id']

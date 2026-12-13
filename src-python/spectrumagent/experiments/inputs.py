@@ -231,10 +231,79 @@ def archives(spec, target, classes, check=None):
     return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit)
 
 
+def _mapped_rows(dataset, weights, first, radius):
+    last = min(first + 32, dataset.shape[0])
+    low, high = max(0, first-radius), min(dataset.shape[0], last+radius)
+    raw = dataset.read_region(low, high, 0, dataset.shape[1])
+    if np.iscomplexobj(raw):
+        raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
+    raw = raw.astype(np.float64)
+    mapped = (raw / float(dataset.metadata["scale_factor"])) @ weights
+    return low, high, raw, mapped
+
+
+def _center_spectrum(mapped, row, col, radius):
+    # Explicit sum order matches the archived neighborhood extraction.
+    total = np.zeros(mapped.shape[-1], np.float64)
+    for dr in range(-radius, radius+1):
+        for dc in range(-radius, radius+1):
+            total += mapped[row+dr, col+dc]
+    return (total / (2*radius+1)**2).astype(np.float32)
+
+
+def _origin(header, member, row, col, region):
+    return dict(source=str(header), sample_id=member.sample_id, row=int(row), col=int(col),
+                region=int(region), **({'batch':member.batch} if member.batch else {}))
+
+
+def _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress):
+    # Keep the original global candidate order and RNG calls, including explicit
+    # center CSV order. Only the selected row blocks need a second read.
+    y = np.concatenate(labels)
+    rng = np.random.default_rng(spec.sampling_seed)
+    picks, counts = [], {}
+    for label in sorted(classes):
+        indices = np.flatnonzero(y == label)
+        count = min(len(indices), spec.max_per_class)
+        picks.append(rng.choice(indices, count, replace=False) if count < len(indices) else indices)
+        counts[str(label)] = {'eligible':len(indices), 'selected':count}
+    selected = np.sort(np.concatenate(picks))
+    X = np.empty((len(selected), len(target)), np.float32)
+    origins = [None] * len(selected)
+    offset = 0
+    radius = spec.neighborhood // 2
+    for member, header, data_path, positions, regions in candidates:
+        start, stop = np.searchsorted(selected, (offset, offset + len(positions)))
+        local = selected[start:stop] - offset
+        offset += len(positions)
+        if not len(local):
+            continue
+        if progress:
+            progress()
+        dataset = open_envi(header, data_path, raw=True)
+        source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == "um" else 1)
+        weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
+        block = None
+        for index in np.argsort(positions[local]):
+            pos = local[index]
+            row, col = divmod(int(positions[pos]), dataset.shape[1])
+            first = row // 32 * 32
+            if block != first:
+                if progress:
+                    progress()
+                low, _, _, mapped = _mapped_rows(dataset, weights, first, radius)
+                block = first
+            X[start+index] = _center_spectrum(mapped, row-low, col, radius)
+            origins[start+index] = _origin(header, member, row, col, regions[pos])
+    sampling = {'max_per_class':spec.max_per_class, 'sampling_seed':spec.sampling_seed, 'class_counts':counts}
+    return Samples(X, y[selected], origins, manifest, spec.evaluation_unit, excluded, sampling)
+
+
 def image_samples(spec, target, classes, progress=None):
     from scipy.ndimage import find_objects, minimum_filter, maximum_filter
 
     arrays, labels, origins, manifest, excluded = [], [], [], {}, 0
+    candidates = []
     for file_index, member in enumerate(spec.members, 1):
         def report(rows_done=0, rows_total=None):
             if progress:
@@ -287,16 +356,12 @@ def image_samples(spec, target, classes, progress=None):
             stride = spec.sampling_stride
             center_mask[::stride, ::stride] = regions[::stride, ::stride] > 0
         member_rows = {}
+        eligible = np.zeros_like(center_mask) if spec.max_per_class is not None else None
         for first in range(0, dataset.shape[0], 32):
             if progress:
                 progress()
             last = min(first + 32, dataset.shape[0])
-            low, high = max(0, first-radius), min(dataset.shape[0], last+radius)
-            raw = dataset.read_region(low, high, 0, dataset.shape[1])
-            if np.iscomplexobj(raw):
-                raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
-            raw = raw.astype(np.float64)
-            mapped = (raw / float(dataset.metadata["scale_factor"])) @ weights
+            low, high, raw, mapped = _mapped_rows(dataset, weights, first, radius)
             used = raw[:, :, weights.sum(axis=1) > 0]
             valid = quality_mask(mapped, used, spec.quality)
             region_block = regions[low:high]
@@ -304,43 +369,34 @@ def image_samples(spec, target, classes, progress=None):
             maximum = maximum_filter(region_block, spec.neighborhood, mode="constant", cval=0)
             safe = (minimum > 0) & (minimum == maximum)
             safe &= minimum_filter(valid.astype(np.uint8), spec.neighborhood, mode="constant", cval=0) > 0
-            for row, col in np.argwhere(center_mask[first:last]):
-                row += first
-                local = row-low
-                if not safe[local, col]:
-                    excluded += 1
-                    continue
-                # Explicit sum order matches the archived neighborhood extraction.
-                total = np.zeros(len(target), np.float64)
-                for dr in range(-radius, radius+1):
-                    for dc in range(-radius, radius+1):
-                        total += mapped[local+dr, col+dc]
-                member_rows[(int(row), int(col))] = (total / spec.neighborhood**2).astype(np.float32)
+            valid_centers = center_mask[first:last] & safe[first-low:last-low]
+            excluded += int(np.count_nonzero(center_mask[first:last]) - np.count_nonzero(valid_centers))
+            if eligible is not None:
+                eligible[first:last] = valid_centers
+            else:
+                for row, col in np.argwhere(valid_centers):
+                    row += first
+                    member_rows[(int(row), int(col))] = _center_spectrum(mapped, row-low, col, radius)
             report(last, dataset.shape[0])
+        if eligible is not None:
+            if order is None:
+                positions = np.flatnonzero(eligible)
+            else:
+                positions = np.asarray([r*eligible.shape[1]+c for r,c in order if eligible[r,c]], dtype=np.intp)
+            if len(positions):
+                candidates.append((member, header, dataset.data_path, positions, regions.ravel()[positions]))
+                labels.append(truth.ravel()[positions].astype(np.int64, copy=False))
+            continue
         selected = [position for position in (order if order is not None else sorted(member_rows)) if position in member_rows]
         if selected:
             arrays.append(np.stack([member_rows[p] for p in selected]))
             labels.append(np.asarray([truth[p] for p in selected], np.int64))
-            origins.extend({"source": str(header), "sample_id": member.sample_id, "row": r, "col": c,
-                            "region": int(regions[r, c]), **({'batch':member.batch} if member.batch else {})} for r, c in selected)
-    if not arrays:
+            origins.extend(_origin(header, member, r, c, regions[r,c]) for r,c in selected)
+    if not labels:
         raise DataError("EXPERIMENT_INPUT_INVALID", "没有通过ROI邻域与质量检查的中心")
-    X, y = np.concatenate(arrays), np.concatenate(labels)
-    sampling = None
-    if spec.max_per_class is not None:
-        rng = np.random.default_rng(spec.sampling_seed)
-        selected = []
-        counts = {}
-        for label in sorted(classes):
-            indices = np.flatnonzero(y == label)
-            count = min(len(indices), spec.max_per_class)
-            chosen = rng.choice(indices, count, replace=False) if count < len(indices) else indices
-            selected.extend(chosen)
-            counts[str(label)] = {'eligible':len(indices), 'selected':count}
-        selected = sorted(selected)
-        X, y, origins = X[selected], y[selected], [origins[i] for i in selected]
-        sampling = {'max_per_class':spec.max_per_class, 'sampling_seed':spec.sampling_seed, 'class_counts':counts}
-    return Samples(X, y, origins, manifest, spec.evaluation_unit, excluded, sampling)
+    if candidates:
+        return _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress)
+    return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit, excluded)
 
 
 def load_input(spec, target, classes, progress=None):

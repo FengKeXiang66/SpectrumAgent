@@ -10,7 +10,7 @@ from spectrumagent.csv_store.store import json_value
 from spectrumagent.clarification.schema import Scope
 from fastapi.testclient import TestClient
 from test_experiment_conversation import ScriptedModel,tool
-from test_csv_primary_store import csv_env,application,workspace,mapping,external,commit
+from test_csv_primary_store import frozen_csv_env as csv_env,application,workspace,mapping,external,commit
 
 def setup(csv_env,tmp_path,task='classification'):
     app,_,caller=csv_env

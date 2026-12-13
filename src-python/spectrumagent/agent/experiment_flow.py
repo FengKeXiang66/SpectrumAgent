@@ -343,6 +343,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             row = store.new_round(session,content,[],'running')
             text = content.strip()
             manager = dialogue.study
+            prior_study_confirmation = dialogue.confirmation(session)
             try:
                 adoption = ADOPT.fullmatch(text) if not ui_action else None
                 if not ui_action and text.strip('。！! ') == '取消寻优' and manager.cancel_preview(session):
@@ -390,7 +391,6 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
                     state = manager.submit(session,row['turn_id'],text)
                 else:
-                    prior_study_confirmation = dialogue.confirmation(session)
                     if ui_action:
                         if kind == 'study_auto_start':
                             record = dialogue._read(session)
@@ -423,7 +423,10 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                     yield machine._step_event(step)
                     yield from finish(reply,clarify=True)
                     return
-                step = store.add_step(row,'experiments.study',{},'ok',{'study_id':state['study_id']},0)
+                summary = {'study_id': state['study_id']}
+                if not ui_action and QUERY.fullmatch(text):
+                    summary['study_query'] = True
+                step = store.add_step(row,'experiments.study',{},'ok',summary,0)
                 yield machine._step_event(step)
                 reply = '寻优任务状态见任务卡。'
                 if state['status']=='succeeded':
@@ -583,7 +586,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         detail = detail.rstrip('。，,；;、. ')
         stop = '' if detail.endswith(('！', '？', '!', '?')) else '。'
         yield 'error', {'code': code, 'detail': detail + stop + '已保存的草稿和结果保留。' + retained,
-                        'task_result': 'needs_input' if code in {'EXPERIMENT_CONFIRMATION_REQUIRED', 'EXPERIMENT_DRAFT_CONFLICT',
+                        'task_result': 'needs_input' if code in {'EXPERIMENT_BUSY', 'EXPERIMENT_CONFIRMATION_REQUIRED', 'EXPERIMENT_DRAFT_CONFLICT',
                                                                'EXPERIMENT_INPUT_CHANGED', 'TOOL_ARGS_INVALID', 'INVALID_SPLIT'} else 'failed'}
     finally:
         machine.state = State.IDLE

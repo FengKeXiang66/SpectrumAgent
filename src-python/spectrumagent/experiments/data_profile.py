@@ -431,6 +431,9 @@ class DataProfiles:
         if table_id is not None and source_kind not in (None, 'project_csv'):
             raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
         kind = 'project_csv' if table_id else source_kind
+        record = self.dialogue._read(owner)
+        if kind is None and record and record['active'] and record['run_status'] == 'idle' and record['document'].get('train'):
+            kind = 'active_draft'
         if kind in (None, 'project_csv') and table_id is None:
             options = self.table_options(project)
             if len(options) > 1:
@@ -440,9 +443,8 @@ class DataProfiles:
                 kind, table_id = 'project_csv', options[0]['table_id']
             elif kind == 'project_csv':
                 raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先导入一张项目 CSV。')
-        record = self.dialogue._read(owner)
         if kind is None:
-            kind = 'active_draft' if record and record['active'] and record['run_status']=='idle' and record['document'].get('train') else 'workspace_annotations'
+            kind = 'workspace_annotations'
         try:
             if kind == 'project_csv':
                 data = self._csv(table_id)

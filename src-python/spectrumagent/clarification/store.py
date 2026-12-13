@@ -72,6 +72,21 @@ class DraftService:
         raw = json.dumps(document.model_dump(mode='json'), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         return raw
 
+    def active_slot(self, db, project_id, session_id, *, replacing=False):
+        row = db.execute('SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?',
+                         (project_id, session_id)).fetchone()
+        if not row:
+            return None
+        draft = self._read(db, Scope(project_id=project_id, session_id=session_id, draft_id=row[0]))
+        if (draft.provider_id not in ('csv.preprocessing', 'csv.modeling', 'model.prediction')
+                or self.registry.supports(draft.provider_id, draft.field_version)):
+            return draft
+        # Only a new explicit operation can reuse the slot. Preserve the draft and audit history.
+        if replacing:
+            db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?',
+                       (project_id, session_id, row[0]))
+        return None
+
     def create(self, project_id, session_id, *, provider_id, field_version, operation, inputs):
         scope = Scope(project_id=project_id, session_id=session_id, draft_id=str(uuid4()))
         draft = evaluate(Draft(scope=scope, provider_id=provider_id, field_version=field_version,
@@ -79,8 +94,7 @@ class DraftService:
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self._owner(db, project_id, session_id)
-            if db.execute('SELECT 1 FROM configuration_draft_active WHERE project_id=? AND session_id=?',
-                          (project_id, session_id)).fetchone():
+            if self.active_slot(db, project_id, session_id, replacing=True):
                 fail('DRAFT_ACTIVE_EXISTS', '当前会话已有统一草稿；请先明确取消原草稿。')
             db.execute('INSERT INTO configuration_draft(id,project_id,session_id,revision,document_json) VALUES (?,?,?,?,?)',
                        (scope.draft_id, project_id, session_id, draft.revision, self._raw(draft)))
@@ -97,9 +111,7 @@ class DraftService:
     def active(self, project_id, session_id):
         with self.connection() as db:
             self._owner(db, project_id, session_id)
-            row = db.execute('SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?',
-                             (project_id, session_id)).fetchone()
-            return self._read(db, Scope(project_id=project_id, session_id=session_id, draft_id=row[0])) if row else None
+            return self.active_slot(db, project_id, session_id)
 
     def update(self, scope, expected_revision, **kwargs):
         scope = Scope.model_validate(scope.model_dump())

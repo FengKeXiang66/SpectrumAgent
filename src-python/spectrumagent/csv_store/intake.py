@@ -160,17 +160,17 @@ class CsvIntake:
                 db.execute('BEGIN IMMEDIATE')
                 if db.execute('SELECT 1 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone():
                     fail('并发准备已完成，请重读同一用户操作','CSV_PREPARE_CONFLICT')
-                active=db.execute('SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?',(caller.project_id,caller.session_id)).fetchone()
+                active=self.drafts.active_slot(db, caller.project_id, caller.session_id, replacing=True)
                 if active:
                     completed=db.execute('''SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference
                         JOIN business_operation o ON o.operation_id=i.operation_id
                         WHERE u.draft_id=? AND u.project_id=? AND u.session_id=? AND o.status IN ('succeeded','failed')''',
-                        (active[0],caller.project_id,caller.session_id)).fetchone()
+                        (active.scope.draft_id,caller.project_id,caller.session_id)).fetchone()
                     if completed:
                         # A new explicit native operation may release the completed
                         # configuration pointer; query/ready never does so.
                         db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?',
-                            (caller.project_id,caller.session_id,active[0]))
+                            (caller.project_id,caller.session_id,active.scope.draft_id))
                         active=None
                 if active:fail('当前会话已有草稿，请继续或明确取消原草稿','DRAFT_ACTIVE_EXISTS')
                 from spectrumagent.clarification.schema import Draft

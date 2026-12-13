@@ -176,7 +176,19 @@ class ExperimentService:
             raise DataError("EXPERIMENT_ARTIFACT_CHANGED", "实验产物缺失或校验失败")
         return path
 
+    def acquire_compute(self):
+        # BLAS thread limits are process-wide. Reserve before consuming a confirmation.
+        if not self.lock.acquire(blocking=False):
+            raise DataError("EXPERIMENT_BUSY", "另有训练、推理或寻优任务正在运行，请等待完成或取消后再次确认")
+
     def run(self, config: ExperimentConfig, *, expected_sources=None, progress=None, on_detail=None):
+        self.acquire_compute()
+        try:
+            return self._run_reserved(config, expected_sources=expected_sources, progress=progress, on_detail=on_detail)
+        finally:
+            self.lock.release()
+
+    def _run_reserved(self, config, *, expected_sources=None, progress=None, on_detail=None):
         from .evaluation_definition import normalize_config
         try:
             config = normalize_config(config)
@@ -186,9 +198,6 @@ class ExperimentService:
         config = config.model_copy(update={'class_colors': model_colors(self.paths.database, config)})
         if config.training_sampling is not None:
             config = config.model_copy(update={'training_sampling':None})
-        # BLAS thread limits are process-wide; serial execution avoids overlap.
-        if not self.lock.acquire(blocking=False):
-            raise DataError("EXPERIMENT_BUSY", "已有数值实验正在运行")
         identifier = str(uuid4())
         folder = None
         started = datetime.now(timezone.utc).isoformat()
@@ -224,8 +233,6 @@ class ExperimentService:
                 write_json(folder / "status.json", {"experiment_id": identifier, "status": "cancelled" if failure.code == 'EXPERIMENT_CANCELLED' else "failed", "error": failure.as_dict(),
                            'started_at': started, 'finished_at': datetime.now(timezone.utc).isoformat()})
             raise DataError(failure.code, failure.payload.detail, **{**failure.payload.context, "experiment_id": identifier}) from error
-        finally:
-            self.lock.release()
 
     def _execute(self, identifier, folder, config, *, expected_sources=None, progress=None, on_detail=None):
         if progress:

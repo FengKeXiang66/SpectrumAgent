@@ -425,7 +425,7 @@ def register_experiments(registry, dialogue):
     registry.experiment_dialogue = dialogue
     registry.register('experiments.data_profile', DataProfileQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
-                      '已知具体项目 CSV 时传 table_id；多表时让用户选择。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
+                      '用户指定项目 CSV 时传 table_id。未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
     registry.register('experiments.draft_resume', AdviceOnly,
                       '回到已有训练方案编辑，或从已聚焦的归档恢复草稿。保留归档，只切换草稿，不训练。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,

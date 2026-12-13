@@ -38,6 +38,8 @@ test('dashboard and result list display the same project records, with explicit 
  const result=renderToStaticMarkup(React.createElement(resultPage,{projectId:'project-a',projectName:'材料项目',generation:1,initialResult:null}));
  assert.match(result,/材料项目.*结果/);assert.match(result,/PE\/PET\/PP 分类/);assert.match(result,/塑料材料分析/);
  assert.match(result,/查看结果/);assert.doesNotMatch(result,/返回建模屏|确认训练/);
+ assert.doesNotMatch(result,/value="preprocessing"/);
+ assert.match(result,/value="extraction"/);
 });
 
 test('workbench starts with project cards and keeps task details behind project selection',()=>{

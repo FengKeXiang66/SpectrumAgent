@@ -851,8 +851,7 @@ class StudyService:
         from spectrumagent.agent.step_plan import validate_operation
         validate_operation(self.dialogue.database, owner, 'study')
         with self.lock:
-            if not self.service.lock.acquire(blocking=False):
-                raise DataError('EXPERIMENT_BUSY', '已有训练、推理或寻优正在运行')
+            self.service.acquire_compute()
             try:
                 with connect_database(self.dialogue.database) as db:
                     db.execute('BEGIN IMMEDIATE')

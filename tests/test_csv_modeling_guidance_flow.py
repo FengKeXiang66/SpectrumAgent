@@ -5,7 +5,7 @@ The language model is scripted; numerical preprocessing/training and storage are
 from uuid import uuid4
 import numpy as np
 from fastapi.testclient import TestClient
-from test_csv_primary_store import csv_env,application,workspace,mapping,external,commit
+from test_csv_primary_store import frozen_csv_env as csv_env,application,workspace,mapping,external,commit
 from test_experiment_conversation import ScriptedModel,tool
 
 

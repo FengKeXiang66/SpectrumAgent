@@ -6,7 +6,7 @@ import joblib
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from test_csv_primary_store import csv_env,application,workspace,mapping,external,commit
+from test_csv_primary_store import frozen_csv_env as csv_env,mount_frozen_csv,application,workspace,mapping,external,commit
 from spectrumagent.data import DataError
 from spectrumagent.experiments.classifiers import responses_for
 
@@ -251,7 +251,7 @@ def test_empty_or_msc_frozen_chain_and_real_restart(csv_env,tmp_path,steps):
     np.testing.assert_allclose([[float(row['score_'+str(i)]) for i in range(len(saved['classes']))] for row in done['prediction']['preview']],expected,rtol=1e-12,atol=1e-12)
     from spectrumagent.app import create_app
     from backend.identity import EngineIdentity
-    restarted=create_app(worker.paths,EngineIdentity()).state.prediction
+    restarted=mount_frozen_csv(create_app(worker.paths,EngineIdentity())).state.prediction
     assert restarted.current(caller)['current']['task']['task_id']==done['task']['task_id']
     assert restarted.commit(caller,r['operation_ref'],r['review_token'])['task']['task_id']==done['task']['task_id']
 

@@ -132,8 +132,9 @@ def test_dense_region_keeps_support_beyond_old_evidence_budget():
 
 
 def test_more_than_ten_thousand_training_rows_keep_the_full_split(csv_env,tmp_path):
-    from test_csv_primary_store import mapping
+    from test_csv_primary_store import mapping, mount_frozen_csv
     app,_,caller=csv_env
+    mount_frozen_csv(app)
     count=12506
     raw=('a,b,y\n'+''.join(f'{i+1},{i+3},{i%11}\n' for i in range(count))).encode()
     config=mapping(target='regression')

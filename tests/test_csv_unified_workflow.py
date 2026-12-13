@@ -347,3 +347,20 @@ def test_readable_extraction_download_keeps_exact_spectra_and_authority(saved):
             assert row[0] == 'image' and row[1:] == [authority[2],*authority[8:]]
         for name, raw in originals.items():
             assert client.get(root+'/'+name).content == raw
+
+
+def test_release_smoke_uses_unified_csv_endpoints(csv_env, tmp_path):
+    from fastapi.testclient import TestClient
+    from scripts.verify_frozen_backend import chat_message, verify_csv_workflow
+
+    app = csv_env[0]
+    with TestClient(app, headers={'Authorization': 'Bearer ' + app.state.testing_identity.token}) as client:
+        def read_response(path, body=None):
+            response = client.get(path) if body is None else client.post(path, json=body)
+            assert response.status_code == 200, response.text
+            return response.text
+
+        def request(path, body=None):
+            return json.loads(read_response(path, body))
+
+        verify_csv_workflow(request, lambda session, body: chat_message(read_response, session, body), tmp_path)

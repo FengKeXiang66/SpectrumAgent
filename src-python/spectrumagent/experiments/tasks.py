@@ -1,4 +1,5 @@
 """Session-owned numerical tasks with persistent receipts and cooperative cancellation."""
+from contextlib import ExitStack
 from copy import deepcopy
 import json
 from threading import Event, RLock, Thread
@@ -93,7 +94,7 @@ class ExperimentTasks:
     def _submit(self, owner, content, turn, *, confirmation=None, revision=None, review_token=None):
         from spectrumagent.agent.step_plan import validate_operation
         validate_operation(self.dialogue.database, owner, 'experiment')
-        with self.lock:
+        with self.lock, ExitStack() as reservation:
             record = self.dialogue._read(owner)
             if (not record or revision is not None and revision != record['revision']
                     or review_token is not None and review_token != record['review_turn']
@@ -117,16 +118,28 @@ class ExperimentTasks:
                 if (self.dialogue.confirmation(owner, db) != target or
                         confirmation is not None and confirmation != target):
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
+                self.dialogue.service.acquire_compute()
+                reservation.callback(self.dialogue.service.lock.release)
                 self.dialogue.study.discard_preview(db, owner)
                 self.dialogue.clear_confirmation(db, owner, 'experiment')
                 self._save(db, row)
+                # A failed thread start rolls back both the receipt and confirmation.
+                Thread(target=project_worker(self._work), args=(task_id, content, turn, target), daemon=True).start()
             self.rows[task_id] = row
-            Thread(target=project_worker(self._work), args=(task_id, content, turn, target), daemon=True).start()
+            reservation.pop_all()  # Worker owns the reservation after commit.
             return self.view(owner, task_id)
 
     def _work(self, task_id, content, turn, accepted_plan):
-        row = self.rows[task_id]
+        with self.lock:
+            row = self.rows.get(task_id)
+            if row is None:  # transaction failed after thread start
+                return
+        try:
+            self._run(row, content, turn, accepted_plan)
+        finally:
+            self.dialogue.service.lock.release()
 
+    def _run(self, row, content, turn, accepted_plan):
         def on_detail(**details):
             with self.lock:
                 if row['cancel'].is_set():

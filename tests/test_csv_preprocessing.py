@@ -20,7 +20,7 @@ from spectrumagent.csv_preprocessing.models import MODELS,Prepare,key
 from spectrumagent.csv_preprocessing.service import content
 from spectrumagent.data import DataError
 from spectrumagent.tasks import Caller
-from test_csv_primary_store import csv_env,application,workspace,mapping,external,commit,native_body,legacy
+from test_csv_primary_store import frozen_csv_env as csv_env,mount_frozen_csv,application,workspace,mapping,external,commit,native_body,legacy
 from test_experiment_conversation import ScriptedModel,tool
 
 def config(X,axis=None,unit='nm',dtype='float64',stage='unknown'):
@@ -162,7 +162,7 @@ def test_real_ordered_http_publish_read_download_restart_and_idempotence(csv_env
         assert client.post('/api/v1/agent/spectral-tables/preprocess',json=dict(table_id=out.record['id'],session_id=c.session_id,steps=[])).status_code!=200
     assert before=={n:s.store.download(record['id'],n) for n in before}
     from spectrumagent.app import create_app
-    restarted=create_app(s.paths,app.state.testing_identity)
+    restarted=mount_frozen_csv(create_app(s.paths,app.state.testing_identity))
     assert restarted.state.csv_preprocessing.query(c,result['operation_ref'])['task']['task_id']==result['task']['task_id']
     assert restarted.state.csv_preprocessing.current(c)['current']['task']['task_id']==result['task']['task_id']
     np.testing.assert_array_equal(restarted.state.csv_intake.store.read(out.record['id'],cache=False).X,out.X)

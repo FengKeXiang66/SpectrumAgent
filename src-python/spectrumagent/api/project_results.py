@@ -5,8 +5,8 @@ from fastapi import APIRouter, Query, Request
 from spectrumagent import projects
 from spectrumagent.data import DataError
 
-Kind = Literal['experiment','experiment_task','study','inference','csv_model','prediction','preprocessing','extraction','legacy_model']
-Category = Literal['training','study','inference','preprocessing','extraction']
+Kind = Literal['experiment','experiment_task','study','inference','extraction','legacy_model']
+Category = Literal['training','study','inference','extraction']
 
 
 def make_overview_router(service):

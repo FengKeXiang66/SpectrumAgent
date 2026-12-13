@@ -66,8 +66,7 @@ class SpectralTables:
         with connect_database(self.database) as db:
             project = self.identity(db)
             tables = [json.loads(r[0]) for r in db.execute('SELECT document FROM spectral_table WHERE project_id=? ORDER BY created_at,id', (project,))]
-            runs = [json.loads(r[0]) for r in db.execute('SELECT document FROM spectral_table_run WHERE project_id=? ORDER BY created_at,id', (project,))]
-        return {'tables': [dict(r,storage_kind=r.get('storage_kind','legacy_readonly')) for r in tables], 'runs': runs}
+        return {'tables': [dict(r,storage_kind=r.get('storage_kind','legacy_readonly')) for r in tables], 'runs': []}
 
     def inspect(self, body):
         with connect_database(self.database) as db:

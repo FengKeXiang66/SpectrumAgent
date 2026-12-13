@@ -80,6 +80,9 @@ class Registry:
             visit(name)
         self._providers[key] = (provider, tuple(fields[n] for n in ordered))
 
+    def supports(self, identifier, version):
+        return (identifier, version) in self._providers
+
     def get(self, identifier, version):
         if type(version) is not int or (identifier, version) not in self._providers:
             fail('DRAFT_PROVIDER_UNKNOWN', '字段提供者或定义版本未注册；请由业务服务注册。')

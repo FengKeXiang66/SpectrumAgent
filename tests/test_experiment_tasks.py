@@ -104,3 +104,55 @@ def test_task_id_and_results_survive_backend_reopening(application, tmp_path):
         assert client.get(receipt+'/result').json()['experiment_id'] == done['experiment_id']
         broken = client.get(prefix + f'/{other}/experiments/{interrupted_id}').json()
         assert broken['status'] == 'interrupted' and broken['failed_phase'] == 'preparing'
+
+
+@pytest.mark.parametrize('button', [True, False])
+def test_compute_busy_keeps_review_and_retry(application, tmp_path, button):
+    dialogue, owner = prepared(application, tmp_path)
+    before = dialogue._read(owner)
+    target = dialogue.confirmation(owner)
+    def submit():
+        if button:
+            return dialogue.tasks.submit_action(owner, 'turn', revision=before['revision'], review_token='review')
+        return dialogue.tasks.submit(owner, '确认训练', 'turn')
+    with dialogue.service.lock, pytest.raises(DataError) as caught:
+        submit()
+    assert caught.value.code == 'EXPERIMENT_BUSY'
+    assert dialogue._read(owner) == before and dialogue.confirmation(owner) == target
+    assert dialogue.tasks.latest(owner) is None
+    assert wait_task(dialogue.tasks, owner, submit()['task_id'])['status'] == 'succeeded'
+
+
+def test_worker_start_failure_rolls_back_admission(application, tmp_path, monkeypatch):
+    dialogue, owner = prepared(application, tmp_path)
+    target = dialogue.confirmation(owner)
+    def fail(_):
+        raise RuntimeError('thread unavailable')
+    monkeypatch.setattr('spectrumagent.experiments.tasks.Thread.start', fail)
+    with pytest.raises(RuntimeError):
+        dialogue.tasks.submit(owner, '确认训练', 'turn')
+    assert not dialogue.service.lock.locked()
+    assert dialogue.confirmation(owner) == target
+    assert dialogue.tasks.latest(owner) is None
+
+
+def test_review_io_outside_db_write_lock_rechecks_revision(application, tmp_path, monkeypatch):
+    from backend.database import connect_database
+    dialogue, owner = prepared(application, tmp_path)
+    original = dialogue._config
+    def change_during_validation(record):
+        with connect_database(dialogue.database) as db:
+            db.execute('PRAGMA busy_timeout=0')
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("UPDATE experiment_dialogue SET revision=revision+1 WHERE session_id=?", (owner,))
+        return original(record)
+    with dialogue.service.lock, pytest.raises(DataError) as caught:
+        dialogue.run_confirmed(owner, '确认训练', 'turn')
+    assert caught.value.code == 'EXPERIMENT_BUSY'
+    assert dialogue.confirmation(owner) and dialogue._read(owner)['run_status'] == 'idle'
+    monkeypatch.setattr(dialogue, '_config', change_during_validation)
+    with pytest.raises(DataError) as caught:
+        dialogue.run_confirmed(owner, '确认训练', 'turn')
+    assert caught.value.code == 'EXPERIMENT_DRAFT_CONFLICT'
+    assert not dialogue.service.lock.locked()
+    assert dialogue._read(owner)['run_status'] == 'idle'

@@ -318,15 +318,16 @@ class InferenceService:
                 'excluded_files':excluded,
                 'config_sha256':hashlib.sha256(config.model_dump_json().encode()).hexdigest()}
 
-    def submit(self, owner, config, reviewed):
+    def submit(self, owner, config, reviewed, *, claim=None):
         from spectrumagent.agent.step_plan import validate_operation
         validate_operation(self.experiments.paths.database, owner, 'inference')
         with self.lock:
-            if not self.experiments.lock.acquire(blocking=False):
-                raise DataError('EXPERIMENT_BUSY', '已有训练或推理正在运行，请等待完成或取消')
             run_id = str(uuid4())
             folder = self.folder(config.model_id, run_id)
+            self.experiments.acquire_compute()
             try:
+                if claim is not None:
+                    claim()
                 storage.mkdir(folder, parents=True)
                 write_json(folder / 'config.json', config.model_dump(mode='json'))
                 write_json(folder / 'review.json', reviewed)

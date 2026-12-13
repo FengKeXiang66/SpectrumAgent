@@ -167,3 +167,22 @@ test('the panel fills only the composer and preserves the original input across 
     assert.equal(input, '保留这段原稿');
   } finally {await server.close();}
 });
+
+test('Study owns confirmation, running progress and candidate selection until the next draft', () => {
+  const run=step('study',{study_id:'s'});
+  const entries=[archive,ready,study,run];
+  assert.equal(guideCards([ready,study]).latestDraft,-1);
+  for (const status of ['queued','running']) {
+    const result=get(entries,{}, {s:{status}});
+    assert.equal(result.steps[3].status,'current');
+    assert.deepEqual(result.actions,[]);
+    assert.equal(guideCards(entries,{s:{status}}).latestDraft,-1);
+  }
+  const done={s:{status:'succeeded'}};
+  assert.ok(get(entries,{},done).actions.some(a=>a.label.includes('采用最高分')));
+  assert.equal(get([...entries,ready],{},done).stage,'training_draft_ready');
+  assert.equal(guideCards([study,ready]).latestStudyPreview,-1);
+  const query=step('study',{study_id:'s', study_query:true});
+  assert.equal(get([...entries,ready,query],{},done).stage,'training_draft_ready');
+  assert.equal(get([...entries,study,query],{},done).stage,'study_preview');
+});

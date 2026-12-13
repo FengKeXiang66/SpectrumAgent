@@ -176,6 +176,6 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
         if row:store.cancel_running(row['id'])
         code = error.code if isinstance(error,DataError) else 'INFERENCE_DIALOGUE_FAILED'
         detail = dialogue.redact(owner,error.payload.detail) if isinstance(error,DataError) else '推理对话处理失败，请核对草稿后继续。'
-        yield 'error',{'code':code,'detail':detail,'task_result':'needs_input' if code in {'INFERENCE_DRAFT_CONFLICT','INFERENCE_CONFIRMATION_REQUIRED'} else 'failed'}
+        yield 'error',{'code':code,'detail':detail,'task_result':'needs_input' if code in {'EXPERIMENT_BUSY','INFERENCE_DRAFT_CONFLICT','INFERENCE_CONFIRMATION_REQUIRED'} else 'failed'}
     finally:
         machine.state = State.IDLE

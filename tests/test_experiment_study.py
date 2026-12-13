@@ -590,6 +590,45 @@ def test_inline_inference_edit_uses_current_probe_without_model_and_requires_new
     assert run and wait(inference.service,model,run)['status']=='succeeded'
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_capped_roi_only_materializes_selected_spectra(tmp_path, monkeypatch, explicit):
+    from spectrumagent.experiments import inputs
+    waves = np.arange(1100, 1145, 5, dtype=float)
+    members = []
+    for i in range(3):
+        hdr = tmp_path/f'object{i}.hdr'
+        envi_scene(hdr, waves)
+        roi = hdr.with_suffix('.json')
+        roi.write_text(json.dumps({'imageWidth':40,'imageHeight':64,'shapes':[
+            {'label':'PE','shape_type':'rectangle','points':[[0,0],[18,63]]},
+            {'label':'PP','shape_type':'rectangle','points':[[20,0],[39,63]]}]}),encoding='utf8')
+        member = dict(header_path=str(hdr), roi_path=str(roi), sample_id=f'obj{i}', batch='A')
+        if explicit:
+            centers = hdr.with_suffix('.csv')
+            centers.write_text('row,col\n'+''.join(f'{r},{c}\n' for r in range(62,0,-1) for c in [35,5]),encoding='utf8')
+            member.update(centers_path=str(centers))
+        members.append(member)
+    spec = ImageInput(kind='roi_images', members=members, neighborhood=3, wavelength_unit='nm',
+                      mapping_window_nm=5., nearest_tolerance_nm=0., sampling_seed=42,
+                      quality=dict(min_mean=0.,min_std=0.,max_zero_fraction=1.,saturation=None))
+    classes = {1:'PE',2:'PP'}
+    full = load_input(spec, waves, classes)
+    rng = np.random.default_rng(42)
+    chosen = sorted(np.concatenate([rng.choice(np.flatnonzero(full.y == k), 23, replace=False) for k in classes]))
+    calls = []
+    original = inputs._center_spectrum
+    def count(*args):
+        calls.append(1)
+        return original(*args)
+    monkeypatch.setattr(inputs, '_center_spectrum', count)
+    capped = load_input(spec.model_copy(update={'max_per_class':23}), waves, classes)
+    assert len(calls) == 46 < len(full.y)
+    np.testing.assert_array_equal(capped.X, full.X[chosen])
+    np.testing.assert_array_equal(capped.y, full.y[chosen])
+    assert capped.origins == [full.origins[i] for i in chosen]
+    assert capped.excluded == full.excluded and capped.sources == full.sources
+
+
 def test_roi_sampling_cap_and_split_preview_exclusions(tmp_path,workspace):
     hdr = tmp_path/'uneven.hdr'
     waves = np.arange(1100,1145,5,dtype=float)
