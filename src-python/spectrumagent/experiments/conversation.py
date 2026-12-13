@@ -1033,7 +1033,7 @@ class ExperimentDialogue:
         needs_edit = require_edit and record['base_experiment_id'] and (
             not previous or previous['run_status'] == 'succeeded' or previous['revision'] != record['revision'])
         if needs_edit:
-            record['document']['resume_pending_revision'] = record['revision']
+            record['document'] = {**record['document'], 'resume_pending_revision': record['revision']}
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             self._save_resumed_training(db, session_id, previous, record)

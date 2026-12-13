@@ -83,6 +83,21 @@ def test_curves_render_material_names_including_paper(tmp_path,monkeypatch):
     assert plot.read_bytes().startswith(b'\x89PNG') and plot.stat().st_size > 1024
 
 
+def test_mixed_chinese_and_symbol_labels_keep_chinese_font(tmp_path):
+    from matplotlib.font_manager import findfont
+    from matplotlib.ft2font import FT2Font
+    from spectrumagent.experiments.report import _label_font
+
+    font = _label_font(['PE', '纸📄'])
+    assert font is not None and FT2Font(findfont(font)).get_char_index(ord('纸'))
+    curves = representative_curves(np.array([[1., 2.], [3., 5.]]), np.array([1, 2]),
+                                   {1: 'PE', 2: '纸📄'}, [1100., 1105.])
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter('always')
+        curve_plot(curves, tmp_path / 'mixed.png', 'test_input')
+    assert not [w for w in seen if 'Glyph 32440 ' in str(w.message)]
+
+
 def test_inference_large_bundle_streams_from_disk_and_cleans_up(tmp_path, workspace):
     source = tmp_path/'0.npz'
     random = np.random.default_rng(7)

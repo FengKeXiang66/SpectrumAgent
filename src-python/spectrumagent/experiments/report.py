@@ -111,14 +111,31 @@ def _label_font(labels):
     from matplotlib.font_manager import FontProperties
     from matplotlib.ft2font import FT2Font
 
-    glyphs = {ord(char) for label in labels for char in label}
-    if any(code > 127 for code in glyphs):
-        fonts = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
-        for name in ('msyh.ttc', 'simhei.ttf', 'simsun.ttc'):
-            candidate = fonts / name
-            if candidate.is_file() and glyphs <= FT2Font(str(candidate)).get_charmap().keys():
-                return FontProperties(fname=candidate)
-    return None
+    glyphs = {ord(char) for label in labels for char in label if ord(char) > 127}
+    if not glyphs:
+        return None
+
+    from unicodedata import name as character_name
+    han = {code for code in glyphs if character_name(chr(code), '').startswith('CJK UNIFIED IDEOGRAPH')}
+    fonts = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
+    best, rank = None, (0, 0)
+    for name in ('msyh.ttc', 'simhei.ttf', 'simsun.ttc'):
+        candidate = fonts / name
+        if not candidate.is_file():
+            continue
+        font = FT2Font(str(candidate))
+        covered = glyphs.intersection(font.get_charmap())
+        if covered == glyphs:
+            return FontProperties(fname=candidate)
+        score = (len(han & covered), len(covered))
+        if score > rank:
+            best, rank = font.family_name, score
+
+    # A fixed filename prevents Matplotlib from falling back for missing symbols.
+    families = [best] if best else []
+    if (fonts / 'seguisym.ttf').is_file():
+        families.append('Segoe UI Symbol')
+    return FontProperties(family=families) if families else None
 
 
 def importance_plot(importance, path, title):

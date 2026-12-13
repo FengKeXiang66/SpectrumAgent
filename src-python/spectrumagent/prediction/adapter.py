@@ -15,9 +15,7 @@ from spectrumagent.csv_store.store import fail, json_value, bounded
 from spectrumagent.contracts.schema_v2 import axis_definition
 from spectrumagent.experiments.classifiers import responses_for
 
-
-# The SVM iteration cap affects fitting only. The saved-estimator response
-# path is unchanged across these exact classifier revisions (LF and CRLF).
+# The SVM fit cap and optional 1D-CNN leave saved PLS/SVM/RF responses unchanged (LF and CRLF).
 _CLASSIFIERS_BEFORE_SVM_CAP = frozenset({
     '9dac7252fc0bdb6db2ac4eb31567c58e483d02a2dff8a7e5f656723094428c7b',
     '2a5b1901665660a019d45c47bbd5ff1e88c2ef2f58790f8fb12d47abe1fbf607',
@@ -25,6 +23,8 @@ _CLASSIFIERS_BEFORE_SVM_CAP = frozenset({
 _CLASSIFIERS_WITH_SVM_CAP = frozenset({
     '2aace02f549990f1fbfe29789c1331b26d15f9d526f658dbf03a26b602fe88b7',
     '9c4c67acece5611c1d03e9e8d23b50c1bae98ea90a757e5f52c97dbb76deb761',
+    'de335fce4bf39a3c10be9b1c476ee42ca7ff79f191cf90907be87a7bee7e3f8a',
+    'f11a9d6baf7d45bee56fdc5994590668b81d855720512eaed6a710cbb3a6edc5',
 })
 
 
