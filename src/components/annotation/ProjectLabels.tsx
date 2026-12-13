@@ -6,7 +6,7 @@ import LabelPanel from './LabelPanel.tsx';
 import './annotation.css';
 import './annotation-skin.css';
 
-export default function ProjectLabels({ api = annotations, onOpenData, onCreate }: { api?: AnnotationApi; onOpenData(): void; onCreate(): void }) {
+export default function ProjectLabels({ api = annotations, onOpenData }: { api?: AnnotationApi; onOpenData(): void }) {
   const [projects, setProjects] = useState<Project[]>([]), [project, setProject] = useState('');
   const [schemas, setSchemas] = useState<LabelSchema[]>([]), [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(true), [error, setError] = useState('');
@@ -37,13 +37,16 @@ export default function ProjectLabels({ api = annotations, onOpenData, onCreate 
   };
   return <section className="annotation-workbench ui-page" aria-label="S05 标注工作台">
     <h2>标注工作台</h2>
-    <p>标签统一在 AI 对话中创建，无需先导入数据；此处可选择和删除已有标签。</p>
+    <p>{project ? '可先创建项目标签，也可以在标注图像时添加。输入同名标签将复用已有颜色。' : '请先打开项目。'}</p>
     {projects.length > 1 && <label>项目<select value={project} disabled={busy} onChange={event => setProject(event.target.value)}>
       {projects.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
     </select></label>}
     {error && <p role="alert" className="annotation-error">{error}</p>}
     {project && <LabelPanel key={project} labels={orderedLabels(schemas)} selectedId={selected}
-      disabled={busy} onSelect={setSelected} onCreate={onCreate}
+      disabled={busy} onSelect={setSelected} onCreate={(name, color_hex) => mutate(async () => {
+        const label = await api.addLabel({ project_id: project, name, color_hex });
+        if (!Array.isArray(label) && 'color_hex' in label) setSelected(label.id);
+      })}
       onDelete={id => mutate(() => api.deleteLabel(id))} />}
     {busy && <p role="status">正在读取标签…</p>}
     <p>导入数据后，选择图片即可开始标注。</p><button type="button" onClick={onOpenData}>前往数据屏</button>

@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { describeAnnotationError, type Label } from './types.ts';
+import { similarColors } from './working.ts';
+
+const palette = ['#167d95', '#da7136', '#6b54c6', '#348044', '#d44977', '#bf9318'];
 
 type Props = {
   labels: Label[]; selectedId: string | null; disabled: boolean; allowSelection?: boolean;
-  onSelect(id: string): void; onCreate(): void; onDelete(id: string): Promise<void>;
+  onSelect(id: string): void; onCreate(name: string, color: string): Promise<void>; onDelete(id: string): Promise<void>;
 };
 
 export default function LabelPanel({ labels, selectedId, disabled, allowSelection = false, onSelect, onCreate, onDelete }: Props) {
   const [error, setError] = useState('');
+  const [name, setName] = useState('');
+  const [color, setColor] = useState('');
+  const suggested = color || palette.find(hex => !similarColors(hex, labels).length) || palette[labels.length % palette.length];
+  const existing = labels.find(label => label.name.toLowerCase() === name.trim().toLowerCase());
+  const similar = similarColors(suggested, labels);
   const [pending, setPending] = useState(false), [deleting, setDeleting] = useState<string | null>(null);
   const locked = disabled || pending;
   const dialog = useRef<HTMLDialogElement>(null);
@@ -34,8 +42,23 @@ export default function LabelPanel({ labels, selectedId, disabled, allowSelectio
         aria-label={`删除标签 ${label.name}`} onClick={() => { setDeleting(label.id); setError(''); }}>删除</button>
       </div>)}
     </div>
-    {!labels.length && <p className="annotation-hint">暂无标签，请在 AI 对话中创建标签后开始标注。</p>}
-    <button type="button" disabled={locked} onClick={onCreate}>到 AI 对话创建标签</button>
+    {!labels.length && <p className="annotation-hint">先为当前项目添加标签，再选取图像区域。</p>}
+    <form className="annotation-add-label" aria-label="添加项目标签" onKeyDown={event => event.stopPropagation()}
+      onSubmit={async event => {
+        event.preventDefault();
+        if (locked || !name.trim()) return;
+        setPending(true); setError('');
+        try { await onCreate(name.trim(), suggested); setName(''); setColor(''); }
+        catch (failure) { setError(describeAnnotationError(failure)); }
+        finally { setPending(false); }
+      }}>
+      <input aria-label="标签名称" placeholder="标签名称" value={name} disabled={locked}
+        onChange={event => { setName(event.target.value); setError(''); }} />
+      <input aria-label="标签颜色" type="color" value={existing?.color_hex ?? suggested}
+        disabled={locked || !!existing} onChange={event => setColor(event.target.value)} />
+      <button type="submit" disabled={locked || !name.trim()}>{existing ? '选用已有标签' : '添加并选中'}</button>
+      {!existing && !!similar.length && <small>颜色与“{similar[0].name}”相近，可换色以便区分。</small>}
+    </form>
     {error && <p role="alert" className="annotation-error">{error}</p>}
     {deletingLabel && <dialog ref={dialog} className="annotation-label-confirm" aria-labelledby="delete-label-title"
       onKeyDown={event => event.stopPropagation()} onCancel={event => { if (pending) event.preventDefault(); else setDeleting(null); }}>

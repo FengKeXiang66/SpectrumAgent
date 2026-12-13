@@ -38,7 +38,11 @@ export type ClassificationResult = Omit<RegressionResult, 'task' | 'metrics' | '
 export type Result = RegressionResult | ClassificationResult;
 export type RunRow = { id: string; task: string; status: string; training_protocol?: string; oa?: number | null; kappa?: number | null; lv?: number | null };
 export type PreflightBody = { cube_ids: string[]; annotation_version_ids: string[]; preprocess_run_ids: string[];
-  task: 'classification'; target: 'label'; cv_strategy: 'group_kfold' | 'random'; cv_folds: number; seed: number; evaluation_protocol?: 'nested_group_cv' | 'exploratory_group_cv' };
+  task: 'classification'; target: 'label'; cv_strategy: 'group_kfold'; cv_folds: number; seed: number; evaluation_protocol?: 'nested_group_cv' | 'exploratory_group_cv'; sample_groups?: Record<string,string> };
+export type PreflightResult = { status: string; n_samples: number; n_features: number;
+  leak_report: { passed: boolean; duplicate_content?: { duplicate_count: number }; group_cross_fold?: { violation_count: number };
+    near_duplicate_spectra?: { pair_count: number; pairs: {cube_ids: string[]; similarity: number}[] };
+    class_support?: { warnings: string[] } } };
 export type ModelStage = 'experiment' | 'candidate' | 'production';
 export type RegisteredModel = { id: string; run_id: string; name: string; version: number; stage: ModelStage;
   task?: 'classification' | 'regression'; evaluation_id?: string; training_protocol?: string;
@@ -98,7 +102,7 @@ export function modelingClient(send: Send = invoke) {
     trainingPartial: (id: string) => forward<Record<string, unknown>>({ op: 'training_partial', id }),
     downloadTraining: (id: string, destination: string, kind: 'events' | 'partial') => forward<{ saved: boolean; bytes: number }>({ op: 'download_training', id, destination, kind }),
     pendingTraining: training.pending,
-    preflight: (body: PreflightBody) => forward<unknown>({ op: 'preflight_run', body }),
+    preflight: (body: PreflightBody) => forward<PreflightResult>({ op: 'preflight_run', body }),
     runs: () => forward<RunRow[]>({ op: 'list_runs' }),
     run: (id: string) => forward<Result>({ op: 'get_run', id }),
     sweep: (id: string) => forward<Sweep>({ op: 'lv_sweep', id }),

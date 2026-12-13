@@ -102,6 +102,45 @@
         }
       }
     },
+    "/api/v1/datasets/relink": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Relink",
+        "operationId": "relink_api_v1_datasets_relink_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/catalog": {
       "get": {
         "tags": [
@@ -17645,6 +17684,18 @@
             "type": "boolean",
             "title": "Confirm New",
             "default": false
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
           }
         },
         "additionalProperties": false,
@@ -18985,17 +19036,23 @@
             "title": "Name"
           },
           "output_root": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Output Root"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "name",
-          "output_root"
+          "name"
         ],
         "title": "Name"
       },
@@ -20815,6 +20872,60 @@
           "candidate_ref"
         ],
         "title": "RejectRequest"
+      },
+      "RelinkRequest": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Cube Ids"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Path"
+          },
+          "directory": {
+            "type": "boolean",
+            "title": "Directory"
+          },
+          "preview_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Token"
+          },
+          "accept_partial": {
+            "type": "boolean",
+            "title": "Accept Partial",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "cube_ids",
+          "path",
+          "directory"
+        ],
+        "title": "RelinkRequest"
       },
       "ResultQuery": {
         "properties": {

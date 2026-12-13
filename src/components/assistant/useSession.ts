@@ -325,7 +325,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     finally {setLoading(false);endSessionChange(operation);}
     return deleted;
   };
-  const createProject = async (name:string, outputRoot:string) => {
+  const createProject = async (name:string, outputRoot?:string) => {
     const operation=beginSessionChange();
     if(!operation) return false;
     setLoading(true); setProjectError(null);
@@ -334,7 +334,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       setProjects(current=>[...current,item]);
       await agent.selectProject(item.id);
       await openProject(item.id);
-      return projectRef.current === item.id;
+      return projectRef.current === item.id ? item.id : false;
     } catch(error) {setProjectError(requestError(error));return false;}
     finally {setLoading(false);endSessionChange(operation);}
   };

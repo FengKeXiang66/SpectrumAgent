@@ -21,6 +21,5 @@
 .p-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .p-top { display: flex; align-items: center; gap: 12px; flex: none; min-height: 64px; box-sizing: border-box; padding: 12px 18px; border-bottom: 1px solid var(--line); background: white; }
 .p-breadcrumb { flex: 1; min-width: 0; color: var(--ink); }
-.p-top input { flex: 0 1 240px; min-width: 100px; }
 .p-top button { flex: none; margin: 0; }
 .p-body { padding: 18px; }

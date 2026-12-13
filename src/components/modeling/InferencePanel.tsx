@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { inferenceBatch } from './localBatch';
 import type { DatasetReference } from '../datasets/types.ts';
 import { displayName } from '../datasets/types.ts';
 import { currentWorkspace } from '../preprocess/current';
@@ -22,6 +23,7 @@ export default function InferencePanel({ records, onClose }: { records: DatasetR
     return () => { live = false; };
   }, [records]);
   const chosen = models.find(row => row.id === model);
+  const queue = useSyncExternalStore(inferenceBatch.subscribe, inferenceBatch.snapshot);
   const snapshot = chosen?.training_protocol === 'sample_pls_foldwise_v1';
   const batch = async () => {
     setBusy(true); setError(''); setItems([]);
@@ -32,25 +34,31 @@ export default function InferencePanel({ records, onClose }: { records: DatasetR
     });
     const completed: Item[] = [];
     try {
-      for (const [index, input] of inputs.entries()) {
-        setProgress('正在推理 ' + (index + 1) + '/' + inputs.length);
+      const byId = new Map(inputs.map(row => [row.cube, row]));
+      await inferenceBatch.start(records.filter(row => byId.has(row.id)).map(row => ({ id: row.id, name: displayName(row) })), async id => {
+        const input = byId.get(id)!;
+        setProgress('正在推理 ' + (completed.length + 1) + '/' + inputs.length);
         const item: Item = { cube: input.cube };
         try {
           item.result = await modeling.infer({ model_id: model, cube_id: input.cube,
             ...(input.run ? { ...(snapshot ? {} : { preprocess_run_id: input.run.id }), annotation_version_id: input.run.version } : {}) });
+          if (item.result.status !== 'succeeded') throw new Error(failureMessage(item.result.error));
           try { item.map = await modeling.inferenceMap(item.result.id); } catch (failure) { item.mapError = failureMessage(failure); }
         } catch (failure) { item.error = failureMessage(failure); }
         completed.push(item); setItems([...completed]);
-      }
-      setProgress('已处理 ' + inputs.length + '/' + inputs.length);
-    } finally { setBusy(false); }
+        if (item.error || !item.result) throw new Error(item.error || '未收到结果');
+        return item.result.id;
+      });
+      setProgress((completed.length < inputs.length ? '已停止 ' : '已处理 ') + completed.length + '/' + inputs.length);
+    } catch (failure) { setError(failureMessage(failure)); }
+    finally { setBusy(false); }
   };
   return <section className="model-panel ui-page" aria-label="批量含量推理">
     <header><button disabled={busy} onClick={onClose}>返回回归工作台</button><h2>批量含量推理</h2></header>
     <p className="model-science-warning">{inferenceWarning}</p>
     {chosen && <p>{snapshot ? '使用训练时保存的预处理与模型状态，不在预测数据上重新拟合。' : '历史模型标定由注册时重建；仍需有效标注及当前预处理引用。'}</p>}
     {error && <p role="alert">{error}</p>}
-    <fieldset disabled={busy}><legend>选择模型与样品</legend>
+    <fieldset disabled={busy || queue.running}><legend>选择模型与样品</legend>
       <label>注册模型<select value={model} onChange={e => { setModel(e.target.value); setSelected({}); }}>
         <option value="">请选择</option>{models.map(row => <option key={row.id} value={row.id}>{row.name} · {stageLabels[row.stage]}</option>)}</select></label>
       {chosen && <p>固定训练量程 {chosen.applicability.y_min}–{chosen.applicability.y_max}；{chosen.quality_label}</p>}
@@ -62,6 +70,7 @@ export default function InferencePanel({ records, onClose }: { records: DatasetR
       <button disabled={!model || !Object.values(selected).some(Boolean)} onClick={() => void batch()}>开始批量推理</button>
     </fieldset>
     <p role="status">{progress}</p>
+    {queue.running && <button disabled={queue.stopping} onClick={inferenceBatch.stop}>处理完当前项后停止</button>}
     <label><input type="checkbox" checked={domain} onChange={e => setDomain(e.target.checked)} />显示适用性图（红＝任一特征越出训练范围；绿＝范围内）</label>
     {items.map(item => <article className="model-inference-item" key={item.cube}>
       <h3>{records.filter(row => row.id === item.cube).map(displayName)[0] ?? item.cube}</h3>

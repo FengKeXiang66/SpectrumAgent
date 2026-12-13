@@ -24,7 +24,6 @@ export default function AppShell({ screen, onNavigate, topActions, children, ass
     <main className="p-main">
       <header className="p-top">
         <span className="p-breadcrumb" aria-label="当前位置">光谱数据 AI Agent / {SCREEN_TITLE[screen]}</span>
-        <input type="search" aria-label="搜索（后续批次启用）" placeholder="搜索（后续批次启用）" disabled />
         {topActions}
       </header>
       <div className="p-body" key={screen}>{children}</div>

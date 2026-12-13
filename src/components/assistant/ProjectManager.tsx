@@ -2,10 +2,12 @@ import {useEffect, useRef, useState} from 'react';
 import type {AssistantSession} from './useSession';
 import {agent, type ProjectDeletionPreview} from './api';
 import {requestError} from './sse';
-import {open} from '@tauri-apps/plugin-dialog';
+import ProjectCreateForm from './ProjectCreateForm';
 import ProjectPathsPanel from '../settings/ProjectPathsPanel';
 import {settings, type ProjectPaths} from '../settings/settings-forward';
 import {displayProjectName} from './project-names';
+import SessionScope from './SessionScope';
+import SidebarIcon from './SidebarIcon';
 
 export function ProjectDeletionReview({preview, name, disabled, onName, onConfirm, onCancel}: {
   preview: ProjectDeletionPreview; name: string; disabled: boolean;
@@ -26,27 +28,50 @@ export function ProjectDeletionReview({preview, name, disabled, onName, onConfir
   </section>;
 }
 
+type Panel = 'create' | 'manage' | 'paths';
+const panelTitles = { create: '新建项目', manage: '管理项目', paths: '保存位置' };
+
 export default function ProjectManager({session}: {session: AssistantSession}) {
-  const [creating, setCreating] = useState(false), [managing, setManaging] = useState(false);
-  const [name, setName] = useState(''), [confirmation, setConfirmation] = useState('');
-  const [outputRoot, setOutputRoot] = useState('');
-  const [pathsOpen, setPathsOpen] = useState(false);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [confirmation, setConfirmation] = useState('');
   const [pathStatus, setPathStatus] = useState<ProjectPaths | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [preview, setPreview] = useState<ProjectDeletionPreview | null>(null);
   const previewTicket = useRef(0);
-  useEffect(() => {previewTicket.current++; setPreview(null); setConfirmation(''); setError(''); setPathStatus(null);}, [session.projectId]);
+  useEffect(() => {
+    previewTicket.current++;
+    setPreview(null); setConfirmation(''); setError(''); setPathStatus(null);
+  }, [session.projectId]);
+  useEffect(() => {
+    if (!panel) return;
+    const element = dialog.current!;
+    element.showModal();
+    if (panel === 'create') element.querySelector('input')?.focus();
+    return () => element.close();
+  }, [panel]);
   useEffect(() => {
     let active = true;
-    if (session.projectId && session.enabled && !session.state.busy) {
+    if (session.projectId && session.enabled && !session.state.busy && panel !== 'paths') {
       void settings.getProjectPaths(session.projectId).then(value => {if(active)setPathStatus(value);})
         .catch(() => {if(active)setPathStatus(null);});
     }
     return () => {active = false;};
-  }, [session.projectId, session.enabled, session.state.busy, session.state.entries.length, pathsOpen]);
+  }, [session.projectId, session.enabled, session.state.busy, session.state.entries.length, panel === 'paths']);
+
   const disabled = session.sessionControlsDisabled || !session.enabled || busy;
-  const firstProject = !session.loading && !session.projectId && !session.projects.length;
-  const allProjects = session.projects;
+  const firstProject = !session.projectId && !session.projects.length;
+  const locked = busy || session.loading;
+  const storageError = pathStatus?.save_error || (pathStatus?.output_root && !pathStatus.output_enabled ? '保存目录不可用，请检查连接。' : '');
+  function close() {
+    previewTicket.current++;
+    setPanel(null); setPreview(null); setError(''); setConfirmation('');
+  }
+  async function create(name: string, outputRoot?: string) {
+    const id = await session.createProject(name, outputRoot);
+    if (id) close();
+    return id;
+  }
   async function review(id: string) {
     const ticket = ++previewTicket.current;
     const epoch = session.currentEpoch();
@@ -57,52 +82,55 @@ export default function ProjectManager({session}: {session: AssistantSession}) {
     } catch (e) {if (ticket === previewTicket.current) setError(requestError(e));}
     finally {setBusy(false);}
   }
+  const refresh = <button type="button" className="side-refresh" title="刷新项目列表" aria-label="刷新项目列表"
+    disabled={disabled} onClick={() => void session.refreshProjects()}><SidebarIcon name="refresh" /></button>;
+
   return <section className="project-management" aria-label="项目管理">
-    <header><h3>项目</h3><button type="button" disabled={disabled} aria-expanded={creating || firstProject}
-      onClick={() => {setCreating(!creating); setPreview(null);}}>新建项目</button>
-      <button type="button" disabled={disabled} aria-expanded={managing}
-        onClick={() => {setManaging(!managing); setPreview(null);}}>管理项目</button>
-      <button type="button" disabled={disabled || !session.projectId} aria-expanded={pathsOpen} onClick={() => setPathsOpen(!pathsOpen)}>保存位置</button></header>
-    {pathStatus && <p className="project-storage-status" role={pathStatus.save_error || (pathStatus.output_root && !pathStatus.output_enabled) ? 'alert' : undefined}>
-      {pathStatus.save_error || (pathStatus.output_root ? (pathStatus.output_enabled ? '保存到：' : '保存目录不可用：') : '尚未选择保存位置；当前使用本机目录：')}
-      <code style={{display:'block',overflowWrap:'anywhere',fontSize:11}}>{pathStatus.data_root}</code>
-    </p>}
-    {pathsOpen && session.projectId && <ProjectPathsPanel key={session.projectId} projectId={session.projectId}/>}
-    {(creating || firstProject) && <div className="project-create">
-      {firstProject && <p>请先创建第一个项目。</p>}
-      <label>项目名称<input value={name} maxLength={100} disabled={disabled} placeholder="例如：鸡蛋受精识别" onChange={e => setName(e.target.value)} /></label>
-      <label>保存位置（必选）<input value={outputRoot} disabled={disabled} placeholder="选择用于保存项目的目录" onChange={e => setOutputRoot(e.target.value)} /></label>
-      <button type="button" disabled={disabled} onClick={async () => {
-        setBusy(true); setError('');
-        try {const chosen = await open({directory:true,multiple:false}); if (typeof chosen === 'string') setOutputRoot(chosen);}
-        catch(e) {setError(requestError(e));} finally {setBusy(false);}
-      }}>浏览保存位置…</button>
-      <p>在所选位置创建独立项目文件夹，保存标注 JSON、导出数据、处理产物和各对话上下文。创建后切换到新项目。</p>
-      {session.projectError && <p className="agent-session-error" role="alert">{session.projectError}</p>}
-      <button type="button" disabled={disabled || !name.trim() || !outputRoot.trim()} onClick={async () => {
-        setBusy(true);
-        try {if (await session.createProject(name.trim(), outputRoot.trim())) {setName(''); setOutputRoot(''); setCreating(false);}}
-        finally {setBusy(false);}
-      }}>{busy ? '正在创建…' : firstProject ? '创建项目并开始' : '创建并切换'}</button>
-      {!firstProject && <button type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button>}
-    </div>}
-    {managing && <div className="project-management-list">
-      <p>项目无需完成流程即可删除，原始数据文件不受影响；正在执行或排队的任务请先停止或取消。</p>
-      <button type="button" disabled={disabled} onClick={() => void session.refreshProjects()}>刷新项目列表</button>
-      <ul aria-label="可用项目">{session.projects.map(project => <li key={project.id}>
-        <strong>{displayProjectName(project, allProjects)}{project.id === session.projectId && '（当前）'}</strong>
-        <button type="button" className="project-danger" aria-label={'删除项目 '+displayProjectName(project, allProjects)}
-          disabled={disabled} onClick={() => void review(project.id)}>删除</button>
-      </li>)}</ul>
-      {!session.projects.length && <p>暂无项目，请先新建。</p>}
-    </div>}
-    {preview && <ProjectDeletionReview preview={preview} name={confirmation} disabled={disabled} onName={setConfirmation}
-      onCancel={() => setPreview(null)} onConfirm={async () => {
-        setBusy(true);
-        try {if (await session.deleteProject(preview.id, confirmation, preview.confirmation_token)) setPreview(null);}
-        finally {setBusy(false);}
-      }} />}
-    {error && <p className="agent-session-error" role="alert">{error}</p>}
-    {session.projectError && !creating && !firstProject && <p className="agent-session-error" role="alert">{session.projectError}</p>}
+    <header className="side-heading">
+      <h3><SidebarIcon name="folder" size={18} />{firstProject ? '新建项目' : '当前项目'}</h3>
+      {firstProject ? refresh : <button type="button" className="side-add" aria-label="新建项目"
+        aria-haspopup="dialog" disabled={disabled} onClick={() => setPanel('create')}><SidebarIcon name="plus" size={15} />新建</button>}
+    </header>
+    {firstProject ? <ProjectCreateForm disabled={disabled} error={session.projectError} onCreate={create} /> : <>
+      <SessionScope session={session} />
+      <div className="side-tools">
+        <button type="button" disabled={disabled} aria-haspopup="dialog" onClick={() => setPanel('manage')}>
+          <SidebarIcon name="manage" />管理项目</button>
+        <button type="button" disabled={disabled || !session.projectId} title={pathStatus?.data_root}
+          aria-haspopup="dialog" onClick={() => setPanel('paths')}><SidebarIcon name="drive" />保存位置</button>
+      </div>
+      {storageError && <p role="alert">{storageError}</p>}
+      {!panel && session.projectError && <p role="alert">{session.projectError}</p>}
+    </>}
+    {panel && <dialog ref={dialog} className="side-dialog" aria-labelledby="project-panel-title"
+      onCancel={event => { event.preventDefault(); if (!locked) close(); }}>
+      <header className="side-heading">
+        <h3 id="project-panel-title">{preview ? '确认删除项目' : panelTitles[panel]}</h3>
+        <button type="button" className="side-close" aria-label="关闭" disabled={locked} onClick={close}><SidebarIcon name="close" size={18} /></button>
+      </header>
+      {panel === 'create' && <ProjectCreateForm disabled={disabled} error={session.projectError} onCreate={create} onCancel={close} />}
+      {panel === 'paths' && session.projectId && <ProjectPathsPanel key={session.projectId} projectId={session.projectId} onBusy={setBusy} />}
+      {panel === 'manage' && !preview && <div className="project-management-list">
+        <div className="side-heading"><span>共 {session.projects.length} 个项目</span>{refresh}</div>
+        <ul aria-label="可用项目">{session.projects.map(project => {
+          const name = displayProjectName(project, session.projects);
+          return <li key={project.id}>
+            <strong>{name}</strong>
+            {project.id === session.projectId && <span className="side-current">当前</span>}
+            <button type="button" className="project-danger" aria-label={'删除项目 '+name}
+              disabled={disabled} onClick={() => void review(project.id)}>删除</button>
+          </li>;
+        })}</ul>
+        <p>删除前请先停止或取消运行中和排队中的任务。原始数据文件会保留。</p>
+      </div>}
+      {preview && <ProjectDeletionReview preview={preview} name={confirmation} disabled={disabled} onName={setConfirmation}
+        onCancel={() => setPreview(null)} onConfirm={async () => {
+          setBusy(true);
+          try {if (await session.deleteProject(preview.id, confirmation, preview.confirmation_token)) close();}
+          finally {setBusy(false);}
+        }} />}
+      {error && <p role="alert">{error}</p>}
+      {panel === 'manage' && session.projectError && <p role="alert">{session.projectError}</p>}
+    </dialog>}
   </section>;
 }

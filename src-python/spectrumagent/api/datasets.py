@@ -15,6 +15,7 @@ import numpy as np
 from spectrumagent.data import DataError
 from spectrumagent.display.falsecolor import FEATURECOLOR_ALGO_VERSION, compose_rgb, map_values, select_feature_bands
 from .registry import DatasetRegistry
+from .relink import RelinkRequest, relink_sources
 from .schemas import BandResponse, DatasetRecord, Envelope, ImportRequest, ImportResponse, PreviewResponse, RegionRequest, RegionResponse
 
 MAX_PREVIEW_SIDE = 512
@@ -65,9 +66,22 @@ def make_router(registry: DatasetRegistry):
 
     @router.post("/import", response_model=ImportResponse)
     def import_dataset(request: ImportRequest):
-        # Import registers data only. Categories are declared by the user.
+        # ProjectMiddleware validates the optional project_id against its bound
+        # request scope before the registry can inspect the source path.
         return registry.import_path(request.path, raw=request.raw, data_path=request.data_path,
                                     confirm_new=request.confirm_new)
+
+    @router.post('/relink')
+    def relink(request: RelinkRequest):
+        result = relink_sources(registry, request)
+        if result['applied']:
+            with display_lock:
+                for key in list(png_cache):
+                    if key[0] in result['applied']:
+                        del png_cache[key]
+                for cube in result['applied']:
+                    feature_cache.pop((cube, FEATURECOLOR_ALGO_VERSION), None)
+        return result
 
     @router.get('/catalog')
     def catalog(limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):

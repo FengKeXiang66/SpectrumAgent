@@ -38,4 +38,4 @@ HTTP 路径均在 `/api/v1/agent/sessions/{session_id}/operator-prompts`：GET �
 
 ## 验证边界
 
-后端测试使用真实影像、保存标注、T04 条件和 HTTP/SSE、项目文件及会话账本；模型使用脚本/恶意工具调用桩，不代表真实外部模型服务验收。`scripts/test_operator_prompt_controls.py --browser <本机Chrome> --output <证据目录>` 使用真实 Chrome/React 控件、CDP 输入事件和目录生成的表单，IPC/模型传输为脚本桩。实际发送 JSON 在浏览器记录与后端调用各自核对；没有把 SSR 字符串检查称作完整控件验收。结果见本轮验收记录。
+历史验收使用真实影像、保存标注、HTTP/SSE 和 Chrome 控件。模型服务与桌面 IPC 使用测试桩。验收脚本和结果可在清理前的 Git 提交中查阅。

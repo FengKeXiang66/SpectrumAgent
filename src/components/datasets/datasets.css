@@ -1,6 +1,21 @@
 .dataset-panel, .project-paths { padding: 20px; margin: 16px 0; border: 1px solid var(--line, #dce5eb); border-radius: 12px; background: var(--card, #fff); }
 .dataset-toolbar, .dataset-row-actions, .dataset-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dataset-toolbar label { margin: 0; }
+.dataset-filters { display: flex; align-items: end; gap: 8px 12px; flex-wrap: wrap; margin: 14px 0; }
+.dataset-filters label { display: grid; gap: 4px; }
+.dataset-filters input { min-width: 215px; }
+.dataset-filters select { max-width: 240px; }
+.dataset-selection > span { margin-right: auto; }
+.dataset-pagination { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.dataset-import-failures { padding: 10px 12px; margin: 10px 0; border: 1px solid var(--ui-line); border-radius: 8px; }
+.dataset-import-failures > span { margin-inline-start: 8px; }
+.dataset-import-failures details { margin-top: 6px; }
+.dataset-import-failures summary { cursor: pointer; }
+.dataset-import-failures li { margin-block: 8px; }
+.dataset-import-failures pre { margin: 4px 0; font: inherit; }
+.dataset-thumbnail-slot { flex: 0 0 64px; min-height: 46px; display: grid; place-items: center; }
+.dataset-thumbnail-slot .dataset-thumbnail { max-height: 72px; object-fit: contain; }
+.dataset-thumbnail-slot > span { font-size: 11px; overflow-wrap: anywhere; }
 .dataset-table-scroll { overflow-x: auto; margin-top: 16px; }
 .dataset-panel table { width: 100%; border-collapse: collapse; }
 .dataset-panel th, .dataset-panel td { text-align: left; padding: 12px; border-bottom: 1px solid #dce5eb; vertical-align: top; }
@@ -13,6 +28,11 @@
 .dataset-impact { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .dataset-impact dd { margin: 4px 0; font-weight: 650; font-size: 20px; }
 .dataset-dialog-actions { justify-content: flex-end; margin-top: 24px; }
+.dataset-relink { border: 0; max-width: min(680px, 94vw); }
+.dataset-relink::backdrop { background: #102c3a66; }
+.dataset-relink code { display: block; overflow-wrap: anywhere; white-space: normal; }
+.dataset-relink ul { max-height: 32vh; overflow: auto; }
+.dataset-relink li + li { padding-top: 8px; border-top: 1px solid var(--ds-line); }
 .project-path-row { display: flex; gap: 8px; align-items: end; margin: 12px 0; flex-wrap: wrap; }
 .project-path-row label { display: grid; gap: 6px; flex: 1; min-width: 240px; margin: 0; }
 .project-path-row input { width: 100%; box-sizing: border-box; margin: 0; font-family: monospace; }

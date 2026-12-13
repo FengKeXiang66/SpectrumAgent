@@ -15,6 +15,7 @@ class ImportRequest(Envelope):
     raw: StrictBool = False
     data_path: str | None = None
     confirm_new: StrictBool = False
+    project_id: UUID | None = None
 
 
 class DatasetRecord(Envelope):

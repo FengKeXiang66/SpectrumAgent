@@ -22,6 +22,16 @@
 .workbench-project-card dd {margin:6px 0 0;font-size:27px;font-weight:650;color:#153a5c}
 .workbench-attention {color:#985b14}.workbench-enter {margin-top:auto;width:100%;padding:11px!important;font-weight:600;background:#edf5ff!important;color:#164f89!important;border-color:#a8c8e9!important}
 .workbench-back {margin-bottom:18px}.workbench-actions {display:flex;gap:10px;flex-wrap:wrap}
+.workbench-new-project {max-width:460px;margin-bottom:20px}
+.workbench-new-project h3 {margin:0 0 8px}
+.workbench-new-project .project-create {padding:16px}
+.workbench-new-project .project-create :is(label,p) {font-size:14px}
+.workbench-new-project .project-create .work-actions {margin-top:12px}
+.project-create details {margin-top:12px}
+.project-create summary,.workbench-local-check summary {cursor:pointer}
+.project-create details label {margin-top:8px}
+.workbench-local-check {margin-top:20px}
+.project-workbench button.workbench-primary {color:white;background:#0e6e8c;border-color:#0e6e8c}
 .project-workbench .light-screen-cards {grid-template-columns:minmax(200px,1fr) minmax(0,2fr)}
 .project-workbench .project-result-recent {list-style:none;padding:0;margin:0}
 .project-workbench .project-result-recent li {padding:14px 0;margin:0;border-bottom:1px solid #e3e9ef}

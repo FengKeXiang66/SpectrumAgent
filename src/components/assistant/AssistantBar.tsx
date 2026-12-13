@@ -157,7 +157,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   </li>;
   if (!session.projectId && !session.loading) return <section className="assistant-bar" aria-label="S01 助手">
     <header className="assistant-heading"><h2>创建第一个项目</h2></header>
-    <div className="assistant-content"><p>请在左侧填写项目名称并选择保存位置，然后点击“创建项目并开始”。</p>
+    <div className="assistant-content"><p>请在左侧填写项目名称，然后点击“创建并打开”。</p>
       <p>创建后即可导入 ENVI 数据、进行标注，并在项目中保存导出文件和对话上下文。</p></div>
   </section>;
   return <section className="assistant-bar" aria-label="S01 助手">

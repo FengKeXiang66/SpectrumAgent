@@ -16,7 +16,7 @@ use spectrum_agent::{
 };
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -406,7 +406,7 @@ async fn annotations_draft_forward(
     }).await.map_err(|_| ForwardError::new("WORKER_FAILED", "请求工作线程失败"))?
 }
 
-fn begin_shutdown(app: &tauri::AppHandle) {
+fn begin_shutdown(app: &tauri::AppHandle, exit_code: i32) {
     let Some(state) = app.try_state::<Desktop>() else {
         return;
     };
@@ -436,7 +436,7 @@ fn begin_shutdown(app: &tauri::AppHandle) {
             }
             state.exit_allowed.store(true, Ordering::Release);
         }
-        app.exit(if result.is_ok() { 0 } else { 1 });
+        app.exit(if result.is_ok() { exit_code } else { 1 });
     });
 }
 
@@ -555,12 +555,49 @@ mod boot_monitor_tests {
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn report_startup_failure(stage: &str, error: &dyn std::fmt::Display, log: Option<&ShellLog>) {
+    let detail = error.to_string();
+    if let Some(log) = log {
+        let _ = log.event("shell_startup_failed", json!({"stage":stage,"error":detail}));
+    }
+    let location = log.map(|log| log.directory().display().to_string())
+        .unwrap_or_else(|| "%LOCALAPPDATA%\\SpectrumAgent\\logs".to_owned());
+    let recovery = if stage == "webview" {
+        "请退出其他 SpectrumAgent 窗口后重开。若仍失败，请检查 Microsoft Edge WebView2 Runtime，或使用完整安装包重新安装。"
+    } else {
+        "请确认安装完整，并检查本机应用数据目录是否可写。"
+    };
+    let message = format!("{recovery}\n\n阶段：{stage}\n错误：{detail}\n日志目录：{location}");
+    eprintln!("SpectrumAgent 启动失败：{message}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+        let title: Vec<u16> = "SpectrumAgent 启动失败".encode_utf16().chain([0]).collect();
+        let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        // Both buffers remain valid through the native dialog call.
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        }
+    }
+}
+
+fn create_main_window(app: &tauri::App, log: &ShellLog) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA 缺失")?)
-        .join("SpectrumAgent");
-    let log = ShellLog::new(&root)?;
+    let _ = log.event("webview_initialization_started", json!({}));
+    let config = app.config().app.windows.iter().find(|window| window.label == "main")
+        .ok_or("缺少主窗口配置")?;
+    tauri::WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
+    let _ = log.event("webview_initialized", json!({"elapsed_ms":started.elapsed().as_millis()}));
+    Ok(())
+}
+
+fn run(root: &Path, log: &ShellLog) -> Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
     log.event("shell_started", json!({"pid":std::process::id()}))?;
+    let root = root.to_path_buf();
     let pending_activation = Arc::new(AtomicBool::new(false));
     let pending_callback = pending_activation.clone();
     let callback_log = log.clone();
@@ -595,6 +632,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let builder = builder
         .invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
     let app = builder.setup(move |app| {
+        // Create the configured window here so a WebView2 error can reach the
+        // native dialog before Tauri handles setup errors as panics.
+        if let Err(error) = create_main_window(app, &setup_log) {
+            report_startup_failure("webview", &error, Some(&setup_log));
+            app.handle().exit(1);
+            return Ok(());
+        }
+        let initialized = (|| -> Result<(), Box<dyn std::error::Error>> {
             setup_log.event("single_instance_lock_acquired", json!({}))?;
             // Reopen the same workspace on every launch, after the instance lock.
             let workspace = workspace_root::open(&root)?;
@@ -645,11 +690,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             })?;
             Ok(())
-        })
+        })();
+        if let Err(error) = initialized {
+            report_startup_failure("desktop_setup", &error, Some(&setup_log));
+            if app.try_state::<Desktop>().is_some() {
+                begin_shutdown(app.handle(), 1);
+            } else {
+                app.handle().exit(1);
+            }
+        }
+        Ok(())
+    })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.app_handle().try_state::<Desktop>().is_some()
+            {
                 api.prevent_close();
-                begin_shutdown(window.app_handle());
+                begin_shutdown(window.app_handle(), 0);
             }
         })
         .build(tauri::generate_context!())?;
@@ -659,15 +716,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             && !state.exit_allowed.load(Ordering::Acquire)
         {
             api.prevent_exit();
-            begin_shutdown(app);
+            begin_shutdown(app, 0);
         }
     });
     Ok(())
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("SpectrumAgent 外壳启动失败：{error}");
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        report_startup_failure("app_data", &"LOCALAPPDATA 缺失", None);
+        std::process::exit(1);
+    };
+    let root = PathBuf::from(local_app_data).join("SpectrumAgent");
+    let log = match ShellLog::new(&root) {
+        Ok(log) => log,
+        Err(error) => {
+            report_startup_failure("app_data", &error, None);
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = run(&root, &log) {
+        report_startup_failure("desktop_runtime", &error, Some(&log));
         std::process::exit(1);
     }
 }

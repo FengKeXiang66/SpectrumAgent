@@ -46,6 +46,14 @@ export function createCatalogController(api: Pick<DatasetTransport, 'catalog'>, 
     cancel() { ticket++; generation = null; },
     load: (engine?: number) => { if (engine !== undefined) generation = engine; return refresh('replace'); },
     snapshot: () => state,
+    updateWorkflow(statuses: Map<string, CatalogRecord['workflow_status']>) {
+      if (generation === null || !statuses.size) return;
+      const records = state.records.map(row => {
+        const status = statuses.get(row.id);
+        return status && row.workflow_status !== status ? { ...row, workflow_status: status } : row;
+      });
+      if (records.some((row, index) => row !== state.records[index])) publish({ ...state, records });
+    },
     refreshNames: (additions: string[] = []) => refresh('names', additions),
     async imported(batch: DatasetRecord[]) {
       ticket++;
@@ -54,9 +62,10 @@ export function createCatalogController(api: Pick<DatasetTransport, 'catalog'>, 
       publish({ records: [...merged.values()], phase: 'loading', error: '' });
       await refresh('names');
     },
-    remove(id: string) {
+    remove(ids: string[]) {
+      const removed = new Set(ids);
       ticket++;
-      publish({ ...state, records: state.records.filter(row => row.id !== id) });
+      publish({ ...state, records: state.records.filter(row => !removed.has(row.id)) });
     },
   };
 }
