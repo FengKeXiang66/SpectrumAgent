@@ -4,9 +4,10 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256 as content_sha256
+from itertools import combinations
 import json
 from time import time
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -23,8 +24,8 @@ from .service import encode, sha256, write_json
 
 
 SourceKind = Literal['project_csv', 'workspace_annotations', 'active_draft']
-PlotName = Literal['mean_curves.png', 'band_separability.png']
-PLOTS = ('mean_curves.png', 'band_separability.png')
+PlotName = Literal['mean_curves.png', 'band_separability.png', 'processed_mean_curves.png', 'processed_band_separability.png']
+PLOTS = get_args(PlotName)
 CAP = 20_000
 SEED = 42
 EPSILON = 1e-12
@@ -235,21 +236,91 @@ def analyze(source, *, check=lambda: None):
     return summary, axis, curves, scores
 
 
-def plots(folder, axis, curves, scores, *, physical):
+def compare_distances(before, after, names):
+    def lookup(stat):
+        indices = {row['name']: i for i, row in enumerate(stat.get('within', []))}
+
+        def values(first, second):
+            if first not in indices or second not in indices or not stat.get('between'):
+                return None, None
+            i, j = indices[first], indices[second]
+            return stat['between'][i][j], stat['separability'][i][j]
+        return values
+
+    old, new = lookup(before), lookup(after)
+    pairs = []
+    for first, second in combinations(names, 2):
+        d0, s0 = old(first, second)
+        d1, s1 = new(first, second)
+        delta = s1 - s0 if s0 is not None and s1 is not None else None
+        relative = delta / s0 if delta is not None and abs(s0) > EPSILON else None
+        pairs.append(dict(first=first, second=second, before_distance=d0, after_distance=d1,
+                          before_ratio=s0, after_ratio=s1, delta_ratio=delta,
+                          relative_change=relative if relative is not None and np.isfinite(relative) else None))
+    pairs.sort(key=lambda p: (p['after_ratio'] is None, p['after_ratio']))
+
+    def mean(field):
+        values = [p[field] for p in pairs if p[field] is not None]
+        return float(np.mean(values)) if values else None
+
+    m0, m1 = mean('before_ratio'), mean('after_ratio')
+    return dict(before_closest=before.get('closest'), after_closest=after.get('closest'), pairs=pairs,
+                mean_separability_before=m0, mean_separability_after=m1,
+                delta_mean_separability=m1-m0 if m0 is not None and m1 is not None else None)
+
+
+def processed_profile(raw, document, config, samples, check):
+    from .inference_presentation import pipeline
+    from .pipeline import SpectralPipeline
+    from .schema import ExperimentConfig
+
+    label = '当前预处理链'
+    check()
+    try:
+        # The training-only loader clears Study candidate parameters. Restore only
+        # the draft pipeline on its isolated, already resolved training configuration.
+        validated = ExperimentConfig.model_validate({**config.model_dump(), 'preprocessing': document['preprocessing']})
+        label = pipeline([step.model_dump() for step in validated.preprocessing])
+        pipe = SpectralPipeline(validated.preprocessing)
+        X = pipe.fit_transform(samples.X, samples.y, wavelengths_nm=config.wavelengths_nm,
+                               default_components=(document.get('model') or {}).get('n_components'))
+        waves = pipe.output_wavelengths(config.wavelengths_nm)
+    except (DataError, ValueError, FloatingPointError, np.linalg.LinAlgError) as error:
+        reason = '请检查预处理参数、波段数与训练光谱的数值范围'
+        if isinstance(error, DataError):
+            reason = public_name(error.payload.detail, reason)
+        return dict(available=False, pipeline_label=label, reason=reason), None
+
+    source = ProfileInput(raw['source_name'], X.shape[1], np.asarray(waves) if waves is not None else None,
+                          blocks(X, [config.classes[int(i)] for i in samples.y]), raw['source_note'])
+    processed, axis, curves, scores = analyze(source, check=check)
+    names = [row['name'] for row in raw['classes']]
+    metrics = {key: compare_distances(raw['distances'].get(key, {}), processed['distances'].get(key, {}), names)
+               for key in DISTANCES}
+    comparison = dict(available=True, pipeline_label=label, training_only_note='预处理仅在当前草稿训练侧拟合，未读取留出测试集。',
+                      output_feature_count=X.shape[1], output_axis_kind='component' if waves is None else 'wavelength',
+                      output_wavelength_range_nm=processed['wavelength_range_nm'], metrics=metrics,
+                      processed={key: processed[key] for key in ('distances', 'distance_note', 'top_bands',
+                                 'high_score_ranges', 'band_note', 'quality')})
+    return comparison, (axis, curves, scores)
+
+
+def plots(folder, axis, curves, scores, *, physical, processed=False):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from .report import _label_font
 
-    xlabel = 'Wavelength (nm)' if physical else 'Feature index'
-    for name, ylabel in zip(PLOTS, ('Mean +/- population SD', 'ANOVA F')):
-        if name == PLOTS[1] and scores is None:
+    xlabel = 'Wavelength (nm)' if physical else ('Component / feature index' if processed else 'Feature index')
+    mean_name, band_name = PLOTS[2:] if processed else PLOTS[:2]
+    for name, ylabel in ((mean_name, 'Mean +/- population SD'), (band_name, 'ANOVA F')):
+        if name == band_name and scores is None:
             continue
         figure = Figure(figsize=(9, 4), constrained_layout=True)
         FigureCanvasAgg(figure)
         ax = figure.subplots()
         ax.set(xlabel=xlabel, ylabel=ylabel)
         ax.grid(alpha=.2)
-        if name == PLOTS[0]:
+        if name == mean_name:
             for label, X in curves:
                 mean, std = X.mean(axis=0), X.std(axis=0)
                 line, = ax.plot(axis, mean, label=f'{label} (n={len(X)})')
@@ -300,8 +371,9 @@ class DataProfiles:
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y]
-        return ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
+        data = ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
                             '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。')
+        return data, config, samples
 
     def _workspace(self, project, check):
         from .workspace_training import confirmed_cube_ids
@@ -375,19 +447,26 @@ class DataProfiles:
             if kind == 'project_csv':
                 data = self._csv(table_id)
             elif kind == 'active_draft':
-                data = self._draft(record, check)
+                data, config, samples = self._draft(record, check)
             else:
                 data = self._workspace(project, check)
             summary, axis, curves, scores = analyze(data, check=check)
             identifier = str(uuid4())
             folder = self.folder(project, identifier)
-            summary.update(profile_id=identifier, source_kind=kind, plots=list(PLOTS if scores is not None else PLOTS[:1]))
+            comparison = processed_plots = None
+            if kind == 'active_draft' and record['document'].get('preprocessing'):
+                comparison, processed_plots = processed_profile(summary, record['document'], config, samples, check)
+            summary.update(profile_id=identifier, source_kind=kind, preprocessing_comparison=comparison)
             # Validate JSON before generating files, including finite arithmetic.
             encode(summary)
             guard.mkdir(folder, parents=True)
             try:
                 check()
                 names = list(plots(folder, axis, curves, scores, physical=data.waves is not None))
+                if processed_plots is not None:
+                    check()
+                    names.extend(plots(folder, *processed_plots, physical=comparison['output_axis_kind']=='wavelength', processed=True))
+                summary['plots'] = names
                 write_json(folder/'summary.json', summary)
                 digests = {name:sha256(folder/name) for name in ['summary.json', *names]}
                 check()
@@ -453,5 +532,12 @@ def tool_summary(summary):
     details['distances'] = {key: {**{field: metric[field] for field in ('explanation', 'closest', 'note')},
                                   'within': metric['within'][:20]}
                             for key, metric in summary['distances'].items()}
+    if comparison := summary.get('preprocessing_comparison'):
+        facts = {key: comparison[key] for key in ('available', 'reason', 'output_feature_count',
+                                                 'output_axis_kind') if key in comparison}
+        facts['pipeline_label'] = comparison['pipeline_label'][:500]
+        if comparison['available']:
+            facts['metrics'] = {key: {**stat, 'pairs': stat['pairs'][:10]} for key, stat in comparison['metrics'].items()}
+        details['preprocessing_comparison'] = facts
     return dict(profile_id=summary['profile_id'], source_kind=summary['source_kind'], status='succeeded',
                 total_count=summary['total_count'], valid_count=summary['valid_count'], facts_json=encode(details))

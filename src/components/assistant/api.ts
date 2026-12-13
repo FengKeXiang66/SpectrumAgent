@@ -91,7 +91,7 @@ export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch:
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
 export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
-export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png';
+export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png' | 'processed_mean_curves.png' | 'processed_band_separability.png';
 export type DataProfileMetric = 'sam_deg' | 'cosine' | 'euclidean';
 export type DataProfileDistance = {
   explanation: string; note: string | null;
@@ -101,6 +101,7 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  preprocessing_comparison?:DataProfileComparison|null;
   profile_id:string;
   source_kind:'project_csv'|'workspace_annotations'|'active_draft';
   source_name:string; source_note:string; notice:string;
@@ -113,6 +114,21 @@ export type DataProfile = {
   top_bands:{band:number;position:number;score:number}[];
   high_score_ranges:{first_band:number;last_band:number;start:number;stop:number}[];
   band_note:string|null; plots:DataProfilePlotName[];
+};
+export type DataProfileComparisonPair = {
+  first:string; second:string; before_distance:number|null; after_distance:number|null;
+  before_ratio:number|null; after_ratio:number|null; delta_ratio:number|null; relative_change:number|null;
+};
+export type DataProfileComparisonMetric = {
+  before_closest:DataProfileDistance['closest']; after_closest:DataProfileDistance['closest'];
+  mean_separability_before:number|null; mean_separability_after:number|null; delta_mean_separability:number|null;
+  pairs:DataProfileComparisonPair[];
+};
+export type DataProfileComparison = {available:false; pipeline_label:string; reason:string} | {
+  available:true; pipeline_label:string; training_only_note:string; output_feature_count:number;
+  output_axis_kind:'component'|'wavelength'; output_wavelength_range_nm:[number,number]|null;
+  metrics:Record<DataProfileMetric,DataProfileComparisonMetric>;
+  processed:Pick<DataProfile,'distances'|'distance_note'|'top_bands'|'high_score_ranges'|'band_note'|'quality'>;
 };
 export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root:string} | {op:'select_project';project_id:string}
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}

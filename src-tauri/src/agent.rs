@@ -514,7 +514,8 @@ impl AgentRequest {
             Self::DataProfilePlot { id, profile_id, name } => {
                 uuid(id)?;
                 uuid(profile_id)?;
-                if !matches!(name.as_str(), "mean_curves.png" | "band_separability.png") {
+                if !matches!(name.as_str(), "mean_curves.png" | "band_separability.png"
+                    | "processed_mean_curves.png" | "processed_band_separability.png") {
                     return Err(invalid_request());
                 }
                 Ok(())
@@ -1499,7 +1500,8 @@ mod streaming_tests {
         assert_eq!(url.path(), root);
         assert_eq!(method, Method::GET);
         assert!(body.is_none());
-        for name in ["mean_curves.png", "band_separability.png"] {
+        for name in ["mean_curves.png", "band_separability.png",
+                     "processed_mean_curves.png", "processed_band_separability.png"] {
             let (url, method, body) = parse_request(json!({"op":"data_profile_plot","id":id,"profile_id":profile,"name":name}))?.destination(12345)?;
             assert_eq!(url.path(), format!("{root}/plots/{name}"));
             assert_eq!(method, Method::GET);

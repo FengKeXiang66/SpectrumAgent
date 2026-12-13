@@ -84,7 +84,8 @@ def test_multiclass_project_csv_matches_distances_and_bands(csv_env, tmp_path):
     assert report['top_bands'][0]['position'] == 1020.
     assert all(row['position'] != 1030. for row in report['top_bands'])
     assert any(row['first_band'] < row['last_band'] for row in report['high_score_ranges'])
-    for name in profile.PLOTS:
+    assert report['preprocessing_comparison'] is None and report['plots'] == list(profile.PLOTS[:2])
+    for name in report['plots']:
         image = base64.b64decode(service.plot(caller.session_id,result['profile_id'],name)['png_base64'])
         assert image[:8] == b'\x89PNG\r\n\x1a\n' and len(image) > 1000
     assert Path(source).read_bytes() == original
@@ -146,6 +147,144 @@ def test_active_draft_profile_never_reads_holdout(csv_env, tmp_path, monkeypatch
     result = service.run(owner,'active_draft')
     assert result['source_kind']=='active_draft' and base._read(owner)==before
     assert base.confirmation(owner) is None and base.tasks.latest(owner) is None
+
+
+def test_draft_comparison_metrics_artifacts_and_private_receipt(csv_env,tmp_path,monkeypatch):
+    from hashlib import sha256
+    from pathlib import Path
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from test_single_loop_agent import seeded
+
+    app, worker, caller = csv_env
+    owner, base, config, _ = seeded(app, tmp_path)
+    steps = [dict(op='band_aggregate', mode='count', target_bands=3), dict(op='snv')]
+    base.update(owner, DraftUpdate(expected_revision=1, preprocessing=steps))
+    path = Path(config['train']['paths'][0])
+    with np.load(path) as archive:
+        X, y = archive['X'], archive['y']
+    load = np.load
+    def guarded(path, *args, **kwargs):
+        assert not isinstance(path, (str,Path)) or Path(path) != Path(config['test']['paths'][0])
+        return load(path,*args,**kwargs)
+    monkeypatch.setattr(np, 'load', guarded)
+    model = ScriptedModel(tool(TOOL, {'source_kind':'active_draft'}), ChatResult(content='已完成训练侧对比。', finish_reason='stop'))
+    events = send(app,owner,model,content='查看当前草稿预处理前后的数据分布')
+    identifier = receipt(events)['profile_id']
+    service = data_service(app)
+    report = service.summary(owner, identifier)
+    comp = report['preprocessing_comparison']
+    assert comp['available'] and comp['output_axis_kind']=='wavelength' and comp['output_feature_count']==3
+    assert comp['output_wavelength_range_nm']==[1105.,1135.] and 'SNV' in comp['pipeline_label']
+    binned = X.reshape(len(X),3,3).mean(axis=2)
+    transformed = (binned-binned.mean(axis=1,keepdims=True))/binned.std(axis=1,ddof=1,keepdims=True)
+    for key, stat in comp['metrics'].items():
+        pair, = stat['pairs']
+        assert (pair['first'],pair['second'])==('A','B')
+        ratios = []
+        for tag, values in [('before', X),('after', transformed)]:
+            A,B = (values[y==k] for k in (1,2))
+            a,b = A.mean(axis=0),B.mean(axis=0)
+            value = profile.distance(key, a[None,:], b)[0]
+            ratio = value / np.mean([profile.distance(key,A,a).std(),profile.distance(key,B,b).std()])
+            assert pair[tag+'_distance']==pytest.approx(value)
+            assert pair[tag+'_ratio']==pytest.approx(ratio)
+            assert stat['mean_separability_'+tag]==pytest.approx(ratio)
+            ratios.append(ratio)
+        change = ratios[1]-ratios[0]
+        assert pair['delta_ratio']==pytest.approx(change) and pair['relative_change']==pytest.approx(change/ratios[0])
+        assert stat['delta_mean_separability']==pytest.approx(change)
+    with connect_database(worker.database) as db:
+        digests = json.loads(db.execute('SELECT digests_json FROM data_profile_run WHERE profile_id=?',(identifier,)).fetchone()[0])
+        steps = [row[0] for row in db.execute('SELECT result_summary FROM agent_step WHERE session_id=?',(owner,))]
+    messages = model.requests[-1][0]
+    facts = json.loads(next(json.loads(m['content'])['facts_json'] for m in messages if m['role']=='tool'))
+    assert facts['preprocessing_comparison']['metrics']==comp['metrics']
+    assert 'processed' not in facts['preprocessing_comparison']
+    assert any('delta_mean_separability' in step for step in steps)
+    for outbound in (json.dumps(messages),json.dumps(steps)):
+        for forbidden in (str(path), path.name, str(X[0,0]), 'png_base64', 'data:image', 'iVBORw0KGgo'):
+            assert forbidden not in outbound
+    assert report['plots']==list(profile.PLOTS)
+    other = app.state.agent_sessions.create(project_id=projects.Projects(worker.database).create('foreign')['id'])['id']
+    with TestClient(app,headers={'Authorization':'Bearer '+app.state.testing_identity.token}) as client:
+        for name in report['plots']:
+            suffix = f'/data-profiles/{identifier}/plots/{name}'
+            response = client.get(f'/api/v1/agent/sessions/{owner}'+suffix)
+            raw = base64.b64decode(response.json()['png_base64'])
+            assert raw.startswith(b'\x89PNG\r\n\x1a\n') and sha256(raw).hexdigest()==digests[name]
+            for sid in (caller.session_id, other):
+                assert client.get(f'/api/v1/agent/sessions/{sid}'+suffix).status_code in (403,404)
+
+
+@pytest.mark.parametrize('op', ['pca', 'snv'])
+def test_draft_component_axis_and_degenerate_pipeline(csv_env,tmp_path,op):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from test_single_loop_agent import seeded
+
+    app, _, _ = csv_env
+    owner, base, config, _ = seeded(app,tmp_path)
+    step = dict(op='pca',n_components=2) if op=='pca' else dict(op='snv')
+    if op=='snv':
+        path = config['train']['paths'][0]
+        with np.load(path) as archive:
+            fields = dict(archive)
+        fields['X'][0,:] = 1.
+        np.savez(path, **fields)
+    base.update(owner, DraftUpdate(expected_revision=1, preprocessing=[step]))
+    service = data_service(app)
+    report = service.summary(owner, service.run(owner,'active_draft')['profile_id'])
+    comp = report['preprocessing_comparison']
+    if op=='pca':
+        assert comp['available'] and comp['output_axis_kind']=='component' and comp['output_feature_count']==2
+        assert comp['output_wavelength_range_nm'] is None and report['plots']==list(profile.PLOTS)
+    else:
+        assert not comp['available'] and '零方差' in comp['reason'] and comp['pipeline_label']=='SNV'
+        assert report['quality']['zero_variance_rows']==1 and report['plots']==list(profile.PLOTS[:2])
+    for name in report['plots']:
+        assert service.file(owner, report['profile_id'], name).startswith(b'\x89PNG')
+
+
+@pytest.mark.parametrize('source', ['envi', 'csv', 'mat'])
+def test_other_training_sources_use_draft_pipeline(csv_env,tmp_path,source):
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.experiments.csv_training import prepare_from_csv
+
+    app, worker, caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    if source=='envi':
+        owner, base, _ = imported(app,tmp_path,count=2)
+    elif source=='csv':
+        prepare_from_csv(base,worker.paths,owner,publish(csv_env,tmp_path))
+    else:
+        from test_mat_import import WAVES as mat_waves, archive_input, spectra as mat_spectra, write_mat
+        path = tmp_path/'train.mat'
+        X, y = mat_spectra(42)
+        write_mat(path,'mat_v73',X=X,y=y,axis=mat_waves[None,:]/1000)
+        train = archive_input(path)
+        train.pop('paths')
+        base.capture(owner,f'"{path}"')
+        base.update(owner,DraftUpdate(expected_revision=0,train={**train,'source_refs':['S1']},
+                                     classes=[dict(label=1,name='PE'),dict(label=2,name='纸📄')],
+                                     axis=dict(kind='archive',role='train')))
+    base.update(owner,DraftUpdate(expected_revision=base._read(owner)['revision'],preprocessing=[dict(op='l2')]))
+    service = data_service(app)
+    report = service.summary(owner,service.run(owner,'active_draft')['profile_id'])
+    assert report['preprocessing_comparison']['available']
+    assert report['preprocessing_comparison']['pipeline_label']=='L2 归一化'
+    assert report['plots']==list(profile.PLOTS)
+
+
+def test_comparison_aligns_names_when_centers_disappear():
+    before = dict(within=[dict(name=n) for n in ('B','C','A')],
+                  between=[[0,7,5],[7,0,3],[5,3,0]],separability=[[None,3,0],[3,None,1],[0,1,None]])
+    after = dict(within=[dict(name=n) for n in ('A','B')],between=[[0,8],[8,0]],separability=[[None,2],[2,None]])
+    stat = profile.compare_distances(before,after,['A','B','C'])
+    ab,ac,bc = stat['pairs']
+    assert ab==dict(first='A',second='B',before_distance=5,after_distance=8,before_ratio=0,after_ratio=2,
+                    delta_ratio=2,relative_change=None)
+    assert ac['before_distance']==3 and bc['before_distance']==7
+    assert ac['after_ratio'] is bc['delta_ratio'] is None
+    assert stat['mean_separability_before']==pytest.approx(4/3) and stat['mean_separability_after']==2
 
 
 def test_scoped_http_summary_plot_and_local_action(csv_env,tmp_path):

@@ -47,6 +47,21 @@ test('profile renders matrices, switches selected metric, and gracefully handles
       profile:{...profile,distances:{},distance_note:'暂无分类标签',top_bands:[],band_note:'无法计算 F 值'}}));
     assert.match(plain,/暂无分类标签.*无法计算 F 值/s);
     assert.doesNotMatch(plain,/距离指标|类内样本到本类中心的距离|类间中心距离|Top 差异波段/);
+    const pair={first:'PE',second:'PET',before_distance:4,after_distance:5,before_ratio:1.6,after_ratio:2,delta_ratio:.4,relative_change:.25};
+    const metric={before_closest:stat.closest,after_closest:{...stat.closest,ratio:2},pairs:[pair],
+      mean_separability_before:1.6,mean_separability_after:2,delta_mean_separability:.4};
+    const comparison={available:true,pipeline_label:'PCA (2 分量)',training_only_note:'仅在训练侧拟合',
+      output_feature_count:2,output_axis_kind:'component',output_wavelength_range_nm:null,metrics:{sam_deg:metric},
+      processed:{...profile,top_bands:[{band:2,position:2,score:99}]}};
+    const show=(view,c=comparison)=>renderToStaticMarkup(createElement(ProfileDetails,{
+      profile:{...profile,preprocessing_comparison:c},view,metric:'sam_deg',onView(){},onSelectMetric(){}}));
+    assert.match(show(),/PCA.*仅在训练侧拟合.*aria-pressed="true">前后对比.*平均可分性 S.*1.6.*成对可分性对照.*处理后距离/s);
+    assert.match(show('processed'),/aria-pressed="true">预处理后.*类间中心距离.*Top 差异分量.*特征 2 · F 99/s);
+    assert.doesNotMatch(show('processed'),/1,100 nm|成对可分性对照/);
+    assert.match(show('raw'),/aria-pressed="true">原始输入.*Top 差异波段.*1,100 nm/s);
+    const degraded=show('compare',{available:false,pipeline_label:'SNV',reason:'零方差光谱'});
+    assert.match(degraded,/draft-unapplied.*SNV.*零方差光谱.*类间中心距离/s);
+    assert.doesNotMatch(degraded,/体检视角|成对可分性对照/);
     assert.match(renderToStaticMarkup(createElement(Card,{sessionId:'one',profileId:'another',enabled:true})),/正在读取体检结果/);
   } finally {await vite.close();}
 });

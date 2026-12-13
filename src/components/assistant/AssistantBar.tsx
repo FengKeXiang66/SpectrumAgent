@@ -91,6 +91,9 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
         onClick={()=>send({kind:'wavelength_adopt',revision})}>
         <strong>采用建议并更新方案</strong><small>{card.wavelength_label}</small></button>}
       {spectrum&&<button onClick={()=>onViewer({kind:'wavelength',details:spectrum})}>查看波长详情</button>}
+      {active&&typeof card.input_kind==='string'&&<button disabled={!canAct}
+        onClick={()=>send({kind:'data_profile_run',source_kind:'active_draft'})}>
+        {card.has_preprocessing===true?'对比预处理前后分布':'查看训练集分布与类间差异'}</button>}
       {active&&typeof revision==='number'&&typeof folds==='number'&&typeof card.study_label==='string'&&<button className="draft-primary" disabled={!canAct}
         onClick={()=>send({kind:'study_auto_start',revision,folds})}>
         <strong>训练集内自动寻优</strong><small>{card.study_label}</small></button>}

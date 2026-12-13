@@ -1204,7 +1204,7 @@ class ExperimentDialogue:
         if (delta := view.get('auto_delta_nm')) is not None:
             changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
         result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
-                      draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes,
+                      draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
         result.update(input_kind=(document.get('train') or {}).get('kind'), needs_test=not document.get('test'))
         if csv:
