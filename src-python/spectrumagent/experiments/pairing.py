@@ -131,7 +131,7 @@ def resolve_annotation_header(doc, annotation, annotation_roots, image_roots, he
         # LabelMe stores imagePath relative to the JSON directory.
         mirrored = set()
         for root in annotation_roots:
-            if annotation.is_relative_to(root):
+            if root.is_dir() and annotation.is_relative_to(root):
                 parent = tuple(part.casefold() for part in annotation.parent.relative_to(root).parts)
                 mirrored.update(by_relative.get(relative_key(parent,reference.parts),()))
         matched = choose(mirrored) or choose(by_relative.get(relative_key((),reference.parts),()))
@@ -154,7 +154,7 @@ def inventory(fields, roles=ROLES, exclusions=None):
     for role in roles:
         report['roots'][role] = [str(p) for p in fields[role+'原图']]
         for root in fields[role+'原图']:
-            for p in root.rglob('*.hdr'):
+            for p in ([root] if root.is_file() and root.suffix.lower()=='.hdr' else root.rglob('*.hdr')):
                 if p.is_file() and p.resolve().is_relative_to(root):
                     resolved = p.resolve()
                     relative_headers[role][tuple(part.casefold() for part in p.relative_to(root).parts)].add(resolved)
@@ -164,7 +164,7 @@ def inventory(fields, roles=ROLES, exclusions=None):
                         excluded[resolved] = {'file':str(resolved), 'relative_file':p.relative_to(root).as_posix(), 'reason':reason}
                     else:
                         owners[resolved].add(role)
-        files = sorted({p.resolve() for root in fields[role+'标注'] for p in root.rglob('*.json')
+        files = sorted({p.resolve() for root in fields[role+'标注'] for p in ([root] if root.is_file() and root.suffix.lower()=='.json' else root.rglob('*.json'))
                         if p.is_file() and p.resolve().is_relative_to(root)})
         report['annotations'][role] = len(files)
         if not files:

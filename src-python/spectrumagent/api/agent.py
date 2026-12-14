@@ -10,6 +10,7 @@ from starlette.responses import Response
 from spectrumagent.agent.llm import OpenAICompatibleClient, _json
 from spectrumagent.agent.state import AgentStore, StateMachine
 from spectrumagent.agent.ui_actions import UiAction
+from spectrumagent.extraction.sampling import SamplingDraft
 from spectrumagent.agent.tools.experiments import CsvImportDraft, CsvProbe, CsvSplit, WorkspaceSplit
 from spectrumagent.experiments.schema import StudySpec
 from spectrumagent.experiments.session_state import SessionWorkflowResponse
@@ -688,6 +689,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
 
     @router.post("/sessions/{session_id}/messages", response_class=StreamingResponse,
                  openapi_extra={"x-agent-tools": {"experiments.csv_probe": CsvProbe.model_json_schema(),
+                                                  "experiments.sampling_draft": SamplingDraft.model_json_schema(),
                                                   "experiments.csv_import_draft": CsvImportDraft.model_json_schema(),
                                                   "experiments.workspace_split": WorkspaceSplit.model_json_schema(),
                                                   "experiments.csv_split": CsvSplit.model_json_schema(),

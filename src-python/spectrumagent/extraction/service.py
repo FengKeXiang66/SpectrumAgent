@@ -20,13 +20,14 @@ from spectrumagent.tasks import Adapter,Caller,InputEvidence,Resolution
 from spectrumagent.tasks.service import digest
 from spectrumagent.preprocess import submissions
 from .kernel import METHODS,declaration,identity,selections,fail
-from .inputs import frozen
+from .inputs import frozen,external_frozen,inputs_for
 from .models import Prepare
 from .result import bundle
 
 PROVIDER='spectral.extraction.'
 COMMON={'method','target_kind','regression_targets','target_unit','grouping_basis','grouping_scope_id','batches','precision'}
-PARAMS={'specified_pixels':('coordinates',),'region_center':(),'stride':('step',),'region_mean':(),'region_median':(),
+SAMPLERS={'patch_mean':v3.PatchParams,'region_cluster':v3.ClusterParams}
+PARAMS={**{k:tuple(v.model_fields) for k,v in SAMPLERS.items()},'specified_pixels':('coordinates',),'region_center':(),'stride':('step',),'region_mean':(),'region_median':(),
         'eroded_mean':('radius','minimum_retained_pixels','quality_filter')}
 
 
@@ -57,11 +58,14 @@ def fields(method,*,include_method=False):
             dependencies=('batches',),active=lambda v:any(b is None for b in v['batches'].values()),validate=lambda v,_:None if v is True else '必须明确确认，不能代选。',
             invalidate_on=frozenset({'inputs','dependencies'}),priority=2),
         Field('precision',Literal['preserve','float64','float32_lossy'],'请明确精度。',validate=lambda v,_:None if v in
-            (('float64','float32_lossy') if method in ('region_mean','region_median','eroded_mean') else ('preserve','float32_lossy')) else '原像元保留原值；聚合计算默认为float64。')]
+            (('float64','float32_lossy') if method in ('region_mean','region_median','eroded_mean','patch_mean','region_cluster') else ('preserve','float32_lossy')) else '原像元保留原值；聚合计算默认为float64。')]
     definitions={'coordinates':(Annotated[list[v3.Pixel],Bound(min_length=1)],'请按顺序给出来源和原图0基坐标。'),
         'step':(v3.Positive,'请给出原图全局网格的正整数步长。'),'radius':(v3.Positive,'请给出正方形腐蚀半径。'),
         'minimum_retained_pixels':(v3.Positive,'请给出腐蚀及质量过滤后最少保留像元数。'),
         'quality_filter':(Annotated[v3.QualityDisabled|v3.QualityEnabled,Bound(discriminator='mode')],'请明确质量过滤规则。')}
+    if method in SAMPLERS:
+        for name,field in SAMPLERS[method].model_fields.items():
+            definitions[name]=(field.rebuild_annotation(),'请核对采样参数 '+name)
     for name in PARAMS[method]:
         annotation,question=definitions[name];result.append(Field(name,annotation,question,priority=0,invalidate_on=frozenset({'inputs'})))
     return tuple(result if include_method else result[1:])
@@ -107,7 +111,7 @@ class ExtractionService(CsvIntake):
         return identifier,reference,requested
 
     @input_errors
-    def prepare(self,caller,body):
+    def prepare(self,caller,body,*,external=None,expected=None):
         body=Prepare.model_validate(body)
         if body.session_id!=caller.session_id:fail('会话绑定不符','EXTRACTION_SCOPE')
         identifier,reference,request_sha=self.request_identity(caller,body)
@@ -123,8 +127,9 @@ class ExtractionService(CsvIntake):
             unknown=set(body.parameters)-COMMON-set(PARAMS[body.method])
             if unknown:fail('未注册参数：'+','.join(sorted(unknown)))
             selected=[s.model_dump() for s in body.inputs]
-            with frozen(self.sessions,selected) as (rasters,fixed):pass
+            with (external_frozen(external,expected) if external else frozen(self.sessions,selected,expected)) as (_,fixed):pass
             binding=dict(kind='spectral-extraction',selections=selected,fixed=fixed)
+            if external:binding['external']=external
             if body.standalone:
                 binding['standalone'] = True
             with connect_database(self.database,timeout=30) as db:
@@ -147,8 +152,10 @@ class ExtractionService(CsvIntake):
                 db.execute('INSERT INTO csv_intake_request VALUES(?,?,?,?,?)',(caller.project_id,caller.session_id,body.client_request_id,reference,request_sha))
         # Recover an interrupted initial parameter save, preserving accepted answers.
         defaults=dict(source_ids=[s.cube_id for s in body.inputs],name=body.name,target_unit=None,
-            precision='float64' if body.method in ('region_mean','region_median','eroded_mean') else 'preserve',
+            precision='float64' if body.method in ('region_mean','region_median','eroded_mean','patch_mean','region_cluster') else 'preserve',
             batches={s.cube_id:None for s in body.inputs})
+        if body.method in SAMPLERS:
+            defaults.update(declaration(body.method,body.parameters).params.model_dump())
         if document.field_version>=2:defaults['method']=body.method
         if body.method=='eroded_mean':defaults['quality_filter']=dict(mode='disabled')
         deterministic={k:v for k,v in defaults.items() if k not in document.parameters and k not in body.parameters and k!='name'}
@@ -226,7 +233,7 @@ class ExtractionService(CsvIntake):
 
     def verify_inputs(self,intent):
         binding,extract=self._plan(intent)
-        with frozen(self.sessions,binding['selections'],binding['fixed']) as (rasters,_):
+        with inputs_for(self.sessions,binding) as (rasters,_):
             groups=selections(rasters,extract)
             if intent['parameters']['target_kind']=='regression':
                 expected={g.raster.source_id+':'+g.region_id for g in groups}
@@ -240,14 +247,15 @@ class ExtractionService(CsvIntake):
 
     def execute(self,context):
         intent=context['intent'];binding,extract=self._plan(intent)
-        with frozen(self.sessions,binding['selections'],binding['fixed']) as (rasters,_):
+        with inputs_for(self.sessions,binding) as (rasters,_):
             groups=selections(rasters,extract);self.fault('before_raw_read')
             result=bundle(rasters,groups,extract,intent['parameters'],intent['caller']['project_id'],context['task_id'],
                           temporary_root=self.store.root()/'cache'/'extraction')
             self.fault('after_computation')
             # Recheck DB version refs before any publication side effects.
             from spectrumagent.exports import snapshots
-            for raster in rasters:snapshots.check(self.sessions,raster.snapshot)
+            for raster in rasters:
+                if raster.ownership is None:snapshots.check(self.sessions,raster.snapshot)
             from spectrumagent.exports.common import digest as file_digest
             if any(file_digest(path)!=r.parts[key] for r in rasters for key,path in r.paths.items()):
                 fail('计算后原输入已变化，不能发布','EXTRACTION_SOURCE_CHANGED')

@@ -138,7 +138,7 @@ class DatasetIntake:
             return self.generate(machine, content, 'create_labels' if names else 'open_labels', state, label_payload=json.dumps(names))
         if VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
-        explicit_experiment = bool(workspace_training_requested(text)
+        explicit_experiment = bool(re.search(r'采样|提取.*(?:光谱|CSV|NPZ)',text,re.I) or workspace_training_requested(text)
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
                                    or any(Path(path).suffix.lower() in {'.npz', '.mat'} for path in paths))
         active = state and state['stage'] not in {'imported', 'cancelled', 'labels'}

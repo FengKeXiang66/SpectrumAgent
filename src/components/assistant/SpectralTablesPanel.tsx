@@ -4,8 +4,7 @@ import type {AssistantSession} from './useSession';
 import type {SendAction} from './ui-actions';
 import {requestError} from './sse';
 import {spectralTables,type CsvPreview,type SpectralTable,type TableStage} from './spectral-table-api';
-import {CsvDatasetPreview,type DatasetView} from './ExtractionPanel';
-import CsvExtractionTool from './CsvExtractionTool';
+import {CsvDatasetPreview,type DatasetView} from './CsvDatasetPreview';
 import {displayName} from '../datasets/types';
 
 const stages:Record<TableStage,string>={raw_dn:'原始光强 / DN',reflectance:'反射率',preprocessed:'已完成预处理',unknown:'数值含义未知',absorbance:'吸光度'};
@@ -59,14 +58,14 @@ export function csvImportBody(preview:CsvPreview,path:string,encoding:string,nam
       unit:null,scale:null,offset:null,declaration_source:'user',warnings:[]},missing_tokens:['']}};
 }
 
-export default function SpectralTablesPanel({session,openExtraction=false,onConversation}:{session:AssistantSession;openExtraction?:boolean;onConversation?():void}) {
+export default function SpectralTablesPanel({session,onSampling,onConversation}:{session:AssistantSession;onSampling?():void;onConversation?():void}) {
   const [tables,setTables]=useState<SpectralTable[]>([]);
   const [path,setPath]=useState(''),[encoding,setEncoding]=useState('utf-8-sig'),[preview,setPreview]=useState<CsvPreview|null>(null);
   const [name,setName]=useState(''),[columns,setColumns]=useState<string[]>([]),[target,setTarget]=useState(''),[sample,setSample]=useState('');
   const [stage,setStage]=useState(''),[unit,setUnit]=useState(''),[waves,setWaves]=useState('');
   const [tableId,setTableId]=useState('');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
-  const [expanded,setExpanded]=useState(true),[extractionOpen,setExtractionOpen]=useState(openExtraction);
+  const [expanded,setExpanded]=useState(true);
   const [datasetPreview,setDatasetPreview]=useState<{id:string;data:DatasetView}|null>(null);
   const [axisKind,setAxisKind]=useState(''),[dtype,setDtype]=useState(''),[targetKind,setTargetKind]=useState(''),[targetDtype,setTargetDtype]=useState('');
   const [batch,setBatch]=useState(''),[ordinary,setOrdinary]=useState(false),[native,setNative]=useState(false),[metaPath,setMetaPath]=useState(''),[evidencePath,setEvidencePath]=useState('');
@@ -140,7 +139,8 @@ export default function SpectralTablesPanel({session,openExtraction=false,onConv
     try{await action();}catch(e){if(mounted.current&&session.isCurrentEpoch(ticket))setError(requestError(e));}
     finally{if(mounted.current)setBusy(false);}
   }
-  return <><details className="spectral-tables" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary>项目 CSV 光谱表（{tables.length}）</summary>
+  return <><button type="button" className="draft-primary" disabled={disabled||!onSampling} onClick={onSampling}>从已标注 ENVI 采样提取新表</button>
+  <details className="spectral-tables" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary>项目 CSV 光谱表（{tables.length}）</summary>
     <p>导入、查看或下载光谱表。每行是一条观测，监督训练需要明确的分类目标与物理波长轴。</p>
     <fieldset disabled={disabled}><legend>导入光谱表</legend>
       <label><input type="checkbox" checked={native} onChange={e=>{setNative(e.target.checked);setLegacyId('');setPending(null);requestId.current=crypto.randomUUID();}}/>原文件为 SA-CSV-3，并有完整 v3 元数据及证据</label>
@@ -180,6 +180,8 @@ export default function SpectralTablesPanel({session,openExtraction=false,onConv
         <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
         {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
           ()=>downloadCurrent(selected.id,'readable.csv',`${selected.name}-wavelengths.csv`))}>下载通用 CSV（波长表头）</button>}
+        {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
+          ()=>downloadCurrent(selected.id,'data.npz',selected.name+'.npz'))}>下载标准 NPZ</button>}
         {selected.storage_kind==='csv_v3'&&<CsvTableActions table={selected} disabled={!session.canSend||!!session.state.pending}
           send={session.sendAction} onConversation={onConversation} onPreview={()=>void perform(async()=>{
             const epoch=session.currentEpoch();
@@ -193,15 +195,5 @@ export default function SpectralTablesPanel({session,openExtraction=false,onConv
       </>}
     </fieldset>}
     {busy&&<p role="status">正在读取或保存，请稍候…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
-  </details><details className="spectral-tables" open={extractionOpen} onToggle={e=>setExtractionOpen(e.currentTarget.open)}>
-    <summary>从已标注 ENVI 提取 CSV（6 种方法）</summary>
-    {extractionOpen&&<CsvExtractionTool session={session} onSaved={table=>{
-      setTables(rows=>rows.some(item=>item.id===table.id)?rows:[...rows,table]);
-      setTableId(table.id);setExpanded(true);
-      const epoch=session.currentEpoch();
-      void spectralTables.call<DatasetView>('read',{table_id:table.id}).then(data=>{
-        if(mounted.current&&session.isCurrentEpoch(epoch))setDatasetPreview({id:table.id,data});
-      }).catch(e=>{if(mounted.current&&session.isCurrentEpoch(epoch))setError(requestError(e));});
-    }}/>}
   </details></>;
 }

@@ -56,7 +56,7 @@ POLICIES.update({
     'experiments.sample_evaluation_get':'global', 'experiments.sample_evaluation_update':'global',
     'modeling.regression_plan_get':'global', 'modeling.regression_plan_update':'global',
     'modeling.regression_plan_review':'global', 'modeling.regression_plan_execute':'global',
-    'experiments.csv_probe':'global', 'experiments.csv_import_draft':'global',
+    'experiments.sampling_draft':'global', 'experiments.csv_probe':'global', 'experiments.csv_import_draft':'global',
     'experiments.draft_get':'global', 'experiments.draft_update':'global', 'experiments.input_inspect':'global',
     'experiments.workspace_split':'global', 'experiments.csv_split':'global', 'experiments.archive_split':'global', 'experiments.study_prepare':'global',
     'experiments.history_list':'global', 'experiments.history_select':'global', 'experiments.history_compare':'global',

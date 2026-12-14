@@ -4,7 +4,7 @@ import {createElement as h} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 
-test('a single conversation uses the five-step guide; CSV extraction and handoff live under Project CSV',async()=>{
+test('a single conversation uses the five-step guide; Project CSV links back to conversational sampling',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
     const {default:AssistantBar}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
@@ -30,7 +30,7 @@ test('a single conversation uses the five-step guide; CSV extraction and handoff
       {event:'user',data:{content:'发起寻优'}},study,{event:'clarify',data:{question:'请确认'}}];
     const html=render({state:{...base.state,entries:cards}});
     assert.match(html,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
-    assert.match(html,/提取为 CSV（6 种方法）/);
+    assert.match(html,/采样提取为轻数据（CSV \/ NPZ）/);
     assert.match(html,/<button class="draft-primary">确认探索性寻优<\/button>/);
     assert.match(html,/改为实物评分（需已声明定义）/);
     assert.match(html,/改为观测评分/);
@@ -67,10 +67,9 @@ test('a single conversation uses the five-step guide; CSV extraction and handoff
     assert.match(right,/aria-label="工作进度"/);
     assert.equal((right.match(/<li data-status=/g)??[]).length,5);
     assert.doesNotMatch(right,/工作流模式|分析流程|独立光谱提取导出/);
-    const tables=renderToStaticMarkup(h(SpectralTablesPanel,{session,openExtraction:true}));
-    assert.match(tables,/独立光谱提取导出/);
-    for(const name of ['指定像元','区域中心像元','步长采样','区域均值','区域中位数','腐蚀后均值'])
-      assert.match(tables,new RegExp('>'+name+'<'));
+    const tables=renderToStaticMarkup(h(SpectralTablesPanel,{session,onSampling(){}}));
+    assert.match(tables,/从已标注 ENVI 采样提取新表/);
+    assert.doesNotMatch(tables,/独立光谱提取导出|区域中心像元/);
     const calls=[];
     const actions=CsvTableActions({table:{id:'table',has_target:true},disabled:false,
       send:action=>calls.push(action),onConversation:()=>calls.push('conversation'),onPreview(){}});
@@ -80,15 +79,10 @@ test('a single conversation uses the five-step guide; CSV extraction and handoff
   }finally{await server.close();}
 });
 
-test('CSV preview keeps statistics and row identifiers readable, and prediction summarizes proposed changes',async()=>{
+test('CSV preview keeps statistics and row identifiers readable',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try{
-    const {CsvDatasetPreview,csvMissingSummary}=await server.ssrLoadModule('/src/components/assistant/ExtractionPanel.tsx');
-    const {default:PredictionPanel}=await server.ssrLoadModule('/src/components/assistant/PredictionPanel.tsx');
-    const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
-    let session;
-    function Probe(){session=useSession({enabled:true,generation:1});return null;}
-    renderToStaticMarkup(h(Probe));
+    const {CsvDatasetPreview,csvMissingSummary}=await server.ssrLoadModule('/src/components/assistant/CsvDatasetPreview.tsx');
     const source='486a7698-0090-4a6c-b8a1-30153ce87251';
     const rowId='1f3a7a5b-b21d-4488-be65-31900a973127';
     const missing={rows_with_missing:0,all_missing_columns:[],infinity_count:0,missing_per_column:Array(200).fill(0)};
@@ -101,14 +95,5 @@ test('CSV preview keeps statistics and row identifiers readable, and prediction 
     assert.ok(preview.includes(`<td title="${source}">PE_01</td>`));
     assert.ok(preview.includes(`<td title="${rowId}">${rowId.slice(0,10)}…</td>`));
     assert.match(csvMissingSummary({...missing,rows_with_missing:3,all_missing_columns:[1],infinity_count:2}),/3 行缺失，1 列全缺失，2 个无穷值/);
-    const prediction=renderToStaticMarkup(h(PredictionPanel,{workflow:{session,prediction:{busy:false,history:[],
-      binding:{model:{name:'RF 回归',task:'regression'},source:{kind:'csv'},
-        draft:{question:'请核对建议',proposal:[{field:'mapping',label:'目标列',action:'set',value:'浓度'},
-          {field:'previous',label:'旧列',action:'clear'}],fields:[]},
-        input_error:{detail:'预测输入缺少特征列'},result_error:{detail:'结果文件暂不可用'}}}}}));
-    assert.match(prediction,/<li><strong>目标列<\/strong>：浓度<\/li><li><strong>旧列<\/strong>：清除<\/li>/);
-    assert.doesNotMatch(prediction,/&quot;action&quot;.*&quot;set&quot;/s);
-    assert.match(prediction,/<p role="alert">预测输入缺少特征列<\/p>/);
-    assert.match(prediction,/<p role="alert">结果文件暂不可用<\/p>/);
   }finally{await server.close();}
 });

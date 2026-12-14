@@ -395,3 +395,14 @@
 .split-detail section > div { padding:3px; border-top:1px solid #e5ebef; }
 .profile-units { display: flex; gap: 4px; flex-wrap: wrap; padding-left: 8px; border-left: 1px solid #d6dfe6; }
 .profile-units button { font-size: 12px; padding: 3px 7px; }
+
+.sampling-card { margin: 12px 0; border: 1px solid #b9dbe6; background: white; padding: 16px; border-radius: 12px; }
+.sampling-card header, .sample-modes { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+.sampling-card header span, .sample-modes small { font-size: 12px; color: #536776; }
+.sampling-card fieldset { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.sample-modes button { flex: 1 1 108px; display: grid; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid #d6dfe6; background: white; }
+.sample-modes button[aria-pressed=true] { color: #075975; border-color: #3579a5; background: #eaf5fc; font-weight: 600; }
+.sample-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(155px,100%),1fr)); gap: 10px; }
+.sample-fields label { display: grid; gap: 5px; color: #455d6d; font-size: 13px; }
+.sample-fields input, .sample-fields select { min-width: 0; padding: 7px; border: 1px solid #c8d5de; border-radius: 6px; font: inherit; background: white; }
+.sampling-card progress { width: 80px; accent-color: #1377a1; }

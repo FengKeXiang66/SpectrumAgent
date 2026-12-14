@@ -288,7 +288,41 @@ class ErodedMean(ExtractionBase):
     row_semantics: Literal['region_aggregate']
 
 
-Extraction = Annotated[SpecifiedPixels | RegionCenter | Stride | RegionMean | RegionMedian | ErodedMean, Field(discriminator='method')]
+class PatchParams(Contract):
+    patch_size: Annotated[int, Field(ge=3)]
+    max_per_class: Positive | None
+    max_per_region: Positive | None
+    seed: Annotated[int, Field(ge=0, le=2**32-1)]
+    finite_spectrum: StrictBool
+
+    @model_validator(mode='after')
+    def odd(self):
+        if self.patch_size % 2 == 0:
+            raise ValueError('采样块边长须为奇数')
+        return self
+
+
+class ClusterParams(Contract):
+    n_clusters: Annotated[int, Field(ge=2)]
+    metric: Literal['cosine','euclidean']
+    representative: Literal['mean','median']
+    seed: Annotated[int, Field(ge=0, le=2**32-1)]
+    finite_spectrum: StrictBool
+
+
+class PatchMean(ExtractionBase):
+    method: Literal['patch_mean']
+    params: PatchParams
+    row_semantics: Literal['region_aggregate']
+
+
+class RegionCluster(ExtractionBase):
+    method: Literal['region_cluster']
+    params: ClusterParams
+    row_semantics: Literal['region_aggregate']
+
+
+Extraction = Annotated[PatchMean | RegionCluster | SpecifiedPixels | RegionCenter | Stride | RegionMean | RegionMedian | ErodedMean, Field(discriminator='method')]
 
 
 class SourceEvidence(Contract):
@@ -317,6 +351,12 @@ class Support(Contract):
         if not self.original_pixels >= self.filtered_pixels >= self.participating_pixels:
             raise ValueError('SUPPORT_COUNTS_INVALID')
         return self
+
+
+class ClusterSupport(Support):
+    cluster_id: Positive
+    cluster_size: Positive
+    zero_norm_removed: Index
 
 
 PREFIX_COLUMNS = ('row_id', 'source_id', 'region_id', 'sample_id', 'batch_id', 'group_id', 'row', 'col', 'y')
@@ -356,7 +396,7 @@ class DataModelV3(Contract):
     extraction: Extraction | None
     sources: list[SourceEvidence]
     region_map_policy: RegionMapPolicy | None
-    support: list[Support | None]
+    support: list[ClusterSupport | Support | None]
 
     @model_validator(mode='after')
     def document_contract(self):
@@ -430,6 +470,14 @@ class DataModelV3(Contract):
                 pixel_keys.append((source, row, col))
             elif row is not None or self.matrix.value_origin != 'computed':
                 raise ValueError('AGGREGATE_COORDINATE_OR_PRECISION_INVALID')
+            if isinstance(self.extraction, RegionCluster):
+                if (not isinstance(support, ClusterSupport) or support.cluster_size != support.participating_pixels
+                        or support.cluster_id > self.extraction.params.n_clusters):
+                    raise ValueError('CLUSTER_SUPPORT_INVALID')
+            elif isinstance(support, ClusterSupport):
+                raise ValueError('UNEXPECTED_CLUSTER_SUPPORT')
+            if isinstance(self.extraction, PatchMean) and support.participating_pixels != self.extraction.params.patch_size**2:
+                raise ValueError('PATCH_SUPPORT_INVALID')
             if isinstance(self.extraction, (RegionMean, RegionMedian)) and not support.original_pixels == support.filtered_pixels == support.participating_pixels:
                 raise ValueError('AGGREGATE_IMPLICIT_FILTER_FORBIDDEN')
             if isinstance(self.extraction, ErodedMean):

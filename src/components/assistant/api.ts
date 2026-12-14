@@ -175,7 +175,8 @@ export type CreateSessionInput = { scope?: Scope; request_id?: string; project_i
 export type Availability = { available_members: number | null; total_members: number; availability_checked_at: string | null;
   availability_status: 'available' | 'partial' | 'unavailable' | 'unknown' };
 export type WorkflowState = {
-  stage: 'empty'|'data_intake'|'csv_review'|'csv_imported'|'training_draft_incomplete'|'training_draft_ready'|
+  sampling?:'review'|'running'|'succeeded'|'failed'|null;
+  stage: 'sampling_review'|'sampling_running'|'empty'|'data_intake'|'csv_review'|'csv_imported'|'training_draft_incomplete'|'training_draft_ready'|
     'training_running'|'study_preview'|'study_running'|'study_completed'|'experiment_archived'|
     'inference_draft_incomplete'|'inference_draft_ready'|'inference_running'|'inference_completed';
   active_confirmation: {kind:'study'|'experiment'|'inference'; revision:number; review_token:string} | null;

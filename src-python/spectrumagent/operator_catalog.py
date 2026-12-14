@@ -127,7 +127,7 @@ def parameter_model(adapter, op):
     if adapter=='extraction.image':
         from spectrumagent.contracts import schema_v3 as model
         return {'specified_pixels':model.SpecifiedParams,'region_center':model.CenterParams,'stride':model.StrideParams,
-            'region_mean':model.MeanParams,'region_median':model.MedianParams,'eroded_mean':model.ErodedParams}[op]
+            'region_mean':model.MeanParams,'region_median':model.MedianParams,'patch_mean':model.PatchParams,'region_cluster':model.ClusterParams,'eroded_mean':model.ErodedParams}[op]
     kernel = _kernel(adapter, op)
     if kernel is None:
         raise KeyError((adapter, op))
@@ -321,7 +321,7 @@ def extraction_description(method,version=1):
         parameter_model=model.__module__+'.'+model.__name__,params_schema=model.model_json_schema(),
         publication=dict(recipe_editor=False,agent=False,classification_editor=False),
         path_requirements='固定已保存JSON及原影像；N02字段、真实输入和用户动作经N07a；CsvStore发布；目录不授权。',
-        input_conditions=[],semantics=dict(mathematics='N01六种最终有效区域原值提取；全局网格不保证配准，腐蚀不证明纯度。',fit_required=False),capabilities=caps)
+        input_conditions=[],semantics=dict(mathematics='最终有效区域原值提取，奇数完整块不重叠；区域聚类仅对分配副本归一化，代表谱保持原量纲；全局网格不保证配准，腐蚀不证明纯度。',fit_required=False),capabilities=caps)
 
 
 def editor_operators(kind):

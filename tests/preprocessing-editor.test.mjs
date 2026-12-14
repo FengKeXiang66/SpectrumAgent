@@ -41,7 +41,6 @@ test('conversation retains parameter forms without parallel workflow entries and
     const { default: PipelineEditor } = await server.ssrLoadModule('/src/components/preprocess/PipelineEditor.tsx');
     const { agentClient } = await server.ssrLoadModule('/src/components/assistant/api.ts');
     const { default: AssistantBar } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
-    const { CsvWorkflowProvider } = await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
     const { default: useSession } = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const calls = [];
     const client = agentClient(async (command, body) => { calls.push([command, body]); return { kind: 'recipe' }; });
@@ -57,7 +56,7 @@ test('conversation retains parameter forms without parallel workflow entries and
     function Probe() {
       const session = useSession({ enabled: true, generation: 1 });
       const value = {...session, projectId:'test-project', canSend:true};
-      return createElement(CsvWorkflowProvider, {session:value}, createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}}));
+      return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
     }
     const html = renderToStaticMarkup(createElement(Probe));
     assert.doesNotMatch(html, /分类预处理参数|回归／高级配方参数|主输入框用途/);

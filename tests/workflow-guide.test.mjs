@@ -112,7 +112,6 @@ test('the panel fills only the composer and preserves the original input across 
     const {default: S01} = await server.ssrLoadModule('/src/screens/S01.tsx');
     const {default: useSession} = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {default: Panel, GuideActions} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
-    const {CsvWorkflowProvider} = await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
     let session;
     function Probe() {session = useSession({enabled:true, generation:1}); return null;}
     renderToStaticMarkup(createElement(Probe));
@@ -130,8 +129,7 @@ test('the panel fills only the composer and preserves the original input across 
     assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /算子提示词模板/);
     const render = (entries, pending, canSend) => {
       const value = {...session, ...initial, content:'', canSend, state:{...session.state,entries,pending}};
-      return renderToStaticMarkup(createElement(CsvWorkflowProvider, {session:value},
-        createElement(Panel, {session:value, onFill() {}})));
+      return renderToStaticMarkup(createElement(Panel, {session:value, onFill() {}}));
     };
     const enviGuide = render([ready], null, true);
     const csvGuide = render([step('draft_presentation', {draft_ready:true, csv_selection:true})], null, true);

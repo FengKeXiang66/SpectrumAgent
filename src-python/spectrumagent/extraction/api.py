@@ -4,7 +4,8 @@ from spectrumagent import projects
 from spectrumagent.tasks import Caller
 from spectrumagent.csv_store.models import Commit,TaskQuery
 from .models import Prepare,SessionQuery,AcceptAnswer
-from .kernel import METHODS
+from .kernel import METHODS,fail
+from .sampling import SamplingAction,SamplingQuery
 
 
 def router(service):
@@ -19,11 +20,19 @@ def router(service):
     @api.post('/inputs')
     def inputs(body:SessionQuery):return service.inputs(caller(body.session_id))
     @api.post('/current')
-    def current(body:SessionQuery):return service.current(caller(body.session_id))
+    def current(body:SessionQuery|SamplingQuery):
+        who=caller(body.session_id)
+        if isinstance(body,SamplingQuery):return dict(card=service.sampling.read(who).get('card'))
+        return service.current(who)
     @api.post('/prepare')
-    def prepare(body:Prepare):return service.prepare(caller(body.session_id),body)
+    def prepare(body:Prepare|SamplingAction):
+        who=caller(body.session_id)
+        if isinstance(body,SamplingAction):return service.sampling.action(who,body.ui_action)
+        if body.method in ('patch_mean','region_cluster'):fail('请先通过采样卡审阅并确认执行')
+        return service.prepare(who,body)
     @api.post('/execute')
     def execute(body:Prepare):
+        if body.method in ('patch_mean','region_cluster'):fail('请先通过采样卡审阅并确认执行')
         who=caller(body.session_id);review=service.prepare(who,body)
         if 'task' in review or review.get('review_token') is None:return review
         return service.commit(who,review['operation_ref'],review['review_token'])

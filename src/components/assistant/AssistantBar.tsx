@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import ActiveActionDock, {deriveActiveDock} from './ActiveActionDock';
+import SamplingCard,{type SamplingState} from './SamplingCard';
+import ActiveActionDock, {deriveActiveDock,samplingDock} from './ActiveActionDock';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
 import RichMessage from './RichMessage';
 import { composeOutgoingMessage, extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
@@ -134,8 +135,8 @@ const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:
 
 type AssistantBarProps={session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
-  active?:boolean;onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,onOpenExtraction,active=true}:AssistantBarProps) {
+  sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
+export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -162,6 +163,8 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const returning=useRef(false);
   const [away,setAway]=useState(false);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
+  const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
+  const samplingAction=samplingDock(sampling?.card?.status);
   let dock:ReturnType<typeof deriveActiveDock>=null;
   useLayoutEffect(()=>{
     replaceAttachments([]);
@@ -523,6 +526,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         </details>}
       </>;
     })()}
+    {sampling?.card&&<div ref={setSamplingTarget}>
+      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act}
+        disabled={sampling.busy||!session.canSend||!!state.pending} send={sendAction}/>
+    </div>}
+    {sampling?.busy&&<p role="status">正在核对采样方案…</p>}
+    {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>
     {state.error && <p role="alert" className="agent-error">{state.error}</p>}
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
@@ -533,7 +542,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       setAway(false);
     }}>↓</button>}
     </div>
-    <ActiveActionDock dock={dock} root={scrollRoot} target={target} send={sendAction}/>
+    <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <p className="assistant-project-destination">当前操作项目：<strong>{currentProjectName(session)}</strong> · 新导入的数据保存在此项目</p>
       <label htmlFor="assistant-message">对话</label>

@@ -150,6 +150,7 @@ def make_router(paths,service=None):
         return dict(filename=body.filename,sha256=sha(raw),content_base64=base64.b64encode(raw).decode('ascii'))
     @router.get('/{table_id}/files/{filename}')
     def download_file(table_id:str,filename:str):
+        """Download verified files, including generated SA-CSV-3 data.npz and original legacy NPZ bytes."""
         # Validate the full authority before sending the frozen bounded bytes;
         # later filesystem edits cannot change an in-flight download.
         if filename == 'readable.csv':

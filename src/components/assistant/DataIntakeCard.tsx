@@ -147,7 +147,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       {remaining > 0 && <p>创建标签只准备类别名称；点选区域并保存后，才计入已保存区域标注。</p>}
       <div className="work-actions">
         {card.ready_count > 0 && <button className="draft-primary" disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}
-        {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>提取为 CSV（6 种方法）</button>}
+        {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
         {card.ready_count > 0 && <button type="button" disabled={!canAct}
           onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
         {card.annotation_retry && <button disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}

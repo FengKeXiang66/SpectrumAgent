@@ -7,6 +7,11 @@ import type {Scalars} from './sse';
 type Cards={train?:Scalars;infer?:InferenceDraft;study?:Scalars;csv?:Scalars;intake?:{id:string;stage:string}};
 type Dock={title:string;disabled:boolean;buttons:{label:string;action:UiAction}[]};
 
+export function samplingDock(status?:string):Dock|null {
+  return status==='review'||status==='running'
+    ? {title:status==='running'?'光谱采样 · 执行中':'光谱采样 · 待确认',buttons:[],disabled:false}:null;
+}
+
 export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean):Dock|null {
   if(!s)return null;
   const {stage,active_confirmation:auth,training_draft:t,inference:i}=s;

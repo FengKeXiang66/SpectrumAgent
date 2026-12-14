@@ -6802,6 +6802,7 @@
           "spectral-tables"
         ],
         "summary": "Download File",
+        "description": "Download verified files, including generated SA-CSV-3 data.npz and original legacy NPZ bytes.",
         "operationId": "download_file_api_v1_agent_spectral_tables__table_id__files__filename__get",
         "parameters": [
           {
@@ -6914,7 +6915,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SessionQuery"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionQuery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SamplingQuery"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },
@@ -6953,7 +6962,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/spectrumagent__extraction__models__Prepare"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/spectrumagent__extraction__models__Prepare"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SamplingAction"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },
@@ -10808,6 +10825,161 @@
             "title": "CsvProbe",
             "type": "object"
           },
+          "experiments.sampling_draft": {
+            "additionalProperties": false,
+            "properties": {
+              "cube_ids": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Cube Ids"
+              },
+              "image_refs": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "pattern": "^S[1-9][0-9]*$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Image Refs"
+              },
+              "annotation_refs": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "pattern": "^S[1-9][0-9]*$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Annotation Refs"
+              },
+              "name": {
+                "default": "标注光谱",
+                "maxLength": 100,
+                "minLength": 1,
+                "title": "Name",
+                "type": "string"
+              },
+              "method": {
+                "default": "stride",
+                "enum": [
+                  "stride",
+                  "patch_mean",
+                  "region_mean",
+                  "region_median",
+                  "eroded_mean",
+                  "region_cluster"
+                ],
+                "title": "Method",
+                "type": "string"
+              },
+              "step": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Step",
+                "type": "integer"
+              },
+              "patch_size": {
+                "default": 3,
+                "minimum": 3,
+                "title": "Patch Size",
+                "type": "integer"
+              },
+              "max_per_class": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Max Per Class"
+              },
+              "max_per_region": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Max Per Region"
+              },
+              "seed": {
+                "default": 42,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "title": "Seed",
+                "type": "integer"
+              },
+              "finite_spectrum": {
+                "default": false,
+                "title": "Finite Spectrum",
+                "type": "boolean"
+              },
+              "radius": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Radius",
+                "type": "integer"
+              },
+              "minimum_retained_pixels": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Minimum Retained Pixels",
+                "type": "integer"
+              },
+              "n_clusters": {
+                "default": 2,
+                "minimum": 2,
+                "title": "N Clusters",
+                "type": "integer"
+              },
+              "metric": {
+                "default": "cosine",
+                "enum": [
+                  "cosine",
+                  "euclidean"
+                ],
+                "title": "Metric",
+                "type": "string"
+              },
+              "representative": {
+                "default": "mean",
+                "enum": [
+                  "mean",
+                  "median"
+                ],
+                "title": "Representative",
+                "type": "string"
+              }
+            },
+            "title": "SamplingDraft",
+            "type": "object"
+          },
           "experiments.csv_import_draft": {
             "additionalProperties": false,
             "properties": {
@@ -14433,6 +14605,32 @@
         ],
         "title": "CompareProposal"
       },
+      "Confirm": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "sampling_confirm",
+            "title": "Kind"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "ordinary_without_complete_batches": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ordinary Without Complete Batches"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "review_token",
+          "ordinary_without_complete_batches"
+        ],
+        "title": "Confirm"
+      },
       "ConfirmAction": {
         "properties": {
           "kind": {
@@ -17880,6 +18078,21 @@
         ],
         "title": "NoForeground"
       },
+      "Open": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "sampling_open",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Open"
+      },
       "OperationIdentity": {
         "properties": {
           "canonical_id": {
@@ -19938,6 +20151,43 @@
         ],
         "title": "SampleMapping"
       },
+      "SamplingAction": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "ui_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Open"
+              },
+              {
+                "$ref": "#/components/schemas/Update"
+              },
+              {
+                "$ref": "#/components/schemas/Confirm"
+              }
+            ],
+            "title": "Ui Action",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "sampling_confirm": "#/components/schemas/Confirm",
+                "sampling_open": "#/components/schemas/Open",
+                "sampling_update": "#/components/schemas/Update"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "ui_action"
+        ],
+        "title": "SamplingAction"
+      },
       "SamplingCount": {
         "properties": {
           "eligible": {
@@ -19958,6 +20208,181 @@
           "selected"
         ],
         "title": "SamplingCount"
+      },
+      "SamplingDraft": {
+        "properties": {
+          "cube_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cube Ids"
+          },
+          "image_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^S[1-9][0-9]*$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Refs"
+          },
+          "annotation_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^S[1-9][0-9]*$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annotation Refs"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "default": "标注光谱"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "stride",
+              "patch_mean",
+              "region_mean",
+              "region_median",
+              "eroded_mean",
+              "region_cluster"
+            ],
+            "title": "Method",
+            "default": "stride"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Step",
+            "default": 1
+          },
+          "patch_size": {
+            "type": "integer",
+            "minimum": 3.0,
+            "title": "Patch Size",
+            "default": 3
+          },
+          "max_per_class": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Per Class"
+          },
+          "max_per_region": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Per Region"
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "finite_spectrum": {
+            "type": "boolean",
+            "title": "Finite Spectrum",
+            "default": false
+          },
+          "radius": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Radius",
+            "default": 1
+          },
+          "minimum_retained_pixels": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Minimum Retained Pixels",
+            "default": 1
+          },
+          "n_clusters": {
+            "type": "integer",
+            "minimum": 2.0,
+            "title": "N Clusters",
+            "default": 2
+          },
+          "metric": {
+            "type": "string",
+            "enum": [
+              "cosine",
+              "euclidean"
+            ],
+            "title": "Metric",
+            "default": "cosine"
+          },
+          "representative": {
+            "type": "string",
+            "enum": [
+              "mean",
+              "median"
+            ],
+            "title": "Representative",
+            "default": "mean"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SamplingDraft"
+      },
+      "SamplingQuery": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "sampling": {
+            "type": "boolean",
+            "const": true,
+            "title": "Sampling"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "sampling"
+        ],
+        "title": "SamplingQuery"
       },
       "SaveRequest": {
         "properties": {
@@ -21304,6 +21729,30 @@
         ],
         "title": "TrimRequest"
       },
+      "Update": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "sampling_update",
+            "title": "Kind"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/SamplingDraft"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "review_token",
+          "spec"
+        ],
+        "title": "Update"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -21503,9 +21952,28 @@
       },
       "WorkflowState": {
         "properties": {
+          "sampling": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "review",
+                  "running",
+                  "succeeded",
+                  "failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampling"
+          },
           "stage": {
             "type": "string",
             "enum": [
+              "sampling_review",
+              "sampling_running",
               "empty",
               "data_intake",
               "csv_review",
@@ -21840,7 +22308,9 @@
               "stride",
               "region_mean",
               "region_median",
-              "eroded_mean"
+              "eroded_mean",
+              "patch_mean",
+              "region_cluster"
             ],
             "title": "Method"
           },

@@ -1,7 +1,7 @@
 """Readable projections of the existing N02 draft; no authorization or IO."""
 from spectrumagent.clarification.engine import view
 
-METHOD_NAMES=dict(specified_pixels='指定像元',region_center='区域中心像元',stride='步长采样',region_mean='区域均值',region_median='区域中位数',eroded_mean='腐蚀后均值')
+METHOD_NAMES=dict(patch_mean='无重叠邻域均值',region_cluster='区域聚类',specified_pixels='指定像元',region_center='区域中心像元',stride='步长采样',region_mean='区域均值',region_median='区域中位数',eroded_mean='腐蚀后均值')
 LABELS=dict(method='提取方法',name='数据集名称',source_ids='所选源影像',target_kind='目标类型',regression_targets='区域回归值',target_unit='目标单位',
     grouping_basis='分组依据',grouping_scope_id='分组范围',batches='采集批次',ordinary_without_complete_batches='未知批次的普通保存确认',
     precision='精度',coordinates='指定坐标',step='采样步长',radius='腐蚀半径',minimum_retained_pixels='最少保留像元',quality_filter='质量过滤')

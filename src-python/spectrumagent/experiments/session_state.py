@@ -62,7 +62,8 @@ class Intake(BaseModel):
 
 
 class WorkflowState(BaseModel):
-    stage: Literal['empty', 'data_intake', 'csv_review', 'csv_imported', 'training_draft_incomplete',
+    sampling: Literal['review','running','succeeded','failed'] | None = None
+    stage: Literal['sampling_review','sampling_running','empty', 'data_intake', 'csv_review', 'csv_imported', 'training_draft_incomplete',
                    'training_draft_ready', 'training_running', 'study_preview', 'study_running',
                    'study_completed', 'experiment_archived', 'inference_draft_incomplete',
                    'inference_draft_ready', 'inference_running', 'inference_completed'] = 'empty'
@@ -160,6 +161,8 @@ def _stage(s):
         return 'study_running'
     if infer and infer.run_status in ('queued', 'running'):
         return 'inference_running'
+    if s.sampling in ('review','running'):
+        return 'sampling_'+s.sampling
     if study and study.preview_pending:
         return 'study_preview'
     if infer and infer.active:
@@ -247,6 +250,9 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             if task:
                 s.inference = Inference(active=False, revision=inference[0] if inference else 0, ready=False,
                                         run_status=task[0], run_id=focus[2])
+        if 'sampling_review' in tables:
+            sample=db.execute("SELECT json_extract(state_json,'$.card.status') FROM sampling_review WHERE session_id=?",(sid,)).fetchone()
+            if sample:s.sampling=sample[0]
         if 'chat_csv_review' in tables:
             csv = db.execute("""SELECT source_ref,json_extract(state_json,'$.native.imported.table_id'),
                 json_extract(state_json,'$.card.ready'),json_extract(state_json,'$.card.operation_ref'),

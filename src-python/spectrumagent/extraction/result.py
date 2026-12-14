@@ -10,12 +10,15 @@ from .kernel import compute,fail
 
 
 def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None,temporary_root=None):
-    X,participating=compute(groups,extraction,temporary_root=temporary_root,**({'block_bytes':block_bytes} if block_bytes else {}))
+    expanded=[]
+    X,participating=compute(groups,extraction,expanded=expanded,temporary_root=temporary_root,**({'block_bytes':block_bytes} if block_bytes else {}))
     rows=[];support=[];support_rows=[];y=[];classes={}
-    for g,pixels in zip(groups,participating):
+    for g,pixels in zip(expanded,participating):
         sid=g.raster.source_id
         token=dict(source=sid,parts=g.raster.parts,method=extraction.model_dump(mode='json'),region=g.region_id,
                    pixel=pixels[0] if not g.aggregate else None)
+        if g.cluster_id:token['cluster_id']=g.cluster_id
+        if extraction.method=='patch_mean':token['origin']=pixels[0]
         rid='obs-'+v2.fingerprint(token)[:40]
         cls=g.raster.snapshot.document['classes'][g.class_index]
         if params['target_kind']=='classification':
@@ -32,6 +35,8 @@ def bundle(rasters,groups,extraction,params,project,artifact,*,block_bytes=None,
         rows.append(dict(row_id=rid,source_id=sid,region_id=g.region_id,sample_id=None,batch_id=batch,group_id=group,row=point[0],col=point[1]))
         support.append(dict(original_pixels=g.original,filtered_pixels=len(pixels) if g.aggregate else g.original,participating_pixels=len(pixels),
             support_sha256=v3.support_fingerprint(sid,g.region_id,pixels)))
+        if g.cluster_id:
+            support[-1].update(cluster_id=g.cluster_id,cluster_size=len(pixels),zero_norm_removed=g.zero_removed)
         support_rows.append(dict(row_id=rid,source_id=sid,region_id=g.region_id,pixels=pixels))
     n=len(X);b=rasters[0].dataset.shape[2];aggregated=extraction.row_semantics=='region_aggregate'
     original=rasters[0].dataset.dtype;precision=params['precision']

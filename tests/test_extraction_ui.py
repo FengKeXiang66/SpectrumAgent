@@ -37,7 +37,7 @@ def accept(client,sid,review,adopt=True):return call(client,'accept-answer',dict
 def test_native_prompt_review_execution_read_and_both_downloads(saved,client):
     app,s,c,cube,version,*_=saved
     methods=client.get('/api/v1/agent/extractions/methods').json()['methods']
-    assert [m['op'] for m in methods]==['specified_pixels','region_center','stride','region_mean','region_median','eroded_mean']
+    assert [m['op'] for m in methods]==['specified_pixels','region_center','stride','region_mean','region_median','eroded_mean','patch_mean','region_cluster']
     inputs=call(client,'inputs',dict(session_id=c.session_id))['inputs']
     assert inputs[0]['cube_id']==cube and inputs[0]['annotation_version_id']==version
     request=body(saved).model_dump();request['parameters']={};request['ordinary_without_complete_batches']=None
