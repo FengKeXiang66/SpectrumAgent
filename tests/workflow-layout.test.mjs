@@ -35,6 +35,14 @@ test('a single conversation uses the five-step guide; CSV extraction and handoff
     assert.match(html,/改为实物评分（需已声明定义）/);
     assert.match(html,/改为观测评分/);
     assert.doesNotMatch(html,/workflow-review|独立光谱提取导出/);
+    const followup=[...cards,{event:'user',data:{content:'查看 "D:/目录/样品.mat"'}},
+      {event:'done',data:{content:'**补充说明**'}}];
+    const pendingStudy=render({state:{...base.state,entries:followup},active:{id:'test',workflow_state:{
+      stage:'study_preview',study:{study_id:'study',preview_pending:true},active_confirmation:{kind:'study',review_token:'study'}
+    }}});
+    assert.match(pendingStudy,/<button class="draft-primary">确认探索性寻优<\/button>/);
+    assert.match(pendingStudy,/title="D:\/目录\/样品.mat"/);
+    assert.match(pendingStudy,/<strong>补充说明<\/strong>/);
     const retained=[...cards,{event:'user',data:{content:'不变'}},{event:'step',data:{
       tool:'experiments.study_preview_retained',status:'ok',result_summary:{retained_study_preview_id:'study'}}},
       {event:'done',data:{content:'继续使用上一份方案'}}];

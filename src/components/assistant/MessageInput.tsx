@@ -1,8 +1,8 @@
 import type { RefObject } from 'react';
 import type { AssistantSession } from './useSession';
 
-export default function MessageInput({ id, session, inputRef }: {
-  id: string; session: AssistantSession; inputRef?: RefObject<HTMLTextAreaElement | null>;
+export default function MessageInput({ id, session, inputRef, attached }: {
+  attached?:boolean; id: string; session: AssistantSession; inputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   const { enabled, state, content, setContent } = session;
   return <textarea id={id} ref={inputRef} rows={2} wrap="soft" disabled={!enabled}
@@ -11,6 +11,6 @@ export default function MessageInput({ id, session, inputRef }: {
     onKeyDown={event => {
       if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       event.preventDefault();
-      if (!event.repeat && session.canSend && !state.busy && content.trim()) event.currentTarget.form?.requestSubmit();
+      if (!event.repeat && session.canSend && !state.busy && (content.trim() || attached)) event.currentTarget.form?.requestSubmit();
     }} />;
 }

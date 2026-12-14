@@ -49,7 +49,10 @@ test('card handlers issue actions and keep separate draft composer affordances',
   }
   const assistant = await readFile(new URL('../src/components/assistant/AssistantBar.tsx', import.meta.url),'utf8');
   assert.match(assistant,/editDraft\('使用模型 '/);
-  assert.match(assistant,/event\.preventDefault\(\); void request\(\{content\}\)/);
+  assert.match(assistant,/event\.preventDefault\(\); void submit\(\)/);
+  assert.match(assistant,/if\(!pendingAttachments\.length\)return request\(\{content\}\)/);
+  assert.match(assistant,/composeOutgoingMessage\(content,pendingAttachments\)[\s\S]*await request\(\{content:outgoing\}/);
+  assert.match(assistant,/!accepted&&session\.isCurrentEpoch\(ticket\)/);
   assert.match(assistant,/experiments\.csv_import_presentation/);
   assert.match(assistant,/active&&typeof card\.input_kind==='string'.*?disabled=\{!canAct\}.*?send\(\{kind:'data_profile_run',source_kind:'active_draft'\}\).*?card\.has_preprocessing===true\?'对比预处理前后分布':'查看训练集分布与类间差异'/s);
   assert.doesNotMatch(assistant,/CsvWorkflow|pipelineCardActionAllowed|ExtractionPanelView/);

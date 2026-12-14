@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'vite';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+const vite=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+test.after(()=>vite.close());
+const {default:Panel,splitRows,splitGroups}=await vite.ssrLoadModule('/src/components/assistant/SplitDetailPanel.tsx');
+const items=Array.from({length:31},(_,i)=>({number:i+1,name:'Item'+(i+1),counts:{[i===23?'PET':'PP']:1}}));
+test('limits and searches apply independently per split',()=>{
+  assert.equal(splitRows(items.slice(0,30),'',false).rows.length,30);
+  assert.deepEqual(splitRows(items,'',false).rows,[...items.slice(0,20),...items.slice(-5)]);
+  assert.equal(splitRows(items,'',true).rows.length,31);
+  for(const query of ['pet','24','item24'])assert.deepEqual(splitRows(items,query,false).rows,[items[23]]);
+  const detail={train_total:50,test_total:1,train_items:items,test_items:[items[0]],truncated:true};
+  assert.deepEqual(splitGroups(detail,'test','',{}).map(g=>g.role),['test']);
+  assert.equal(splitGroups(detail,'train','pet',{})[0].rows.length,1);
+  assert.equal(splitGroups(detail,'test','pet',{})[0].rows.length,0);
+  assert.deepEqual(splitGroups(detail,'all','',{train:true}).map(g=>g.rows.length),[31,1]);
+  const html=renderToStaticMarkup(createElement(Panel,{detail}));
+  for(const text of ['划分明细（训练 50 / 测试 1）','训练集 · 31','测试集 · 1','全部','展开本侧全部','仅展示部分明细'])assert.ok(html.includes(text));
+  assert.doesNotMatch(html,/Item24/);
+});

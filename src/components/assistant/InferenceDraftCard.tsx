@@ -50,7 +50,7 @@ export default function InferenceDraftCard({card, active, canAct, send}:{
         <h3>{group.title}</h3>
         <dl>{group.fields.map(field => <div className={changed.has(field.label) ? 'draft-field is-changed' : 'draft-field'} key={field.label}>
           <dt>{field.label}{changed.has(field.label) && <span className="draft-field-badge">已改</span>}</dt>
-          <dd>{field.value}</dd>
+          <dd title={field.value}>{field.value}</dd>
         </div>)}
         {group.title === '模型与输入' && card.checked_files !== undefined && <div className="draft-field">
           <dt>已核验文件</dt><dd>{card.checked_files} 个{Boolean(card.excluded_files) && ' · 按范围排除 ' + card.excluded_files + ' 幅'}</dd>

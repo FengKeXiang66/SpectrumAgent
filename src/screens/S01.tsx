@@ -48,6 +48,10 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     setCollapsed(false);
     if(next==='history'&&!sessionId&&!sessionButtonsDisabled)session.startNew();
   }
+  const sendFromTab: typeof session.sendAction = action => {
+    openTab('guide');
+    return session.sendAction(action);
+  };
   function openViewer(target:ViewerTarget) {
     setViewer({owner:sessionId,target});
     openTab('viewer');
@@ -81,12 +85,12 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
           session={session} openExtraction={extractionOpen} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
           onInfer={modelId=>fillComposer('使用模型 '+modelId+' 进行推理，数据目录为')}
-          onAction={session.sendAction}
+          onAction={sendFromTab}
           onInferenceView={(result,fileIndex)=>openViewer({kind:'inference',result,fileIndex})}/>
           :<p role="status">{session.loading?'正在打开历史实验…':'会话尚未就绪。'}</p>)}
         {tab==='viewer'&&<WorkViewer key={sessionId} target={viewer?.owner===sessionId?viewer?.target??null:null}
           sessionId={sessionId} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
-          send={session.sendAction}/>}
+          send={sendFromTab}/>}
         {tab==='context'&&<>
       <SessionScope session={session} compact />
       <p className="assistant-context" aria-label="当前对话对象">{workspace.cube_id
