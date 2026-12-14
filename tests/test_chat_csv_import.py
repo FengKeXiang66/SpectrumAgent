@@ -221,10 +221,16 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
     model = ScriptedModel(tool(PROBE,{'source_ref':'S1'}),
                           tool(DRAFT,{'source_ref':'S1','next_intent':'training'}),
                           tool(DRAFT,{'source_ref':'S1','target_col_ref':'C16',**VALUES}),
-                          ChatResult(content='已阅读安全摘要。',finish_reason='stop',tool_calls=[]))
+                          ChatResult(content='已阅读安全摘要。',finish_reason='stop',tool_calls=[]),
+                          ChatResult(content='已核对方案。',finish_reason='stop',tool_calls=[]))
     app.state.agent_llm_factory = lambda _:model
     with TestClient(app,headers={'Authorization':'Bearer '+app.state.testing_identity.token}) as client:
+        def state():
+            return client.get(f'{URL}/sessions/{caller.session_id}').json()['workflow_state']
+        assert state()['stage'] == 'empty'
         first = step(send(client,caller,content=f'导入 "{path}"，文件叫 {path.name}'),CARD)
+        assert state()['stage'] == 'csv_review' and not state()['csv_import']['ready']
+        assert path.name not in str(state()) and str(rows[0][0]) not in str(state())
         assert not first['ready'] and 'review_token' not in first
         assert {'target_column','wavelength_unit'} <= set(json.loads(first['needs_confirmation_json']))
         assert first['feature_col_start']=='C3' and first['sample_col_ref']=='C1'
@@ -233,6 +239,7 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         second = step(send(client,caller,content='人工判定是标签，单位 nm，数值是反射率，batch 是采集批次。'),CARD)
         assert DRAFT in {item['function']['name'] for item in model.requests[continuation][1]}
         assert second['ready'], second
+        assert state()['csv_import']['review_token'] == second['review_token']
         assert second['target_col_name']=='人工判定' and second['next_intent']=='training'
         assert second['sample_col_ref']=='C1' and second['feature_count']==13
         preview = client.post(f'{URL}/spectral-tables/probe-preview',json={
@@ -244,6 +251,8 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         assert foreign.status_code >= 400
         imported = step(send(client,caller,ui_action=action(second)),CARD)
         assert not app.state.agent_tools.experiment_dialogue.csv_import.has_pending(caller.session_id)
+        assert state()['stage'] == 'csv_imported' and state()['csv_import']['table_id'] == imported['table_id']
+        assert state()['csv_import']['review_token'] is None
         assert imported['stage']=='imported' and imported['has_target'] and imported['next_intent']=='training'
         assert imported==step(send(client,caller,ui_action=action(second)),CARD)
         data = worker.store.read(imported['table_id'])
@@ -258,6 +267,8 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         train = send(client,caller,ui_action={'kind':'csv_start_training','table_id':imported['table_id']})
         assert step(train,'experiments.draft_presentation')['csv_selection']
         assert not any(kind=='step' and e['tool']=='experiments.run' for kind,e in train)
+        send(client,caller,content='核对当前方案。')
+        assert 'experiment_draft' in str(model.requests[-1][0])
     outbound = json.dumps(model.requests,ensure_ascii=False)
     for secret in (path.name,str(path),rows[0][0],rows[0][1],rows[0][2],rows[-1][14],
                    rows[0][15],rows[0][16],second['expected_sha256'],second['operation_ref'],second['review_token']):

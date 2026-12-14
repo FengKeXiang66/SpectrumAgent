@@ -117,6 +117,11 @@ def test_workspace_training_names_stale_sample_and_split_compares_last_revision(
     after = base._read(sid)
     assert json.loads(after['previous_document_json']) == before
     card = base.draft_presentation(sid, base.view(sid))
+    detail = card['draft_split_detail']
+    assert detail['test_total'] == 1 and detail['test_items'][0]['number'] == 1
+    assert detail['test_class_counts'] == dict.fromkeys(detail['test_items'][0]['counts'], 1)
+    assert '[训练]' in card['draft_images'] and '[测试]' in card['draft_images']
+    assert '工作台按图片编号' in card['draft_summary'] and str(tmp_path) not in str(detail)
     assert '测试输入已更新' in card['draft_changes']
     assert 'l2' not in card['draft_changes'] and '模型参数' not in card['draft_changes']
 

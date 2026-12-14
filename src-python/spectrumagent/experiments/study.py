@@ -17,6 +17,7 @@ from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
 from .confirmation import command as confirmation_command
+from .session_state import candidate_count, record_task, restore_tasks, update_task
 from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning
 from .inputs import check_sources, load_input, sha256
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
@@ -875,10 +876,12 @@ class StudyService:
                     folder = self.folder(identifier)
                     guard.mkdir(folder,parents=True)
                     state = dict(study_id=identifier,session_id=owner,status='queued',phase='checking',
+                                 revision=draft['revision'],candidate_count=candidate_count(draft['options']),
                                  started_at=time(),finished_at=None,evaluation_target=draft['options'].get('evaluation_target','pixel'))
                     write_json(folder/'plan.json',draft)
                     state['plan_sha256'] = sha256(folder/'plan.json')
                     write_json(folder/'status.json',state)
+                    record_task(db, state)
                     self.discard_preview(db, owner)
                     db.execute('UPDATE experiment_dialogue SET active=0 WHERE session_id=?', (owner,))
                 event = Event()
@@ -887,6 +890,9 @@ class StudyService:
                     Thread(target=project_worker(self.run),args=(draft,state,event),daemon=True).start()
                 except Exception:
                     self.active.pop(identifier,None)
+                    state.update(status='failed', finished_at=time(), error='寻优任务启动失败')
+                    write_json(folder/'status.json',state)
+                    update_task(self.dialogue.database, state)
                     raise
             except Exception:
                 self.service.lock.release()
@@ -904,6 +910,8 @@ class StudyService:
                 raise DataError('STUDY_CANCELLED','寻优已在安全边界取消')
             if changes:
                 phase_changed = changes.get('phase',state['phase']) != state['phase']
+                if state['status'] == 'queued':
+                    update_task(self.dialogue.database, {**state, 'status': 'running'})
                 state.update(status='running',**changes)
                 now = monotonic()
                 if phase_changed or last_write is None or now-last_write >= .25:
@@ -948,7 +956,10 @@ class StudyService:
         finally:
             try:
                 state['finished_at'] = time()
-                write_json(folder/'status.json',state)
+                try:
+                    update_task(self.dialogue.database, state)
+                finally:
+                    write_json(folder/'status.json',state)
             finally:
                 with self.lock:
                     self.active.pop(identifier,None)
@@ -978,14 +989,18 @@ class StudyService:
         return state
 
     def recover(self):
+        recovered = []
         for path in (path for root in self.service.archive_roots() for path in (root / 'studies').glob('*/status.json')):
             try:
                 state = read_json(path)
                 if state['status'] not in TERMINAL:
                     state.update(status='interrupted',finished_at=time(),error='引擎退出时寻优尚未完成')
                     write_json(path,state)
+                if state['study_id'] == path.parent.name and state.get('session_id') and state.get('started_at') is not None:
+                    recovered.append(state)
             except (OSError,ValueError,KeyError):
                 continue
+        restore_tasks(self.dialogue.database, recovered)
 
     def latest(self, owner, *, succeeded=False):
         states = []

@@ -28,6 +28,7 @@ from spectrumagent.annotation.palette import model_colors
 from spectrumagent.data.readers import open_envi
 from spectrumagent.storage import guard as storage
 from . import inference_report
+from .session_state import restore_tasks, update_task
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .inputs import CheckedStream, file_snapshot, record_source, check_sources, mapping_weights, sha256
 from .mat_io import archive_files, load_archive_arrays, spectra_matrix, wavelengths_nm
@@ -335,6 +336,7 @@ class InferenceService:
                          'status': 'queued', 'phase': 'checking', 'checked_files': 0, 'completed_files': 0, 'total_files': len(reviewed['files']),
                          'completed_rows': 0, 'total_rows': 0, 'started_at': time(), 'finished_at': None, 'error': None}
                 write_json(folder / 'status.json', state)
+                update_task(self.experiments.paths.database, state)
                 self.active[(config.model_id, run_id)] = (owner, Event())
                 Thread(target=project_worker(self._work), args=(config, run_id, reviewed, state), daemon=True).start()
             except Exception:
@@ -372,6 +374,7 @@ class InferenceService:
         return self.status(model_id, run_id, owner)
 
     def recover(self):
+        recovered = []
         for model in self.experiments.archive.folders():
             for path in (model / 'inferences').glob('*/status.json'):
                 try:
@@ -379,8 +382,11 @@ class InferenceService:
                     if state['status'] in {'queued', 'running'}:
                         state.update(status='interrupted', finished_at=time(), error='INFERENCE_INTERRUPTED')
                         write_json(path, state)
+                    if state['run_id'] == path.parent.name and state['model_id'] == model.name and state.get('owner_session_id'):
+                        recovered.append(state)
                 except (OSError, ValueError, KeyError):
                     continue
+        restore_tasks(self.experiments.paths.database, recovered)
 
     def history(self, model_id):
         self.experiments.archive.model_metadata(model_id)
@@ -401,6 +407,8 @@ class InferenceService:
             nonlocal last_update
             check()
             phase_changed = fields.get('phase',state['phase']) != state['phase']
+            if state['status'] == 'queued':
+                update_task(self.experiments.paths.database, {**state, 'status':'running'})
             state.update(status='running', **fields)
             now = monotonic()
             checked = fields.get('checked_files')
@@ -538,7 +546,10 @@ class InferenceService:
             state.update(status='cancelled' if code == 'INFERENCE_CANCELLED' else 'failed', error=code, finished_at=time())
         finally:
             try:
-                write_json(folder / 'status.json', state)
+                try:
+                    update_task(self.experiments.paths.database, state)
+                finally:
+                    write_json(folder / 'status.json', state)
             finally:
                 with self.lock:
                     self.active.pop((config.model_id, run_id), None)

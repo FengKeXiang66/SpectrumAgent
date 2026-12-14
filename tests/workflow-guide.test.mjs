@@ -186,3 +186,23 @@ test('Study owns confirmation, running progress and candidate selection until th
   assert.equal(get([...entries,ready,query],{},done).stage,'training_draft_ready');
   assert.equal(get([...entries,study,query],{},done).stage,'study_preview');
 });
+
+test('session snapshot wins over stale receipts even outside the last 50 messages', () => {
+  const entries = [ready, ...Array.from({length:55},()=>({event:'done', data:{content:'你好'}}))];
+  function from(stage, extra={}) {
+    return workflowGuide({...initial, state:{entries,pending:null}, active:{workflow_state:{stage,...extra}}});
+  }
+  assert.equal(from('empty').stage, 'empty_project');
+  assert.equal(from('data_intake',{data_intake:{stage:'imported', ready_count:0}}).stage,'awaiting_annotation');
+  assert.equal(from('csv_review',{csv_import:{ready:true}}).stage,'intake_active');
+  assert.equal(from('csv_imported').projectCsv,true);
+  assert.equal(from('training_draft_incomplete',{training_draft:{input_kind:'csv',needs_test:true}}).actions[0].label,'按 20% 划分测试集');
+  assert.equal(from('training_draft_ready',{training_draft:{revision:5,ready:true}}).actions[0].prompt,'确认训练');
+  assert.equal(from('study_preview',{study:{exploratory:true}}).actions[0].prompt,'确认探索性寻优');
+  for(const stage of ['study_running','training_running','inference_running'])assert.equal(from(stage).actions.length,0);
+  assert.equal(from('study_completed').actions[0].label,'查询寻优结果');
+  assert.equal(from('experiment_archived',{latest_experiment_id:'real-experiment'}).actions[0].label,'解读关键波段与模型权重');
+  assert.equal(from('inference_draft_ready').actions[0].prompt,'确认推理');
+  assert.equal(from('inference_draft_incomplete').actions[0].label,'补充推理数据目录');
+  assert.equal(from('inference_completed').actions[0].label,'查看推理结果');
+});

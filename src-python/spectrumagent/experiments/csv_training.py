@@ -324,6 +324,9 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
         splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
         manifest.update(test_table_id=test_table_id, test_source=_identity(test))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
+    if test_table_id:
+        from .split_detail import table_split
+        document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     sources = _freeze(dialogue, document, axis, splits, manifest)
     _save(dialogue, owner, previous, document, sources)
 
@@ -400,6 +403,13 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         if kind == 'row':
             document['notes'] = '按行分层划分，实物独立性未知。'
         _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+    from .split_detail import table_split
+    strategy = ('项目 CSV 双表划分' if test_table_id else '按行分层划分' if kind == 'row' else GROUP_NAMES[kind])
+    document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
+        seed=seed if not test_table_id and test_numbers is None else None,
+        groups=None if test_table_id else selection['groups'],
+        numbers={'train': np.flatnonzero(~mask) + 1, 'test': np.flatnonzero(mask) + 1}
+                if not test_table_id and kind == 'row' else None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
     invalidated = _save(dialogue, owner, record, document, sources)
     return dict(training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),

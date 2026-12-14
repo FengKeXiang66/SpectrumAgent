@@ -10292,7 +10292,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SessionWorkflowResponse"
+                }
               }
             }
           },
@@ -14474,6 +14476,34 @@
         ],
         "title": "ConfirmAction"
       },
+      "Confirmation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "study",
+              "inference",
+              "experiment"
+            ],
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "review_token": {
+            "type": "string",
+            "title": "Review Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "revision",
+          "review_token"
+        ],
+        "title": "Confirmation"
+      },
       "ContentMessage": {
         "properties": {
           "request_id": {
@@ -14618,6 +14648,65 @@
         "additionalProperties": false,
         "type": "object",
         "title": "CreateSession"
+      },
+      "CsvImport": {
+        "properties": {
+          "pending": {
+            "type": "boolean",
+            "title": "Pending"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "source_ref": {
+            "type": "string",
+            "title": "Source Ref"
+          },
+          "table_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Id"
+          },
+          "operation_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Ref"
+          },
+          "review_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pending",
+          "ready",
+          "source_ref",
+          "table_id",
+          "operation_ref",
+          "review_token"
+        ],
+        "title": "CsvImport"
       },
       "CsvImportConfirmAction": {
         "properties": {
@@ -16348,6 +16437,51 @@
         ],
         "title": "ImportTreeScope"
       },
+      "Inference": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "run_status": {
+            "type": "string",
+            "title": "Run Status"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "envi": {
+            "type": "boolean",
+            "title": "Envi",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "active",
+          "revision",
+          "ready",
+          "run_status",
+          "run_id"
+        ],
+        "title": "Inference"
+      },
       "InferenceAdjustment": {
         "properties": {
           "expected_revision": {
@@ -16857,6 +16991,47 @@
           "path"
         ],
         "title": "Inspect"
+      },
+      "Intake": {
+        "properties": {
+          "intake_id": {
+            "type": "string",
+            "title": "Intake Id"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "imported_count": {
+            "type": "integer",
+            "title": "Imported Count"
+          },
+          "ready_count": {
+            "type": "integer",
+            "title": "Ready Count"
+          },
+          "paired_count": {
+            "type": "integer",
+            "title": "Paired Count"
+          },
+          "missing_labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Labels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "intake_id",
+          "stage",
+          "imported_count",
+          "ready_count",
+          "paired_count",
+          "missing_labels"
+        ],
+        "title": "Intake"
       },
       "IntakeAction": {
         "properties": {
@@ -19932,6 +20107,19 @@
         ],
         "title": "SessionSelection"
       },
+      "SessionWorkflowResponse": {
+        "properties": {
+          "workflow_state": {
+            "$ref": "#/components/schemas/WorkflowState"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "workflow_state"
+        ],
+        "title": "SessionWorkflowResponse"
+      },
       "SimpleLabelRequest": {
         "properties": {
           "project_id": {
@@ -20279,6 +20467,46 @@
           "kind"
         ],
         "title": "StoredGesture"
+      },
+      "Study": {
+        "properties": {
+          "study_id": {
+            "type": "string",
+            "title": "Study Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "preview_pending": {
+            "type": "boolean",
+            "title": "Preview Pending"
+          },
+          "candidate_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Count"
+          },
+          "exploratory": {
+            "type": "boolean",
+            "title": "Exploratory",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "study_id",
+          "status",
+          "preview_pending",
+          "candidate_count"
+        ],
+        "title": "Study"
       },
       "StudyAdopt": {
         "properties": {
@@ -20885,6 +21113,80 @@
         ],
         "title": "TaskSubmit"
       },
+      "TrainingDraft": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "has_preprocessing": {
+            "type": "boolean",
+            "title": "Has Preprocessing"
+          },
+          "needs_test": {
+            "type": "boolean",
+            "title": "Needs Test"
+          },
+          "input_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Kind"
+          },
+          "run_status": {
+            "type": "string",
+            "title": "Run Status"
+          },
+          "experiment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Id"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active",
+          "revision",
+          "ready",
+          "has_preprocessing",
+          "needs_test",
+          "input_kind",
+          "run_status",
+          "experiment_id",
+          "task_id"
+        ],
+        "title": "TrainingDraft"
+      },
       "TrainingSampling": {
         "properties": {
           "max_per_class": {
@@ -21198,6 +21500,105 @@
           "revision"
         ],
         "title": "WavelengthAdopt"
+      },
+      "WorkflowState": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "empty",
+              "data_intake",
+              "csv_review",
+              "csv_imported",
+              "training_draft_incomplete",
+              "training_draft_ready",
+              "training_running",
+              "study_preview",
+              "study_running",
+              "study_completed",
+              "experiment_archived",
+              "inference_draft_incomplete",
+              "inference_draft_ready",
+              "inference_running",
+              "inference_completed"
+            ],
+            "title": "Stage",
+            "default": "empty"
+          },
+          "active_confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Confirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "training_draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrainingDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "study": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Study"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Inference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "csv_import": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CsvImport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "data_intake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Intake"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_experiment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Experiment Id"
+          }
+        },
+        "type": "object",
+        "title": "WorkflowState"
       },
       "Workspace": {
         "properties": {

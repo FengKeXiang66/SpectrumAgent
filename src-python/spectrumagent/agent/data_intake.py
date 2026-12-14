@@ -57,6 +57,27 @@ def workspace_training_requested(text, *, explicit_only=False):
     return False
 
 
+def issue_summary(state):
+    groups = {}
+    for issue in state['issues']:
+        name, separator, detail = issue.partition('：')
+        if not separator:
+            name, detail = '', issue
+        if detail.startswith('登记失败，'):
+            detail = '原图登记失败，' + detail.removeprefix('登记失败，')
+        elif match := re.match('尚未创建标签“(.+?)”', detail):
+            detail = f'缺少项目标签“{match[1]}”'
+        groups.setdefault(detail, []).append(name)
+    if state.get('unused'):
+        groups['未配对原图'] = [Path(path).name for path in state['unused']]
+    lines = []
+    for reason, names in groups.items():
+        files = '、'.join(filter(None, names[:5]))
+        count = f'等共 {len(names)} 个' if len(names) > 5 else f'（共 {len(names)} 个）'
+        lines.append(f'{reason}：{files}{count}' if files else reason)
+    return '\n'.join(lines) or '本次没有配对异常。'
+
+
 class DatasetIntake:
     def __init__(self, registry, sessions, runner):
         self.registry, self.sessions, self.runner = registry, sessions, runner
@@ -165,9 +186,14 @@ class DatasetIntake:
                 'JOIN annotation_version v ON v.id=c.annotation_version_id WHERE v.labeled_pixels>0')}
         state['ready_ids'] = [cube for cube in state['imported_ids'] if cube in ready]
 
-    @staticmethod
-    def card(state):
+    def card(self, state):
+        from spectrumagent.experiments.session_state import missing_labels
+        missing = []
+        if state['stage'] == 'review':
+            with connect_database(self.database) as db:
+                missing = missing_labels(db, state['label_project_id'], state['pairs'])
         return {key: state[key] for key in ('id', 'stage', 'mode')} | {
+            'missing_labels': missing,
             'image_names': [Path(path).name for path in state['images']],
             'annotation_names': [Path(path).name for path in state['annotations']],
             'image_count': len(state.get('headers', [])), 'paired_count': len(state['pairs']),
@@ -273,6 +299,7 @@ class DatasetIntake:
             state['issues'].append('指定位置没有 JSON 标注文件')
         elif not roi_count:
             state['issues'].append('未找到包含 shapes 的 ROI JSON 标注')
+        state['preview_issues'] = list(state['issues'])
         state['stage'] = 'review'
 
     def import_images(self, state, check, persist):
@@ -280,6 +307,11 @@ class DatasetIntake:
         # Labeled imports use the exact preview membership. Newly appearing
         # files require another preview rather than widening a reviewed batch.
         if state['stage'] == 'review':
+            # Pre-upgrade previews mixed registration failures into the same list.
+            if 'preview_issues' not in state:
+                old = state.pop('annotation_label_issues', [])
+                state['preview_issues'] = [s for s in state['issues'] if '：登记失败，' not in s and s not in old]
+            state['issues'] = list(state['preview_issues'])
             headers = list(map(Path, state['headers']))
         else:
             state['issues'] = []
@@ -371,7 +403,10 @@ class DatasetIntake:
                        (cube, pair['annotation'], pair['annotation_sha256'], pair['header_sha256']))
 
     def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, label_payload=None, expected_id=None, label_names=None, completed_cube_ids=None):
+        from spectrumagent.projects import session_project
         sid, store = machine.session_id, machine.store
+        if state:
+            state['label_project_id'] = session_project(self.database, sid)
         row = store.new_round(sid, PATHS.sub('本地输入源', content), [], 'running')
         control = getattr(machine, 'control', None)
         check = control.check if control else lambda: None
@@ -560,7 +595,7 @@ class DatasetIntake:
                                  '在工作台内选择标注等级和工具，核对区域与类别后保存。' if remaining else
                                  '本批样品已有可用区域标注，下一步可在对话中配置预处理与训练；也可调整区域。')
                 else:
-                    next_step = '导入图片后即可使用这些标签进行标注。'
+                    next_step = ('请核对配对结果，点击使用已配对的标注。' if state['stage'] == 'review' else '导入图片后即可使用这些标签进行标注。')
                 if state.get('annotation_retry'):
                     next_step = '请点击“重新接入标注”，把 ROI 类别匹配到这些已有标签；导入不会再创建标签。'
                 yield finish(f"标签已就绪：{'、'.join(label['name'] for label in labels)}（新增 {created} 个，复用 {len(labels)-created} 个）。{next_step}")
@@ -584,7 +619,7 @@ class DatasetIntake:
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return
             if action == '查看导入异常':
-                yield finish('\n'.join([*state['issues'], *('未配对：'+Path(p).name for p in state.get('unused', []))]) or '本次没有配对异常。')
+                yield finish(issue_summary(state))
                 return
             if action == '调整标注路径':
                 state.update(stage='need_annotations', mode='labeled', pairs=[], issues=[], annotations=[])
@@ -596,8 +631,6 @@ class DatasetIntake:
                     return
                 if state.get('annotation_retry') and state['stage'] == 'imported':
                     state['stage'] = 'review'
-                    prior_label_issues = state.pop('annotation_label_issues', [])
-                    state['issues'] = [issue for issue in state['issues'] if issue not in prior_label_issues]
                 if state['stage'] != 'review' or not state['pairs']:
                     yield finish('请先提供标注路径并完成有效配对。')
                     return
@@ -613,7 +646,7 @@ class DatasetIntake:
                 self.save(sid, state)
                 yield step('datasets.import', {'status': 'imported', 'dataset_count': len(records)})
                 indexed = {os.path.normcase(str(Path(r.dataset.header_path).resolve())): r for r in records}
-                state['annotation_retry'] = False
+                state['annotation_retry'] = len(records) < len(state['headers'])
                 for pair in state['pairs']:
                     check()
                     record = indexed.get(os.path.normcase(pair['hdr']))
@@ -628,14 +661,12 @@ class DatasetIntake:
                         yield step('annotations.external_import', {'status': 'saved', 'cube_id': cube})
                     except (DataError, OSError, ValueError) as error:
                         detail = error.payload.detail if isinstance(error, DataError) else str(error)
-                        issue = f"{Path(pair['hdr']).name}：{detail}"
-                        state['issues'].append(issue)
-                        if isinstance(error, DataError) and error.code in {'LABEL_REQUIRED', 'LABEL_AMBIGUOUS'}:
-                            state['annotation_retry'] = True
-                            state.setdefault('annotation_label_issues', []).append(issue)
+                        detail = ABSOLUTE_FRAGMENT.sub('本地文件', detail)
+                        state['issues'].append(f"{Path(pair['hdr']).name}：{detail}")
+                        state['annotation_retry'] = True
                 state['stage'] = 'imported'
                 yield finish(f"已登记 {len(state['imported_ids'])} 个数据集，其中 {len(state['ready_ids'])} 个具备可用标注。"
-                    + ('导入不会创建标签。请在 AI 对话中创建所需标签或处理重名，再点击“重新接入标注”。' if state['annotation_retry'] else
+                    + ('请查看接入异常，按提示补齐标签或修正原图后点击“重新接入标注”。' if state['annotation_retry'] else
                        '可在对话中配置预处理与训练。其余样品可补充标注。'))
                 return
             if action == '选择导入方式':

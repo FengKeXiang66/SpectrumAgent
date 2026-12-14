@@ -174,7 +174,20 @@ export type ProjectDeletionPreview = Project & {dataset_count:number;session_cou
 export type CreateSessionInput = { scope?: Scope; request_id?: string; project_id?:string };
 export type Availability = { available_members: number | null; total_members: number; availability_checked_at: string | null;
   availability_status: 'available' | 'partial' | 'unavailable' | 'unknown' };
-export type SessionDetail = Availability & { project_id?:string; project_name?:string; id: string; title: string; created_at: string; updated_at: string; boot_id: string;
+export type WorkflowState = {
+  stage: 'empty'|'data_intake'|'csv_review'|'csv_imported'|'training_draft_incomplete'|'training_draft_ready'|
+    'training_running'|'study_preview'|'study_running'|'study_completed'|'experiment_archived'|
+    'inference_draft_incomplete'|'inference_draft_ready'|'inference_running'|'inference_completed';
+  active_confirmation: {kind:'study'|'experiment'|'inference'; revision:number; review_token:string} | null;
+  training_draft: {active:boolean;revision:number;ready:boolean;has_preprocessing:boolean;needs_test:boolean;
+    input_kind:string|null;run_status:string;experiment_id:string|null;task_id:string|null} | null;
+  study: {study_id:string;status:string;preview_pending:boolean;candidate_count:number|null;exploratory?:boolean} | null;
+  inference: {active:boolean;revision:number;ready:boolean;run_status:string;run_id:string|null;envi?:boolean} | null;
+  csv_import: {pending:boolean;ready:boolean;source_ref:string;table_id:string|null;operation_ref:string|null;review_token:string|null} | null;
+  data_intake: {intake_id:string;stage:string;imported_count:number;ready_count:number;paired_count:number;missing_labels:string[]} | null;
+  latest_experiment_id: string | null;
+};
+export type SessionDetail = Availability & { workflow_state?: WorkflowState; project_id?:string; project_name?:string; id: string; title: string; created_at: string; updated_at: string; boot_id: string;
   annotation_flow?: {task_id:string;request_id?:string;cube_ids:string[];mode:'per_image'|'all';authorization_id:string};
   scope: { kind: 'global'; dataset_version_id: null; member_count: number };
   selected_cube_id: string | null; canvas_focus?: WorkspaceContext; selected_ordinal?: number | null; effective_tool_count: number; history_watermark: number;

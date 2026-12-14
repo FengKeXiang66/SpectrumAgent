@@ -15,6 +15,7 @@ export type DataIntake = {
   label_form_open?: boolean;
   label_draft?: string[];
   annotation_retry?: boolean;
+  missing_labels?: string[];
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
@@ -121,6 +122,11 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     {card.stage === 'review' && <>
       <p>原图 {card.image_count} 个 · 成功配对 {card.paired_count} 个 · 未配对 {card.missing_count} 个 · 异常 {card.issue_count} 条</p>
       <p>类别：{card.classes.join('、') || '尚未识别到有效类别'}</p>
+      {!!card.missing_labels?.length && <div className="draft-todo">
+        <p>当前项目缺少标签：{card.missing_labels.join('、')}</p>
+        <button disabled={!canAct} onClick={() => send({kind:'intake_create_labels', intake_id:card.id,
+          names:card.missing_labels!.slice(0,100)})}>创建缺失标签（{card.missing_labels.length > 100 ? '前 100 个' : card.missing_labels.length}）</button>
+      </div>}
       {!!card.pairs?.length && <details><summary>查看原图、标注及区域数量</summary>
         <ul>{card.pairs.map((pair, index) => <li key={index}>{pair.image_name} → {pair.annotation_name} · {pair.region_count} 个区域 · {pair.labels.join('、')}</li>)}</ul>
       </details>}

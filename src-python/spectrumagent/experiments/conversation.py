@@ -391,8 +391,10 @@ def field_name(location):
 
 class ExperimentDialogue:
     def __init__(self, service):
+        from .session_state import initialize
         self.service, self.database = service, service.paths.database
         with connect_database(self.database) as db:
+            initialize(db)
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_group_split (
                 session_id TEXT PRIMARY KEY REFERENCES agent_session(id), document TEXT NOT NULL)''')
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_pairing_intake (
@@ -740,6 +742,7 @@ class ExperimentDialogue:
             projects.check_document(db, record.get('document') or {})
         document = deepcopy(record['document'])
         document.pop('resume_pending_revision', None)
+        document.pop('split_preview', None)
         if document.pop('csv_selection', None):
             from .csv_training import verify_snapshot
             try:
@@ -1176,6 +1179,25 @@ class ExperimentDialogue:
                     sizes.append('测试待划分')
             if sizes:
                 summary.append(' · '.join(sizes))
+        detail = document.get('split_preview')
+        workspace = bool(document.get('workspace_selection'))
+        if document.get('test') and (counts or workspace or detail):
+            from .split_detail import describe_split, image_split
+            if workspace:
+                detail = image_split(document)
+            elif counts:
+                from hashlib import sha256 as digest
+                from .group_split import manifest_path
+                path = manifest_path(self.service.paths.exports, document['split_id'])
+                try:
+                    data = path.read_bytes()
+                    if digest(data).hexdigest() == document['split_sha256']:
+                        detail = image_split(document, json.loads(data))
+                except OSError:
+                    pass  # A missing manifest is reported by the draft validation.
+            if detail:
+                split_line, pictures = describe_split(detail, images=bool(counts or workspace), workspace=workspace)
+                summary.append(split_line)
         usage = document.get('test_usage')
         if usage:
             summary.append('测试用途：开发复现核验' if usage == 'development_regression' else '测试用途：独立测试')
@@ -1206,6 +1228,8 @@ class ExperimentDialogue:
         result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
+        if detail and document.get('test'):
+            result['draft_split_detail'] = detail
         result.update(input_kind=(document.get('train') or {}).get('kind'), needs_test=not document.get('test'))
         if csv:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
@@ -1428,6 +1452,9 @@ class ExperimentDialogue:
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = merge(base, patch)
+        if document.get('split_preview') and not document.get('csv_selection'):
+            if any(document.get(key) != base.get(key) for key in ('train', 'test', 'classes')):
+                document.pop('split_preview')
         if 'name' not in patch:
             sync_default_model_name(document)
         proposal = json.loads(saved[0]) if saved else None

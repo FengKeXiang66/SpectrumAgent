@@ -120,6 +120,13 @@ def prepare(dialogue, owner, spec, *, check=None):
                     axis=dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm'),
                     wavelengths_nm=axis.tolist(), test_usage='development_regression',
                     notes=scope + f' 训练 {int((~test).sum())} 条，测试 {int(test.sum())} 条。')
+    from .split_detail import table_split
+    strategy = ('按组' if groups is not None else '按行') + ('随机划分' if spec.split_mode == 'random' else '尾部划分')
+    masks = {'train': ~test, 'test': test}
+    document['split_preview'] = table_split(strategy, document['classes'],
+        {key: (y[mask], None) for key, mask in masks.items()},
+        seed=spec.seed if spec.split_mode == 'random' else None,
+        numbers={key: np.flatnonzero(mask) + 1 for key, mask in masks.items()})
     fingerprints = {}
     with connect_database(dialogue.database) as db:
         project = projects.current(db)

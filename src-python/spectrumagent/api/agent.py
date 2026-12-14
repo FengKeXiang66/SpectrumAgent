@@ -12,6 +12,7 @@ from spectrumagent.agent.state import AgentStore, StateMachine
 from spectrumagent.agent.ui_actions import UiAction
 from spectrumagent.agent.tools.experiments import CsvImportDraft, CsvProbe, CsvSplit, WorkspaceSplit
 from spectrumagent.experiments.schema import StudySpec
+from spectrumagent.experiments.session_state import SessionWorkflowResponse
 from spectrumagent.agent.skill import active_skill, ensure_workflow_skill, _write
 from backend.database import connect_database
 from spectrumagent.storage import guard
@@ -640,7 +641,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         queries(request, {'kind','dataset_version_id','limit','cursor'})
         return session_service.list(kind=kind,dataset_version_id=dataset_version_id,limit=limit,cursor=cursor)
 
-    @router.get('/sessions/{session_id}')
+    @router.get('/sessions/{session_id}', responses={200: {'model': SessionWorkflowResponse}})
     def get_session(session_id: UUIDText, request: Request):
         queries(request,set())
         result=session_service.detail(session_id)

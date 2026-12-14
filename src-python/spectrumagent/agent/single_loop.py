@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, FiniteFloat
 
 from backend.database import connect_database
+from spectrumagent import projects
 from spectrumagent.data import DataError
 from spectrumagent.experiments.classifiers import MODEL_NAMES
 from spectrumagent.experiments.conversation import PATHS, describe, saved_native_wavelengths_nm
@@ -71,7 +72,7 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。未指定来源时优先体检活跃训练草稿的训练侧，工具返回 needs_source 时再请用户选择项目 CSV。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
-已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后切分并审阅方案。
+已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
 用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。ENVI 六种提取方法也在“项目 CSV”作为独立导出工具。
@@ -79,7 +80,8 @@ CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核
 
 RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
 回答指标、过拟合或训练与测试差异时，用 experiments.explain_result(topic="result") 读取事实，直接针对用户问题作答，无需先调用 history_select 打开整张结果卡。混淆行是真值，counts 按 labels 的预测类顺序排列。不能单凭分数推断原因。
-解读 PLS-DA 回归系数/VIP、随机森林波段重要性或线性 SVM 波段权重均用 experiments.explain_result(topic="coefficients")。
+解读 PLS-DA 回归系数/VIP、随机森林波段重要性、线性 SVM 波段权重或 1D-CNN 均用 experiments.explain_result(topic="coefficients") 核对。1D-CNN 无直接线性波段权重，如实说明。
+解读当前刚完成的实验可省略 experiment_id 或使用 current_experiment_id。禁止把步骤日志中的 experiment_task_id 当作 experiment_id。
 实物报告通过 experiments.sample_evaluation_get 打开表单，不先调用 experiments.history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 experiments.sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
 
 
@@ -119,12 +121,18 @@ class WorkspaceTrainingPrepare(ToolInput):
 def draft_metadata(dialogue, owner):
     draft = dialogue._read(owner) or {}
     document = draft.get('document') or {}
+    if csv := document.get('csv_selection'):
+        # Class and grouping names may be literal CSV cells. Keep display values local.
+        labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
+        document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
     summary = {'revision': draft.get('revision', 0), 'run_status': draft.get('run_status', 'idle'),
                'plan': describe(document),
                **{key: document[key] for key in ('preprocessing', 'model', 'classes', 'test_usage') if key in document}}
-    if csv := document.get('csv_selection'):
-        summary['csv_selection'] = {**csv, 'groups': [{key: value for key, value in group.items() if key != 'id'}
-                                                     for group in csv['groups']]}
+    if csv:
+        def counts(values):
+            return {labels[name]: count for name, count in values.items()}
+        summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
+            'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
     waves = document.get('wavelengths_nm') or (document.get('axis') or {}).get('wavelengths_nm')
     if not waves:
         waves = saved_native_wavelengths_nm(document)
@@ -397,13 +405,24 @@ class SingleLoop:
             prompt = EXPERIMENT_PROMPT.replace(
                 '先读experiments.draft_get获得真实revision。',
                 '系统上下文 experiment_draft.revision、preprocessing、model、classes 和 test_usage 是当前草稿状态。'
-                '已有活跃草稿时直接用 experiments.draft_update、experiments.workspace_split、experiments.csv_split 或 experiments.study_prepare，无需先调用 experiments.draft_get。'
+                '已有活跃草稿时直接用 experiments.draft_update、experiments.workspace_split、experiments.csv_split、experiments.archive_split 或 experiments.study_prepare，无需先调用 experiments.draft_get。'
                 '用户说沿用原数据起止波长时，使用已核验的 wavelength_range_nm 与 wavelength_count，不猜单位，不外推。'
                 '有 focused_experiment_id 且没有草稿时，这些操作会以该归档为起点，保留原归档。'
                 '用户明确用新数据新建实验时，draft_update 传 reset=true。')
             prompts.extend([prompt, _json(context)])
         if 'results' in kits and 'experiments.history_select' in self.names:
             prompts.append(RESULTS_PROMPT)
+            focus = self.dialogue.focus(self.owner)
+            try:
+                result = (self.dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment'
+                          else self.dialogue.result(self.owner))
+            except DataError as error:
+                if error.code not in {'EXPERIMENT_NOT_FOUND', 'RESOURCE_NOT_FOUND'}:
+                    raise
+                result = None
+            if result and result.get('status') == 'succeeded':
+                prompts.append(_json({'current_experiment_id': result['experiment_id'],
+                                      'current_model_kind': result['config']['model'].get('kind', 'plsda')}))
             if self.form:
                 prompts.append(_json({'sample_evaluation_form': self.form}))
         if 'inference' in kits and 'experiments.inference_get' in self.names:
@@ -450,6 +469,22 @@ class SingleLoop:
         return [self._scrub_message(message) for message in self.system(kits) + messages]
 
     def validate_arguments(self, name, arguments, raw):
+        identifiers = [arguments.get(key) for key in ('experiment_id', 'base_experiment_id') if arguments.get(key)]
+        if name.startswith('experiments.') and identifiers:
+            with connect_database(self.dialogue.database) as db:
+                projects.require(db, 'session', self.owner)
+                for identifier in identifiers:
+                    task = db.execute("""SELECT status, json_extract(snapshot, '$.experiment_id')
+                        FROM experiment_task WHERE task_id=? AND session_id=? AND NOT EXISTS
+                        (SELECT 1 FROM project_resource WHERE kind='experiment' AND resource_id=?)""",
+                        (identifier, self.owner, identifier)).fetchone()
+                    if task:
+                        detail = '请勿将 experiment_task_id 当作实验编号。'
+                        if task[0] == 'succeeded' and projects.owned(db, 'experiment', task[1]):
+                            detail += f'对应的 experiment_id 为 {task[1]}，解读当前实验也可省略 experiment_id。'
+                        else:
+                            detail += '请通过 experiments.history_list 核对已归档实验。'
+                        raise DataError('TOOL_ARGS_INVALID', detail)
         packed = _json(arguments)
         if self._scrub_json(packed) != packed:
             raise DataError('TOOL_ARGS_INVALID', '工具参数只接受本机引用，请使用本轮已绑定的 S 或 I 编号。')

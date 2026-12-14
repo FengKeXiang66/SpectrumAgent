@@ -1,3 +1,4 @@
+import type { WorkflowState } from './api';
 import type { CatalogRecord } from '../datasets/types';
 import type { InferenceDraft } from './InferenceDraftCard';
 import type { ChatEntry, Scalars } from './sse';
@@ -210,19 +211,87 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
 }
 
 const progressLabels = ['导入', '标注', '配方案', '寻优/训练', '解读/推理'];
-export function workflowGuide({ projectId, records, catalogPhase, state }: {
+function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[], phase: string | undefined,
+  entries: readonly ChatEntry[]): Guide {
+  const {stage, training_draft:train, study, inference, data_intake:intake, latest_experiment_id:id} = snapshot;
+  switch (stage) {
+    case 'training_running':
+    case 'study_running':
+      return guide('ready_for_training', 3, stage === 'study_running' ? '正在寻优，请在任务卡查看进度。' : '正在训练，请在任务卡查看进度。');
+    case 'inference_running':
+      return guide('inference_draft', 4, '正在推理，请在任务卡查看进度。');
+    case 'study_preview':
+      return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
+        action(study?.exploratory ? '确认探索性寻优' : '确认寻优'),
+        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, action('取消寻优'));
+    case 'study_completed':
+      return guide('archived_result', 4, '寻优结果已保存，可选择候选进行正式训练。',
+        action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);
+    case 'experiment_archived':
+      return guide('archived_result', 4, '归档实验 ' + id?.slice(0, 8) + ' 可供分析。',
+        action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'), backToTraining,
+        action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
+        action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
+        action('基于归档实验数据寻优', '基于此数据寻优 ' + id),
+        action('使用已归档模型推理', '使用模型 ' + id + ' 进行推理，数据目录为 '));
+    case 'inference_completed':
+      return guide('archived_result', 4, '推理已完成，可查看结果或继续调整训练方案。',
+        action('查看推理结果'), backToTraining);
+    case 'inference_draft_ready':
+    case 'inference_draft_incomplete': {
+      const inputs = action('补充推理数据目录', '推理数据目录为 ');
+      const ready = stage === 'inference_draft_ready';
+      return guide('inference_draft', 4, ready ? '请审阅推理方案，确认后开始推理。' : '请补充推理输入或筛选参数。',
+        ...(ready ? [action('确认推理')] : []), inputs,
+        ...(inference?.envi ? [action('重新探查前景', '探查前景')] : []), backToTraining, action('取消推理'));
+    }
+    case 'training_draft_ready':
+    case 'training_draft_incomplete': {
+      // Keep revision-specific wavelength and fold suggestions when their card is still visible.
+      const entry = entries[guideCards(entries).latestDraft];
+      if (entry?.event === 'step' && entry.data.tool === 'experiments.draft_presentation' &&
+          entry.data.result_summary.draft_revision === train?.revision && entry.data.result_summary.draft_ready === train?.ready)
+        return deriveLegacyStage(records, phase, [entry], {});
+      if (stage === 'training_draft_ready')
+        return guide(stage, 2, '训练方案已就绪，请审阅后确认。', action('确认执行训练','确认训练'), action('在训练集内发起寻优','发起寻优'));
+      if (train?.needs_test && train.input_kind === 'csv')
+        return guide(stage, 2, '项目 CSV 已接入，请先划分测试集。', action('按 20% 划分测试集', '将当前项目 CSV 按 20% 划分测试集'));
+      return guide(stage, 2, train?.needs_test ? '请指定测试集。' : '请核对训练方案缺项。',
+        action('补齐训练方案', '请告诉我当前训练方案还需要补充哪些信息'));
+    }
+    case 'csv_review':
+      return guide('intake_active', 0, snapshot.csv_import?.ready ? '请在 CSV 审阅卡核对后确认导入。' : '请补充 CSV 导入卡中的待确认项。');
+    case 'csv_imported':
+      return guide('ready_for_training', 2, 'CSV 已导入，请在项目 CSV 中选择数据用于训练或推理。');
+    case 'data_intake':
+      if (intake?.stage === 'imported')
+        return intake.ready_count > 0 ? guide('ready_for_training', 2, '本批已有保存的标注。', training, listData)
+          : guide('awaiting_annotation', 1, '本次导入的数据尚未保存标注。', listData, annotate);
+      if (intake?.stage === 'need_images') return guide('intake_active', 0, '请补充原图位置。', action('补充原图目录','原图目录为 '));
+      if (intake?.stage === 'need_annotations') return guide('intake_active', 0, '请补充标注位置。', action('补充标注目录','标注目录为 '));
+      return guide('intake_active', 0, intake?.missing_labels.length ? '请在接入卡核对缺少的项目标签。' : '请在对话卡中核对接入方式、配对或标签。');
+    case 'empty':
+      return deriveLegacyStage(records, phase, [], {});
+  }
+}
+
+export function workflowGuide({ projectId, records, catalogPhase, state, active }: {
+  active?: {workflow_state?:WorkflowState} | null;
   projectId?: string | null;
   records: readonly GuideRecord[];
   catalogPhase?: string;
   state: { entries: readonly ChatEntry[]; pending: unknown };
 }, tasks: GuideTaskStatuses = {}) {
-  const stage = projectId ? deriveLegacyStage(records, catalogPhase, state.entries, tasks)
+  const snapshot = active?.workflow_state;
+  const stage = projectId ? snapshot ? snapshotGuide(snapshot, records, catalogPhase, state.entries)
+    : deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
   const current = state.entries[guideCards(state.entries, tasks).latestDraft];
   const draft = current?.event === 'step' && current.data.tool === 'experiments.draft_presentation'
     ? current.data.result_summary : undefined;
-  const projectCsv = draft?.csv_selection === true;
-  const table = projectCsv || draft?.input_kind === 'npz';
+  const source = snapshot?.training_draft?.input_kind;
+  const projectCsv = snapshot ? source === 'csv' || snapshot.stage === 'csv_imported' : draft?.csv_selection === true;
+  const table = projectCsv || (snapshot ? source === 'npz' : draft?.input_kind === 'npz');
   const steps = progressLabels.map((label, index) => ({
     ...(index===1&&table?{label:'标注／选表'}:{label}),
     status: index < stage.progress || index===1&&table ? 'done' : index === stage.progress ? 'current' : 'upcoming',

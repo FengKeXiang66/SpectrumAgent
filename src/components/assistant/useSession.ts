@@ -480,6 +480,26 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return()=>{closed=true;clearInterval(timer);};
   },[enabled,generation,active?.id,active?.request?.status]);
 
+  // A task can outlive the chat request and even its card's history page.
+  useEffect(()=>{
+    if (!enabled || !active?.workflow_state?.stage.endsWith('_running')) return;
+    const ticket = epoch.current;
+    let closed = false, reading = false;
+    const timer = setInterval(async () => {
+      if (reading || inFlight.current || activeRef.current !== active) return;
+      reading = true;
+      try {
+        const detail = await agent.getSession(active.id);
+        if (closed || !currentTicket(ticket) || inFlight.current || activeRef.current !== active ||
+            detail.id !== active.id || detail.boot_id !== active.boot_id) return;
+        setSessionDetail({...active, workflow_state:detail.workflow_state});
+      } catch (error) {
+        if (!closed && currentTicket(ticket)) setSyncError(requestError(error));
+      } finally { reading = false; }
+    }, 2000);
+    return () => { closed = true; clearInterval(timer); };
+  }, [enabled, generation, active]);
+
   const stop = async () => {
     if(!enabled||stopInFlight.current)return;
     const requestId=latestRequest.current??activeRef.current?.request?.request_id;

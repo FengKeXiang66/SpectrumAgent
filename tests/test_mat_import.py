@@ -203,6 +203,13 @@ def test_single_mat_split_profiles_trains_and_rejects_tampered_manifest(applicat
                 wavelength_unit='um', groups_key='groups', test_fraction=.25, split_mode='random', seed=123)
     events = send(application, sid, f'划分 "{path}"', Model(tool('experiments.archive_split', args)))
     assert card(events, 'experiments.draft_presentation')['draft_ready'], events
+    review = card(events, 'experiments.draft_presentation')
+    detail = review['draft_split_detail']
+    assert detail['seed'] == 123 and (detail['train_total'], detail['test_total']) == (24, 8)
+    assert sum(detail['train_class_counts'].values()) == 24
+    assert {r['number'] for role in ('train_items','test_items') for r in detail[role]} == set(range(1,33))
+    assert '[训练]' in review['draft_images'] and '[测试]' in review['draft_images']
+    assert '种子 123' in review['draft_summary'] and path.name not in str(detail) and str(tmp_path) not in str(detail)
     assert dialogue.tasks.latest(sid) is None
     record = dialogue._read(sid)
     config = dialogue._config(record)
@@ -225,3 +232,14 @@ def test_single_mat_split_profiles_trains_and_rejects_tampered_manifest(applicat
     manifest.write_text(json.dumps(content), encoding='utf-8')
     with pytest.raises(DataError, match='快照或清单已变化'):
         dialogue.service.run(config)
+
+
+def test_split_details_are_bounded_without_truncating_totals():
+    from spectrumagent.experiments.split_detail import table_split
+
+    data = {role: ([1] * 501, None) for role in ('train', 'test')}
+    detail = table_split('按行划分', [{'name':'PE','label':1}], data, seed=0)
+    assert detail['truncated'] and detail['seed'] == 0
+    for role in data:
+        assert len(detail[role+'_items']) == 500
+        assert detail[role+'_total'] == 501 and detail[role+'_class_counts'] == {'PE':501}
