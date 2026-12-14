@@ -49,6 +49,9 @@
 .annotation-label-row { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
 .annotation-label-row > .annotation-label { flex:1; min-width:0; width:auto; }
 .annotation-label-delete { color:#b83227; }
+.annotation-add-label { display:grid; grid-template-columns:minmax(0,1fr) 38px; gap:6px; margin-top:8px; }
+.annotation-add-label button,.annotation-add-label small { grid-column:1/-1; }
+.annotation-workbench .annotation-add-label input[type=color] { width:38px; height:100%; padding:2px; }
 .annotation-label-confirm { width:min(440px,calc(100vw - 48px)); padding:20px; color:#263743; background:white; border:1px solid #efd0cc; border-radius:8px; box-shadow:0 12px 48px #17242c33; }
 .annotation-label-confirm::backdrop { background:#17242c66; }
 .annotation-label-confirm p { margin:0 0 8px; }
@@ -83,6 +86,7 @@
 .annotation-right .annotation-primary { width:100%; }
 .annotation-shortcut-help { position:absolute; top:70px; right:10px; width:min(480px,calc(100% - 20px)); max-height:65vh; overflow:auto; z-index:4; border:1px solid #a8bdca; padding:18px; border-radius:9px; background:white; box-shadow:0 10px 40px #17242c33; }
 .annotation-shortcut-help > button { margin:12px 8px 0 0; }
+.annotation-help-title { display:flex; justify-content:space-between; align-items:center; gap:8px; }
 .annotation-shortcut-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px 12px; margin:12px 0; }
 .annotation-shortcut-grid label { display:flex; flex-direction:column; }
 .annotation-shortcut-help details label { display:flex; justify-content:space-between; margin:6px 0; }

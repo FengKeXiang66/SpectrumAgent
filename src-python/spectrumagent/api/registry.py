@@ -15,7 +15,6 @@ from pydantic import TypeAdapter
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.annotation.migrations import migrate
-from spectrumagent import projects
 from spectrumagent.agent.migrations import migrate as migrate_agent
 from spectrumagent.modeling.migrations import migrate as migrate_modeling
 from spectrumagent.dataset_version.migrations import migrate as migrate_dataset_versions
@@ -25,6 +24,7 @@ from spectrumagent.data.readers import BinaryReader, FallbackEnviReader, open_en
 from spectrumagent.data.readers.header import EXTENSIONS, classic, key_name, read_text
 from spectrumagent.data.readers.binary import json_object
 from .schemas import DatasetRecord, ImportResponse, ImportSummary
+from .relink import source_signature
 
 
 def safe_name(value):
@@ -126,6 +126,9 @@ class DatasetRegistry:
             migrate_agent(db)
             migrate_modeling(db)
             migrate_dataset_versions(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS dataset_source_signature (
+                cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
+                signature TEXT NOT NULL)""")
         from backend.paths import AppPaths
         from spectrumagent.storage.recycle import RecycleStore
         self.recycle = RecycleStore(self, AppPaths(self.storage_guard.root))
@@ -162,7 +165,8 @@ class DatasetRegistry:
         self.storage_guard.add_sources(source_directories)
         with self.lock:
             planned = self._import_preflight(prepared, raw, confirm_new)
-            return self._import_batch(prepared, raw, confirm_new, planned)
+            signatures = {key: source_signature(dataset) for key, dataset in prepared if not planned[key]}
+            return self._import_batch(prepared, raw, confirm_new, planned, signatures)
 
     @staticmethod
     def _import_conflict(code, detail):
@@ -210,7 +214,7 @@ class DatasetRegistry:
             raise self._import_conflict(code, '导入约束冲突，整批未登记；请重新查看活跃数据集并决策') from error
         return identifier
 
-    def _import_batch(self, prepared, raw, confirm_new, planned):
+    def _import_batch(self, prepared, raw, confirm_new, planned, signatures):
         records = []
         with connect_database(self.database, timeout=10) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -224,7 +228,10 @@ class DatasetRegistry:
                         db.execute("UPDATE dataset_registry SET payload=? WHERE id=?", (json.dumps(stored.as_dict(), ensure_ascii=False), row[0]))
                     records.append((row[0], stored, True))
                 else:
+                    if key not in signatures:
+                        raise self._import_conflict('IMPORT_CONFLICT', '原记录已变化，请重新导入')
                     identifier = self._insert_dataset(db, key, dataset, raw)
+                    db.execute('INSERT INTO dataset_source_signature VALUES (?,?)', (identifier, signatures[key]))
                     records.append((identifier, dataset, False))
             rows = db.execute("SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
             names = display_names((identifier, json.loads(payload).get("name"), mode)
@@ -290,18 +297,21 @@ class DatasetRegistry:
             labels = db.execute("SELECT id,json_extract(payload,'$.name'),raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
             rows = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid LIMIT ? OFFSET ?',
                               (projects.current(db), limit, offset)).fetchall()
-            annotation_states = dict(db.execute('SELECT cube_id,1 FROM annotation_version'))
+            page_ids = [row[0] for row in rows]
+            placeholders = ','.join('?' for _ in rows)
+            annotation_states = {r[0] for r in db.execute(
+                f'SELECT DISTINCT cube_id FROM annotation_version WHERE cube_id IN ({placeholders})', page_ids)}
             ready = set()
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='current_run_input'").fetchone():
-                ready = {row[0] for row in db.execute('''SELECT p.cube_id FROM preprocess_run p
+                ready = {row[0] for row in db.execute(f'''SELECT p.cube_id FROM preprocess_run p
                     JOIN current_run_input i ON i.run_id=p.id
                     JOIN annotation_confirmation_state c ON c.annotation_version_id=p.annotation_version_id
                     JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
                     JOIN preprocess_recipe_version v ON v.id=p.recipe_version_id
                     JOIN recipe_pipeline_hash h ON h.recipe_version_id=v.id
-                    WHERE p.status='succeeded' AND i.annotation_digest=c.document_sha256 AND i.recipe_digest=h.sha256
+                    WHERE p.cube_id IN ({placeholders}) AND p.status='succeeded' AND i.annotation_digest=c.document_sha256 AND i.recipe_digest=h.sha256
                     AND v.version_no=(SELECT MAX(n.version_no) FROM preprocess_recipe_version n WHERE n.recipe_id=v.recipe_id)
-                    AND p.id=(SELECT n.id FROM preprocess_run n WHERE n.cube_id=p.cube_id AND n.status='succeeded' ORDER BY n.created_at DESC,n.id DESC LIMIT 1)''')}
+                    AND p.id=(SELECT n.id FROM preprocess_run n WHERE n.cube_id=p.cube_id AND n.status='succeeded' ORDER BY n.created_at DESC,n.id DESC LIMIT 1)''', page_ids)}
         names = display_names(labels)
         records = []
         for identifier, payload, raw in rows:

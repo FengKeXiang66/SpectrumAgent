@@ -88,6 +88,7 @@ export function trainingMonitor(api: {
           report(job, receipt.status);
           await pause(2000);
         }
+        if (epoch !== generation) throw new Error('项目或引擎已切换');
         try { receipt = await api.status(job.id); failures = 0; }
         catch (error) {
           if (epoch !== generation) throw error;
@@ -118,7 +119,10 @@ export function trainingMonitor(api: {
   return {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => view,
-    reset() { generation++; current = null; publish({ job: null, progress: null, events: [], error: null, result: null }); },
+    reset() {
+      generation++; current = null; continuations.clear();
+      publish({ job: null, progress: null, events: [], error: null, result: null });
+    },
     async discover() {
       if (current || !api.list) return;
       discovery ??= (async () => {

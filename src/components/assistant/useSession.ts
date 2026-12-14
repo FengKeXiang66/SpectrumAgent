@@ -148,7 +148,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const loadMoreSessions=()=>sessionsCursor ? fetchSessions(sessionsCursor) : Promise.resolve(undefined);
 
   const ensureSession=async()=>{
-    if (!projectRef.current) throw new Error('请先新建项目并选择保存位置');
+    if (!projectRef.current) throw new Error('请先新建项目');
     if (sessionOperation.current) throw new Error('请等待会话切换或移除完成');
     if(restoringSession.current) await restoringSession.current;
     if(sessionId.current)return sessionId.current;
@@ -325,7 +325,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     finally {setLoading(false);endSessionChange(operation);}
     return deleted;
   };
-  const createProject = async (name:string, outputRoot:string) => {
+  const createProject = async (name:string, outputRoot?:string) => {
     const operation=beginSessionChange();
     if(!operation) return false;
     setLoading(true); setProjectError(null);
@@ -334,7 +334,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       setProjects(current=>[...current,item]);
       await agent.selectProject(item.id);
       await openProject(item.id);
-      return projectRef.current === item.id;
+      return projectRef.current === item.id ? item.id : false;
     } catch(error) {setProjectError(requestError(error));return false;}
     finally {setLoading(false);endSessionChange(operation);}
   };

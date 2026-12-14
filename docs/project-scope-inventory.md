@@ -60,7 +60,7 @@
 | `csv_user_operation` | 8 | 34 |
 | `data_profile_run` | 1 | 3 |
 | `dataset_intake` | 2 | 3 |
-| `dataset_registry` | 36 | 73 |
+| `dataset_registry` | 37 | 78 |
 | `experiment_dialogue` | 5 | 29 |
 | `inference_draft` | 4 | 20 |
 | `inference_foreground_probe` | 1 | 4 |
@@ -75,8 +75,8 @@
 | `operator_action_event` | 2 | 5 |
 | `operator_action_member` | 4 | 12 |
 | `preprocess_recipe` | 4 | 14 |
-| `preprocess_recipe_version` | 13 | 32 |
-| `preprocess_run` | 18 | 27 |
+| `preprocess_recipe_version` | 13 | 33 |
+| `preprocess_run` | 19 | 29 |
 | `project` | 21 | 48 |
 | `project_recipe` | 3 | 9 |
 | `project_resource` | 4 | 13 |
@@ -367,16 +367,23 @@
 | `src-python/spectrumagent/api/project_paths.py:102` · `initialize_settings` | project | 结构/维护 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `CREATE TABLE IF NOT EXISTS project_path_settings ( project_id TEXT PRIMARY KEY REFERENCES project(id), source_path TEXT NOT NULL, ` |
 | `src-python/spectrumagent/api/project_paths.py:112` · `require_project` | project | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM project WHERE id=?` |
 | `src-python/spectrumagent/api/registry.py:124` · `__init__` | dataset_registry | 结构/维护 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `CREATE TABLE IF NOT EXISTS dataset_registry (id TEXT PRIMARY KEY, header_key TEXT NOT NULL, raw INTEGER NOT NULL, payload TEXT NOT` |
-| `src-python/spectrumagent/api/registry.py:183` · `_import_decisions` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload FROM dataset_registry WHERE header_key=? AND raw=?` |
-| `src-python/spectrumagent/api/registry.py:199` · `_insert_dataset` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM dataset_registry WHERE header_key=? AND raw=?` |
-| `src-python/spectrumagent/api/registry.py:204` · `_insert_dataset` | dataset_registry | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `INSERT INTO dataset_registry (id,header_key,raw,payload,project_id) VALUES (?,?,?,?,?)` |
-| `src-python/spectrumagent/api/registry.py:224` · `_import_batch` | dataset_registry | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE dataset_registry SET payload=? WHERE id=?` |
-| `src-python/spectrumagent/api/registry.py:229` · `_import_batch` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
-| `src-python/spectrumagent/api/registry.py:248` · `get` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT payload,raw FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/api/registry.py:255` · `display_names` | dataset_registry | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
-| `src-python/spectrumagent/api/registry.py:290` · `catalog` | dataset_registry | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,json_extract(payload,'$.name'),raw FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
-| `src-python/spectrumagent/api/registry.py:291` · `catalog` | dataset_registry | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid LIMIT ? OFFSET ?` |
-| `src-python/spectrumagent/api/registry.py:296` · `catalog` | preprocess_recipe_version, preprocess_run | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT p.cube_id FROM preprocess_run p JOIN current_run_input i ON i.run_id=p.id JOIN annotation_confirmation_state c ON c.annotat` |
+| `src-python/spectrumagent/api/registry.py:129` · `__init__` | dataset_registry | 结构/维护 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `CREATE TABLE IF NOT EXISTS dataset_source_signature ( cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE, ` |
+| `src-python/spectrumagent/api/registry.py:187` · `_import_decisions` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload FROM dataset_registry WHERE header_key=? AND raw=?` |
+| `src-python/spectrumagent/api/registry.py:203` · `_insert_dataset` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM dataset_registry WHERE header_key=? AND raw=?` |
+| `src-python/spectrumagent/api/registry.py:208` · `_insert_dataset` | dataset_registry | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `INSERT INTO dataset_registry (id,header_key,raw,payload,project_id) VALUES (?,?,?,?,?)` |
+| `src-python/spectrumagent/api/registry.py:228` · `_import_batch` | dataset_registry | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE dataset_registry SET payload=? WHERE id=?` |
+| `src-python/spectrumagent/api/registry.py:236` · `_import_batch` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
+| `src-python/spectrumagent/api/registry.py:255` · `get` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT payload,raw FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/api/registry.py:262` · `display_names` | dataset_registry | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
+| `src-python/spectrumagent/api/registry.py:297` · `catalog` | dataset_registry | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,json_extract(payload,'$.name'),raw FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
+| `src-python/spectrumagent/api/registry.py:298` · `catalog` | dataset_registry | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid LIMIT ? OFFSET ?` |
+| `src-python/spectrumagent/api/registry.py:306` · `catalog` | preprocess_recipe_version, preprocess_run | 列表 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT p.cube_id FROM preprocess_run p JOIN current_run_input i ON i.run_id=p.id JOIN annotation_confirmation_state c ON c.annotat` |
+| `src-python/spectrumagent/api/registry.py:312` · `catalog` | preprocess_recipe_version, preprocess_run | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `) AND p.status='succeeded' AND i.annotation_digest=c.document_sha256 AND i.recipe_digest=h.sha256 AND v.version_no=(SELECT MAX(n.v` |
+| `src-python/spectrumagent/api/relink.py:87` · `_snapshot` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT d.payload,d.raw,s.signature,e.header_sha256 FROM dataset_registry d LEFT JOIN dataset_source_signature s ON s.cube_id=d.id ` |
+| `src-python/spectrumagent/api/relink.py:93` · `_snapshot` | preprocess_run | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT p.id,a.relative_path,a.sha256 FROM preprocess_run p JOIN preprocess_artifact a ON a.run_id=p.id AND a.kind='report' WHERE p` |
+| `src-python/spectrumagent/api/relink.py:173` · `relink_sources` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM dataset_registry WHERE header_key=? AND raw=?` |
+| `src-python/spectrumagent/api/relink.py:215` · `relink_sources` | dataset_registry | 编号读取/校验 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `SELECT 1 FROM dataset_registry WHERE header_key=? AND raw=?` |
+| `src-python/spectrumagent/api/relink.py:222` · `relink_sources` | dataset_registry | 写入 | HTTP 项目身份与业务父资源校验；不依赖前端隐藏 | HTTP UUID、字段校验与全量回归 | `UPDATE dataset_registry SET header_key=?,payload=? WHERE id=? AND project_id=?` |
 | `src-python/spectrumagent/api/spectral_tables.py:98` · `import_csv` | csv_user_operation | 编号读取/校验 | 可信原生操作经 N02/N07a；CSV 权威读取；历史 NPZ 只读；旧数值入口明确拒绝；表及历史结果按 project_id | test_spectral_tables/test_csv_primary_store：实际发布、身份保持、下载、跨项目、只读及未适配拒绝 | `SELECT request_sha256 FROM csv_user_operation WHERE reference=?` |
 | `src-python/spectrumagent/clarification/store.py:28` · `__init__` | agent_session, configuration_draft | 结构/维护 | 可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务 | test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启 | `CREATE TABLE IF NOT EXISTS configuration_draft ( id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL, session_id TEXT NOT NULL ` |
 | `src-python/spectrumagent/clarification/store.py:32` · `__init__` | agent_session, configuration_draft, configuration_draft_active | 结构/维护 | 可信项目/会话/草稿身份；固定输入与内容摘要；活动草稿和修订 CAS；指定数据库持久化；不授权不派任务 | test_clarification_drafts：跨域/并发/迟到/失效/保存失败/重启 | `CREATE TABLE IF NOT EXISTS configuration_draft_active ( project_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES agent_sessio` |

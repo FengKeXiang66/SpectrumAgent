@@ -191,14 +191,14 @@
 }
 
 /* Button base/hover/disabled/focus now come from the shared ui-page layer. */
-[data-current-screen="s03"] .dataset-toolbar > button:first-of-type,
+[data-current-screen="s03"] .dataset-toolbar:not(.dataset-selection) > button:first-of-type,
 [data-current-screen="s03"] .project-paths form > button[type="submit"] {
   border-color: var(--ds-brand);
   background: var(--ds-brand);
   color: #fff;
   font-weight: 600;
 }
-[data-current-screen="s03"] .dataset-toolbar > button:first-of-type:hover:not(:disabled),
+[data-current-screen="s03"] .dataset-toolbar:not(.dataset-selection) > button:first-of-type:hover:not(:disabled),
 [data-current-screen="s03"] .project-paths form > button[type="submit"]:hover:not(:disabled) {
   border-color: var(--ds-brand-d);
   background: var(--ds-brand-d);
@@ -375,14 +375,6 @@
   border: 1px solid var(--ds-line);
   border-radius: 6px;
   background: var(--ds-panel2);
-}
-[data-current-screen="s03"] .dataset-preview-row > span {
-  flex: 0 0 64px;
-  min-width: 0;
-  color: var(--ds-ink3);
-  font-size: 11px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
 }
 [data-current-screen="s03"] .dataset-canvas { border: 1px solid var(--ds-line); border-radius: 6px; }
 [data-current-screen="s03"] .dataset-panel progress {

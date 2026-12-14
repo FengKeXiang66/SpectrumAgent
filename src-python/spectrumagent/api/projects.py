@@ -1,5 +1,6 @@
 """Project management and request-lifetime identity for all application routes."""
 import json
+from pathlib import Path
 import re
 
 from fastapi import APIRouter, Request
@@ -14,7 +15,7 @@ from spectrumagent.data import DataError
 class Name(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     name: str = Field(min_length=1, max_length=100)
-    output_root: str = Field(min_length=1, max_length=4096)
+    output_root: str | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class DeleteConfirmation(BaseModel):
@@ -46,7 +47,8 @@ def make_router(database):
 
     @router.post('', status_code=201)
     def create(body: Name):
-        return service.create(body.name, output_root=body.output_root)
+        output = body.output_root if body.output_root is not None else str(Path(database).parent.parent / 'projects')
+        return service.create(body.name, output_root=output)
 
     @router.get('/migration-preview')
     def preview():

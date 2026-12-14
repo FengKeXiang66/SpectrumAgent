@@ -90,7 +90,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         assert.equal(navigation?.stage, mode === 'external_annotations' ? 'preprocess' : undefined);
         if (mode === 'streamed' || mode === 'buffered') {
           const html = renderToStaticMarkup(createElement(Dashboard, {
-            records: state.records, catalogPhase: state.phase, catalogError: '', projectName:'测试', detail:true,
+            records: state.records, catalogPhase: state.phase, catalogError: '', projectName:'测试', detail:true, overview:{data:null, loading:false, error:''},
             results:{data:null,loading:false,error:''}, status: { phase: 'Ready', generation_id: 1 },
             onOpenData() {}, onOpenResult() {}, onOpenResults() {}, onAssistant() {}, onContinueAnnotation() {},
           }));
@@ -105,7 +105,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
     await t.test('dashboard hides stale counts while loading or after catalog failure', () => {
       for (const phase of ['loading', 'error']) {
         const html = renderToStaticMarkup(createElement(Dashboard, {
-          records: rows.slice(0, 1), catalogPhase: phase, catalogError: '目录读取失败', projectName:'测试', detail:true,
+          records: rows.slice(0, 1), catalogPhase: phase, catalogError: '目录读取失败', projectName:'测试', detail:true, overview:{data:null, loading:false, error:''},
           results:{data:null,loading:false,error:''}, status: { phase: 'Ready', generation_id: 1 },
           onOpenData() {}, onOpenResult() {}, onOpenResults() {}, onAssistant() {}, onContinueAnnotation() {},
         }));

@@ -23,16 +23,17 @@ test('project guidance distinguishes shared data, individual chats and unverifie
 
     await t.test('catalog counts belong to the project, not the selected image or an old session snapshot', () => {
       const html = renderToStaticMarkup(createElement(Scope, {session}));
-      assert.match(html, /项目数据：8 个数据集/);
-      assert.doesNotMatch(html, /52 个/);
-      assert.match(html, /新建对话无需重新导入数据/);
+      assert.match(html, /数据集 <b>8<\/b>/);
+      assert.match(html, /光谱表 <b>0<\/b>/);
+      assert.doesNotMatch(html, /<b>52</);
       for (const catalogPhase of ['idle', 'loading', 'error']) {
         const pending = renderToStaticMarkup(createElement(Scope, {session: {...session, catalogPhase}}));
-        assert.match(pending, /项目数据：待核对/);
+        assert.match(pending, /数据集 <b>—<\/b>/);
+        if (catalogPhase === 'error') assert.match(pending, /数据集数量暂时无法读取/);
         assert.doesNotMatch(pending, /8 个数据集|52 个数据集/);
       }
       const empty = renderToStaticMarkup(createElement(Scope, {session: {...session, active: null, records: []}}));
-      assert.match(empty, /项目数据：0 个数据集/);
+      assert.match(empty, /数据集 <b>0<\/b>/);
       const compact = renderToStaticMarkup(createElement(Scope, {session, compact: true}));
       assert.match(compact, /项目：鸡蛋/);
       assert.doesNotMatch(compact, /<select|<button/);
@@ -42,9 +43,11 @@ test('project guidance distinguishes shared data, individual chats and unverifie
     await t.test('the project encloses the chat list and remains visible throughout an existing conversation', () => {
       const existing = {...session, state: {...session.state, entries: [{event: 'user', data: {content: '继续'}}]}};
       const html = renderToStaticMarkup(createElement(S01, {session: existing}));
-      assert.ok(html.indexOf('aria-label="当前项目"') < html.indexOf('本项目的对话'));
+      const selector = html.indexOf('aria-label="当前项目"');
+      assert.ok(selector >= 0 && selector < html.indexOf('aria-label="本项目的历史对话"'));
       assert.match(html, /新建对话/);
-      assert.match(html, /沿用本项目数据/);
+      assert.match(html, /项目内共享数据、标签、配方、实验和模型/);
+      assert.match(html, /新对话单独保存消息和方案，无需重复导入数据/);
       assert.match(html, /当前对话：基线分类/);
       assert.match(html, /当前操作项目：<strong>鸡蛋/);
       assert.doesNotMatch(html, /新建全局会话|开始本项目的对话/);

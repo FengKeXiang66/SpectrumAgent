@@ -11,8 +11,11 @@ const services: PathServices = { projects: annotations.projects, getProjectPaths
     return Array.isArray(result) ? result[0] ?? null : result;
   } };
 
-export default function ProjectPathsPanel({ summary = false, projectId = '' }: { summary?: boolean; projectId?: string }) {
+export default function ProjectPathsPanel({ summary = false, projectId = '', onBusy }: {
+  summary?: boolean; projectId?: string; onBusy?(busy: boolean): void;
+}) {
   const [state, setState] = useState(emptyPathForm);
+  useEffect(() => { onBusy?.(state.phase === 'saving' || state.phase === 'browsing'); }, [state.phase, onBusy]);
   const [form, setForm] = useState<ReturnType<typeof createPathForm> | null>(null);
   useEffect(() => {
     const current = createPathForm(services, setState, '', projectId);

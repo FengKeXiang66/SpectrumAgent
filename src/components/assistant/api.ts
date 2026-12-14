@@ -130,7 +130,7 @@ export type DataProfileComparison = {available:false; pipeline_label:string; rea
   metrics:Record<DataProfileMetric,DataProfileComparisonMetric>;
   processed:Pick<DataProfile,'distances'|'distance_note'|'top_bands'|'high_score_ranges'|'band_note'|'quality'>;
 };
-export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root:string} | {op:'select_project';project_id:string}
+export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:string;output_root?:string} | {op:'select_project';project_id:string}
   | {op:'operator_prompts';id:string;action:'options'|'preview'|'get'|'verify';prompt_id?:string;cube_id?:string;body?:unknown}
   | {op:'local_exchange';id:string;body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}}
   | {op:'project_deletion_preview';project_id:string} | {op:'delete_project';project_id:string;confirm_name:string;confirmation_token:string}
@@ -280,7 +280,7 @@ export function agentClient(send: InvokeAgent = invoke) {
     checkBatchPrepare: async (id: string, version?: string) => parseBatchAssessment(
       await forward<unknown>(requests.checkBatchPrepare(id, version)), id, version),
     listProjects: () => forward<ProjectList>({op:'list_projects'}),
-    createProject: (name:string,output_root:string) => forward<Project>({op:'create_project',name,output_root}),
+    createProject: (name:string,output_root?:string) => forward<Project>({op:'create_project',name,output_root}),
     recordLocalExchange: (id:string,body:{request_id:string;user_input:string;answer:string;view_kind?:'settings';failed?:boolean}) => forward<HistoryPage>({op:'local_exchange',id,body}),
     selectProject: (project_id:string) => forward<{current_project_id:string}>({op:'select_project',project_id}),
     projectDeletionPreview: (project_id:string) => forward<ProjectDeletionPreview>({op:'project_deletion_preview',project_id}),

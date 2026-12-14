@@ -4,6 +4,9 @@ import { modeling } from './api';
 import { failureMessage } from './chart';
 import type { TrainingEvent, TrainingJob } from './training';
 import './training-progress.css';
+import useProjectResults from '../project-results/useProjectResults';
+import { categoryNames, statusNames, type ResultRef } from '../project-results/api';
+import { preprocessing, inferenceBatch } from './localBatch';
 
 const phases: Record<string, string> = { queued: '等待训练', validation: '校验绑定引用', prepared: '输入与分折已核验', source_verify: '核验源数据',
   dataset: '读取像素与应用配方', dataset_image: '图像读取完成', check: '训练诊断记录', run: '建立训练记录',
@@ -30,19 +33,28 @@ export function eventText(event: TrainingEvent): string {
   return [where, phases[event.phase] ?? event.phase, detail].filter(Boolean).join(' · ');
 }
 
-export default function TrainingTaskDock({ ready, bootId, onOpenResults }: { ready: boolean; bootId: string | null; onOpenResults(id: string): void }) {
+export default function TrainingTaskDock({ ready, bootId, projectId, generation, onResult, onOpenResults }: {
+  ready: boolean; bootId: string | null; projectId: string | null; generation: number;
+  onResult(result: ResultRef | null): void; onOpenResults(id: string): void;
+}) {
   const view = useSyncExternalStore(modeling.training.subscribe, modeling.training.snapshot);
   const [expanded, setExpanded] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [history, setHistory] = useState<TrainingEvent[] | null>(null), [partial, setPartial] = useState<Record<string, unknown> | null>(null);
   const job = view.job;
-  useEffect(() => { modeling.training.reset(); }, [bootId]);
+  const prep = useSyncExternalStore(preprocessing.subscribe, preprocessing.snapshot);
+  const inference = useSyncExternalStore(inferenceBatch.subscribe, inferenceBatch.snapshot);
+  const recent = useProjectResults(projectId, ready && expanded, generation, { limit: 6 });
   useEffect(() => {
-    if (!ready) return;
+    modeling.training.reset(); preprocessing.reset(); inferenceBatch.reset();
+    setExpanded(false);
+  }, [bootId, projectId]);
+  useEffect(() => {
+    if (!ready || !projectId) return;
     let live = true, timer: ReturnType<typeof setTimeout>;
     const discover = async () => { try { await modeling.training.discover(); } catch { /* Engine startup or a temporary disconnect: retry discovery. */ }
       if (live) timer = setTimeout(() => { void discover(); }, 10000); };
     void discover(); return () => { live = false; clearTimeout(timer); };
-  }, [ready, bootId]);
+  }, [ready, bootId, projectId]);
   useEffect(() => { setHistory(null); setPartial(null); setError(''); }, [job?.job_id]);
   useEffect(() => { if (!expanded) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setExpanded(false); };
     window.addEventListener('keydown', close); return () => window.removeEventListener('keydown', close); }, [expanded]);
@@ -60,16 +72,35 @@ export default function TrainingTaskDock({ ready, bootId, onOpenResults }: { rea
   };
   const rows = history ?? view.events.slice(-12);
   return <>
-    <button className="training-dock-button" onClick={() => setExpanded(true)}>训练任务{job ? ` · ${statuses[job.status]}` : ''}</button>
-    {expanded && <div className="training-overlay"><section className="training-dialog" role="dialog" aria-modal="true" aria-label="PLS-DA 训练任务" onKeyDown={event => {
+    <button className="training-dock-button" disabled={!ready || !projectId} onClick={() => setExpanded(true)}>任务中心{prep.running || inference.running ? ' · 处理中' : job ? ` · ${statuses[job.status]}` : ''}</button>
+    {expanded && <div className="training-overlay"><section className="training-dialog" role="dialog" aria-modal="true" aria-label="项目任务中心" onKeyDown={event => {
       if (event.key !== 'Tab') return;
       const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), summary, a[href], select:not(:disabled), input:not(:disabled)')];
       const first = controls[0], last = controls.at(-1);
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}>
-      <header><div><span className="training-eyebrow">PLS-DA / 后台任务</span><h2>训练进度</h2></div><button autoFocus onClick={() => setExpanded(false)}>转到后台</button></header>
-      {!job ? <p role="status">当前引擎会话暂无训练任务。可从「建模训练」或对话发起。</p> : <>
+      <header><h2>项目任务中心</h2><button autoFocus onClick={() => setExpanded(false)}>关闭</button></header>
+      {[prep, inference].filter(task => task.total).map(task => <section key={task.kind}>
+        <h3>{task.kind} · {task.results.length}/{task.total} · {task.running ? task.current : task.results.length < task.total ? '已停止' : '已结束'}</h3>
+        <progress max={task.total} value={task.results.length} aria-label={task.kind} />
+        {task.running && <button disabled={task.stopping} onClick={task === prep ? preprocessing.stop : inferenceBatch.stop}>
+          {task.stopping ? '正在等待当前项完成' : '处理完当前项后停止'}</button>}
+        <details><summary>已处理 {task.results.length} 项，失败 {task.results.filter(row => row.error).length} 项</summary>
+          <ul>{task.results.map(row => <li key={row.id}>{row.name} · {row.error ?? '已完成'} {row.run}</li>)}</ul>
+        </details>
+      </section>)}
+      <h3>项目最近任务</h3>
+      {recent.error && <p role="alert">{recent.error}</p>}
+      {recent.loading && <p>正在读取…</p>}
+      {recent.data?.total === 0 && <p>项目中还没有任务记录。</p>}
+      {recent.data && <ul>{recent.data.items.map(row => <li key={row.key}>
+        <button onClick={() => { setExpanded(false); onResult({ kind: row.kind, id: row.id }); }}>{row.name}</button>
+        {' '}{categoryNames[row.category]} · {statusNames[row.status] ?? row.status}
+      </li>)}</ul>}
+      <button onClick={() => { setExpanded(false); onResult(null); }}>查看全部任务与结果</button>
+      <h3>PLS-DA 训练进度</h3>
+      {!job ? <p role="status">当前项目暂无分类训练任务。可从“建模”或对话发起。</p> : <>
         <div className="training-task-summary"><strong>{job.cancel_requested && active ? '正在取消，等待当前计算单元结束' : statuses[job.status]}</strong>
           <span>已完成外层折 {job.completed_folds?.length ?? 0}/{job.total_folds ?? '—'} · 复用 {job.reused_folds?.length ?? 0} 折</span>
           {job.band_selection === 'ipls' && <span>全波段基线 {job.baseline_folds?.length ?? 0}/{job.total_folds ?? '—'} 折</span>}

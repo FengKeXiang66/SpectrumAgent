@@ -55,8 +55,18 @@ pub enum DatasetRequest {
         #[serde(default)]
         raw: bool,
         data_path: Option<String>,
+        project_id: Option<String>,
         #[serde(default)]
         confirm_new: bool,
+    },
+    Relink {
+        project_id: String,
+        cube_ids: Vec<String>,
+        path: String,
+        directory: bool,
+        preview_token: Option<String>,
+        #[serde(default)]
+        accept_partial: bool,
     },
     Get {
         id: String,
@@ -134,14 +144,25 @@ impl DatasetRequest {
                 raw,
                 data_path,
                 confirm_new,
-            } => (
-                "/api/v1/datasets/import".to_owned(),
-                Method::POST,
-                Some(
-                    json!({"path":path,"raw":raw,"data_path":data_path,"confirm_new":confirm_new}),
-                ),
-                None,
-            ),
+                project_id,
+            } => {
+                let mut payload = json!({"path":path,"raw":raw,"data_path":data_path,"confirm_new":confirm_new});
+                if let Some(id) = project_id {
+                    payload["project_id"] = json!(dataset_id(id)?);
+                }
+                ("/api/v1/datasets/import".to_owned(), Method::POST, Some(payload), None)
+            }
+            Self::Relink { project_id, cube_ids, path, directory, preview_token, accept_partial } => {
+                if !(1..=200).contains(&cube_ids.len()) {
+                    return Err(ForwardError::new("INVALID_RELINK", "每次可重连 1 至 200 个样品"));
+                }
+                for id in cube_ids {
+                    dataset_id(id)?;
+                }
+                let payload = json!({"project_id":dataset_id(project_id)?, "cube_ids":cube_ids,
+                    "path":path, "directory":directory, "preview_token":preview_token, "accept_partial":accept_partial});
+                ("/api/v1/datasets/relink".to_owned(), Method::POST, Some(payload), None)
+            }
             Self::Get { id } => (
                 format!("/api/v1/datasets/{}", dataset_id(id)?),
                 Method::GET,
@@ -265,6 +286,9 @@ pub fn forward(identity: &Handshake, request: &DatasetRequest) -> Result<Value, 
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
+    }
+    if matches!(request, DatasetRequest::Relink { .. }) {
+        outgoing = outgoing.timeout(Duration::from_secs(600));
     }
     let response = outgoing
         .send()
@@ -612,6 +636,23 @@ mod tests {
     }
 
     #[test]
+    fn relink_contract() -> Result<(), Box<dyn std::error::Error>> {
+        let id = "fa78abe1-d4fc-4b77-a6c8-000000000001";
+        let mut value = json!({"op":"relink","path":"C:/moved","project_id":id,"cube_ids":[id],"directory":true});
+        reject_extra(value.clone());
+        let request: DatasetRequest = serde_json::from_value(value.clone())?;
+        let (url, method, body) = request.destination(4111)?;
+        assert_eq!(url.path(), "/api/v1/datasets/relink");
+        assert_eq!(method, Method::POST);
+        let payload = body.unwrap();
+        assert!(payload["preview_token"].is_null());
+        assert_eq!(payload["accept_partial"], false);
+        value["cube_ids"] = json!(["../cube"]);
+        assert!(serde_json::from_value::<DatasetRequest>(value)?.destination(4111).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn import_confirmation_defaults_false() -> Result<(), Box<dyn std::error::Error>> {
         for confirmed in [None, Some(true)] {
             let mut value = json!({"op":"import","path":"C:/data"});
@@ -629,6 +670,12 @@ mod tests {
             );
             reject_extra(value);
         }
+        let project_id = "00000000-0000-0000-0000-000000000001";
+        let scoped: DatasetRequest = serde_json::from_value(json!({"op":"import","path":"C:/data","project_id":project_id}))?;
+        let (_, _, body) = scoped.destination(4321)?;
+        assert_eq!(body, Some(json!({"path":"C:/data","raw":false,"data_path":null,"confirm_new":false,"project_id":project_id})));
+        let invalid: DatasetRequest = serde_json::from_value(json!({"op":"import","path":"C:/data","project_id":"../project"}))?;
+        assert!(invalid.destination(4321).is_err());
         Ok(())
     }
 

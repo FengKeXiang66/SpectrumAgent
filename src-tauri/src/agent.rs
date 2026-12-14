@@ -227,7 +227,7 @@ pub enum AgentRequest {
     ProjectResult { project_id: String, kind: String, id: String },
     ProjectResultPlot { project_id: String, kind: String, id: String, name: String },
     LocalExchange { id: String, body: Value },
-    CreateProject { name: String, output_root: String },
+    CreateProject { name: String, output_root: Option<String> },
     SelectProject { project_id: String },
     ProjectDeletionPreview { project_id: String },
     DeleteProject { project_id: String, confirm_name: String, confirmation_token: String },
@@ -406,7 +406,11 @@ impl AgentRequest {
             },
             Self::CreateProject { name, output_root } => {
                 if name.trim().is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) { return Err(invalid_request()); }
-                if output_root.trim().is_empty() || output_root.len() > 4096 || !std::path::Path::new(output_root).is_absolute() { return Err(invalid_request()); }
+                if let Some(path) = output_root
+                    && (path.trim().is_empty() || path.len() > 4096 || !std::path::Path::new(path).is_absolute())
+                {
+                    return Err(invalid_request());
+                }
                 Ok(())
             },
             Self::OperatorPrompts { id, action, prompt_id, cube_id, body } => {
@@ -684,7 +688,10 @@ impl AgentRequest {
             Self::InferenceReportLocation { id, model_id, run_id } => (
                 format!("/api/v1/agent/sessions/{id}/experiment-history/{model_id}/inferences/{run_id}/report-location"), Method::GET, None),
             Self::LocalExchange { id, body } => (format!("/api/v1/agent/sessions/{id}/local-exchanges"), Method::POST, Some(body.clone())),
-            Self::CreateProject { name, output_root } => ("/api/v1/agent/projects".into(), Method::POST, Some(json!({"name":name,"output_root":output_root}))),
+            Self::CreateProject { name, output_root } => ("/api/v1/agent/projects".into(), Method::POST, Some(match output_root {
+                Some(path) => json!({"name":name,"output_root":path}),
+                None => json!({"name":name}),
+            })),
             Self::SelectProject { project_id } => (format!("/api/v1/agent/projects/{project_id}/current"), Method::PUT, None),
             Self::ProjectDeletionPreview { project_id } => (format!("/api/v1/agent/projects/{project_id}/deletion-preview"), Method::GET, None),
             Self::DeleteProject { project_id, confirm_name, confirmation_token } => (format!("/api/v1/agent/projects/{project_id}/delete"), Method::POST,
@@ -1523,6 +1530,11 @@ mod streaming_tests {
         assert_eq!(body.unwrap()["project_id"], pid);
         assert!(parse_request(json!({"op":"select_project","project_id":"../other"})).is_err());
         assert!(parse_request(json!({"op":"create_project","name":" ","url":"http://other"})).is_err());
+        let (url, method, body) = parse_request(json!({"op":"create_project","name":"本机项目"}))?.destination(12345)?;
+        assert_eq!(url.path(), "/api/v1/agent/projects");
+        assert_eq!(method, Method::POST);
+        assert_eq!(body, Some(json!({"name":"本机项目"})));
+        assert!(parse_request(json!({"op":"create_project","name":"项目","output_root":"relative"})).is_err());
         let (url, method, body) = parse_request(json!({"op":"delete_project","project_id":pid,
             "confirm_name":"蛋项目","confirmation_token":"a".repeat(64)}))?.destination(12345)?;
         assert_eq!(url.path(), format!("/api/v1/agent/projects/{pid}/delete"));

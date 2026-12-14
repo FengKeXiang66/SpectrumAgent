@@ -4,6 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { pendingImages } from '../src/components/annotation/pending.ts';
 
 const source=ts.createSourceFile('workbench.tsx',readFileSync(new URL('../src/components/annotation/AnnotationWorkbench.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function find(file,predicate){let found;function visit(n){if(!found&&predicate(n))found=n;else if(!found)ts.forEachChild(n,visit);}visit(file);assert.ok(found);return found;}
@@ -14,6 +15,7 @@ const returnCallback=find(app,n=>ts.isJsxAttribute(n)&&n.name.getText(app)==='on
 const production=ts.transpileModule(`
   const navigationRecords=${initializer('navigationRecords')};
   const position=${initializer('position')};
+  const pending=${initializer('pending')};
   const isLastImage=${initializer('isLastImage')};
   const save=${initializer('save')};
   const canNavigate=${initializer('canNavigate')};
@@ -24,8 +26,9 @@ const production=ts.transpileModule(`
 `,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React}}).outputText;
 
 function workbench(options={}){
-  return new Function('React','options',`
-    const records=[{id:'first',display_name:'第一张'},{id:'last',display_name:'最后一张'}];
+  return new Function('React','options','pendingImages',`
+    const onSaved=options.onSaved;
+    const records=[{id:'first',display_name:'第一张',workflow_status:options.firstStatus},{id:'last',display_name:'最后一张'}];
     const id=options.id??'last',record=records.find(r=>r.id===id),batch=options.batch;
     let busy=!!options.busy,ready=options.ready??true,synchronized=true;
     const hasLabels=options.hasLabels??true,draft=options.draft??null,note=options.note??'';
@@ -55,13 +58,15 @@ function workbench(options={}){
     };
     ${production}
     return {finishAnnotation,saveAndNavigate,onReturnToAssistant,renderNavigation,events,errors,requests,failures,release:()=>release?.(),get screen(){return screen;}};
-  `)(React,options);
+  `)(React,options,pendingImages);
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 test('last image shows one Finish action; earlier images keep Next and Save-and-next',()=>{
   const last=renderToStaticMarkup(workbench().renderNavigation());
   assert.match(last,/>完成<\/button>/);assert.doesNotMatch(last,/下一张/);
+  const pending=renderToStaticMarkup(workbench({firstStatus:'need_annotation'}).renderNavigation());
+  assert.match(pending,/下一张待标注（另有 1 张）/);
   const earlier=renderToStaticMarkup(workbench({id:'first'}).renderNavigation());
   assert.match(earlier,/下一张 →/);assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>完成<\/button>/);
   // The last image is the end of the actual annotation scope, including a single ready image.
@@ -70,9 +75,11 @@ test('last image shows one Finish action; earlier images keep Next and Save-and-
 });
 
 test('Finish saves once, waits for success and returns to the existing assistant screen',async()=>{
-  const ui=workbench({defer:true});ui.finishAnnotation();ui.finishAnnotation();
+  const saved=[];
+  const ui=workbench({defer:true,onSaved:id=>saved.push(id)});ui.finishAnnotation();ui.finishAnnotation();
   assert.deepEqual(ui.events,['save']);assert.equal(ui.screen,'s05');
   ui.release();await settle();
+  assert.deepEqual(saved,['last']);
   assert.deepEqual(ui.events,['save','released','assistant','preprocessing']);assert.equal(ui.screen,'s01');
   assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['first','last']}},settings:{preserveComposer:true}}]);
 });

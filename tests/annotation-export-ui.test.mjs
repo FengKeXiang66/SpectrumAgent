@@ -33,6 +33,7 @@ const actual=ts.transpileModule(`
 function workbench({failSave=false}={}){
   const factory=new Function('React','failSave',`
     let hasSaved=false,busy=false,exportStale=true,path='';
+    const draft=null,onSaved=undefined;
     const events=[],errors=[],id='cube',hasLabels=true,ready=true,note='',exportFormat='npz';
     const alive={current:true},postSave={current:null};
     const setHasSaved=value=>{hasSaved=value;};

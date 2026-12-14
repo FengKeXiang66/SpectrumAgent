@@ -298,7 +298,7 @@ def test_preprocess_and_deletion_follow_project_directory(workspace, tmp_path):
     assert source.read_bytes() == before
 
 
-def test_creation_requires_directory_and_path_change_checks_background_queue(workspace, tmp_path):
+def test_creation_defaults_directory_and_path_change_checks_background_queue(workspace, tmp_path):
     identity = EngineIdentity()
     app = create_app(workspace, identity)
     project = make_project(app, workspace, tmp_path/'chosen')
@@ -306,7 +306,10 @@ def test_creation_requires_directory_and_path_change_checks_background_queue(wor
     tasks = app.state.agent_sessions.annotation_tasks
     tasks.receipts['test-pending'] = {'owner_session_id':sid, 'task_status':'queued'}
     with TestClient(app, headers={'Authorization':'Bearer '+identity.token}) as client:
-        assert client.post('/api/v1/agent/projects', json={'name':'缺少目录'}).status_code == 400
+        assert client.post('/api/v1/agent/projects', json={'name':'空路径', 'output_root':''}).status_code == 400
+        created = client.post('/api/v1/agent/projects', json={'name':'使用默认位置'})
+        assert created.status_code == 201, created.text
+        assert (workspace.root/'projects'/created.json()['id']).is_dir()
         changed = client.put(f'/api/v1/settings/projects/{project}/paths', json={'source_path':'', 'output_root':str(tmp_path/'new')})
         assert changed.status_code == 409, changed.text
         assert changed.json()['error'] == 'PROJECT_BUSY'

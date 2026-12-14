@@ -11,6 +11,7 @@ import { candidateKey, editThenRead, orderedLabels, readWorking, recoverSelectio
 import { bindingProblem, changeLabelKey, chord, defaultPreferences, labelKey, resolveShortcut, type Command, type Preferences, type Tool } from './shortcuts.ts';
 import AnnotationCanvas, { type PromptMode } from './canvas/AnnotationCanvas.tsx';
 import LabelPanel from './LabelPanel.tsx';
+import { pendingImages } from './pending.ts';
 import CandidateQueue from './CandidateQueue.tsx';
 import { drafts } from './draft-api.ts';
 import DisplayToolbar, { SpectrumReadout } from './display/DisplayToolbar.tsx';
@@ -28,13 +29,14 @@ import BatchPreparation from './BatchPreparation.tsx';
 import { preparationRunning, type PreparationJob } from './preparation-api.ts';
 import { ASSISTED_METHODS, LEVELS, modeTools, modeToolName, type AnnotationLevel, type AnnotationMode, type AssistedMethod } from './annotationLevels.ts';
 
-type Props = { record: DatasetRecord; records: DatasetReference[]; datasets: DatasetTransport;
+type Props = { record: DatasetRecord; records: (DatasetReference & { workflow_status?: string })[]; datasets: DatasetTransport;
   initialMethod?: AnnotationMode;
   api?: AnnotationApi; onNavigate(record: DatasetReference, method?: AnnotationMode): void;
   batch?: { datasetVersionId: string | null; memberCount: number; readyCubeIds: string[]; onDemand?:boolean }; onReturnToAssistant?(completedCubeIds?: string[]): void;
   prepareOnDemand?(id:string):Promise<void>;
   onCanvasFocus?(id:string,focused:boolean):Promise<void>;
   onNavigationGuardChange?(blocked:boolean):void;
+  onSaved?(id: string): void;
   onWorkspaceChange?(context: WorkspaceContext): void; refreshVersion?: number; previewCandidateRef?: string };
 const preferenceKey = 'spectrum.annotation.shortcuts.v1';
 const seenKey = 'spectrum.annotation.shortcuts.seen.v1';
@@ -52,7 +54,7 @@ function loadPreferences(): Preferences {
 }
 
 export default function AnnotationWorkbench({ record, records, datasets, api = annotations, onNavigate: navigateRecord,
-  onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange, initialMethod = 'sam' }: Props) {
+  onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange, onSaved, initialMethod = 'sam' }: Props) {
   const id = record.id;
   const [working, setWorking] = useState<Working | null>(null);
   const focusCallback=useRef(onCanvasFocus);focusCallback.current=onCanvasFocus;
@@ -138,6 +140,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
   const hasLabels = (stats?.labeled_pixels ?? 0) > 0;
   const navigationRecords = batch && !batch.onDemand ? batch.readyCubeIds.flatMap(cube => records.filter(item => item.id === cube)) : records;
   const position = navigationRecords.findIndex(item => item.id === id);
+  const pending = pendingImages(navigationRecords, position);
   const isLastImage = position >= 0 && position === navigationRecords.length - 1;
   const dirty = !!working?.params && (['n_segments', 'compactness', 'pca_components'] as const).some(key => parameters[key] !== working.params![key]);
   const batchReady = !batch || !!working?.params && working.superpixel_count > 0
@@ -495,6 +498,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     if (updated) setEdgeTrim(next);
   };
   const save = async (): Promise<boolean> => {
+    if (draft) { setError('请先确认或清除选区，未确认的区域不会写入保存结果。'); postSave.current = null; return false; }
     if (!hasLabels) { setError('本图尚无已标注像素，请先确认标签后再保存。'); postSave.current = null; return false; }
     if (Array.from(note).length > 2000) { setError('保存备注超过 2000 字符，请缩短后再保存。'); postSave.current = null; return false; }
     if (!ready) { setError('工作态尚未成功读回，请先刷新后再保存。'); postSave.current = null; return false; }
@@ -504,7 +508,7 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
       projectionSucceeded = result.export.ok;
       if (alive.current) { setQuality(result.quality); setExportResult(result.export); setExportStale(false); }
     }, '当前标注已保存并聚合样本谱。', true);
-    if (saved) setHasSaved(true);
+    if (saved) { setHasSaved(true); onSaved?.(id); }
     const after = postSave.current;
     postSave.current = null;
     after?.(saved && projectionSucceeded);
@@ -664,13 +668,16 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     <div className={`annotation-json-status annotation-json-status-${badge.tone}`} role="status" aria-live="polite" aria-label="本图标注状态">
       <strong className="annotation-json-status-label">{badge.label}</strong>
       <span className="annotation-json-status-detail">{badge.detail}</span>
+      {draft ? <strong>选区尚未确认，请先确认或清除。</strong>
+        : hasLabels && exportStale && <span>训练使用已保存的版本。当前画布如有修改，请先保存。</span>}
     </div>
     <p className="annotation-note">{LEVELS.find(item => item.id === level)?.description}</p>
     <div className="annotation-status"><p role="status">{tab === 'automatic' ? '点击左侧标签核对区域，完成后在画布下方保存并继续。' : message}</p><button disabled={busy} onClick={() => { void refreshWorkState(); }}>刷新工作态</button><button onClick={() => setHelp(!help)}>快捷键 / 设置</button></div>
     {error && <pre className="annotation-error" role="alert">{error}</pre>}
     {batch && tab !== 'manual' && tab !== 'sam' && tab !== 'automatic' && !busy && !batchReady && <p className="annotation-warning" role="alert">当前批次分割已失效或参数已变化，点选暂不可用。请返回助手重新核验，或按单图流程核查后重试。</p>}
     {help && <div className="annotation-shortcut-help" role="dialog" aria-label="标注快捷键，可查可改可关闭" aria-modal="false">
-      <h3>快捷键与操作提示</h3><p>数字键选标签；L0 提供手绘和多边形，L1 提供辅助选区。工具快捷键仅在对应等级和标注方式下生效，键位保存在本机。</p>
+      <div className="annotation-help-title"><h3>快捷键与操作提示</h3><button onClick={closeHelp}>关闭提示</button></div>
+      <p>数字键选标签。L0 提供手绘和多边形，L1 提供辅助选区。工具快捷键仅在对应等级和标注方式下生效，键位保存在本机。</p>
       <label><input type="checkbox" checked={preferences.enabled} onChange={event => setPreferences({ ...preferences, enabled: event.target.checked })} />启用快捷键</label>
       <div className="annotation-shortcut-grid">{(Object.keys(commandNames) as Command[]).map(command => <label key={command}>{commandNames[command]}
         <input readOnly aria-label={`${commandNames[command]}快捷键`} value={preferences.bindings[command] === ' ' ? 'Space' : preferences.bindings[command]}
@@ -691,7 +698,18 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
     <div className="annotation-columns">
       <aside className="annotation-left">
         {working && <LabelPanel labels={labels} selectedId={selectedId}
-          disabled={busy} allowSelection={clicking} onSelect={selectLabel} onCreate={() => leaveWorkbench(onReturnToAssistant)} onDelete={deleteLabel} />}
+          disabled={busy} allowSelection={clicking} onSelect={selectLabel} onCreate={async (name, color_hex) => {
+            if (busyRef.current) throw new Error('请等待当前操作完成');
+            busyRef.current = true; setBusy(true);
+            try {
+              const label = await api.addLabel({ project_id: working.project_id, name, color_hex });
+              const tree = await api.labels(working.project_id);
+              if (!alive.current) return;
+              setSchemas(tree);
+              // Selecting a new label must not implicitly accept a pending SAM region.
+              if (!Array.isArray(label) && 'color_hex' in label) setSelectedId(label.id);
+            } finally { busyRef.current = false; setBusy(false); }
+          }} onDelete={deleteLabel} />}
         {level !== 'L2' && <section className="annotation-card"><h3>{level} 工具</h3><div className="annotation-tools">{availableTools.map(next =>
           <button key={next} disabled={busy} className={tool === next ? 'selected' : ''} aria-pressed={tool === next} onClick={() => chooseTool(next)}>{modeToolName(tab, next)} <kbd>{preferences.bindings[next]}</kbd></button>)}</div></section>}
         <section className="annotation-card"><h3>本图统计</h3><dl className="annotation-statistics">
@@ -786,6 +804,9 @@ export default function AnnotationWorkbench({ record, records, datasets, api = a
             <button disabled={busy || position <= 0} onClick={() => navigate(-1)}>← 上一张</button>
             <span>{batch ? '批内 ' : ''}{position + 1} / {navigationRecords.length} · {displayName(record)}</span>
             <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button disabled={busy || !ready || !hasLabels || !!draft} onClick={() => void save()}>保存标注</button>
+              {pending.length > 0 && <button disabled={busy || !canNavigate(pending[0] - position)}
+                onClick={() => navigate(pending[0] - position)}>下一张待标注（另有 {pending.length} 张）</button>}
               {isLastImage ? <button className="annotation-primary" disabled={busy || !ready || !hasLabels || !!draft || !synchronized || !onReturnToAssistant}
                 onClick={finishAnnotation}>完成</button> : <>
               <button disabled={busy || position < 0} onClick={() => navigate(1)}>下一张 →</button>

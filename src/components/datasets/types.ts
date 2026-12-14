@@ -44,10 +44,22 @@ export type BatchDeletePreview = { cube_ids: string[]; linked_runs: { id: string
   total_bytes: number; training_runs: number; preview_token: string; expires_at: string };
 export type BatchDeleteResult = Omit<BatchDeletePreview, 'preview_token' | 'expires_at'> & {
   deletion_id: string; deleted_at: string; permanent: true; pending_directories: string[] };
+export type RelinkRequest = {
+  project_id: string; cube_ids: string[]; path: string; directory: boolean;
+  preview_token?: string; accept_partial?: boolean;
+};
+export type RelinkResult = {
+  old_root: string; preview_token: string; applied: string[];
+  items: { cube_id: string; source: string; target: string; data_path?: string;
+    level: 'full' | 'sample' | 'metadata' | 'blocked'; reason?: string }[];
+};
 export type DatasetTransport = {
+  chooseSource(directory: boolean): Promise<string | null>;
+  relink(request: RelinkRequest): Promise<RelinkResult>;
   get: (id: string) => Promise<DatasetRecord>;
   chooseDirectories: () => Promise<string[] | null>;
-  importDirectory: (path: string, raw: boolean, confirmNew?: boolean) => Promise<ImportResponse>;
+  chooseFiles?: () => Promise<string[] | null>;
+  importDirectory: (path: string, raw: boolean, confirmNew?: boolean, projectId?: string) => Promise<ImportResponse>;
   catalog: (limit?: number, offset?: number) => Promise<CatalogPage>;
   deletePreview: (id: string) => Promise<DeletePreview>;
   delete: (id: string, previewToken: string, confirm: boolean) => Promise<DeleteResult>;

@@ -1,4 +1,4 @@
-"""Exercise the frozen Windows engine through its loopback API in an isolated data root."""
+"""Exercise the source or frozen Windows engine in an isolated workspace."""
 import argparse
 from hashlib import sha256
 from contextlib import contextmanager
@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 import urllib.error
@@ -230,31 +232,161 @@ def verify_csv_workflow(request, chat, source):
     assert result['kind'] == 'csv' and result['files'][0]['classified'] == 4 and 'accuracy' not in result
 
 
-def verify(executable,output):
+def verify_local_model(request, project, source):
+    from create_local_example import create_example
+    import numpy as np
+    from spectral.io import envi
+    from uuid import uuid4
+
+    datasets = '/api/v1/datasets/'
+    current = '/api/v1/preprocess/current'
+    labels = [request('/api/v1/labels', dict(project_id=project, name=name, color_hex=color))['id']
+              for name, color in [('材料A', '#167d95'), ('材料B', '#da7136')]]
+    assert request('/api/v1/labels', dict(project_id=project, name='材料a', color_hex='#000000'))['id'] == labels[0]
+    old = create_example(source / 'batch')
+    cubes = [row['id'] for row in request(datasets+'import', dict(path=str(old), project_id=project))['datasets']]
+    assert len(cubes) == 4
+    recipe = request(current)['recipes'][0]['id']
+    for cube in cubes:
+        for i, label in enumerate(labels):
+            row = 4 * i
+            request(datasets+cube+'/annotations/regions', dict(action='confirm', label_id=label,
+                    geometry=dict(polygon=[[row,0],[row,7],[row+3,7],[row+3,0]])))
+        request(datasets+cube+'/annotations/save', {})
+        run = request(current+'/datasets/'+cube+'/run', dict(recipe_id=recipe))
+        assert run['status'] == 'succeeded', run
+    members = [row for row in request(current)['members'] if row['cube_id'] in cubes]
+    assert all(row['run_id'] and row['annotation_id'] for row in members)
+    new = source / 'moved-batch'
+    old.rename(new)
+    body = dict(project_id=project, cube_ids=cubes, path=str(new), directory=True)
+    preview = request(datasets+'relink', body)
+    assert all(row['level']=='full' for row in preview['items']), preview
+    assert request(datasets+'relink', dict(body, preview_token=preview['preview_token']))['applied'] == cubes
+    assert members == [row for row in request(current)['members'] if row['cube_id'] in cubes]
+    field = request('/api/v1/labels', dict(project_id=project,
+        schema=dict(name='含水量', tree_path='含水量', field_type='continuous', unit='%')))
+    assert field['field_type']=='continuous' and field['unit']=='%'
+    model = dict(task='classification', target='label', cv_strategy='group_kfold', cv_folds=3, seed=17,
+                 evaluation_protocol='nested_group_cv', cube_ids=[row['cube_id'] for row in members],
+                 annotation_version_ids=[row['annotation_id'] for row in members],
+                 preprocess_run_ids=[row['run_id'] for row in members],
+                 sample_groups={cube:str(i) for i,cube in enumerate(cubes)})
+    result = request('/api/v1/models/runs/preflight', model)
+    assert result['status']=='succeeded', result['leak_report'].get('near_duplicate_spectra')
+    job_path = '/api/v1/models/training-jobs/'+str(uuid4())
+    job = request(job_path, dict(model, split_strategy='none', confidence_threshold=0), method='PUT')
+    deadline = time.monotonic()+90
+    while job['status'] in ('queued','running') and time.monotonic() < deadline:
+        time.sleep(.3)
+        job = request(job_path)
+    assert job['status']=='succeeded', job
+    result = request('/api/v1/models/runs/'+job['run_id'])
+    assert result['status']=='succeeded', result
+
+    big = source / 'large.hdr'
+    envi.save_image(str(big), np.zeros((512, 512, 9), dtype=np.float32), ext='.img')
+    cube = request(datasets+'import', dict(project_id=project, path=str(big)))['datasets'][0]['id']
+    big.rename(new/big.name)
+    big.with_suffix('.img').rename(new/'large.img')
+    body.update(cube_ids=[cube])
+    preview = request(datasets+'relink', body)
+    assert preview['items'][0]['level']=='sample', preview
+    body.update(preview_token=preview['preview_token'])
+    try:
+        request(datasets+'relink', body)
+    except RuntimeError as error:
+        assert 'RELINK_CONFIRM' in str(error), error
+    else:
+        raise AssertionError('sampled sources require explicit confirmation')
+    assert request(datasets+'relink', dict(body, accept_partial=True))['applied']==[cube]
+
+
+def verify_relink(request, project, other_project, header, cube):
+    api = '/api/v1/datasets/'
+    data = header.with_suffix('.img')
+    folder = header.parent / '换盘'
+    folder.mkdir()
+    moved = folder / header.name
+    target = folder / data.name
+    body = dict(project_id=project, cube_ids=[cube], path=str(moved), directory=False)
+
+    def reject(payload, code):
+        try:
+            request(api+'relink', payload)
+        except RuntimeError as error:
+            assert code in str(error), error
+        else:
+            raise AssertionError(f'Expected {code}')
+
+    reject(dict(body, project_id=other_project), 'RESOURCE_NOT_FOUND')
+    header.rename(moved)
+    assert request(api+'relink', body)['items'][0]['level'] == 'blocked'
+    data.rename(target)
+    original = target.read_bytes()
+    preview = request(api+'relink', body)
+    assert preview['items'][0]['level'] == 'full', preview
+    assert request(api+cube)['dataset']['header_path'] == str(header)
+    target.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    reject(dict(body, preview_token=preview['preview_token']), 'RELINK_STALE')
+    assert request(api+'relink', body)['items'][0]['level'] == 'blocked'
+    target.write_bytes(original)
+    preview = request(api+'relink', body)
+    assert request(api+'relink', dict(body, preview_token=preview['preview_token']))['applied'] == [cube]
+    assert request(api+cube)['dataset']['header_path'] == str(moved)
+    assert request(api+cube+'/preview?band=0')['width'] == 8
+    moved.rename(header)
+    target.rename(data)
+    body.update(directory=True, path=str(header.parent))
+    preview = request(api+'relink', body)
+    assert request(api+'relink', dict(body, preview_token=preview['preview_token']))['applied'] == [cube]
+    assert request(api+'import', dict(project_id=project, path=str(header)))['datasets'][0]['id'] == cube
+
+
+def verify(executable, output):
     output.mkdir(parents=True,exist_ok=False)
     # Release paths are deliberately descriptive. Keep synthetic runtime data
-    # short so immutable segmentation children remain within Win32 MAX_PATH.
-    runtime = ROOT / ('.tmp-frozen-' + uuid4().hex[:8])
-    runtime.mkdir(exist_ok=False)
+    # short and outside the system temp directory, which the engine uses as a
+    # writable root and cannot register as a read-only data source.
+    workspace = TemporaryDirectory(prefix='.tmp-smoke-', dir=ROOT)
+    try:
+        run_checks(executable, output, Path(workspace.name))
+    finally:
+        # On Windows the venv launcher can exit before its Python child has
+        # finished releasing SQLite handles.
+        for attempt in range(12):
+            try:
+                workspace.cleanup()
+                break
+            except PermissionError:
+                if attempt == 11:
+                    raise
+                time.sleep(0.25)
+
+
+def run_checks(executable, output, runtime):
+    command = [str(executable)] if executable is not None else [sys.executable, '-B', '-m', 'backend']
+    prefix = 'frozen_' if executable is not None else 'source_'
     env={**os.environ,'SPECTRUMAGENT_DATA_ROOT':str(runtime/'app'),
          'SPECTRUMAGENT_PERMANENT_ROOT':str(runtime/'app'), 'PYTHONIOENCODING':'utf-8'}
-    checks={'synthetic_workspace':str(runtime)}
+    checks={'engine_mode': 'frozen' if executable is not None else 'source'}
     for diagnostic in ('geotiff','worker'):
-        result=subprocess.run([str(executable),'--selfcheck-'+diagnostic],env=env,capture_output=True,
+        result=subprocess.run([*command,'--selfcheck-'+diagnostic],cwd=ROOT,env=env,capture_output=True,
                               text=True,encoding='utf-8',errors='replace',timeout=60)
         (output/(diagnostic+'.log')).write_text(result.stdout+result.stderr,'utf-8')
         assert result.returncode==0,(diagnostic,(result.stdout+result.stderr)[-2000:])
         checks[diagnostic]='passed'
-    package=executable.parent/'_internal'/'spectrumagent'
-    source_package = ROOT / 'src-python' / 'spectrumagent'
-    resources = list(source_package.rglob('*.json'))
-    assert any(original.name == 'plastic.json' for original in resources)
-    for original in resources:
-        assert (package/original.relative_to(source_package)).read_bytes()==original.read_bytes()
-    checks['package_json']='passed'
-    for original in source_package.rglob('*.py'):
-        assert (package/original.relative_to(source_package)).read_bytes()==original.read_bytes()
-    checks['implementation_sources']='passed'
+    if executable is not None:
+        package=executable.parent/'_internal'/'spectrumagent'
+        source_package = ROOT / 'src-python' / 'spectrumagent'
+        resources = list(source_package.rglob('*.json'))
+        assert any(original.name == 'plastic.json' for original in resources)
+        for original in resources:
+            assert (package/original.relative_to(source_package)).read_bytes()==original.read_bytes()
+        checks['package_json']='passed'
+        for original in source_package.rglob('*.py'):
+            assert (package/original.relative_to(source_package)).read_bytes()==original.read_bytes()
+        checks['implementation_sources']='passed'
     import numpy as np
     from spectral.io import envi
     from sklearn.cross_decomposition import PLSRegression
@@ -272,15 +404,15 @@ def verify(executable,output):
     header=source/'tiny.hdr'
     envi.save_image(str(header),rng.uniform(.1,.8,(8,8,len(waves))).astype(np.float32),
                     metadata={'wavelength': waves.tolist(), 'wavelength units': 'Nanometers'}, ext='.img')
-    log=(output/'engine.log').open('w',encoding='utf-8')
     started=time.perf_counter()
-    process=subprocess.Popen([str(executable)],env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    with (output/'engine.log').open('w',encoding='utf-8') as log:
+        process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     try:
         handshake=runtime/'app'/'run'/'handshake.json'
         deadline=time.perf_counter()+45
         while not handshake.exists():
-            assert process.poll() is None,'frozen engine exited before handshake'
-            if time.perf_counter()>deadline:raise TimeoutError('frozen handshake')
+            assert process.poll() is None, f'engine exited before handshake; see {output/"engine.log"}'
+            if time.perf_counter()>deadline:raise TimeoutError(f'engine handshake; see {output/"engine.log"}')
             time.sleep(.05)
         checks['fresh_process_ready_s']=time.perf_counter()-started
         identity=json.loads(handshake.read_text('utf-8'))
@@ -305,11 +437,16 @@ def verify(executable,output):
         checks['startup_logging'] = 'passed'
         assert request('/smoke')['bands'] == 8
         checks['deferred_smoke_sample'] = 'passed'
-        project = request('/api/v1/agent/projects', dict(name='Frozen smoke', output_root=str(runtime / 'products')))
+        local_project = request('/api/v1/agent/projects', {'name': 'Local smoke'})
+        local_products = runtime / 'app' / 'projects' / local_project['id']
+        assert local_products.is_dir()
+        checks['project_default_directory'] = 'passed'
+        project = request('/api/v1/agent/projects', dict(name='Smoke experiment', output_root=str(runtime / 'products')))
+        assert (runtime / 'products' / project['id']).is_dir()
         request(f"/api/v1/agent/projects/{project['id']}/current", {}, method='PUT')
         owner = verify_sessions(request)
         checks['multi_session'] = 'passed'
-        config={'name':'Frozen numerical check',**{role:{'kind':'npz','paths':[str(source/(role+'.npz'))],
+        config={'name':'Numerical check',**{role:{'kind':'npz','paths':[str(source/(role+'.npz'))],
             'spectra_key':'X','labels_key':'y','wavelengths_key':'wavelengths_nm','input_stage':'neighborhood_mean',
             'neighborhood':3,'evaluation_unit':'center_pixel'} for role in ('train','test')},
             'wavelengths_nm':waves.tolist(),'classes':{1:'A',2:'B'},'preprocessing':[{'op':'standard_scale'}],
@@ -325,32 +462,52 @@ def verify(executable,output):
         with np.load(folder/'test_predictions.npz') as archive:
             np.testing.assert_allclose(archive['responses'],expected,rtol=1e-12,atol=1e-12)
         assert (folder/'report.html').is_file() and list(folder.glob('*.png'))
-        checks['frozen_pls_and_png_report']='passed'
-        imported=request('/api/v1/datasets/import',{'path':str(header)})
+        checks[prefix+'pls_and_png_report']='passed'
+        import_path = '/api/v1/datasets/import'
+        before = request('/api/v1/datasets/catalog')['total']
+        try:
+            request(import_path, {'path': str(header), 'project_id': local_project['id']})
+        except RuntimeError as error:
+            assert 'HTTP 404' in str(error) and 'RESOURCE_NOT_FOUND' in str(error), error
+        else:
+            raise AssertionError('stale project import must be rejected')
+        assert request('/api/v1/datasets/catalog')['total'] == before
+        imported = request(import_path, {'path': str(header), 'project_id': project['id']})
+        checks['project_scoped_import'] = 'passed'
         cube=imported['datasets'][0]['id']
+        if executable is None:
+            verify_relink(request, project['id'], local_project['id'], header, cube)
+            checks['source_relink'] = 'passed'
         prepared=request(f'/api/v1/datasets/{cube}/superpixels',{'n_segments':8,'compactness':.5,'pca_components':5})
         assert prepared['superpixel_count']>0
-        checks['frozen_pca_slic']='passed'
+        checks[prefix+'pca_slic']='passed'
         verify_inference(request, chat, owner, experiment['experiment_id'], header, folder)
-        checks['frozen_envi_inference_and_offline_report'] = 'passed'
+        checks[prefix+'envi_inference_and_offline_report'] = 'passed'
         verify_study(request, chat, owner, experiment['experiment_id'])
-        checks['frozen_study'] = 'passed'
+        checks[prefix+'study'] = 'passed'
         split_owner = request(SESSIONS, {})['id']
         verify_milp(request, chat, split_owner, source, header)
-        checks['frozen_group_split_milp'] = 'passed'
+        checks[prefix+'group_split_milp'] = 'passed'
         verify_csv_workflow(request, chat, source)
-        checks['frozen_unified_csv_training_and_inference'] = 'passed'
+        checks[prefix+'unified_csv_training_and_inference'] = 'passed'
+        if executable is None:
+            verify_local_model(request, project['id'], source)
+            checks['source_labels_batch_relink_local_classification'] = 'passed'
     finally:
         process.terminate()
         try:process.wait(10)
         except subprocess.TimeoutExpired:process.kill();process.wait()
-        log.close()
-    checks['payload_bytes']=sum(p.stat().st_size for p in executable.parent.rglob('*') if p.is_file())
+    if executable is not None:
+        checks['payload_bytes']=sum(p.stat().st_size for p in executable.parent.rglob('*') if p.is_file())
     (output/'checks.json').write_text(json.dumps(checks,indent=2),'utf-8')
     print(json.dumps(checks),flush=True)
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser()
-    parser.add_argument('executable',type=Path);parser.add_argument('output',type=Path)
-    args=parser.parse_args();verify(args.executable.resolve(),args.output.resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    engine = parser.add_mutually_exclusive_group(required=True)
+    engine.add_argument('executable', nargs='?', type=Path, help='frozen app.exe')
+    engine.add_argument('--source', action='store_true', help='run the source engine with this interpreter')
+    parser.add_argument('output',type=Path,help='new directory for check results and logs')
+    args = parser.parse_args()
+    verify(args.executable.resolve() if args.executable else None, args.output.resolve())

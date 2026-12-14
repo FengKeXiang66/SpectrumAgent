@@ -28,9 +28,10 @@ test('project overview uses a fixed summary-only native route',async()=>{
 });
 
 test('dashboard and result list display the same project records, with explicit project and source chat',()=>{
- const dashboard=compile('../src/screens/S02.tsx',name=>name.includes('project-results/api')?api:{}).default;
+ const dashboard=compile('../src/screens/S02.tsx',name=>name==='react'?React:
+   name.includes('project-results/api')?api:name.endsWith('/SmokePanel')?{default:()=>null}:{}).default;
  const html=renderToStaticMarkup(React.createElement(dashboard,{records:[],catalogPhase:'ready',catalogError:'',
-  results:{data:page,loading:false,error:''},projectName:'材料项目',detail:true}));
+  results:{data:page,loading:false,error:''},projectName:'材料项目',detail:true,overview:{data:null,loading:false,error:''}}));
  assert.match(html,/材料项目.*工作台/);assert.match(html,/PE\/PET\/PP 分类/);assert.match(html,/塑料材料分析/);
  assert.doesNotMatch(html,/回归运行概览|暂无回归运行/);
  const resultPage=compile('../src/screens/ProjectResults.tsx',name=>name==='react'?React:name.includes('useProjectResults')?{default:()=>({data:page,loading:false,error:'',refresh(){}})}:
@@ -43,13 +44,14 @@ test('dashboard and result list display the same project records, with explicit 
 });
 
 test('workbench starts with project cards and keeps task details behind project selection',()=>{
- const dashboard=compile('../src/screens/S02.tsx',name=>name.includes('project-results/api')?api:{}).default;
+ const dashboard=compile('../src/screens/S02.tsx',name=>name==='react'?React:
+   name.includes('project-results/api')?api:name.endsWith('/SmokePanel')?{default:()=>null}:{}).default;
  const props={projectId:'one',overview:{loading:false,error:'',refresh(){},data:{projects:[
   {id:'one',name:'塑料项目',dataset_count:11,table_count:0,model_count:2,active_count:1,attention_count:0,updated_at:'2026-12-11T00:00:00Z'},
   {id:'two',name:'鸡蛋项目',dataset_count:0,table_count:3,model_count:4,active_count:0,attention_count:1,updated_at:'2026-12-10T00:00:00Z'},
  ]}}};
  const html=renderToStaticMarkup(React.createElement(dashboard,props));
- assert.match(html,/项目总览/);assert.match(html,/塑料项目/);assert.match(html,/鸡蛋项目/);
+ assert.match(html,/项目工作台/);assert.match(html,/归档到本机列表/);assert.match(html,/塑料项目/);assert.match(html,/鸡蛋项目/);
  assert.match(html,/已保存模型/);assert.match(html,/进行中任务/);assert.match(html,/当前项目/);assert.match(html,/1 项需要核对/);
  assert.equal((html.match(/进入项目 →/g)??[]).length,2);assert.doesNotMatch(html,/最近任务与结果|引擎|相位/);
  const busy=renderToStaticMarkup(React.createElement(dashboard,{...props,disabled:true,openingProject:'two'}));

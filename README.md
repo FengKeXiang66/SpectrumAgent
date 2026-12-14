@@ -2,13 +2,22 @@
 
 Windows 桌面光谱分析工作台，采用 Tauri 2 + React + Python FastAPI。
 当前桌面产品版本为 **0.4.2**，以 `src-tauri/tauri.conf.json` 为准。
-本目录保留运行源码、已有依赖、工具链、冻结后端和桌面构建产物；清理清单内的历史归档与测试已移除。
+本仓库包含运行源码、依赖锁文件和构建脚本。完整安装包需要单独构建或获取。
 
 源码仓库：[FengKeXiang66/SpectrumAgent](https://github.com/FengKeXiang66/SpectrumAgent)。Git 历史从当前精简版本重新开始。
 仓库包含本体源码、锁文件、配置和构建脚本；本机依赖、工具链、缓存、完整冻结后端及 EXE 不上传 Git。
 仓库可克隆到任意盘符和目录；下列命令均从仓库根执行。新协作者先按“首次克隆与开发环境”安装依赖。
 
-## 直接运行现有桌面程序
+## 安装与开始使用
+
+有发行包时，运行 `SpectrumAgent_0.4.2_x64-setup.exe` 并从开始菜单打开。安装包按当前 Windows 用户安装，并附带 WebView2 离线安装器。自行打包请见[重新生成发布安装包](#重新生成发布安装包)。
+
+1. 在项目工作台填写名称，点击“创建并打开”。默认保存到 `%LOCALAPPDATA%\SpectrumAgent\projects` 下的独立项目文件夹，也可在“保存位置”中改用指定目录。
+2. 在项目工作台选择“导入或查看图像”或“导入或查看 CSV”。图像页可以选择多个文件或目录，项目 CSV 页先预览数据，再确认谱列、目标和处理阶段。
+3. 想先验证本机分析能力时，在项目总览展开“试读内置 ENVI 示例”，点击“运行本机光谱自检”。该自检显示 ENVI 读取与 SNV 处理结果，无需创建项目或配置模型密钥。
+4. 启动失败时，查看提示中的阶段、错误和日志目录。默认日志位于 `%LOCALAPPDATA%\SpectrumAgent\logs`。若提示 WebView2 初始化失败，退出其他 SpectrumAgent 窗口后重开，仍失败时检查 WebView2 Runtime 或重新运行完整安装包。
+
+### 直接运行已有 Release 构建
 
 仅适用于已有完整 release 构建产物的目录。在仓库根的 PowerShell 中执行：
 
@@ -17,7 +26,7 @@ Windows 桌面光谱分析工作台，采用 Tauri 2 + React + Python FastAPI。
 ```
 
 必须保留 release 目录旁的完整 `resources/backend/`；单独复制外壳 EXE 不能运行后端。
-现有 EXE 是清理前的构建产物，修改源码后需要重新构建才能更新应用。
+修改源码后需要重新构建才能更新已有 EXE。
 桌面程序需要 Windows WebView2；打包配置采用 NSIS 当前用户安装和离线 WebView2 安装器。
 
 ## 功能与工作流程
@@ -107,6 +116,8 @@ npm.cmd run tauri -- dev
 ```
 
 该入口会启动 Vite（127.0.0.1:1420）；debug 外壳自动通过 `dev_sidecar.py` 启动源码后端。
+Windows 上的 `tauri dev` / `tauri build` 会自动查找并加载 x64 MSVC 编译环境，
+支持 Visual Studio / Build Tools 2022、2026 及自定义安装位置；在普通 PowerShell 中执行即可，无需手动调用 `vcvars64.bat`。
 默认解释器从编译时仓库位置推导为 `.venv\Scripts\python.exe`，不要求 E 盘，也无需设置 Python 路径变量。
 源码开发不需要先冻结 Python 后端。安装包的 release 外壳使用随包后端，不读取这个 debug 配置。
 仅运行 `npm.cmd run dev` 是浏览器前端，桌面 IPC 需要 Tauri 宿主。
@@ -145,18 +156,49 @@ npm.cmd run build
 
 结果写入 `dist/`，不会更新已有桌面 EXE 或冻结 Python 后端。
 
-## 持久化回归验证
+## 验证源码和后端
 
-以下检查覆盖完整进程重启后读取当前标注、配方、处理结果和模型，以及继续编辑与中断任务恢复。Windows 下使用较短的测试目录，避免临时路径超过系统长度限制。
+在仓库根目录运行。源码后端冒烟会生成合成数据，使用隔离工作区和本地模拟模型服务，结果和日志写入指定目录。
 
 ```powershell
-New-Item -ItemType Directory -Path '.\build' -Force | Out-Null
-& '.\.venv\Scripts\python.exe' -m pytest tests -q --basetemp '.\build\pytest'
-node --experimental-strip-types --test tests/annotation-clicks.test.mjs
-cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
+npm.cmd run build
+node --test .\scripts\verify_dataset_ui.mjs
+cargo test --manifest-path '.\src-tauri\Cargo.toml' --locked
+$check = Join-Path $PWD "artifacts\source-smoke-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
+& '.\.venv\Scripts\python.exe' -B '.\scripts\verify_frozen_backend.py' --source $check
+& '.\.venv\Scripts\python.exe' -B '.\scripts\update_api_schema.py' --check
 ```
 
-新项目的标注标签列表为空。导入仅登记数据，桌面端和编排助手均不再根据末级文件夹名称创建标签或绑定材料类别，也不默认创建背景标签。标签统一由用户在 AI 对话中明确创建，标注页仅使用和管理已有标签；标签独立持久化，无需先导入数据，重启后仍可管理。
+冒烟检查覆盖启动、默认与自定义项目目录、ENVI 处理、PLS 数值对照和报告、Study、分组划分、CSV 分类与回归及保存模型预测。结果见该批次的 `checks.json`。安装包验证还需执行发布构建并在目标 Windows 环境中检查安装后的界面。
+
+## 数据与标注流程
+
+主导航的“检索”会打开当前项目的数据列表并聚焦搜索框。可按名称、源路径或标签搜索，也可筛选标注状态和材料标签。列表按页显示并在缩略图进入可视区后读取。更改筛选条件会清空批量选择，以便核对待处理范围。导入部分失败时，在数据页展开失败原因，修正路径或文件后点击“重试失败项”。
+
+新项目的标注标签列表为空。导入仅登记数据，不根据文件夹名称创建标签或绑定材料类别。可在标注画布旁输入标签名称、选颜色并点击“添加并选中”，同名标签会复用。标注前也可通过对话创建标签。确认选区后点击“保存标注”，再进入下一张待标注图像。单独换图不会自动保存为训练输入。
+
+### 源文件移动后
+
+在“数据”页点击“重新扫描源文件”。原盘已接回时，通常到这一步即可。目录已变时，筛选“源文件不可用”，在单行点击“定位源文件”，或选择多项后按目录重连。选择迁移后的公共目录，保留同名头文件、配套数据文件和相对目录结构。一次最多 200 项。先核对新旧路径和跳过原因，再确认重连。原有数据集 ID、标注和结果关联保持不变。
+
+新导入的图像数据文件不超过 8 MiB 时记录完整指纹，更大的文件核对头文件及数据的头、中、尾三段。已有预处理报告时还会校验完整内容。抽样一致无法证明文件完全相同，须人工核实。没有指纹和报告的旧数据只能逐项核对。内容冲突时请找回原文件，其他样品应作为新数据导入。
+
+工作台的归档只收起本机项目卡片。点击“显示已归档”可恢复显示。归档不会复制文件，也不能撤销永久删除。
+
+### 无需密钥的本地分类示例
+
+在开发环境的仓库根目录执行以下命令，目标目录应尚不存在。
+
+```powershell
+& '.\.venv\Scripts\python.exe' -B '.\scripts\create_local_example.py' '.\artifacts\local-example'
+```
+
+1. 新建空项目，在数据页选择生成的 `images` 目录。示例包含 4 个合成样品，每张 8 × 8 像素、41 个波段。
+2. 进入“标注”，选“L0 手工”，用多边形分别标记上半部的“材料A”和下半部的“材料B”。每张都要确认并保存两个类别。也可通过已有标注入口配对 `roi` 目录。生成的 ROI 引用原始头文件的绝对路径。另附 `spectra.csv`，每个样品有两行类别均值谱，首列为样品编号，第二列为类别，其余列为波长（nm）。
+3. 在“建模”选择“PLS-DA 分类”，点击“只选已标注”，选择内置 SNV 和 SG 一阶导数配方，预处理所选样品。每张图对应不同合成样品，可用默认图像分组。真实项目中，同一实物的多张图请填写相同的实物编号。
+4. 使用 3 折嵌套分组交叉验证，点击“训练前检查”，通过后启动训练。在顶部“任务中心”查看进度或打开结果。示例仅演示操作，交叉验证成绩不能当作独立测试成绩。
+
+任务中心同时显示本次会话的本地预处理、批量推理和当前项目最近任务。批次停止会等待当前项结束。预处理失败后可回到建模页只选失败项，核对配方后再执行。切换项目会清空本地批次进度并停止提交后续项。
 
 助手接到通用导入请求后，会提供“尚未标注／已有标注”选择卡；用户已经说明标注情况时直接进入对应路线。可以粘贴原图路径，或使用文件、目录选择器，无需先配置数据源。尚未标注的数据登记后，由用户创建标签、选择超像素分割范围并人工点选。已有标注的数据先提供 ROI JSON 文件或目录，也可检查原图同目录；按 `source_hdr` 或受限于原图范围的 `imagePath` 配对，检查尺寸、区域、类别及来源信息，确认后接入工作台当前标注，在对话中配置预处理与训练，不生成超像素。数据页的“接入已有标注”也能为先前登记的样品打开该入口。
 
@@ -164,7 +206,7 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 
 通用导入和预处理配置不强制收集训练、测试四类目录。已有明确划分的 ENVI/JSON 和已整理的训练、测试 NPZ 仍可走原有实验入口；尚未划分的数据可在训练时选择按实物、批次或原图分组划分。需要学习参数的预处理仍须仅在训练集拟合，再应用于测试集。当前外部标注接入支持包含 `shapes` 的 ROI JSON（矩形或多边形）；其他标注格式须先适配，不能仅按文件后缀判定为有效标注。
 
-人工标注与导入标注共用分类实验引擎。保存后点击“配置预处理与训练”，或发送“接下来对数据进行预处理”；也可在建模页进入统一对话。系统从保存的像素标注复制准确区域，排除留白、不确定与背景像素，默认单像元、步长 1、无附加预处理，所有设置均可在对话中修改。不会先运行旧配方，也不使用旧的 `workspace.classify` 分类工具。回归及高级配方也在对话中配置，独立预处理页面已移除；历史模型、结果和数据保留。
+人工标注与导入标注均可用于训练。对话中的分类实验支持设置预处理、寻优和独立测试。建模页可直接使用当前样品的处理结果在本机训练 PLS-DA 或 PLS 回归模型。回归的连续字段、单位和测量值可在同一页录入，也可按页面提示导入测量值 CSV。
 
 助手提供“分类预处理参数”和“回归／高级配方参数”两种表单。分类表单修改当前 experiments 草稿中的步骤，SG 波长步长与训练方案波长轴一致，需要学习的参数仍在训练折内拟合。高级配方表单可载入或新建配方草稿、增删排序算子、选择波长轴参考样品，并单独保存配方；参考样品用于编辑校验，执行时仍检查各目标样品。两种表单与自然语言工具共用服务端草稿及修订校验。修改冲突保留当前输入，用户可刷新核对；切换会话后不会提交旧会话的表单。
 
@@ -172,7 +214,6 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 
 表单读操作通过固定 `preprocessing_editor` IPC 读取必要元数据；提交通过本地 `提交预处理表单` 命令走已有会话请求记录，按固定操作修改共享草稿，不调用模型解析参数，也不开放通用工具代理。修改了 Rust 转发层，开发时须重新构建桌面程序，单独刷新前端不足以启用新入口。
 
-验证：`python -m pytest tests/test_preprocessing_editor.py tests/test_current_workflow.py -q`、`node --test tests/preprocessing-editor.test.mjs`、`cargo test --manifest-path src-tauri/Cargo.toml --lib --locked --offline preprocessing_editor`。
 
 新回归训练使用 `sample_pls_foldwise_v1` 协议：从已确认标注提取原始样品均值谱，KS 在该原始输入上划分（其距离计算保留候选池内 z-score），每个内层训练折单独拟合配方，再用冻结状态变换验证折；最终只在外层训练集拟合，测试集只变换。当前预处理 run 用于绑定来源与标注，不把报告中的全量拟合参数用于新回归训练。
 
@@ -184,7 +225,7 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 
 “核对输入并审阅方案”读取实际原始均值谱、测量值和来源，展示训练／测试名单、配方参数、LV 约束、指标和协议，不拟合模型。点击“确认以上方案并训练”后重新校验完整指纹，将核对后的同一输入快照交给折内训练引擎。原图、标注、配方、测量值或修订变化时，必须重新审阅。通过模型工具发起训练仍需原有数值确认；本地表单的确认按钮绑定当前修订与审阅指纹。方案状态、运行引用和审阅证据落盘，训练快照也记录方案证据；重复确认复用本次运行，失败或中断不会自动重训。训练报告直接在对话展示，可继续通过现有工具注册和推理。
 
-当前回归是一张原图一个样品，不支持多图同实物或批次分组；方案卡会明确说明。恢复会话读取原方案和已完成报告，不自动跳转页面或重新执行。参数表单不依赖外部模型服务，但自然语言规划仍需要可用模型；自动化测试使用脚本模型验证真实路由与工具执行，未据此宣称外部模型的规划质量。新固定 `regression_plan` IPC 为只读，修改与确认通过会话请求审计；需要重新构建桌面 Rust 外壳和 Python 后端才能在安装版启用。验证：`python -m pytest tests/test_regression_plan.py tests/test_regression_pipeline.py tests/test_preprocessing_editor.py tests/test_current_workflow.py -q`。
+当前回归按一张原图一个样品计数，方案卡会明确说明。恢复会话读取原方案和已完成报告。参数表单在本机运行，自然语言规划需要可用模型。`regression_plan` IPC 用于读取，修改与确认通过会话请求审计。
 
 训练快照回归模型支持未标注新数据：先将 ENVI 导入为未标注数据集，再在对话中指定模型和待预测数据调用 `modeling.infer`，只需 `model_id`、`cube_id`，不创建假标注、不要求先运行预处理。模型的预处理参数、波长轴、来源协议和训练身份仍严格校验。`modeling.inference` 可继续查询已有结果；回归推理不会进入分类推理草稿。桌面“批量含量推理”也提供“整图预测（无需标注／预处理）”。
 
@@ -194,19 +235,15 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 
 统一分类实验的结果卡支持[实物级派生报告](docs/sample-object-evaluation.md)：显式声明一图一物、完整 sample_id 分组表或混合场景，再从保存的预测生成逐实物结果。默认阈值为100个保存的有效观测；真值冲突、平票、观测不足和跨训练测试的实物单独列出并排除。像元指标与实物指标并列，报告突出实物 n；混合场景不输出实物分数，也不从 NPZ groups 推断实物编号。
 
-[Study 实物评分与双排名](docs/study-sample-scoring.md) 独立支持“按实物评分，一图一物，折数3，潜变量1-2”等明确请求。实物主排序使用 pooled OOF Macro-F1，折间标准差仅辅助；同时显示同一验证预测的观测排名、逐实物投票及各折排除记录。任一折排除后缺某类实物则候选无效，不降级。MIXED／NPZ不参与实物排序。旧结果投影标为pixel，保留原1-SE；新旧目标不混排。定义、实际分组和选优口径随config保存，报告继承；覆盖不一致时提示。固定回归命令见[测试说明](docs/testing.md)。
+[Study 实物评分与双排名](docs/study-sample-scoring.md) 独立支持“按实物评分，一图一物，折数3，潜变量1-2”等明确请求。实物主排序使用 pooled OOF Macro-F1，折间标准差仅辅助；同时显示同一验证预测的观测排名、逐实物投票及各折排除记录。任一折排除后缺某类实物则候选无效，不降级。MIXED／NPZ不参与实物排序。旧结果投影标为pixel，保留原1-SE；新旧目标不混排。定义、实际分组和选优口径随config保存，报告继承；覆盖不一致时提示。
 
-现有训练方案使用已复制的标注区域；修改画布不会改变已审阅的来源。若要采用新标注，先保存，再发送“使用当前已标注数据新建训练方案”。流程回归：`python -m pytest tests/test_workspace_training.py tests/test_data_intake.py tests/test_experiment_study.py -q`。
+现有训练方案使用已复制的标注区域；修改画布不会改变已审阅的来源。若要采用新标注，先保存，再发送“使用当前已标注数据新建训练方案”。
 
 标签接入规则：ROI 文件只提供区域及类别对应关系，不创建项目标签；缺少标签时先在 AI 对话中创建，再点击“重新接入标注”。创建前后保留同一批次和配对结果。匹配不区分大小写；若旧项目同时存在 `pp` 和 `PP` 等多个候选，提示核对而不擅自选择或删除。既有标注与模型的标签身份不因这次升级而自动合并。
 
 推理配色：新训练模型保存类别编号到项目标签颜色的映射，PNG 预测图、推理结果和 HTML 图例共用同一映射。旧模型若没有配色，按训练来源所属项目的明确同名标签读取颜色；无法唯一匹配时使用公共备用色。历史推理图和报告保留当时配色，重新推理才生成使用新规则的结果，不能只给旧报告换图例。已保存的模型配色不随后续项目改色而改变。
 
-数据接入回归：`python -m pytest tests/test_data_intake.py -q`，前端目录与入口回归：`node --test tests/assistant-catalog.test.mjs`。
-
 对话中输入“创建标签”或“请帮我创建标签”，助手会直接展示填写表单；也可以在导入完成卡片点击“创建标签”。支持用顿号、逗号、分号或换行批量填写，例如 `PE、PET、PP`，提交后在本机创建并保存，助手返回新增／复用数量，再点击“进入人工标注”继续。直接发送“为刚导入的数据创建标签，标签名称为：PE、PET、PP”也走相同的本机创建逻辑，不依赖模型联网。标签名称保留首次创建的写法，大小写同名复用同一个活跃标签；创建标签不会自动赋类、修改已有标注或添加背景。输入检查和整批写入为一个事务，重复提交不会重复建标签；恢复会话可读取结果。没有导入图片时，可先为唯一项目或当前选中图片所属项目准备标签。
-
-对话标签回归：`python -m pytest tests/test_chat_labels.py -q`、`node --test tests/chat-labels.test.mjs tests/assistant-catalog.test.mjs`。
 
 标签类别与样品区域标注分别显示：仅创建 `PE、PET、PP` 不会增加“已保存区域标注”数量。创建后点击“下一步：超像素人工标注”，选择本批样品逐张生成（推荐）或提前生成全部；分割就绪后从任务卡片进入画布，点选区域赋类并保存，随后在对话中配置预处理与训练。无需填写外部标注路径。卡片再次响应时会读取当前已保存标注，人工标注也计入数量；旧标签填写表单随历史消息收起。
 
@@ -218,7 +255,7 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 
 ## 性能与内存设置
 
-性能改造继续保留上述持久化行为，保留当前标注、配方和建模产物。算法及 `Parameters` 默认值未改变；实测、限制、逐项风险与回退方式见 [PERFORMANCE_REPORT.txt](PERFORMANCE_REPORT.txt)。
+性能改造继续保留上述持久化行为，保留当前标注、配方和建模产物。算法及 `Parameters` 默认值未改变。
 
 可选环境变量（设置后重启应用）：
 
@@ -233,11 +270,7 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 | `SPECTRUMAGENT_EARLY_WINDOW=0` | 恢复等待引擎就绪后显示窗口 |
 | `SPECTRUMAGENT_SLIM_BACKEND=1` | 构建时启用可选裁剪；默认关闭，保留 GDAL 驱动与数值依赖 |
 
-测量脚本：`scripts/benchmark_performance.py`（真实数据与逐字节摘要）、`scripts/benchmark_desktop_startup.py`（隔离桌面进程）、`scripts/verify_frozen_backend.py`（onedir 真实 HTTP/数值/资源冒烟）。输出应放在 `.runtime/` 等忽略目录中；测试不会更改输入数据。
-
 超像素点选支持连续点击：画布斜纹表示待同步预览，后台按点击顺序逐次落盘，每次点击保留独立撤销步骤。同步期间可切换已有标签；保存、撤销和切图等待同步完成。传输失败会停止后续点击并尝试读回实际状态，不自动重试状态未知的写入。待同步预览尚不代表落盘完成，退出前应等待同步结束。
-
-`node --test tests/annotation-clicks.test.mjs` 覆盖快速连点、标签快照、刷新期间新增点击、失败停止及卸载边界。`scripts/benchmark_annotation_clicks.py --source <数据源> --output <全新绝对目录> --refresh-every 4` 测量真实标注请求，并记录每一步像素图、撤销图及最终光谱摘要。
 
 当前超像素分割仍使用整图 PCA/SLIC。框选提示只选择已有超像素，不等同于局部分割。面向目标物体的掩膜分割由 SAM 智能选物提供，独立于超像素：区域以像素 RLE 写入草稿，并记录伪彩视图、模型权重和提示来源，见 [SAM 物体标注](docs/sam-annotation.md)。
 
@@ -249,19 +282,20 @@ cargo test --manifest-path '.\src-tauri\Cargo.toml' --lib --locked
 pwsh -NoProfile -File '.\scripts\build_release.ps1'
 ```
 
-脚本使用现有 Python、Node、Cargo、NSIS 和 WebView2 工具缓存，执行 PyInstaller 冻结、包内 JSON 校验、完整后端资源暂存和 Tauri NSIS 构建。
-该发布入口要求仓库内已有 `.venv`、`.toolchains/node24.19.0-npm10.8.2`、完整 Cargo 离线缓存，以及 `src-tauri/target/.tauri/NSIS/Bin/makensis.exe` 等打包工具。它们不会随 Git 克隆提供，前面的开发安装步骤也不会自动准备全部离线打包缓存。
+脚本使用带 PyInstaller 的项目 Python、Node/npm、Cargo 和 MSVC，执行后端冻结、资源核对与 NSIS 构建。Node/npm 可来自仓库工具链或当前 PATH。构建工具与依赖需要提前安装。
+
+当 Cargo 依赖、NSIS 和 x64 WebView2 安装器已缓存时，可加 `-Offline` 进行离线构建。NSIS 与 WebView2 缓存位于 `src-tauri/target/.tauri/`。首次准备缓存可能需要联网。
 资源暂存核对逐文件 SHA256，并把旧资源移入本次构建目录备份；禁止只替换 `app.exe` 或混用不同批次资源。
 封装前，`scripts/release_resources.py` 会将 `src-tauri/target/release/resources/backend` 的旧目录备份为本批次的 `prior-release-backend`，再同步本次完整后端，避免增量构建残留已移除的 DLL。封装后仍严格核对冻结产物、Release 目录和 NSIS 实际引用的全部文件；缺失、额外或变化的文件都会使打包失败，日志会列出差异文件名。
-生产外壳必须启用 `custom-protocol`；发布脚本已包含该特性及 Cargo `--locked --offline`。
+发布脚本为生产外壳启用 `custom-protocol`，并使用 Cargo 锁文件。
 新的日志、备份和安装包写入 `artifacts/releases/0.4.2-<时间戳>/`，最终路径由 `SUCCESS:` 输出。
-Cargo 离线模式不保证 WebView2 安装器封装完全离线，工具准备可能需要网络；失败时检查该批次日志。
-历史 Python 端到端、冻结冒烟及清单内测试已移除；打包完成仍需验证实际桌面启动、关键业务链路和安装行为。
-本次目录精简的 `npm run build` 检查不能替代重新冻结、安装包构建或安装态验收。
+打包失败时，请查看该批次日志中最先失败的步骤。
+发布脚本在冻结目录和安装包的暂存目录分别执行后端冒烟，并写入安装包 SHA256。打包完成后，在干净 Windows 系统中验证安装、启动、示例流程和卸载。
 
 ## 版本管理
 
-保留 `.git/`、`.venv/`、`node_modules/` 和 `src-tauri/target/`，以及运行所需资源、锁文件与工具缓存。
+本地开发使用 `.venv/`、`node_modules/`、运行资源和锁文件；离线打包工具在 `src-tauri/target/.tauri/`，其余编译产物按需重建。
+独立测试及历史验收记录可从清理前的 Git 提交查阅。
 根目录任务卡、`docs/`、`milestone*/`、临时目录和历史安装包不属于运行依赖。
 本地与 GitHub 的默认分支均从当前本体快照建立唯一初始提交，旧分支和旧标签已移除。
 旧任务卡、测试、历史安装包和旧提交不属于这份新历史，不能再用新仓库恢复它们。

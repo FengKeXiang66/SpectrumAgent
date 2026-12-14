@@ -34,7 +34,8 @@ test('project creation is outside the current project and deletion requires a re
     assert.match(ready, /<button type="button" class="project-danger">永久删除项目/);
     assert.doesNotMatch(ready, /至少保留一个可用项目/);
     const empty = renderToStaticMarkup(createElement(Manager, {session: {...view, projectId: '', projects: []}}));
-    assert.match(empty, /<button type="button" aria-expanded="false">管理项目/);
+    assert.match(empty, /<form[^>]*aria-label="新建项目"/);
+    assert.doesNotMatch(empty, /管理项目|永久删除项目/);
 
     const calls = [];
     const client = agentClient(async (_command, body) => {calls.push(body.request); return {};});
@@ -74,7 +75,7 @@ test('deleting the last project clears chat scope and requires a new project', a
     await session.changeProject('b');
     await session.ensureSession();
     assert.equal(await session.deleteProject('b', '鸡蛋', 'a'.repeat(64)), true);
-    await assert.rejects(session.ensureSession(), /请先新建项目并选择保存位置/);
+    await assert.rejects(session.ensureSession(), /请先新建项目/);
     assert.deepEqual(transitions, [['select', 'b'], ['new_chat', 'b']]);
     assert.deepEqual(session.projects, []);
   } finally {await server.close();}

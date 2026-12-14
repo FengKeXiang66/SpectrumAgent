@@ -1,5 +1,6 @@
 import type { AssistantSession } from './useSession';
 import {displayProjectName} from './project-names';
+import SidebarIcon from './SidebarIcon';
 
 export function currentProjectName(session: AssistantSession) {
   if (!session.projectId && !session.loading) return '尚未创建项目';
@@ -23,20 +24,27 @@ export default function SessionScope({session, compact = false}: {session: Assis
     {interrupted && <strong> · 请求中断，须核对已知执行结果后明确继续</strong>}
   </span>;
   return <section className="project-scope" aria-label="项目与对话">
-    <label className="project-scope-label">当前项目
-      <select aria-label="当前项目" value={session.projectId} disabled={disabled || !session.projects.length}
+    <label className="project-scope-label">
+      <select aria-label="当前项目" title={currentProjectName(session)} value={session.projectId} disabled={disabled || !session.projects.length}
         onChange={event => void session.changeProject(event.target.value)}>
-        {!session.projects.length && <option value="">{session.loading ? '项目读取中…' : '请先新建项目'}</option>}
+        {!session.projectId && <option value="">{session.loading ? '项目读取中…' : '选择项目'}</option>}
         {session.projects.map(project => <option key={project.id} value={project.id}>{displayProjectName(project, session.projects)}</option>)}
       </select>
+      <SidebarIcon name="down" />
     </label>
-    <p className="project-data-count">{dataLabel}</p>
-    <p className="project-scope-hint">切换项目时，对话列表和数据会一起切换。</p>
-    <details className="project-help"><summary>项目、对话和数据是什么关系？</summary>
-      <p>项目保存数据、标签、配方、实验和模型。一个项目可以有多个对话。</p>
-      <p>同一项目的对话共享这些资源，各自保存消息和方案；新建对话无需重新导入数据。</p>
-      <p>继续原来的步骤，打开原对话；同批数据尝试另一方案，新建对话；另一项独立课题，新建项目。</p>
-      <p>训练使用哪些数据，以方案卡中确认的样品名单为准。</p>
-    </details>
+    {session.projectId && <div className="project-data-count" aria-label="项目数据">
+      <span><SidebarIcon name="data" size={15} />数据集 <b>{count ?? '—'}</b></span>
+      <span><SidebarIcon name="table" size={15} />光谱表 <b>{tableCount}</b></span>
+    </div>}
+    {session.catalogPhase === 'error' && <p role="alert">数据集数量暂时无法读取。</p>}
   </section>;
+}
+
+export function ProjectHelp() {
+  return <details className="project-help">
+    <summary><SidebarIcon name="help" />项目与对话说明<SidebarIcon name="down" size={14} /></summary>
+    <p>切换项目会同时切换数据和对话。项目内共享数据、标签、配方、实验和模型。</p>
+    <p>打开原对话可继续上次的步骤。新对话单独保存消息和方案，无需重复导入数据。</p>
+    <p>独立课题请新建项目。训练范围以方案卡中确认的样品为准。</p>
+  </details>;
 }
