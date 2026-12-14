@@ -162,7 +162,8 @@ class ExperimentTasks:
                          progress=progress, on_detail=on_detail, expected_revision=row['revision'], accepted_plan=accepted_plan)
             with self.lock:
                 row.update(status='succeeded', finished_at=time(), completed_phases=list(PHASES), experiment_id=result['experiment_id'],
-                           train_accuracy=result['metrics']['train']['accuracy'], test_accuracy=result['metrics']['test']['accuracy'])
+                           train_accuracy=result['metrics']['train'].get('accuracy'), test_accuracy=result['metrics']['test'].get('accuracy'),
+                           test_r2=result['metrics']['test'].get('r2'), test_rmse=result['metrics']['test'].get('rmse'))
                 self._persist(row)
         except Exception as error:
             with self.lock:

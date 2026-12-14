@@ -22,6 +22,11 @@ function majority(row:Row, ids:string[]) {
 }
 
 export function InferenceSummary({result}:{result:InferenceResult}) {
+  if(result.task_type==='regression'&&result.distribution){
+    const d=result.distribution;
+    return <section><h4>连续预测分布</h4><p>{d.n} 条 · 均值 {d.mean.toFixed(4)} · 标准差 {d.std.toFixed(4)}</p>
+      <p>最小 / P5 / 中位数 / P95 / 最大 · {[d.min,d.p5,d.median,d.p95,d.max].map(v=>v.toFixed(4)).join(' / ')}</p></section>;
+  }
   const ids = labels(result);
   const count:Record<string,number> = {}, votes:Record<string,number> = {}, excludedByReason:Record<string,number> = {};
   let classified = 0, excluded = 0, unvoted = 0;
@@ -53,6 +58,7 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
 
 export function InferenceFileTable({result,rows,onSelect,selected}:{result:InferenceResult;rows:Row[];
   onSelect?:(row:Row)=>void;selected?:number}) {
+  if(result.task_type==='regression')return <ul>{rows.map(row=><li key={row.file_index}>{path(row)} · {row.total} 条预测</li>)}</ul>;
   const ids = labels(result);
   return <div className="experiment-table"><table><caption>按文件统计的分类数量</caption>
     <thead><tr><th>文件</th><th>多数票</th><th>总数</th><th>已分类</th><th>未分类</th>{ids.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
@@ -112,17 +118,17 @@ export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{
   const rows = useMemo(()=>{
     const query = search.trim().toLowerCase();
     return result.files.filter(row=>path(row).toLowerCase().includes(query)
-      && (!vote||(majority(row,ids)??'none')===vote));
+      && (result.task_type==='regression'||!vote||(majority(row,ids)??'none')===vote));
   },[result,search,vote,ids]);
   const row = rows.find(item=>item.file_index===selected) ?? rows[page*20];
   return <section aria-label="推理文件查看器">
     <div className="work-actions">
       <input placeholder="搜索目录或文件名" aria-label="搜索目录或文件名" value={search}
         onChange={event=>{setSearch(event.target.value);setPage(0);setSelected(undefined);}}/>
-      <select aria-label="筛选多数票类别" value={vote} onChange={event=>{setVote(event.target.value);setPage(0);setSelected(undefined);}}>
+      {result.task_type!=='regression'&&<select aria-label="筛选多数票类别" value={vote} onChange={event=>{setVote(event.target.value);setPage(0);setSelected(undefined);}}>
         <option value="">全部多数票</option>{ids.map(id=><option key={id} value={id}>{result.classes[id]}</option>)}
         <option value="none">{result.kind==='envi'?'无已分类像元':none}</option>
-      </select>
+      </select>}
     </div>
     {rows.length>0?<InferenceFileTable result={result} rows={rows.slice(page*20,page*20+20)}
       selected={row?.file_index} onSelect={result.kind==='envi'?item=>setSelected(item.file_index):undefined}/>:<p>没有符合条件的文件。</p>}

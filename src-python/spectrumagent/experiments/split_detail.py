@@ -33,14 +33,17 @@ def table_split(strategy, classes, splits, *, seed=None, numbers=None, groups=No
     for role, _ in ROLES:
         labels, keys = splits[role]
         result[role + '_total'] = len(labels)
-        counts = Counter(labels)
-        result[role + '_class_counts'] = {name: counts.get(code, 0) for code, name in names.items()}
+        if not classes:
+            result[role+'_range']=[float(min(labels)),float(max(labels))]
+
+        counts = Counter(labels) if classes else {}
+        result[role + '_class_counts'] = {name: counts.get(code, 0) for code, name in names.items()} if classes else {'观测':len(labels)}
         if keys is not None and groups:
             selected = set(keys)
             rows = ((g['number'], f"第 {g['number']} 组", g['counts']) for g in groups if g['id'] in selected)
         else:
             indexes = numbers[role] if numbers is not None else range(1, len(labels) + 1)
-            rows = ((int(i), f'第 {i} 行', {names[y]: 1}) for i, y in zip(indexes, labels))
+            rows = ((int(i), f'第 {i} 行', {names[y] if classes else '观测': 1}) for i, y in zip(indexes, labels))
         _items(rows, result, role)
     return result
 

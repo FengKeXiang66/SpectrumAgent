@@ -25,6 +25,7 @@ DraftAdvice = Annotated[str, Field(min_length=1, max_length=600,
 
 
 class StudySpec(InputModel):
+    task_type: Literal['classification','regression'] | None = None
     advice: DraftAdvice | None = None
     archive_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
     edit: bool = False
@@ -37,8 +38,10 @@ class StudySpec(InputModel):
     normalizations: Annotated[list[Literal['none', 'l2', 'snv', 'msc']], Field(min_length=1)] | None = None
     center: bool | None = None
     include_current_preprocessing: bool | None = None
-    model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf', 'cnn1d']], Field(min_length=1)] | None = None
+    model_kinds: Annotated[list[Literal['plsda', 'svm', 'rf', 'cnn1d','plsr','svr','rfr']], Field(min_length=1)] | None = None
     svm_kernels: Annotated[list[Literal['linear', 'rbf']], Field(min_length=1)] | None = None
+    svr_epsilon: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    svr_max_iter: Annotated[int, Field(gt=0)] | None = None
     svm_c: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=1)] | None = None
     rf_n_estimators: Annotated[list[Annotated[int, Field(ge=1, le=1000)]], Field(min_length=1)] | None = None
     rf_max_depths: Annotated[list[Annotated[int, Field(ge=1)] | None], Field(min_length=1)] | None = None
@@ -337,7 +340,28 @@ class CNN1DConfig(InputModel):
         return self
 
 
-ClassifierConfig = Annotated[Union[PLSDAConfig, SVMConfig, RandomForestConfig, CNN1DConfig], Field(discriminator="kind")]
+class PLSRConfig(PLSDAConfig):
+    kind: Literal['plsr'] = 'plsr'
+
+
+class SVRConfig(InputModel):
+    kind: Literal['svr']
+    kernel: Literal['linear','rbf']
+    C: Annotated[FiniteFloat, Field(gt=0)]
+    epsilon: Annotated[FiniteFloat, Field(ge=0)] = 0.1
+    gamma: Literal['scale','auto'] | Annotated[FiniteFloat, Field(gt=0)] = 'scale'
+    max_iter: Annotated[int, Field(gt=0)] = 20000
+
+
+class RandomForestRegressorConfig(InputModel):
+    kind: Literal["rfr"]
+    n_estimators: Annotated[int, Field(ge=1, le=1000)]
+    max_depth: Annotated[int, Field(ge=1)] | None = None
+    min_samples_leaf: Annotated[int, Field(ge=1)] = 1
+    random_state: Annotated[int, Field(ge=0, le=2**32 - 1)] = 42
+
+
+ClassifierConfig = Annotated[Union[PLSRConfig, SVRConfig, RandomForestRegressorConfig, PLSDAConfig, SVMConfig, RandomForestConfig, CNN1DConfig], Field(discriminator="kind")]
 
 
 class SplitManifest(InputModel):
@@ -383,7 +407,7 @@ class StudySelection(InputModel):
     study_id: str
     evaluation_target: Literal['pixel', 'sample']
     grouping: Literal['sample', 'image', 'batch', 'npz_group', 'exploratory']
-    scoring: Literal['fold_mean_macro_f1', 'pooled_oof_sample_macro_f1', 'pooled_oof_sample_macro_f1_fixed_cohort_v2']
+    scoring: Literal['fold_mean_rmse','fold_mean_macro_f1', 'pooled_oof_sample_macro_f1', 'pooled_oof_sample_macro_f1_fixed_cohort_v2']
     definition_digest: str | None = None
 
 
@@ -393,7 +417,10 @@ class ExperimentConfig(InputModel):
     train: DatasetInput
     test: DatasetInput
     wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=2)]
-    classes: dict[int, str]
+    task_type: Literal['classification','regression'] = 'classification'
+    target_name: str | None = None
+    target_unit: str | None = None
+    classes: dict[int, str] = Field(default_factory=dict)
     class_colors: dict[int, Annotated[str, Field(pattern=r'^#[0-9a-fA-F]{6}$')]] = Field(default_factory=dict)
     preprocessing: list[Step]
     model: ClassifierConfig
@@ -423,13 +450,21 @@ class ExperimentConfig(InputModel):
 
     @model_validator(mode="after")
     def consistent(self):
+        from spectrumagent.data import DataError
+        regression = self.task_type == 'regression'
+        if regression and any(d.kind=='roi_images' for d in (self.train,self.test)):
+            raise DataError('EXPERIMENT_CONFIG_INVALID','回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
+        if regression != (self.model.kind in ('plsr','svr','rfr')):
+            raise DataError('EXPERIMENT_CONFIG_INVALID','分类与回归模型不可混用')
+        if regression and (self.classes or self.additional_metrics or self.sample_evaluation or self.training_sampling):
+            raise DataError('EXPERIMENT_CONFIG_INVALID','回归不支持分类标签、分类指标或实物投票')
         if set(self.class_colors) - set(self.classes):
             raise ValueError('颜色须对应已声明的类别编号')
         if self.test.kind == 'roi_images' and self.test.max_per_class is not None:
             raise ValueError("类别抽样上限仅用于训练侧")
         if not np.all(np.diff(self.wavelengths_nm) > 0):
             raise ValueError("目标波长须有限且严格递增，单位nm")
-        if (len(self.classes) < 2 or len(set(self.classes.values())) != len(self.classes)
+        if not regression and (len(self.classes) < 2 or len(set(self.classes.values())) != len(self.classes)
                 or any(not name.strip() for name in self.classes.values())):
             raise ValueError("需要至少两个名称互异的类别")
         if self.train.neighborhood != self.test.neighborhood:

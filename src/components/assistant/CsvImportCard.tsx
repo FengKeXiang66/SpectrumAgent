@@ -25,7 +25,7 @@ function list(value: unknown): string[] {
 
 type Update = Extract<UiAction, { kind: 'csv_import_update' }>;
 type ReviewChoices = Pick<Update, 'wavelength_unit' | 'values_stage' | 'ordinary_without_complete_batches'>
-  & { target?: string };
+  & { target?: string; target_kind?: Update['target_kind'] };
 
 const wavelengthUnits = [['nm', 'nm'], ['um', 'µm']] as const;
 const valueStages = [
@@ -56,8 +56,9 @@ export function CsvReviewOptions({ card, canAct, choices, setChoices, send }: {
   const wavelength = needs.includes('wavelength_unit');
   const values = needs.includes('values_stage');
   const batches = needs.includes('ordinary_without_complete_batches');
-  if (!target && !wavelength && !values && !batches) return null;
-  const selected = (target && !!choices.target) || (wavelength && !!choices.wavelength_unit)
+  const labeled = card.layout_kind === 'wide_spectral' && (choices.target || card.target_col_ref) && choices.target !== 'unlabeled' && !card.unlabeled_confirmed;
+  if (!labeled && !target && !wavelength && !values && !batches) return null;
+  const selected = (labeled && choices.target_kind) || (target && !!choices.target) || (wavelength && !!choices.wavelength_unit)
     || (values && !!choices.values_stage) || (batches && !!choices.ordinary_without_complete_batches);
 
   return <form className="csv-review-options" onSubmit={event => {
@@ -65,6 +66,7 @@ export function CsvReviewOptions({ card, canAct, choices, setChoices, send }: {
     if (!canAct || !selected) return;
     void send({
       kind: 'csv_import_update', source_ref, expected_sha256,
+      ...(labeled && choices.target_kind && {target_kind: choices.target_kind}),
       ...(target && choices.target && (choices.target === 'unlabeled'
         ? { unlabeled_confirmed: true } : { target_col_ref: choices.target })),
       ...(wavelength && choices.wavelength_unit && { wavelength_unit: choices.wavelength_unit }),
@@ -82,6 +84,13 @@ export function CsvReviewOptions({ card, canAct, choices, setChoices, send }: {
           <option value="unlabeled">此表无标签（用于推理）</option>
         </select>
       </label>}
+      {!!labeled && <fieldset><legend>任务类型</legend>
+        {(['classification','regression'] as const).map(kind => <label key={kind}>
+          <input type="radio" checked={(choices.target_kind ?? card.target_kind) === kind}
+            onChange={() => setChoices({...choices, target_kind:kind})}/>
+          {kind === 'classification' ? '分类' : '回归'}</label>)}
+        {card.suggested_target_kind === 'regression' && <small>连续数值列，建议选择回归</small>}
+      </fieldset>}
       {wavelength && <fieldset>
         <legend>波长单位</legend>
         <div className="csv-review-radios">{wavelengthUnits.map(([value, name]) => <label key={value}>
@@ -110,6 +119,8 @@ export function CsvReviewOptions({ card, canAct, choices, setChoices, send }: {
 export default function CsvImportCard({ card, sessionId, canAct, send }: {
   card: Scalars; sessionId?: string; canAct: boolean; send: SendAction;
 }) {
+  const [revision, setRevision] = useState<Scalars>();
+  card = revision ?? card;
   const [preview, setPreview] = useState<ProbePreview>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -168,7 +179,17 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
         {' · '}异常行 {card.irregular_rows ?? 0} · 重复列名 {card.duplicate_column_count ?? 0}</p>}
     {notices.length > 0 && <div className="draft-todo csv-import-checks"><strong>待确认事项</strong>
       <ul>{notices.map((notice, i) => <li key={i}>{notice}</li>)}</ul></div>}
-    <CsvReviewOptions card={card} canAct={canAct} choices={choices} setChoices={setChoices} send={send}/>
+    <CsvReviewOptions card={card} canAct={canAct} choices={choices} setChoices={setChoices} send={async action => {
+      if (action.kind !== 'csv_import_update' || !action.target_kind) return send(action);
+      if (!sessionId || loading) return;
+      setLoading(true);
+      try {
+        setRevision(await spectralTables.call<Scalars>('review', {session_id:sessionId, ui_action:action}));
+        setChoices({});
+        setError('');
+      } catch { setError('无法更新任务类型，请核对目标列与文件版本。'); }
+      finally { setLoading(false); }
+    }}/>
     <details className="draft-details" onToggle={event => { if (event.currentTarget.open) void load(); }}>
       <summary>查看本机前 5 行预览</summary>
       {loading && <p>正在读取本机预览…</p>}
@@ -178,7 +199,7 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
         <tbody>{preview.preview.map((row, i) => <tr key={i}>{row.map((value, j) => <td key={j}>{value}</td>)}</tr>)}</tbody>
       </table></div>}
     </details>
-    <div className="work-actions"><button className="draft-primary" disabled={!canAct || !ready}
+    <div className="work-actions"><button className="draft-primary" disabled={!canAct || loading || !!choices.target_kind || !ready}
       onClick={() => ready && send({ kind: 'csv_import_confirm', operation_ref: String(card.operation_ref),
         review_token: String(card.review_token), ...(next ? { next_intent: next } : {}) })}>确认导入</button></div>
   </section>;

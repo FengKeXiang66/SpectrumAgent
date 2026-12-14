@@ -265,6 +265,8 @@ class InferenceService:
 
     def inspect(self, config, *, check=None, on_file=None, register=True):
         metadata = self.experiments.archive.model_metadata(config.model_id,check=check)
+        if metadata['task_type']=='regression' and config.input.kind=='envi':
+            raise DataError('INFERENCE_INPUT_INVALID','回归不支持整图染色，请先采样为 CSV 或提供 NPZ、MAT')
         spec = config.input
         if spec.kind in ('npz', 'csv'):
             stage = metadata['input_stage']
@@ -469,13 +471,17 @@ class InferenceService:
                             progress(completed_rows=start, total_rows=len(X))
                             responses.append(model.decision_function(X[start:start+8192], model.config.wavelengths_nm))
                         responses = np.concatenate(responses)
-                        prediction = model.classes_[responses.argmax(axis=1)]
+                        prediction = model.classes_[responses.argmax(axis=1)] if len(model.classes_) else responses[:,0]
                         save_arrays(folder / f'{index}.npz', check=check, prediction=prediction, responses=responses)
                         with storage.resolve_write(folder / f'{index}.csv', kind='INFERENCE_CSV').open('w', encoding='utf-8-sig', newline='') as stream:
                             writer = csv.writer(CheckedStream(stream,check))
                             scores = [f'response_{int(label)}' for label in model.classes_] if config.input.kind == 'csv' else []
-                            writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores])
-                            for i, label in enumerate(prediction):
+                            if not len(model.classes_):
+                                writer.writerow([*identifiers,'index','prediction'])
+                                writer.writerows([*(records[i].get(k) for k in identifiers),i,float(v)] for i,v in enumerate(prediction))
+                            else:
+                                writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores])
+                            for i, label in enumerate(prediction if len(model.classes_) else []):
                                 writer.writerow([*(records[i].get(key) for key in identifiers),
                                                  i, int(label), model.config.classes[int(label)],
                                                  *(responses[i] if scores else ())])
@@ -514,6 +520,21 @@ class InferenceService:
                       'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
                                +('未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
                                  if config.input.kind=='envi' else ''))}
+            if not len(model.classes_):
+                values=[]
+                with storage.resolve_write(folder/'predictions.csv',kind='INFERENCE_CSV').open('w',encoding='utf-8-sig',newline='') as stream:
+                    writer=csv.writer(stream)
+                    writer.writerow(['file_index','index','prediction'])
+                    for row in rows:
+                        idx=row['file_index']
+                        with np.load(folder/f'{idx}.npz',allow_pickle=False) as data:
+                            y=data['prediction']
+                        values.append(y)
+                        writer.writerows((idx,i,v) for i,v in enumerate(y))
+                y=np.concatenate(values)
+                result.update(task_type='regression',note='无真值标签，不计算 R²/RMSE；输出为连续回归估计',
+                    distribution=dict(n=len(y),min=float(y.min()),max=float(y.max()),mean=float(y.mean()),std=float(y.std()),
+                                      **dict(zip(['p5','median','p95'],np.percentile(y,[5,50,95]).tolist()))))
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
                                    for path in folder.iterdir() if path.is_file() and path.name not in {'status.json', 'result.json'}}
             for info in images.values():

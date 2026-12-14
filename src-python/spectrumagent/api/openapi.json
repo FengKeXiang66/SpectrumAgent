@@ -6651,7 +6651,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TaskQuery"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TaskQuery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChatReview"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },
@@ -11031,6 +11039,32 @@
                 ],
                 "title": "Header Row"
               },
+              "target_kind": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "classification",
+                      "regression"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Target Kind"
+              },
+              "target_unit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Target Unit"
+              },
               "name": {
                 "anyOf": [
                   {
@@ -11316,6 +11350,21 @@
           "experiments.study_prepare": {
             "additionalProperties": false,
             "properties": {
+              "task_type": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "classification",
+                      "regression"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Task Type"
+              },
               "advice": {
                 "anyOf": [
                   {
@@ -11488,7 +11537,10 @@
                         "plsda",
                         "svm",
                         "rf",
-                        "cnn1d"
+                        "cnn1d",
+                        "plsr",
+                        "svr",
+                        "rfr"
                       ],
                       "type": "string"
                     },
@@ -11519,6 +11571,30 @@
                   }
                 ],
                 "title": "Svm Kernels"
+              },
+              "svr_epsilon": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Svr Epsilon"
+              },
+              "svr_max_iter": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Svr Max Iter"
               },
               "svm_c": {
                 "anyOf": [
@@ -13863,6 +13939,24 @@
         ],
         "title": "CenterAction"
       },
+      "ChatReview": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "ui_action": {
+            "$ref": "#/components/schemas/CsvImportUpdateAction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "ui_action"
+        ],
+        "title": "ChatReview"
+      },
       "CheckMessage": {
         "properties": {
           "request_id": {
@@ -14950,6 +15044,21 @@
       },
       "CsvImportUpdateAction": {
         "properties": {
+          "target_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "classification",
+                  "regression"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Kind"
+          },
           "kind": {
             "type": "string",
             "const": "csv_import_update",
@@ -16010,6 +16119,37 @@
             "minItems": 2,
             "title": "Wavelengths Nm"
           },
+          "task_type": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression"
+            ],
+            "title": "Task Type",
+            "default": "classification"
+          },
+          "target_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Name"
+          },
+          "target_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Unit"
+          },
           "classes": {
             "additionalProperties": {
               "type": "string"
@@ -16085,6 +16225,15 @@
           "model": {
             "oneOf": [
               {
+                "$ref": "#/components/schemas/PLSRConfig"
+              },
+              {
+                "$ref": "#/components/schemas/SVRConfig"
+              },
+              {
+                "$ref": "#/components/schemas/RandomForestRegressorConfig"
+              },
+              {
                 "$ref": "#/components/schemas/PLSDAConfig"
               },
               {
@@ -16103,8 +16252,11 @@
               "mapping": {
                 "cnn1d": "#/components/schemas/CNN1DConfig",
                 "plsda": "#/components/schemas/PLSDAConfig",
+                "plsr": "#/components/schemas/PLSRConfig",
                 "rf": "#/components/schemas/RandomForestConfig",
-                "svm": "#/components/schemas/SVMConfig"
+                "rfr": "#/components/schemas/RandomForestRegressorConfig",
+                "svm": "#/components/schemas/SVMConfig",
+                "svr": "#/components/schemas/SVRConfig"
               }
             }
           },
@@ -16181,7 +16333,6 @@
           "train",
           "test",
           "wavelengths_nm",
-          "classes",
           "preprocessing",
           "model",
           "test_usage"
@@ -18185,6 +18336,44 @@
         ],
         "title": "PLSDAConfig"
       },
+      "PLSRConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "plsr",
+            "title": "Kind",
+            "default": "plsr"
+          },
+          "n_components": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "N Components"
+          },
+          "scale": {
+            "type": "boolean",
+            "title": "Scale"
+          },
+          "max_iter": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Iter"
+          },
+          "tol": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Tol",
+            "default": 1e-06
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "n_components",
+          "scale",
+          "max_iter"
+        ],
+        "title": "PLSRConfig"
+      },
       "PairingAction": {
         "properties": {
           "kind": {
@@ -19230,6 +19419,53 @@
         ],
         "title": "RandomForestConfig"
       },
+      "RandomForestRegressorConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "rfr",
+            "title": "Kind"
+          },
+          "n_estimators": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "N Estimators"
+          },
+          "max_depth": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Depth"
+          },
+          "min_samples_leaf": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Min Samples Leaf",
+            "default": 1
+          },
+          "random_state": {
+            "type": "integer",
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Random State",
+            "default": 42
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "n_estimators"
+        ],
+        "title": "RandomForestRegressorConfig"
+      },
       "ReadSuperpixelsMissing": {
         "properties": {
           "status": {
@@ -19922,6 +20158,65 @@
           "C"
         ],
         "title": "SVMConfig"
+      },
+      "SVRConfig": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "svr",
+            "title": "Kind"
+          },
+          "kernel": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "rbf"
+            ],
+            "title": "Kernel"
+          },
+          "C": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "C"
+          },
+          "epsilon": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Epsilon",
+            "default": 0.1
+          },
+          "gamma": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scale",
+                  "auto"
+                ]
+              },
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              }
+            ],
+            "title": "Gamma",
+            "default": "scale"
+          },
+          "max_iter": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Iter",
+            "default": 20000
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "kernel",
+          "C"
+        ],
+        "title": "SVRConfig"
       },
       "SamPrompt": {
         "properties": {
@@ -21045,6 +21340,7 @@
           "scoring": {
             "type": "string",
             "enum": [
+              "fold_mean_rmse",
               "fold_mean_macro_f1",
               "pooled_oof_sample_macro_f1",
               "pooled_oof_sample_macro_f1_fixed_cohort_v2"
@@ -21540,6 +21836,15 @@
       },
       "TrainingDraft": {
         "properties": {
+          "task_type": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression"
+            ],
+            "title": "Task Type",
+            "default": "classification"
+          },
           "active": {
             "type": "boolean",
             "title": "Active"

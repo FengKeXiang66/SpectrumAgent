@@ -26,8 +26,8 @@ def _vip(X, y, step, default_components):
     components = min(step.n_components or default_components or 8, rank, len(X)-1, X.shape[1])
     if components < 1:
         raise DataError("EXPERIMENT_DEGENERATE", "VIP 波段选择需要至少一个有效训练特征")
-    one_hot = (target[:, None] == np.unique(target)).astype(float)
-    estimator = PLSRegression(n_components=int(components)).fit(X, one_hot)
+    response = target if target.dtype.kind == "f" else (target[:, None] == np.unique(target)).astype(float)
+    estimator = PLSRegression(n_components=int(components)).fit(X, response)
     scores = vip_scores(estimator)
     if scores is None:
         raise DataError("EXPERIMENT_DEGENERATE", "训练子集无法计算有效的 VIP")

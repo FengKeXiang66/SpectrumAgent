@@ -92,6 +92,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
   const planStart = details.indexOf('当前实验方案（修订 ' + String(revision) + '）：');
   const fullPlan = planStart > 0 ? details.slice(planStart) : details;
   return <section className="draft-review" aria-label="当前实验方案">
+    {card.task_type==='regression'&&<strong>连续目标回归 · R² / RMSE / MAE / RPD / Bias</strong>}
     {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
       <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
       <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
@@ -403,8 +404,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                       {studyActive&&<div className="work-actions">
                         <button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
+                        {study.task_type!=='regression'&&<>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>
+                        </>}
                       </div>}
                     </section>
                     : draftContent ? currentDraft ? draftContent : <details className="draft-history">

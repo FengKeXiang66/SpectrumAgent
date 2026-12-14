@@ -124,6 +124,12 @@ const listData = action('查看已导入的数据');
 export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
 const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = action('开始标注尚未标注的数据');
+export const regressionStudy=operator('回归 Study 寻优','在训练集内比较 PLSR、SVR 与随机森林回归，按 CV RMSE 排名');
+export const regressionGroups = [...operatorGroups.slice(0,3),{title:'回归模型',actions:[
+  operator('PLSR','模型改用 PLSR',true), operator('SVR','模型改用 SVR',true),
+  operator('随机森林回归','模型改用随机森林回归',true),regressionStudy,
+]}];
+
 const multistudy = operatorGroups[4].actions[0];
 const backToTraining = action('返回修改预处理与训练方案', '回到训练方案编辑');
 
@@ -227,7 +233,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'study_preview':
       return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
         action(study?.exploratory ? '确认探索性寻优' : '确认寻优'),
-        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), multistudy, backToTraining, action('取消寻优'));
+        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, action('取消寻优'));
     case 'study_completed':
       return guide('archived_result', 4, '寻优结果已保存，可选择候选进行正式训练。',
         action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);

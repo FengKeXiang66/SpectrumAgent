@@ -83,6 +83,10 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
       <div className="work-actions" role="group" aria-label="体检视角">{(Object.keys(views) as ProfileView[]).map(key=>
         <button key={key} type="button" aria-pressed={key===view} onClick={()=>onView?.(key)}>{views[key]}</button>)}</div>
     </>}
+    {profile.target_distribution&&<section><strong>连续目标分布</strong>
+      <p>{profile.target_distribution.n} 个有效值 · 均值 {profile.target_distribution.mean?.toFixed(4)} · 标准差 {profile.target_distribution.std?.toFixed(4)}</p>
+      <p>最小 / 中位 / 最大 · {profile.target_distribution.min} / {profile.target_distribution.median} / {profile.target_distribution.max}
+        · 缺失 {profile.target_distribution.missing} · 非有限 {profile.target_distribution.nonfinite}</p></section>}
     <p>有效观测 {profile.valid_count.toLocaleString()} / {profile.total_count.toLocaleString()} · {processed ? comparison.output_feature_count : profile.feature_count} 个特征
       {range ? ' · '+range.map(number).join('–')+' nm' : ' · 按特征序号显示'}</p>
     {!processed&&<p>{profile.sg_ready ? '波长等距，可继续核对 SG 窗口等参数。'

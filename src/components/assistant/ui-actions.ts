@@ -33,7 +33,7 @@ export type UiAction =
       mapping: { source_ref: string; sample_id: string }[]; mapping_csv?: string | null }
   | { kind: 'split_action'; action: 'view' | 'confirm' | 'baseline'; split_id?: string }
   | { kind: 'center_action'; action: 'verify' | 'train'; preview_id?: string }
-  | { kind: 'csv_import_update'; source_ref: string; expected_sha256: string; target_col_ref?: string;
+  | { kind: 'csv_import_update'; source_ref: string; expected_sha256: string; target_col_ref?: string; target_kind?: 'classification' | 'regression';
       unlabeled_confirmed?: boolean; wavelength_unit?: 'nm'|'um';
       values_stage?: 'raw_dn'|'reflectance'|'absorbance'|'preprocessed'|'unknown';
       ordinary_without_complete_batches?: boolean; next_intent?: 'training'|'inference' }

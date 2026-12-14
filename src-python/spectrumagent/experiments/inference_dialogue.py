@@ -362,7 +362,8 @@ class InferenceDialogue:
             details['模型 SHA-256'] = model['sha256']
             details['复用的模型参数'] = {key:model[key] for key in ('preprocessing','parameters','wavelengths_nm')}
         score_definition = (model or {}).get('score_definition', SCORE_DEFINITIONS['plsda'])
-        science = '复用已拟合模型。无真值标签时不输出准确率。'+SCORE_NOTES[score_definition]
+        science = ('复用已拟合模型。无真值标签，不计算 R²/RMSE。' if score_definition=='continuous_estimate'
+                   else '复用已拟合模型。无真值标签时不输出准确率。')+SCORE_NOTES[score_definition]
         if shown.get('input',{}).get('kind')=='envi':
             science += ' 整图邻域可能跨材质边界，前景筛除与闭集分类均不能识别未知类别。'
         def display(label, value):
@@ -441,7 +442,8 @@ class InferenceDialogue:
                 lines += ['按物理波长匹配已有波段；无真值时只输出分类与各类响应。']
             plan='\n'.join(lines)
             plan += '\n复用训练时已拟合预处理：'+json.dumps(model['preprocessing'],ensure_ascii=False)
-            plan += '\n只执行推理，不重新训练。无真值标签，不输出准确率。'+SCORE_NOTES[model['score_definition']]
+            plan += ('\n无真值标签，不计算 R²/RMSE。' if model.get('task_type')=='regression' else
+                     '\n只执行推理，不重新训练。无真值标签，不输出准确率。')+SCORE_NOTES[model['score_definition']]
             if config.input.kind=='envi':
                 plan += '\n整图推理无训练ROI材质隔离，邻域可能跨材质边界；只输出已知类别，未实现背景或未知类拒识。'
             question = '请核对模型、数据与方案；单独回复“确认推理”后执行。'

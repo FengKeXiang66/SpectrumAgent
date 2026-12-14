@@ -202,7 +202,7 @@ def _semantics(adapter, op, variant):
         'continuum': 'band_index 上 upper hull/端点直线；convex_hull/linear；零包络或非有限行变 NaN' if image else 'band_index 上 upper hull/端点直线；convex_hull/endpoints；abs(baseline)<=epsilon 或非有限结果拒绝',
         'absorbance': '-log10；clip 默认true、epsilon默认1e-6；表格须声明 reflectance，实验输入语义由调用者负责',
         'band_aggregate': '按目标数等分连续波段、按固定宽度分箱或按显式区间选取；逐谱取均值或中位数，冻结索引和原波长均值作为中心',
-        'band_select': 'VIP：训练标签至少两类，PLS VIP 稳定降序筛 threshold/top_k 后至少2列；SPA：中心化矩阵薄 QR、多起点逐次投影，要求足够独立列；冻结升序索引，保持物理波长',
+        'band_select': 'VIP：分类训练标签至少两类，回归直接拟合有限连续目标，PLS VIP 稳定降序筛 threshold/top_k 后至少2列；SPA：中心化矩阵薄 QR、多起点逐次投影，要求足够独立列；冻结升序索引，保持物理波长',
     }[op]
     if adapter == 'preprocess.image_run' and op == 'standardize' and variant.get('method') == 'standard':
         detail += '；run 分块使用 sum/squares 计算 sqrt(max(E[x²]-E[x]²,0)) 并对精确常数列置零；不替换为纯矩阵 std 算法'

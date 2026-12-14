@@ -273,7 +273,7 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
 
 
 @pytest.mark.parametrize(('target','bad','code'),[
-    ('regression',None,'CSV_CLASSIFICATION_REQUIRED'),('none',None,'CSV_CLASSIFICATION_REQUIRED'),
+    ('regression','missing','CSV_MISSING_TARGETS'),('none',None,'CSV_CLASSIFICATION_REQUIRED'),
     ('classification','missing','CSV_MISSING_LABELS'),('classification','nonfinite','CSV_NONFINITE')])
 def test_invalid_csv_training_does_not_replace_draft(csv_env,tmp_path,target,bad,code):
     app,worker,caller = csv_env

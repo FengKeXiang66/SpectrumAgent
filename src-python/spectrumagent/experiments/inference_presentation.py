@@ -51,6 +51,8 @@ def display_groups(document, model, waiting=False):
     field('模型与输入','归档模型',document,'model_id',
           lambda value:f"{model['name']} · {value[:8]}" if model else value[:8])
     parameters = model.get('parameters') or {}
+    if parameters.get('kind') in ('plsr','svr','rfr'):
+        field('模型与输入','回归模型',parameters,'kind',str.upper)
     if parameters.get('kind') == 'cnn1d':
         field('模型与输入','模型类型',parameters,'kind',lambda _: f"1D-CNN · {parameters['epochs']} 轮")
     field('模型与输入','输入格式',spec,'kind',lambda value:{'npz':'NPZ / MAT 光谱','envi':'ENVI 原图','csv':'CSV 光谱表'}.get(value,value))

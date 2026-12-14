@@ -92,7 +92,8 @@ class SGDraft(ToolInput):
 
 
 class ModelDraft(ToolInput):
-    kind: Literal["plsda", "svm", "rf", "cnn1d"] | None = None
+    epsilon: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    kind: Literal["plsda", "svm", "rf", "cnn1d","plsr","svr","rfr"] | None = None
     n_components: int | None = None
     scale: bool | None = None
     max_iter: int | None = Field(default=None, description='PLS-DA 的正整数迭代上限，或 SVM 的迭代上限（100–1000000，默认 20000）。')
@@ -205,6 +206,9 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
+    task_type: Literal['classification','regression'] | None = None
+    target_name: str | None = None
+    target_unit: str | None = None
     expected_revision: Annotated[int, Field(ge=0)]
     reset: bool = False
     name: str | None = None
@@ -243,6 +247,8 @@ class CsvProbe(ToolInput):
 
 
 class CsvImportDraft(CsvProbe):
+    target_kind: Literal['classification','regression'] | None = None
+    target_unit: str | None = None
     name: Annotated[str, Field(min_length=1,max_length=100)] | None = None
     feature_col_start: ColumnRef | None = None
     feature_col_end: ColumnRef | None = None
@@ -291,6 +297,9 @@ class WorkspaceSplit(ToolInput):
 
 
 class ArchiveSplit(AdviceOnly):
+    task_type: Literal['classification','regression'] | None = None
+    target_name: str | None = None
+    target_unit: str | None = None
     source_ref: Reference
     spectra_key: str
     labels_key: str
@@ -395,7 +404,7 @@ def register_experiments(registry, dialogue):
             from ..single_loop import redact_values
             result = manager.result(owner, state['study_id'])
             summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
-            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'error') if key in row}
+            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error') if key in row}
                     for row in result['candidates'][:args.limit]]
             summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
         return summary

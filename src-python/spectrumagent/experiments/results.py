@@ -12,6 +12,7 @@ from .report import split_warning_banner
 PLOTS = ('train_input.png', 'train_processed.png', 'test_input.png', 'test_processed.png')
 FILES = ('metrics.json', 'curves.json', 'config.json', 'sources.json', *PLOTS)
 OPTIONAL_PLOTS = ('wavelength_importance.png',)
+REGRESSION_PLOTS = ('regression_scatter.png', 'regression_residuals.png')
 OPTIONAL_FILES = ('wavelength_importance.json', *OPTIONAL_PLOTS)
 LIMIT = 16 * 1024 * 1024
 
@@ -49,7 +50,7 @@ class ExperimentResults:
         scores = json.loads(self.read(record, 'metrics.json'))
         checks = record.get('split_checks') or {'status':'unavailable'}
         optional = {key: record[key] for key in ('wavelength_importance', 'processed_wavelengths_nm') if key in record}
-        return {**optional, 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
+        return {**optional, 'task_type':record['config'].get('task_type','classification'), 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
                 'metrics': scores, 'classes': record['config']['classes'],
                 'processed_axis': 'component' if any(step['op'] == 'pca' for step in record['config']['preprocessing']) else 'wavelength_nm',
@@ -61,7 +62,7 @@ class ExperimentResults:
                 'model': self.service.archive.model_metadata(record['experiment_id'])}
 
     def plot(self, owner, task_id, name, *, experiment_id=None):
-        if name not in PLOTS + OPTIONAL_PLOTS:
+        if name not in PLOTS + OPTIONAL_PLOTS + REGRESSION_PLOTS:
             raise DataError('EXPERIMENT_ARTIFACT_NOT_FOUND', '只能读取本实验的代表性曲线与关键波段贡献图')
         data = self.read(self.record(owner, task_id, experiment_id=experiment_id), name)
         if len(data) > 4 * 1024 * 1024:
@@ -85,6 +86,9 @@ class ExperimentResults:
         artifacts = record.get('artifacts') or {}
         plots = PLOTS + tuple(name for name in OPTIONAL_PLOTS if name in artifacts)
         extra_files = tuple(name for name in OPTIONAL_FILES if name in artifacts)
+        if record['config'].get('task_type') == 'regression':
+            plots += REGRESSION_PLOTS
+            extra_files += REGRESSION_PLOTS
         report_size = len(report.encode('utf-8'))
         embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in plots)
         if embedded_size <= LIMIT:

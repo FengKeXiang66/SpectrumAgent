@@ -196,6 +196,17 @@ def roi_maps(path, shape, classes, header_hash=None):
     return regions, labels
 
 
+def continuous(values):
+    from .mat_io import as_1d_vector
+    try:
+        vector = as_1d_vector(values, '连续目标')
+        if vector.dtype.kind in 'iuf' and np.isfinite(vector).all():
+            return vector.astype(np.float64)
+    except ValueError:
+        pass
+    raise DataError('EXPERIMENT_TARGET_INVALID', '回归目标必须是一维有限数值，不能包含缺失值')
+
+
 def archives(spec, target, classes, check=None):
     arrays, labels, origins, manifest, seen = [], [], [], {}, set()
     for value in spec.paths:
@@ -214,7 +225,7 @@ def archives(spec, target, classes, check=None):
                 keys.append(spec.groups_key)
             archive = load_archive_arrays(path, keys, check=check)
             X = spectra_matrix(archive[spec.spectra_key])
-            y = archive_labels(archive[spec.labels_key], classes)
+            y = archive_labels(archive[spec.labels_key], classes) if classes else continuous(archive[spec.labels_key])
             waves = wavelengths_nm(archive[spec.wavelengths_key], spec.wavelength_unit)
             if waves.shape != (len(target),) or not np.array_equal(waves, target):
                 raise DataError("EXPERIMENT_AXIS_INVALID", "冻结光谱波长轴不匹配，不能按列号猜测")
@@ -408,8 +419,8 @@ def load_input(spec, target, classes, progress=None):
     except (OSError, KeyError, TypeError) as error:
         raise DataError("EXPERIMENT_INPUT_INVALID", "无法按声明读取输入", reason=str(error)) from error
     if (data.X.ndim != 2 or data.X.shape != (len(data.y), len(target)) or data.y.ndim != 1
-            or not len(data.y) or data.X.dtype.kind not in "iuf" or data.y.dtype.kind not in "iu"
-            or not np.isfinite(data.X).all() or not np.isin(data.y, list(classes)).all()):
+            or not len(data.y) or data.X.dtype.kind not in "iuf" or (classes and data.y.dtype.kind not in "iu")
+            or not np.isfinite(data.X).all() or (classes and not np.isin(data.y, list(classes)).all())):
         raise DataError("EXPERIMENT_INPUT_INVALID", "需要有限二维光谱、同长整数标签和声明类别")
     check_sources(data.sources, progress)
     return data

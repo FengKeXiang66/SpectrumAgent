@@ -294,7 +294,8 @@ def describe(document, *, wavelengths_nm=None):
                 spatial = f'空间邻域：{neighborhood}×{neighborhood}（各标注区域内互不重叠，能取尽取）'
         lines.append('  ' + spatial + '；评价单位：' + unit_names.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
-    lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in classes) or '待补充'))
+    if document.get('task_type')=='regression':lines.append('回归目标：'+(document.get('target_name') or 'y'))
+    else:lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in classes) or '待补充'))
     operations = {'savgol': 'SG', 'l2': 'L2归一化', 'center': '训练集均值中心化', 'standard_scale': '训练集标准化', 'snv': 'SNV', 'pca': 'PCA',
                   'absorbance': '吸光度变换', 'msc': '训练集参考MSC', 'continuum': '连续统去除',
                   'band_select': '训练集特征波段选择'}
@@ -341,7 +342,12 @@ def describe(document, *, wavelengths_nm=None):
                      f"叶节点最少样本 {model.get('min_samples_leaf', 1)}，类别权重 {model.get('class_weight') or '无'}，"
                      f"随机种子 {model.get('random_state', 42)}")
     else:
-        lines.append('PLS-DA：潜变量 ' + str(model.get('n_components', '待补充')) + '，内部缩放 ' + str(model.get('scale', '待补充'))
+        if model.get('kind') in ('svr','rfr','plsr'):
+            labels = dict(n_components='潜变量', scale='内部缩放', max_iter='最大迭代', tol='容差',
+                          kernel='核函数', epsilon='不敏感区间', n_estimators='树数', max_depth='最大深度',
+                          min_samples_leaf='叶节点最少样本', random_state='随机种子')
+            lines.append(kind.upper()+'：'+'，'.join(f'{labels.get(k,k)} {v}' for k,v in model.items() if k!='kind'))
+        else:lines.append('PLS-DA：潜变量 ' + str(model.get('n_components', '待补充')) + '，内部缩放 ' + str(model.get('scale', '待补充'))
                      + '，最大迭代 ' + str(model.get('max_iter', '待补充')) + '，收敛容差 ' + str(model.get('tol', 1e-6)))
     axis = document.get('axis', {})
     if axis.get('kind') == 'grid':
@@ -764,7 +770,9 @@ class ExperimentDialogue:
             # PLS defaults/base parameters for the legacy PLS-only search.
             current_model = document.get('model') or {}
             params = dict(n_components=1, scale=False, max_iter=1000)
-            if current_model.get('kind', 'plsda') == 'plsda':
+            if document.get('task_type')=='regression':
+                params['kind']='plsr'
+            if current_model.get('kind', 'plsda') in ('plsda','plsr'):
                 params.update({key: current_model[key] for key in ('scale', 'max_iter', 'tol')
                                if current_model.get(key) is not None})
             document.update(name=document.get('name') or '训练集寻优', preprocessing=[],
@@ -1158,7 +1166,8 @@ class ExperimentDialogue:
             summary.append(f"项目 CSV：{csv['table_name']} · 训练 {sizes['train']} 行 · "+
                            (f"测试 {sizes['test']} 行" if 'test' in sizes else '测试待划分'))
             summary.append(document['notes'])
-            summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
+            if document.get('task_type') != 'regression':
+                summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
             pictures = [f"第 {item['number']} 组 · {item['name']} · " + '、'.join(
                 f'{name} {count} 行' for name,count in item['counts'].items()) for item in csv['groups']]
         if document.get('workspace_selection'):
@@ -1180,6 +1189,11 @@ class ExperimentDialogue:
             if sizes:
                 summary.append(' · '.join(sizes))
         detail = document.get('split_preview')
+        if document.get('task_type')=='regression':
+            summary.append('连续回归 · '+(document.get('target_name') or 'y')+' '+(document.get('target_unit') or ''))
+            for role,title in [('train','训练'),('test','测试')]:
+                if detail and role+'_range' in detail:
+                    summary.append(f"{title} {detail[role+'_total']} 条 · 目标范围 {detail[role+'_range']}")
         workspace = bool(document.get('workspace_selection'))
         if document.get('test') and (counts or workspace or detail):
             from .split_detail import describe_split, image_split
@@ -1207,7 +1221,7 @@ class ExperimentDialogue:
             details = [line.partition('：')[2] for line in preprocessing]
             summary.append('预处理：' + ' → '.join(text if text.startswith('波段聚合') else text.split('，', 1)[0]
                                                 for text in details))
-        model = next((line for line in plan_lines if line.startswith(('PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
+        model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:
             summary.append(model.split('，', 1)[0])
         checks = view.get('split_checks')
@@ -1225,7 +1239,7 @@ class ExperimentDialogue:
         changes = draft_changes(json.loads(previous) if previous else None, document)
         if (delta := view.get('auto_delta_nm')) is not None:
             changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
-        result = dict(draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
+        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
         if detail and document.get('test'):
@@ -1452,6 +1466,14 @@ class ExperimentDialogue:
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = merge(base, patch)
+        regression = document.get('task_type', 'classification') == 'regression'
+        kind = (document.get('model') or {}).get('kind')
+        if document.get('csv_selection') and document.get('task_type', 'classification') != base.get('task_type', 'classification'):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '项目 CSV 的任务类型由导入时确认的目标列决定')
+        if regression and any((document.get(role) or {}).get('kind') == 'roi_images' for role in ('train', 'test')):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
+        if kind and regression != (kind in ('plsr', 'svr', 'rfr')):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '分类与回归模型不可混用')
         if document.get('split_preview') and not document.get('csv_selection'):
             if any(document.get(key) != base.get(key) for key in ('train', 'test', 'classes')):
                 document.pop('split_preview')
@@ -1687,7 +1709,7 @@ class ExperimentDialogue:
         summary.update({'same_' + key: value for key, value in comparison['checks'].items()})
         for prefix, scores in zip(('first', 'second'), comparison['metrics']):
             for role in ('train', 'test'):
-                for key in ('n', 'correct', 'accuracy', 'macro_f1', 'kappa', 'evaluation_unit', 'purpose'):
+                for key in ('n', 'correct', 'accuracy', 'macro_f1', 'kappa', 'r2', 'rmse', 'mae', 'bias', 'rpd', 'evaluation_unit', 'purpose'):
                     if key in scores[role]:
                         summary[f'{prefix}_{role}_{key}'] = scores[role][key]
         return summary

@@ -161,6 +161,7 @@ class CenterAction(ToolInput):
 
 
 class CsvImportUpdateAction(ToolInput):
+    target_kind: Literal['classification', 'regression'] | None = None
     kind: Literal['csv_import_update']
     source_ref: Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
     expected_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]

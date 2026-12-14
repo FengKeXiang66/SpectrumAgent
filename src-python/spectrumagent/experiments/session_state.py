@@ -15,6 +15,7 @@ class Confirmation(BaseModel):
 
 
 class TrainingDraft(BaseModel):
+    task_type: Literal['classification','regression'] = 'classification'
     active: bool
     revision: int
     ready: bool
@@ -132,7 +133,7 @@ def missing_labels(db, project_id, pairs):
 
 
 def candidate_count(options):
-    pls = len(options.get('components', [])) if 'plsda' in options.get('model_kinds', ['plsda']) else 0
+    pls = len(options.get('components', [])) if {'plsda','plsr'}.intersection(options.get('model_kinds', ['plsda'])) else 0
     return len(options.get('preparations', [])) * (pls + len(options.get('other_models', [])))
 
 
@@ -201,10 +202,10 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
         confirm = db.execute('SELECT flow,revision,plan_id FROM experiment_confirmation WHERE session_id=?', (sid,)).fetchone()
         train = db.execute("""SELECT revision,active,reviewed_revision,review_turn,run_status,experiment_id,
             json_array_length(document_json,'$.preprocessing'),json_type(document_json,'$.test'),
-            json_extract(document_json,'$.train.kind'),json_type(document_json,'$.csv_selection')
+            json_extract(document_json,'$.train.kind'),json_type(document_json,'$.csv_selection'),json_extract(document_json,'$.task_type')
             FROM experiment_dialogue WHERE session_id=? AND document_json!='{}'""", (sid,)).fetchone()
         if train:
-            rev, active, reviewed, token, status, experiment, processing, test, kind, csv = train
+            rev, active, reviewed, token, status, experiment, processing, test, kind, csv, task_type = train
             task = db.execute('SELECT task_id,status FROM experiment_task WHERE session_id=? AND revision=?',
                               (sid, rev)).fetchone()
             if task:
@@ -213,7 +214,7 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
                 experiment = None
             s.latest_experiment_id = s.latest_experiment_id or experiment
             ready = bool(active and status == 'idle' and reviewed == rev and confirm == ('experiment', rev, token))
-            s.training_draft = TrainingDraft(active=bool(active), revision=rev, ready=ready, has_preprocessing=bool(processing),
+            s.training_draft = TrainingDraft(task_type=task_type or 'classification', active=bool(active), revision=rev, ready=ready, has_preprocessing=bool(processing),
                 needs_test=test != 'object', input_kind='csv' if csv else kind, run_status=status,
                 experiment_id=experiment, task_id=task[0] if task else None)
             if ready:

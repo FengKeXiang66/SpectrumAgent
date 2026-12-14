@@ -4,19 +4,19 @@ import numpy as np
 from spectrumagent.data import DataError
 
 
-SCORE_DEFINITIONS = {
+SCORE_DEFINITIONS = {**dict.fromkeys(("plsr","svr","rfr"),"continuous_estimate"),
     "plsda": "uncalibrated_pls_response",
     "svm": "uncalibrated_svm_margin",
     "rf": "rf_tree_vote_fraction",
     "cnn1d": "uncalibrated_cnn_logit",
 }
-SCORE_NOTES = {
+SCORE_NOTES = {"continuous_estimate":"输出为连续回归估计。",
     SCORE_DEFINITIONS["plsda"]: "PLS响应不是概率。",
     SCORE_DEFINITIONS["svm"]: "SVM 决策分数不是概率。",
     SCORE_DEFINITIONS["cnn1d"]: "1D-CNN 输出为网络原始分类响应（logits），未经概率校准。",
     SCORE_DEFINITIONS["rf"]: "随机森林分数为各树叶节点类别频率的平均值，未经概率校准。",
 }
-MODEL_NAMES = {"plsda": "PLS-DA", "svm": "SVM", "rf": "随机森林", "cnn1d": "1D-CNN"}
+MODEL_NAMES = {"plsr":"PLSR","svr":"SVR","rfr":"随机森林回归","plsda": "PLS-DA", "svm": "SVM", "rf": "随机森林", "cnn1d": "1D-CNN"}
 SVM_MAX_ITER = 20_000
 
 
@@ -26,7 +26,13 @@ def svm_convergence_warning(max_iter):
 
 def make_estimator(kind, parameters):
     parameters = {key: value for key, value in parameters.items() if key != "kind"}
-    if kind == "plsda":
+    if kind == "svr":
+        from sklearn.svm import SVR
+        return SVR(**parameters)
+    if kind == "rfr":
+        from sklearn.ensemble import RandomForestRegressor
+        return RandomForestRegressor(**parameters,n_jobs=1)
+    if kind in ("plsda","plsr"):
         from sklearn.cross_decomposition import PLSRegression
         return PLSRegression(**parameters)
     if kind == "svm":
@@ -49,6 +55,11 @@ def fit_estimator(estimator, kind, features, y, classes, *, check=None):
 
 
 def responses_for(estimator, kind, features, classes):
+    if kind in ("plsr","svr","rfr"):
+        values = np.asarray(estimator.predict(features),dtype=float).reshape(-1,1)
+        if len(values)!=len(features) or not np.isfinite(values).all():
+            raise DataError("EXPERIMENT_DEGENERATE","回归预测非有限或维度异常")
+        return values
     if kind == "svm":
         margins = np.asarray(estimator.decision_function(features), dtype=np.float64)
         if margins.ndim == 1:

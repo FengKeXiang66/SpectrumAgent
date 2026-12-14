@@ -26,10 +26,18 @@ function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps
     }).catch(()=>{if(active)setError('曲线读取失败或产物校验未通过。');});
     return()=>{active=false;};
   },[sessionId,taskId,experimentId,name,enabled,retry,projectId]);
-  const alt=name==='wavelength_importance.png'?'关键波段权重图':
+  const alt=name==='regression_scatter.png'?'实测与预测散点图':name==='regression_residuals.png'?'残差图':name==='wavelength_importance.png'?'关键波段权重图':
     name.includes('processed')?'各类别处理后均值与标准差曲线':'各类别输入均值与标准差曲线';
   return error?<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取曲线</button></p>
     :image?<img className="experiment-plot" alt={alt} src={image}/>:<p role="status">正在读取已保存的曲线…</p>;
+}
+
+export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}) {
+  return <div className="experiment-table"><table><caption>回归指标 · 残差为预测减实测</caption>
+    <thead><tr>{['数据','观测数','R²','RMSE','MAE','RPD','Bias'].map(label=><th key={label}>{label}</th>)}</tr></thead>
+    <tbody>{(['train','test'] as const).map(role=><tr key={role}><th>{role==='train'?'训练':'测试'}</th>
+      <td>{metrics[role].n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
+        <td key={k}>{metrics[role][k]?.toFixed(4)??'—'}</td>)}</tr>)}</tbody></table></div>;
 }
 
 function WavelengthImportance({result,...reference}:ResultProps & {result:ExperimentResult}) {
@@ -37,6 +45,7 @@ function WavelengthImportance({result,...reference}:ResultProps & {result:Experi
   if (!importance) return null;
   const vip=importance.method==='plsda_vip';
   const labels:Record<string,[string,string]>={
+    plsr_vip:['PLSR 波段贡献','VIP'],svr_linear_weight:['线性 SVR 波段权重','权重'],rfr_importance:['随机森林回归重要性','重要性'],
     plsda_vip:['关键波段贡献（VIP）','VIP'],
     rf_gini_importance:['随机森林波段重要性','基尼重要性'],
     svm_linear_weight:['线性 SVM 波段权重','权重范数'],
@@ -117,7 +126,8 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   if(error)return <p role="alert">{error}<button disabled={!enabled} onClick={()=>setRetry(x=>x+1)}>重新读取结果</button></p>;
   if(!result)return <p role="status">正在读取本地实验结果…</p>;
   const reference=experimentId!==undefined?{experimentId,projectId}:{taskId};
-  const score=result.metrics[role],max=Math.max(1,...score.confusion.flat());
+  const regression=result.task_type==='regression';
+  const score=result.metrics[role],max=regression?1:Math.max(1,...score.confusion.flat());
   return <section className="experiment-results" aria-label="实验结果">
     <h4>{result.name} · 训练与测试结果</h4>
     <p>实验 {result.experiment_id.slice(0,8)}。下列数值直接读取已保存产物，不重新训练。</p>
@@ -133,6 +143,13 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <p>模型保留训练时拟合的预处理参数。推理复用此方案，不重新训练。</p>
     </details>
     {!projectId&&<InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>}
+    {regression?<><RegressionScores metrics={result.metrics}/>
+      {['regression_scatter','regression_residuals','train_input','test_input','train_processed','test_processed'].map(name=>
+        <details key={name} open={name.startsWith('regression')}><summary>{name==='regression_scatter'?'实测与预测':name==='regression_residuals'?'残差':
+          (name.startsWith('train')?'训练':'测试')+(name.endsWith('input')?'输入':'处理后')+'整体均值 ± 标准差'}</summary>
+        <Plot {...reference} sessionId={sessionId} enabled={enabled} name={name+'.png'}/></details>)}
+      {result.model.parameters.kernel==='rbf'&&<p>RBF SVR 无直接线性波段权重。</p>}
+    </>:<>
     <div role="group" aria-label="评价数据选择">
       <button aria-pressed={role==='train'} onClick={()=>setRole('train')}>训练集拟合</button>
       <button aria-pressed={role==='test'} onClick={()=>setRole('test')}>测试数据</button>
@@ -160,12 +177,13 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <p>处理后使用冻结入选的 {result.processed_wavelengths_nm.length} 个物理波段。</p>}
     <Plot sessionId={sessionId} {...reference} name={`${role}_${stage}.png`} enabled={enabled}/>
     <p>图例编号：{Object.entries(result.classes).map(([id,name])=>`${id}=${name}`).join('，')}</p>
+    </>}
     <WavelengthImportance sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
     {!projectId&&<><button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>
     <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
-    <p>导出包包含报告、指标、混淆矩阵、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p></>}
+    <p>导出包包含报告、指标、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p></>}
     <div role="group" aria-label="后续操作">
-      {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>解释测试混淆情况</button>
+      {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':'解释测试混淆情况'}</button>
         <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button></>}
       {onInfer&&<button disabled={!enabled} onClick={()=>onInfer(result.model.model_id)}>使用此模型推理</button>}
     </div>

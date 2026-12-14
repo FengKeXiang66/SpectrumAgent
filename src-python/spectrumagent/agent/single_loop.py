@@ -67,19 +67,20 @@ def source_path_key(path):
     return windows if windows.is_absolute() else path
 
 
-CORE_PROMPT = """你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
-按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类推理；annotation 标注和标签；admin 数据源、导入、删除和系统设置。
+CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差为预测减实测，正 Bias 表示平均高估。
+你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
+按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类与回归训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类与连续回归推理；annotation 标注和标签；admin 数据源、导入、删除和系统设置。
 分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。未指定来源时优先体检活跃训练草稿的训练侧，工具返回 needs_source 时再请用户选择项目 CSV。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
-用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。已标注 ENVI 采样为 CSV/NPZ 是与训练并列的轻数据流程，展开 experiment 调用 experiments.sampling_draft，仅生成待审阅方案，须用户亲自点击确认执行采样。
+用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；目标列用于回归须用户明确声明 target_kind=regression，连续列建议不等于用户确认。清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。已标注 ENVI 采样为 CSV/NPZ 是与训练并列的轻数据流程，展开 experiment 调用 experiments.sampling_draft，仅生成待审阅方案，须用户亲自点击确认执行采样。
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
 RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
-回答指标、过拟合或训练与测试差异时，用 experiments.explain_result(topic="result") 读取事实，直接针对用户问题作答，无需先调用 history_select 打开整张结果卡。混淆行是真值，counts 按 labels 的预测类顺序排列。不能单凭分数推断原因。
+回答指标、过拟合或训练与测试差异时，用 experiments.explain_result(topic="result") 读取事实，直接针对用户问题作答，无需先调用 history_select 打开整张结果卡。回归比较 R²、RMSE、MAE、Bias 和 RPD，正 Bias 为平均高估。回归权重解读用 coefficients，RBF SVR 无逐波段线性权重。分类混淆行是真值，counts 按 labels 的预测类顺序排列。不能单凭分数推断原因。
 解读 PLS-DA 回归系数/VIP、随机森林波段重要性、线性 SVM 波段权重或 1D-CNN 均用 experiments.explain_result(topic="coefficients") 核对。1D-CNN 无直接线性波段权重，如实说明。
 解读当前刚完成的实验可省略 experiment_id 或使用 current_experiment_id。禁止把步骤日志中的 experiment_task_id 当作 experiment_id。
 实物报告通过 experiments.sample_evaluation_get 打开表单，不先调用 experiments.history_select。续答沿用当前表单的实验编号与修订号；用户明确声明后才 experiments.sample_evaluation_update。IMAGE 为一图一物，MAPPED 需完整实物映射，MIXED 为一图多物不适用；不猜物理定义。"""
@@ -127,10 +128,10 @@ def draft_metadata(dialogue, owner):
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
     summary = {'revision': draft.get('revision', 0), 'run_status': draft.get('run_status', 'idle'),
                'plan': describe(document),
-               **{key: document[key] for key in ('preprocessing', 'model', 'classes', 'test_usage') if key in document}}
+               **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'classes', 'test_usage') if key in document}}
     if csv:
         def counts(values):
-            return {labels[name]: count for name, count in values.items()}
+            return {labels.get(name, '观测'): count for name, count in values.items()}
         summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
             'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
     waves = document.get('wavelengths_nm') or (document.get('axis') or {}).get('wavelengths_nm')
@@ -153,6 +154,9 @@ def archived_result_facts(result):
     metrics = {}
     for role in ('train', 'test'):
         score = result['metrics'][role]
+        if 'rmse' in score:
+            metrics[role] = {k:score[k] for k in ('n','r2','rmse','mae','bias','rpd','purpose') if k in score}
+            continue
         labels = score['confusion_labels']
         metrics[role] = {key: score[key] for key in ('n', 'correct', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')
                          if key in score}
@@ -160,7 +164,7 @@ def archived_result_facts(result):
             {'true_label': label, 'counts': row} for label, row in zip(labels, score['confusion'])]}
     config = result['config']
     model = config['model']
-    return {'experiment_id': result['experiment_id'], 'metrics': metrics, 'classes': config['classes'],
+    return {'experiment_id': result['experiment_id'], 'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': config['classes'],
             'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
             'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
 
@@ -266,7 +270,7 @@ def register_tools(registry, dialogue):
                     kernel_name = {'linear': '线性', 'rbf': 'RBF 核'}.get(model.get('kernel'), '')
                     model_name = f'{kernel_name} {model_name}'.strip()
                 lines = [f'归档实验 {identifier[:8]} · {model_name}', f'预处理 {processing}']
-                score_label = {'rf_gini_importance': '基尼重要性', 'svm_linear_weight': '权重范数'}
+                score_label = {'rf_gini_importance': '基尼重要性', 'plsr_vip':'PLSR VIP', 'svr_linear_weight':'线性 SVR 权重', 'rfr_importance':'随机森林回归重要性', 'svm_linear_weight': '权重范数'}
                 label = score_label.get((importance or {}).get('method'))
                 if label:
                     lines.append(f"共 {importance['band_count']} 个波段。Top-10 重要波长与{label}")
@@ -280,8 +284,8 @@ def register_tools(registry, dialogue):
                         lines.append(NO_LINEAR_WEIGHTS)
                     elif any(step['op'] == 'pca' for step in config['preprocessing']):
                         lines.append('PCA 分量属于变换后的特征空间，无法直接对应原始波长权重。')
-                    elif kind == 'svm' and model.get('kernel') == 'rbf':
-                        lines.append('RBF 核 SVM 无直接对应原始波长的线性权重。')
+                    elif kind in ('svm','svr') and model.get('kernel') == 'rbf':
+                        lines.append(f'RBF 核 {kind.upper()} 无直接对应原始波长的线性权重。')
             return {'topic': 'coefficients', 'answer': '\n'.join(lines), 'archived_experiment_id': identifier, 'status': 'succeeded'}
         if not args.experiment_id and (focus is None or focus[0] == 'inference'):
             inference = dialogue.inference.read(owner) if focus is None else None

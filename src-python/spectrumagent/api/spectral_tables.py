@@ -2,6 +2,7 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 from spectrumagent.experiments.schema import Step
+from spectrumagent.agent.ui_actions import CsvImportUpdateAction
 from spectrumagent.spectral_tables import SpectralTables
 from spectrumagent.data import DataError
 from spectrumagent.csv_store.models import Prepare, Commit, TaskQuery, Download, DatasetQuery
@@ -16,6 +17,11 @@ from starlette.responses import Response
 
 class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+
+class ChatReview(Input):
+    session_id: str
+    ui_action: CsvImportUpdateAction
 
 
 class Inspect(Input):
@@ -124,7 +130,14 @@ def make_router(paths,service=None):
         worker,caller=intake(request,body.session_id)
         return worker.query(caller,body.operation_ref)
     @router.post('/review')
-    def review(body:TaskQuery,request:Request):
+    def review(body:TaskQuery | ChatReview,request:Request):
+        if isinstance(body, ChatReview):
+            from spectrumagent.agent.tools.experiments import CsvImportDraft
+            service = request.app.state.agent_tools.experiment_dialogue.csv_import
+            action = body.ui_action
+            args = CsvImportDraft(source_ref=action.source_ref, **action.declarations())
+            service.inspect(body.session_id, args, draft=True, expected_sha256=action.expected_sha256)
+            return service.read(body.session_id, action.source_ref)['card']
         worker,caller=intake(request,body.session_id)
         return worker.review(caller,body.operation_ref)
     @router.post('/resume')

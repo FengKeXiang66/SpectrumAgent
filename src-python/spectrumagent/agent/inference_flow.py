@@ -9,7 +9,8 @@ from spectrumagent.experiments.conversation import PATHS
 from spectrumagent.experiments.inference_dialogue import CONFIRM, CANCEL, QUERY, PROBE, PROBE_ACTIONS, INLINE_PREFIX, NEW
 from .execution import RequestCancelled
 
-PROMPT = """你是高光谱推理助手，仅用原生工具解释用户输入，不产生科学数值。
+PROMPT = """连续回归仅支持 CSV、MAT、NPZ 无标签推理，不做整图染色，不计算无真值的 R² 或 RMSE。
+你是高光谱推理助手，仅用原生工具解释用户输入，不产生科学数值。
 需要确认最新草稿修订号时调用experiments.inference_get；已经拿到真实最新revision就直接使用。
 只有收到新的I输入引用，或本轮需要核对尚未查过的数据字段时，才调用experiments.inference_inspect。已有工具结果就使用它，不重复检查同一引用。
 只修改已有草稿的阈值、前景、容差、质量或波长单位时直接调用experiments.inference_update，不重新检查原输入。纯咨询直接回答，不调用工具；用户明确要求核对真实字段时才检查。路径、谱值不进入模型。

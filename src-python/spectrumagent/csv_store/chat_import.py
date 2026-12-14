@@ -70,7 +70,7 @@ def mapping_review(probe, spec, summary):
         meta = probe['canonical_declarations']
         axis = meta['axis']
         wavelengths = axis['wavelengths'] or []
-        summary.update(feature_count=axis['feature_count'], wavelength_unit=axis['wavelength_unit'],
+        summary.update(target_kind=meta['targets']['kind'], feature_count=axis['feature_count'], wavelength_unit=axis['wavelength_unit'],
                        feature_wavelength_start=wavelengths[0] if wavelengths else None,
                        feature_wavelength_end=wavelengths[-1] if wavelengths else None,
                        values_stage=meta['values']['stage'], values_quantity=meta['values']['quantity'],
@@ -103,6 +103,16 @@ def mapping_review(probe, spec, summary):
         choices = '、'.join(f"{entry['ref']} {entry['name']}" for entry in candidates)
         missing['target_column'] = ((f'目标列候选为 {choices}。' if choices else '')
                                     + '请选择目标列，或明确确认此表无标签。')
+    target = roles['target_col_ref']
+    suggestion = next((p.get('suggested_target_kind') for p in probe['target_candidates'] if p['ref'] == target), None)
+    kind = spec.get('target_kind')
+    if target and suggestion == 'regression' and not kind:
+        missing['target_kind'] = '该列可能是连续量，请明确选择分类或回归。'
+    if target and kind == 'regression' and target in profiles:
+        col = profiles[target]
+        if col['empty_count'] or col['non_finite_count'] or col['non_numeric_count']:
+            raise DataError('CSV_MISSING_TARGETS', '回归目标必须逐行提供有限数值。')
+    summary.update(target_kind=(kind or ('classification' if suggestion=='classification' else None)) if target else None, suggested_target_kind=suggestion)
     used = [r for r in roles.values() if r]
     if any(r not in profiles or r in refs for r in used) or len(set(used)) != len(used):
         missing['column_roles'] = '目标、样品、批次、来源与光谱列必须有效且互不重叠。'
@@ -148,8 +158,9 @@ def mapping_review(probe, spec, summary):
     names = {k: profiles[r]['name'] if r else None for k,r in roles.items()}
     return dict(encoding=probe['encoding'], delimiter=probe['delimiter'], header_row=probe['header_row'],
                 feature_columns=[p['name'] for p in selected], storage_dtype='float64', precision='preserve',
-                target_column=names['target_col_ref'], target_kind='none' if unlabeled else 'classification',
-                target_dtype='none' if unlabeled else 'utf8', target_unit=None, sample_column=names['sample_col_ref'],
+                target_column=names['target_col_ref'], target_kind='none' if unlabeled else (kind or 'classification'),
+                target_dtype='none' if unlabeled else ('float64' if kind == 'regression' else 'utf8'),
+                target_unit=spec.get('target_unit') if kind == 'regression' and target else None, sample_column=names['sample_col_ref'],
                 batch_column=names['batch_col_ref'], source_column=names['source_col_ref'], grouping_basis='unknown',
                 grouping_scope_id=None, axis=dict(axis_kind='wavelength', feature_count=len(waves), wavelengths=waves,
                 wavelength_unit=unit, names=None, units=None, fingerprint_policy='definition_only', implementation=None,
@@ -288,6 +299,8 @@ class ChatCsvImport:
             spec.pop('unlabeled_confirmed',None)
         if patch.get('unlabeled_confirmed'):
             spec.pop('target_col_ref',None)
+            spec.pop('target_kind',None)
+            spec.pop('target_unit',None)
         spec.update(patch)
         mapping, missing = mapping_review(probe,spec,summary)
         if state.pop('changed',False):
