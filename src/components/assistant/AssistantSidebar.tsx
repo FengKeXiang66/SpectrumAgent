@@ -7,9 +7,10 @@ import './sidebar.css';
 
 const localTime = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 
-export default function AssistantSidebar({ session, sessionButtonsDisabled }: {
+export default function AssistantSidebar({ session, sessionButtonsDisabled: fallbackDisabled }: {
   session: AssistantSession; sessionButtonsDisabled: boolean;
 }) {
+  const sessionButtonsDisabled = session.sessionSwitchDisabled ?? fallbackDisabled;
   const { state } = session;
   const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
   useEffect(() => setConfirmRemoval(null), [session.projectId, session.activeSessionId]);
@@ -38,12 +39,12 @@ export default function AssistantSidebar({ session, sessionButtonsDisabled }: {
             </button>
             {confirmRemoval===item.id?<div className="agent-session-remove">
               <p>无需完成流程即可移除。仅从列表隐藏，保留项目数据、实验、模型和报告。</p>
-              <button type="button" disabled={sessionButtonsDisabled} onClick={()=>void session.archiveSession(item.id)
+              <button type="button" disabled={sessionButtonsDisabled || running} onClick={()=>void session.archiveSession(item.id)
                 .then(removed=>{if(removed)setConfirmRemoval(null);})}>
                 {session.archivingSessionId===item.id?'正在移除…':'确认移除'}</button>
               <button type="button" disabled={session.archivingSessionId===item.id} onClick={()=>{setConfirmRemoval(null);session.clearSessionsError();}}>取消</button>
             </div>:<button type="button" className="agent-session-remove-link" aria-label={'移除 '+title} title="从列表移除"
-              disabled={sessionButtonsDisabled} onClick={()=>setConfirmRemoval(item.id)}><SidebarIcon name="archive" size={15} /></button>}
+              disabled={sessionButtonsDisabled || running} onClick={()=>setConfirmRemoval(item.id)}><SidebarIcon name="archive" size={15} /></button>}
           </li>;
         })}
       </ul>

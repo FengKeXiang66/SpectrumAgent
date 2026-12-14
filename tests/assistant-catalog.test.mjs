@@ -172,6 +172,10 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const render = (value, active = true) => renderToStaticMarkup(createElement(DataIntakeCard, {
         card: value, active, enabled: true, send() {}, edit() {},
       }));
+      const retry = {...card, stage:'imported', annotation_retry:true, missing_labels:['EPS','纸']};
+      assert.match(render(retry), /创建缺失标签（2）/);
+      assert.doesNotMatch(render({...retry,annotation_retry:false}), /创建缺失标签/);
+      assert.doesNotMatch(render({...retry,missing_labels:[]}), /创建缺失标签/);
       const review = render({...card, stage:'review', missing_labels:['EPS','纸']});
       assert.match(review, /当前项目缺少标签：EPS、纸/);
       assert.match(review, /创建缺失标签（2）/);

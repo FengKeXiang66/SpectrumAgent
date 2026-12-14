@@ -71,7 +71,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const creatingSession=useRef<Promise<string>|null>(null);
   const restoringSession=useRef<Promise<void>|null>(null);
   const latestRequest = useRef<string | null>(null);
-  // One guard covers both views, including clicks before disabled buttons commit.
+  // Requests outlive the visible session. Only their sidebar summaries may change after switching.
+  const submitted = useRef(new Map<string,{requestId:string;stopped:boolean}>());
   const inFlight = useRef(false);
   const epoch = useRef(0);
   const [active, setActive] = useState<SessionDetail | null>(null);
@@ -199,7 +200,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       .map(card=>[card.taskId,{...current.find(old=>old.taskId===card.taskId),...card}])).values()]);
   };
   function clearSession() {
+    const id=sessionId.current;
+    const requestId=id && submitted.current.get(id)?.requestId;
+    const row=sessionRows.current.find(item=>item.id===id);
+    if(id && row && requestId)updateSessionRow(id,{...row,request:{
+      request_id:requestId,status:'running',events_complete:0,boot_id:bootId??''
+    }});
     const ticket = ++epoch.current;
+    inFlight.current=false; creatingSession.current=null;
     latestRequest.current=null; lastUserMessage.current='';
     setRecoveryFailed(false); setSyncError(null); setStopError(null); setStopping(false);
     stopRequested.current=false; stopInFlight.current=false; refreshing.current=false;
@@ -220,6 +228,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const page = await agent.getHistory(id);
       if (!currentTicket(ticket)) return false;
       if (page.session_id !== id) throw new Error('会话返回范围不一致');
+      const pending=submitted.current.get(id);
+      if(pending && detail.request?.status!=='running') {
+        detail.request={request_id:pending.requestId,status:'running',events_complete:0,boot_id:detail.boot_id};
+      }
       sessionId.current=id; setSessionDetail(detail);
       latestRequest.current = detail.request?.status==='running' ? detail.request.request_id : null;
       historyRows.current = page.events; setHistoryBefore(page.next_before); hydrate(detail, page.events);
@@ -246,9 +258,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     }
     finally { if (currentTicket(ticket)) setLoading(false); }
   };
-  function beginSessionChange() {
-    if (!enabled || loading || state.busy || inFlight.current || sessionOperation.current ||
-        restoringSession.current || activeRef.current?.request?.status==='running') return null;
+  function beginSessionChange(sameProject=false) {
+    if (!enabled || loading || archivingSessionId || sessionOperation.current || restoringSession.current) return null;
+    if (sameProject && !projectRef.current) return null;
+    if (!sameProject && (state.busy || inFlight.current || submitted.current.size ||
+        activeRef.current?.request?.status==='running' || sessionRows.current.some(row=>row.request?.status==='running'))) return null;
     const operation=Symbol();
     sessionOperation.current=operation;
     return operation;
@@ -260,7 +274,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const switchSession = async (id: string): Promise<boolean> => {
     clearSessionsError();
     if (activeRef.current?.id===id) return true;
-    const operation=beginSessionChange();
+    const operation=beginSessionChange(true);
     if (!operation) return false;
     try { return await openSession(id); }
     finally { endSessionChange(operation); }
@@ -268,8 +282,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const createSession = async () => {
     if (!projectRef.current) return;
     const current=activeRef.current;
-    if (current && !current.title && current.history_watermark===0 && !state.entries.length && !state.pending) return;
-    const operation=beginSessionChange();
+    if (!state.busy && !inFlight.current && current && current.request?.status!=='running' && !current.title && current.history_watermark===0 && !state.entries.length && !state.pending) return;
+    const operation=beginSessionChange(true);
     if (!operation) return;
     const ticket=epoch.current;
     setLoading(true);
@@ -351,7 +365,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   };
   const startNew = () => { void createSession(); };
   const archiveSession = async (id: string): Promise<boolean> => {
-    const operation=beginSessionChange();
+    if (submitted.current.has(id) || sessionRows.current.some(row=>row.id===id && row.request?.status==='running') ||
+        (id===sessionId.current && (state.busy || inFlight.current || activeRef.current?.request?.status==='running'))) return false;
+    const operation=beginSessionChange(true);
     if (!operation) return false;
     let ticket=epoch.current;
     const wasCurrent=sessionId.current===id;
@@ -417,7 +433,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     latestRequest.current = null;
     inFlight.current=false; activeRef.current=null;sessionId.current=null;setActive(null);
     stopRequested.current=false;stopInFlight.current=false;refreshing.current=false;setStopping(false);setStopError(null);setSyncError(null);
-    creatingSession.current=null;
+    creatingSession.current=null; submitted.current.clear();
     restoringSession.current=null;setLoading(false);
     sessionOperation.current=null;listOperation.current=null;setSessionRows([]);setSessionsCursor(null);
     setSessionsLoading(false);setSessionsError(null);setProjectError(null);setArchivingSessionId(null);
@@ -456,7 +472,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const refreshSession = async () => {
     const id=sessionId.current,ticket=epoch.current;
     const anchor=latestRequest.current;
-    if(!id||refreshing.current||inFlight.current)return;
+    if(!id||refreshing.current||inFlight.current||submitted.current.has(id))return;
     refreshing.current=true;
     try {
       const detail=await agent.getSession(id);
@@ -470,6 +486,26 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     } finally {if(currentTicket(ticket))refreshing.current=false;}
   };
   // A transport timeout or a reloaded UI never means the server stopped.
+  async function refreshBackground(id:string) {
+    const row=sessionRows.current.find(item=>item.id===id);
+    const project=projectRef.current;
+    if(!row || sessionId.current===id || submitted.current.has(id))return;
+    try {
+      const detail=await agent.getSession(id);
+      if(callbacks.current.enabled && callbacks.current.generation===generation && projectRef.current===project &&
+         sessionId.current!==id && !submitted.current.has(id) && sessionRows.current.includes(row) &&
+         detail.id===id && detail.scope.kind==='global' && (!bootId || detail.boot_id===bootId) &&
+         (!detail.project_id || detail.project_id===project)) updateSessionRow(id,summarize(detail));
+    } catch { /* Retry running rows without surfacing background errors in the active chat. */ }
+  }
+  useEffect(()=>{
+    if(!enabled)return;
+    const running=sessions.filter(row=>row.id!==sessionId.current && row.request?.status==='running');
+    if(!running.length)return;
+    const timer=setInterval(()=>{for(const row of running)void refreshBackground(row.id);},3000);
+    return()=>clearInterval(timer);
+  },[enabled,generation,sessions,active?.id]);
+
   // Reconcile a detached request until its authoritative lease is terminal.
   useEffect(()=>{
     if(!enabled||active?.request?.status!=='running')return;
@@ -505,6 +541,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const requestId=latestRequest.current??activeRef.current?.request?.request_id;
     if(!requestId)return;
     const ticket=epoch.current;
+    const pending=sessionId.current && submitted.current.get(sessionId.current);
+    if(pending)pending.stopped=true;
     stopRequested.current=true;stopInFlight.current=true;setStopping(true);setStopError(null);
     try {
       // Session creation/HTTP admission can race the first stop click.
@@ -561,6 +599,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     if ('check_id' in body && (!state.pending || !('check_id' in state.pending) || state.pending.check_id !== body.check_id)) return;
     if ('plan_id' in body && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== body.plan_id)) return;
     const requestWorkspace = 'content' in body ? body.workspace ?? workspace : workspace;
+    if(sessionId.current && submitted.current.has(sessionId.current))return;
+    let submittedId:string|undefined;
     const requestEpoch = epoch.current;
     const requestId = crypto.randomUUID();
     latestRequest.current = requestId;
@@ -576,7 +616,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     try {
       if('content' in body&&/^(?:打开(?:设置|模型设置)|(?:开启|关闭)(?:LLM)?外发|检查模型连接|运行冒烟测试|选择(?:数据源|输出)目录|设置(?:数据源|输出目录|模型|接口地址|API\s*KEY)为[\s\S]+)[。！!\s]*$/i.test(body.content.trim())) {
         const {executeLocalCommand,localInputLabel}=await import('./local-commands.ts');
+        if(!currentTicket(requestEpoch))return;
         const localSessionId=await ensureSession();
+        if(!currentTicket(requestEpoch))return;
         const persistLocal=async (answer:string,failed=false,viewKind?:'settings') => {
           try {
             const page=await agent.recordLocalExchange(localSessionId,{request_id:requestId,user_input:localInputLabel(body.content),answer,failed,...(viewKind?{view_kind:viewKind}:{})});
@@ -612,6 +654,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const requestSessionId=await ensureSession();
       if(epoch.current!==requestEpoch)return;
       if(stopRequested.current){dispatch({type:'failed',detail:'请求已停止，尚未提交执行。'});setStopping(false);return;}
+      submittedId=requestSessionId;
+      const pending={requestId,stopped:false};
+      submitted.current.set(requestSessionId,pending);
       const streamed:AgentEvent[]=[];
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
@@ -627,7 +672,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             const card:TaskCard={taskId:event.data.result_summary.task_id,sessionId:requestSessionId,generation,requestId};
             setTaskCards(current=>[...new Map([...current,card].map(item=>[item.taskId,item])).values()]);
           }
-        },()=>epoch.current===requestEpoch&&!stopRequested.current);
+        },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
       if (epoch.current !== requestEpoch || callbacks.current.generation !== requestGeneration) return;
       const buffered=result.events;
       result.events=[...streamed,...buffered];
@@ -729,7 +774,13 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           } catch { /* Unknown remains unknown. A new send requires an explicit user action. */ }
         }
       }
-    } finally { if (epoch.current === requestEpoch) {inFlight.current = false;setStopping(false);} }
+    } finally {
+      if(submittedId && submitted.current.get(submittedId)?.requestId===requestId) {
+        submitted.current.delete(submittedId);
+        if(epoch.current!==requestEpoch)void refreshBackground(submittedId);
+      }
+      if (epoch.current === requestEpoch) {inFlight.current = false;setStopping(false);}
+    }
   };
   const startAnnotation = async(mode:'per_image'|'all',targets?:string[])=>{
     if(!enabled||inFlight.current||sessionOperation.current||state.pending||loading)return;
@@ -806,7 +857,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
-    sessionControlsDisabled:!enabled||loading||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
+    sessionSwitchDisabled:!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
+    sessionControlsDisabled:!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
     stop, stopping, stopError, syncError, elapsedSeconds, refreshSession,
     editLastRequest:()=>setContent(lastUserMessage.current||[...state.entries].reverse().find(entry=>entry.event==='user')?.data.content||''),
     continueRequest:()=>request({content:'请先核对上一请求的真实执行结果，仅继续尚未执行的部分，保留已完成结果，不重复执行已完成操作。'}),

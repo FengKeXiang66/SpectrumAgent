@@ -12,10 +12,22 @@ const sources = {project_csv:'项目 CSV',workspace_annotations:'已保存 ENVI 
 const number = (value:number|null) => value === null ? '—' : Number(value.toPrecision(5)).toLocaleString('zh-CN',{maximumSignificantDigits:5});
 type Props = {sessionId:string;profileId:string;enabled:boolean};
 
-export function ProfileMetricButtons({metric,select,available}:{metric:DataProfileMetric;select:(value:DataProfileMetric)=>void;available:DataProfileMetric[]}) {
+export function ProfileMetricButtons({metric,select,available,direction='sam_deg'}:{
+  metric:DataProfileMetric;select:(value:DataProfileMetric)=>void;available:DataProfileMetric[];direction?:DataProfileMetric;
+}) {
+  const angular=metric!=='euclidean';
+  const unit=available.includes(direction) ? direction : available.find(key=>key!=='euclidean');
   return <div className="work-actions" role="group" aria-label="距离指标">
-    {available.map(value=><button type="button" key={value} aria-pressed={value===metric}
-      onClick={()=>select(value)}>{metricLabels[value]}</button>)}
+    <button type="button" disabled={!unit} aria-pressed={angular}
+      onClick={()=>unit && !angular && select(unit)}>光谱角（方向距离）</button>
+    <button type="button" disabled={!available.includes('euclidean')} aria-pressed={!angular}
+      onClick={()=>select('euclidean')}>欧氏距离</button>
+    {angular && <div className="profile-units" role="group" aria-label="方向距离单位">
+      <button type="button" disabled={!available.includes('sam_deg')} aria-pressed={metric==='sam_deg'}
+        onClick={()=>select('sam_deg')}>角度 (°)</button>
+      <button type="button" disabled={!available.includes('cosine')} aria-pressed={metric==='cosine'}
+        onClick={()=>select('cosine')}>余弦距离 (1 - cos)</button>
+    </div>}
   </div>;
 }
 
@@ -58,9 +70,11 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
   const stage=processed ? comparison.processed : profile;
   const range=processed ? comparison.output_wavelength_range_nm : profile.wavelength_range_nm;
   const {quality}=stage;
-  const stat = stage.distances[metric];
+  const [direction,setDirection]=useState<DataProfileMetric>('sam_deg');
   const comparing=comparison?.available && view==='compare';
-  const available = comparing ? metrics : metrics.filter(key => !!stage.distances[key]);
+  const available = metrics.filter(key => comparing ? !!comparison.metrics[key] : !!stage.distances[key]);
+  if (available.length && !available.includes(metric)) metric=available[0];
+  const stat = stage.distances[metric];
   return <>
     <p><strong>{profile.source_name}</strong> · {sources[profile.source_kind]}</p>
     <p>{profile.source_note}</p>
@@ -86,8 +100,9 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
     </table></div>}
     {comparison?.available===false&&<p className="draft-unapplied">无法完成「{comparison.pipeline_label}」对比：{comparison.reason}。以下为原始输入体检。</p>}
     {stage.distance_note&&<p>{stage.distance_note}</p>}
-    {available.length > 0 && onSelectMetric && <ProfileMetricButtons metric={metric} select={onSelectMetric} available={available}/>}
-    {comparing ? <PairComparison stat={comparison.metrics[metric]}/> : <>
+    {available.length > 0 && onSelectMetric && <ProfileMetricButtons metric={metric} direction={direction} available={available}
+      select={value=>{if(value!=='euclidean')setDirection(value);onSelectMetric(value);}}/>}
+    {comparing ? comparison.metrics[metric] && <PairComparison stat={comparison.metrics[metric]}/> : <>
     {stat&&<section aria-label={metricLabels[metric]}>
       <h4>{metricLabels[metric]}</h4><p>{stat.explanation}</p>
       {stat.note&&<p>{stat.note}</p>}

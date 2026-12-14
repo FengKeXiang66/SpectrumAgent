@@ -393,3 +393,5 @@
 .split-detail :is(select,input,button) { padding:5px; margin:6px 6px 6px 0; border:1px solid #d7e2e8; border-radius:6px; }
 .split-detail section { margin-top:6px; max-height:320px; overflow:auto; }
 .split-detail section > div { padding:3px; border-top:1px solid #e5ebef; }
+.profile-units { display: flex; gap: 4px; flex-wrap: wrap; padding-left: 8px; border-left: 1px solid #d6dfe6; }
+.profile-units button { font-size: 12px; padding: 3px 7px; }

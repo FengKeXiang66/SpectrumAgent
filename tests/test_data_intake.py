@@ -434,6 +434,7 @@ def test_review_registration_retry_and_explicit_label_button(application, tmp_pa
         report = send(f"查看导入异常 {card['id']}")[0]['content']
         assert report.count('模拟登记错误') == 1 and '等共 6 个' in report and 'plastic5.hdr' not in report
     after = send(command)[0]['data_intake']
+    assert after['stage'] == 'imported' and after['missing_labels'] == ['pe', 'pet']
     assert after['issue_count'] == 6 and after['annotation_retry']
     report = send(f"查看导入异常 {card['id']}")[0]['content']
     assert '登记错误' not in report and '缺少项目标签' in report
@@ -442,7 +443,7 @@ def test_review_registration_retry_and_explicit_label_button(application, tmp_pa
         events = list(machine_for(application, sid, ScriptedModel()).message(ui_action={
             'kind':'intake_create_labels','intake_id':card['id'],'names':names}))
         return events[-1][1]['data_intake']
-    create(['PE', 'PET'])
+    assert create(['PE', 'PET'])['missing_labels'] == []
     done = send(command)[0]['data_intake']
     assert done['ready_count'] == 6 and not done['issue_count'] and not done['annotation_retry']
     assert application.state.agent_sessions.detail(sid)['workflow_state']['data_intake']['ready_count'] == 6

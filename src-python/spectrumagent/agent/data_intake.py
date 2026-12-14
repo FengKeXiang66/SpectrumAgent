@@ -189,7 +189,7 @@ class DatasetIntake:
     def card(self, state):
         from spectrumagent.experiments.session_state import missing_labels
         missing = []
-        if state['stage'] == 'review':
+        if state['stage'] in ('review', 'imported') and state.get('pairs'):
             with connect_database(self.database) as db:
                 missing = missing_labels(db, state['label_project_id'], state['pairs'])
         return {key: state[key] for key in ('id', 'stage', 'mode')} | {

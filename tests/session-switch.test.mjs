@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+
+test('running chats detach from the view without stopping or unlocking another request', async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  try {
+    const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
+    const {default:Sidebar}=await server.ssrLoadModule('/src/components/assistant/AssistantSidebar.tsx');
+    const {agent}=await server.ssrLoadModule('/src/components/assistant/api.ts');
+    const detail=id=>({id,title:id,scope:{kind:'global'},boot_id:'boot',project_id:'p',
+      created_at:'',updated_at:'',history_watermark:0,pending:null,request:null});
+    for(const create of [false,true])await t.test(create?'new session, old stream fails':'switch, old stream succeeds',async()=>{
+      let session,stops=0,imports=0,archiveCalls=0;
+      const streams=[],reads=[],history=[];
+      agent.getSession=async id=>{reads.push(id);return detail(id);};
+      agent.getHistory=async id=>{history.push(id);return {session_id:id,events:[],next_before:null};};
+      agent.listSessions=async()=>({sessions:[detail('A')],next_cursor:null});
+      agent.selectProject=async()=>({});
+      agent.createSession=async()=>detail('B');
+      agent.cancelRequest=async()=>{stops++;};
+      agent.archiveSession=async()=>{archiveCalls++;};
+      agent.sendMessage=(id,body,receive,allowed)=>new Promise((resolve,reject)=>streams.push({id,receive,allowed,resolve,reject}));
+      function Probe(){
+        session=useSession({enabled:true,generation:1,bootId:'boot',onCatalogChanged:async()=>{imports++;}});
+        return null;
+      }
+      renderToStaticMarkup(createElement(Probe));
+      assert.ok(await session.changeProject('p'));
+      const a=session.request({content:'A'});
+      await new Promise(setImmediate);
+      if(create){session.startNew();await new Promise(setImmediate);}
+      else assert.ok(await session.switchSession('B'));
+      assert.equal(streams[0].allowed(),true);
+      assert.equal(await session.changeProject('other'),false);
+      assert.equal(await session.archiveSession('A'),false);
+      const b=session.request({content:'B'});
+      await new Promise(setImmediate);
+      assert.deepEqual(streams.map(s=>s.id),['A','B']);
+      const event={event:'step',data:{tool:'datasets.import',status:'ok',result_summary:{status:'imported',dataset_count:1}}};
+      streams[0].receive(event);
+      if(create)streams[0].reject(new Error('late A'));
+      else streams[0].resolve({events:[event]});
+      await a;
+      await new Promise(setImmediate);
+      assert.equal(imports,1);
+      assert.deepEqual(reads,['A','B','A']);
+      assert.deepEqual(history,['A','B']);
+      await session.request({content:'no duplicate B'});
+      assert.equal(streams.length,2);
+      assert.ok(streams[1].allowed());
+      streams[1].resolve({events:[]});
+      await b;
+      assert.ok(await session.switchSession('A'));
+      assert.deepEqual(history,['A','B','B','A']);
+      assert.equal(stops+archiveCalls,0);
+      const html=renderToStaticMarkup(createElement(Sidebar,{sessionButtonsDisabled:true,session:{
+        ...session,projectId:'p',projects:[{id:'p',name:'Project'}],sessionControlsDisabled:true,sessionSwitchDisabled:false,
+        sessions:[{...detail('A'),request:{status:'running'}},detail('B')]}}));
+      assert.match(html,/执行中/);
+      assert.match(html,/<select aria-label="当前项目"[^>]*disabled/);
+      assert.match(html.match(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*管理项目<\/button>/)[0],/^<button[^>]*disabled/);
+      assert.match(html,/aria-label="移除 A"[^>]*disabled/);
+      assert.doesNotMatch(html,/aria-label="移除 B"[^>]*disabled|class="agent-session-open"[^>]*disabled|side-new-session"[^>]*disabled/);
+    });
+  }finally{await server.close();}
+});
