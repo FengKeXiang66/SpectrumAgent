@@ -15,7 +15,7 @@ import { useSidebarResize } from '../components/assistant/useSidebarResize';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
-const tabs = {guide:'对话', tables:'项目 CSV', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
+const tabs = {guide:'对话', tables:'项目光谱表', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
 export default function S01({ session, initialTab = 'guide' }: { session: AssistantSession; initialTab?: 'guide' | 'tables' }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
@@ -123,7 +123,7 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
       <header className="work-tabs"><strong>引导与算子</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button></header>
       <div className="work-panel"><WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
-        tasks={tasks} onFill={fillComposer} onSampling={openSampling}/></div>
+        tasks={tasks} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>
     </aside>
     </div>
   </section></SampleEvaluationRevisions.Provider>;

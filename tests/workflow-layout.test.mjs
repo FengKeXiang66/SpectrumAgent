@@ -62,7 +62,7 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
 
     const page=renderToStaticMarkup(h(S01,{session}));
     assert.match(page,/aria-label="工作区视图"/);
-    assert.match(page,/>对话<.*>项目 CSV<.*>历史与模型<.*>查看器<.*>上下文</s);
+    assert.match(page,/>对话<.*>项目光谱表<.*>历史与模型<.*>查看器<.*>上下文</s);
     const right=page.slice(page.indexOf('<aside class="assistant-s01-right"'));
     assert.match(right,/aria-label="工作进度"/);
     assert.equal((right.match(/<li data-status=/g)??[]).length,5);

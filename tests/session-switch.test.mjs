@@ -12,6 +12,22 @@ test('running chats detach from the view without stopping or unlocking another r
     const {agent}=await server.ssrLoadModule('/src/components/assistant/api.ts');
     const detail=id=>({id,title:id,scope:{kind:'global'},boot_id:'boot',project_id:'p',
       created_at:'',updated_at:'',history_watermark:0,pending:null,request:null});
+    await t.test('only genuinely empty sessions may be reused',async()=>{
+      for(const stage of [undefined,'empty','experiment_archived','sampling_review']){
+        let session,created=0;
+        agent.selectProject=async()=>({});
+        agent.listSessions=async()=>({sessions:[detail('A')],next_cursor:null});
+        agent.getSession=async id=>({...detail(id),title:'',workflow_state:stage?{stage}:undefined});
+        agent.getHistory=async id=>({session_id:id,events:[],next_before:null});
+        agent.createSession=async()=>{created++;return detail('B');};
+        function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+        renderToStaticMarkup(createElement(Probe));
+        assert.ok(await session.changeProject('p'));
+        session.startNew();
+        await new Promise(setImmediate);
+        assert.equal(created,stage&&stage!=='empty'?1:0,stage);
+      }
+    });
     for(const create of [false,true])await t.test(create?'new session, old stream fails':'switch, old stream succeeds',async()=>{
       let session,stops=0,imports=0,archiveCalls=0;
       const streams=[],reads=[],history=[];

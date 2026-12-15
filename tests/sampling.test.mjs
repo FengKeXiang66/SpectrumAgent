@@ -24,6 +24,29 @@ test('sampling modes, explicit confirmation and published table actions',async t
     assert.doesNotMatch(html,/secret/);
     assert.equal(html.includes('聚类距离'),mode===2);
   }
+  assert.match(view('patch_mean'),/每区域上限（条）.*每类上限（条）.*随机种子（≥ 0 整数）/);
+  for(const status of ['review','failed','succeeded','running']){
+    const html=view('stride',{status,shape:[1,2]});
+    assert.equal(html.includes('>隐藏</button>'),status!=='running');
+  }
+  const {default:Bar}=await server.ssrLoadModule(root+'AssistantBar.tsx');
+  const {default:useSession}=await server.ssrLoadModule(root+'useSession.ts');
+  let base;
+  function Probe(){base=useSession({enabled:true,generation:1});return null;}
+  render(h(Probe));
+  const entries=[
+    {event:'step',requestId:'A',data:{status:'ok',tool:'experiments.sampling_presentation',result_summary:{}}},
+    {event:'clarify',requestId:'A',data:{question:'核对采样'}},
+    {event:'user',requestId:'B',data:{content:'继续训练'}},
+  ];
+  const card={status:'review',review_token:'secret',spec:{...spec,method:'stride'},images:2,regions:4,classes:['PE']};
+  const chat=patch=>render(h(Bar,{session:{...base,projectId:'test',state:{...base.state,entries}},sampling:{card,...patch}}));
+  const anchored=chat({});
+  assert.match(anchored,/核对采样.*data-event="sampling".*继续训练/s);
+  assert.equal(anchored.split('data-event="sampling"').length,2);
+  assert.doesNotMatch(chat({hidden:true}),/data-event="sampling"|光谱采样方案/);
+  assert.match(chat({buttonAfter:''}),/data-event="sampling".*核对采样/s);
+  assert.match(chat({buttonAfter:'B'}),/继续训练.*data-event="sampling"/s);
   assert.ok(validSpec(spec));
   for(const bad of [{patch_size:4},{seed:-1},{n_clusters:1},{max_per_class:0},{name:' '}]){
     assert.equal(validSpec({...spec,...bad}),false);
@@ -33,8 +56,11 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.doesNotMatch(result,/确认执行采样/);
   const {default:Tables}=await server.ssrLoadModule(root+'SpectralTablesPanel.tsx');
   const session={enabled:true,state:{entries:[]}};
-  assert.match(render(h(Tables,{session,onSampling:assert.fail})),/从已标注 ENVI 采样提取新表/);
+  const tables=render(h(Tables,{session,onSampling:assert.fail}));
+  assert.match(tables,/从已标注 ENVI 采样提取新表.*分类或回归目标/);
+  assert.match(tables,/<details><summary>高级／离线手动导入 CSV/);
   const source=await readFile('.'+root+'SpectralTablesPanel.tsx','utf8');
+  assert.match(source,/本项目光谱表（只读）.*<CsvDatasetPreview.*高级／离线手动导入 CSV/s);
   assert.match(source,/downloadCurrent\(selected.id,'data.npz'.*下载标准 NPZ/);
   const screen=await readFile('src/screens/S01.tsx','utf8');
   assert.match(screen,/sampling.act\(\{kind:'sampling_open'/);

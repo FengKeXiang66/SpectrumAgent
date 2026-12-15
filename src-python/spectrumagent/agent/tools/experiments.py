@@ -478,7 +478,7 @@ def register_experiments(registry, dialogue):
                       '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, '仅预览 ENVI 采样方案，工作台可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。不得启动采样。',
+    registry.register('experiments.sampling_draft', SamplingDraft, 'ENVI 采样参数均有安全默认值。参数不全也直接传已明确项或 {} 打开交互式采样表单，不要长篇追问。工作台默认全部已保存标注，可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。仅供审阅调整，不得启动采样。',
                       lambda args: dialogue.sampling.draft(owner_session.get(), args))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args))

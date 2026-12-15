@@ -168,7 +168,7 @@ def make_router(paths,service=None):
         # later filesystem edits cannot change an in-flight download.
         if filename == 'readable.csv':
             raw = service.csv_store.export_readable_csv(table_id)
-            return Response(raw, media_type='text/csv', headers={
+            return Response(raw, media_type='application/octet-stream', headers={
                 'Content-Disposition':'attachment; filename="readable.csv"', 'X-Content-SHA256':sha(raw)})
         if filename not in ('data.csv','metadata.json','evidence.json','original.csv','data.npz'):
             raise DataError('CSV_DOWNLOAD_INVALID','下载文件不在登记白名单内')

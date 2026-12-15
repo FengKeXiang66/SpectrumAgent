@@ -272,7 +272,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'csv_review':
       return guide('intake_active', 0, snapshot.csv_import?.ready ? '请在 CSV 审阅卡核对后确认导入。' : '请补充 CSV 导入卡中的待确认项。');
     case 'csv_imported':
-      return guide('ready_for_training', 2, 'CSV 已导入，请在项目 CSV 中选择数据用于训练或推理。');
+      return guide('ready_for_training', 2, 'CSV 已导入，请在项目光谱表中选择数据用于训练或推理。');
     case 'data_intake':
       if (intake?.stage === 'imported')
         return intake.ready_count > 0 ? guide('ready_for_training', 2, '本批已有保存的标注。', training, listData)

@@ -77,7 +77,7 @@ export function RegressionRanking({result,enabled,send,limit}:{result:StudyResul
   const rows=[...result.candidates].sort((a,b)=>(a.cv_rmse??Infinity)-(b.cv_rmse??Infinity));
   return <section><h4>回归寻优 · CV RMSE 升序</h4>
     <p>最低误差 #{result.best} · 1-SE 内最简候选 #{result.recommended}（上限 {result.one_se_threshold?.toFixed(4)}）</p>
-    <div className="experiment-table"><table><thead><tr>{['编号','预处理','模型','CV RMSE ↓ ± SD','R²','MAE','RPD','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+    <div className="experiment-table"><table><thead><tr>{['编号','预处理','模型','CV RMSE ↓ ± SD','R² ↑','MAE ↓','RPD ↑','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.slice(0,limit).map(r=><tr key={r.id}><th>{r.id}</th><td>{r.name}</td><td>{r.model_label}</td>
       {r.error?<td colSpan={5}>{r.error}</td>:<><td>{r.cv_rmse?.toFixed(4)} ± {r.cv_rmse_sd?.toFixed(4)}</td>
       <td>{r.cv_r2?.toFixed(4)??'—'}</td><td>{r.cv_mae?.toFixed(4)}</td><td>{r.cv_rpd?.toFixed(4)??'—'}</td>

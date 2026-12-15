@@ -16,12 +16,13 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     assert.doesNotMatch(render(CsvReviewOptions,{card:{...card,unlabeled_confirmed:true},choices:{}}),/任务类型/);
     const {RegressionScores}=await load('ExperimentResults.tsx');
     const score={r2:.8,rmse:2,mae:1,rpd:null,bias:0,n:20};
-    assert.match(render(RegressionScores,{metrics:{train:score,test:score}}),/R².*RMSE.*MAE.*RPD.*Bias.*0.8000/);
+    assert.match(render(RegressionScores,{metrics:{train:score,test:score}}),/R² ↑.*RMSE ↓.*MAE ↓.*RPD ↑.*Bias（越近 0 越好）.*0.8000/);
     const source=file=>readFileSync(new URL('../src/components/assistant/'+file,import.meta.url),'utf8');
     assert.match(source('ExperimentResults.tsx'),/regression_scatter.*regression_residuals.*train_input.*test_input/);
     assert.match(source('WorkflowGuidePanel.tsx'),/training_draft.*task_type==='regression'[\s\S]*regression\?regressionGroups:operatorGroups/);
     const {RegressionRanking}=await load('StudyLeaderboard.tsx');
     const html=render(RegressionRanking,{result:{candidates:[{id:2,cv_rmse:3},{id:1,cv_rmse:1}],recommended:1}});
+    assert.match(html,/CV RMSE ↓.*R² ↑.*MAE ↓.*RPD ↑/);
     assert.match(html,/1.0000.*采用推荐.*3.0000/);
     const {regressionGroups,operatorGroups}=await load('workflow-guide.ts');
     const labels=groups=>groups.flatMap(g=>g.actions.map(a=>a.label));

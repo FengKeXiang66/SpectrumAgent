@@ -67,6 +67,64 @@ def test_workspace_token_input_and_scope(saved):
     with pytest.raises(DataError):s.action(caller,confirm(updated))
 
 
+def test_blank_session_does_not_load_sampling(application):
+    from test_single_loop_agent import owner, say
+    from spectrumagent.agent.workflow import CORE_TOOLS
+
+    model = ScriptedModel(say('你好。'))
+    list(machine_for(application, owner(application), model).message(content='你好'))
+    names = {t['function']['name'] for t in model.requests[0][1]}
+    assert names == CORE_TOOLS and len(names) == 5
+    assert 'experiments.sampling_draft' not in names
+
+
+def test_sampling_review_enables_experiment_on_reopen(saved):
+    from spectrumagent.agent.single_loop import CORE_PROMPT
+
+    app, service, caller, *_ = saved
+    name = 'experiments.sampling_draft'
+    first = ScriptedModel(enable_kit('experiment'), tool(name, {}))
+    list(machine_for(app, caller.session_id, first).message(content='从已标注原图提取轻数据'))
+    cold = {t['function']['name'] for t in first.requests[0][1]}
+    assert name not in cold
+    initial = service.sampling.read(caller)['card']
+    assert initial['status'] == 'review'
+    assert '必须调用 experiments.sampling_draft 重新弹出卡片' in CORE_PROMPT
+
+    again = ScriptedModel(tool(name, {}))
+    events = list(machine_for(app, caller.session_id, again).message(content='重新设置采样卡'))
+    assert len(again.requests) == 1
+    assert name in {t['function']['name'] for t in again.requests[0][1]}
+    assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
+    reopened = service.sampling.read(caller)['card']
+    assert reopened['status'] == 'review' and reopened['review_token'] != initial['review_token']
+
+
+def test_empty_sampling_form_preserves_training_draft(saved):
+    from spectrumagent.agent.single_loop import CORE_PROMPT
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    app, service, caller, *_ = saved
+    dialogue = app.state.agent_tools.experiment_dialogue
+    owner = caller.session_id
+    dialogue.capture(owner, '新建实验方案')
+    dialogue.update(owner, DraftUpdate(expected_revision=0, name='保留的训练方案'))
+    before = dialogue._read(owner)
+    model = ScriptedModel(tool('experiments.sampling_draft', {}))
+    events = list(machine_for(app, owner, model).message(content='从已标注原图提取轻数据'))
+    assert len(model.requests) == 1
+    description = next(t['function']['description'] for t in model.requests[0][1]
+                       if t['function']['name'] == 'experiments.sampling_draft')
+    for prompt in (CORE_PROMPT, description):
+        assert all(key in prompt for key in ('参数不全也直接', '{}', '交互式采样表单', '不要长篇追问'))
+    card = service.sampling.read(caller)['card']
+    assert card['status'] == 'review' and card['images'] == 1
+    assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
+    assert events[-1][0] == 'clarify'
+    assert '点击「确认执行采样」才会开始计算' in events[-1][1]['question']
+    after = dialogue._read(owner)
+    assert (after['revision'], after['document']) == (before['revision'], before['document'])
+
+
 def test_native_external_roundtrip(saved,tmp_path):
     app,service,caller,*_=saved
     s=service.sampling
@@ -129,7 +187,12 @@ def test_native_workspace_patch(saved,client):
     expected=[X[:3,:3].mean(axis=(0,1))]
     np.testing.assert_array_equal(service.store.read(card['table_id']).X,expected)
     url="/api/v1/agent/spectral-tables/"+card['table_id']+"/files/"
-    assert client.get(url+'readable.csv').status_code==200
+    response = client.get(url+'readable.csv')
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'application/octet-stream'
+    assert response.headers['content-disposition'] == 'attachment; filename="readable.csv"'
+    from hashlib import sha256
+    assert response.headers['x-content-sha256'] == sha256(response.content).hexdigest()
     with np.load(BytesIO(client.get(url+'data.npz').content),allow_pickle=False) as npz:
         np.testing.assert_array_equal(npz['X'],expected)
         np.testing.assert_array_equal(npz['wavelengths_nm'],[1000.,1010.])

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement } from 'react';
+import { readFile } from 'node:fs/promises';
+import { Children, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { guideCards, guideFill, guideUndo, operatorGroups, workflowGuide } from '../src/components/assistant/workflow-guide.ts';
@@ -106,6 +107,13 @@ test('the unified guide proposes CSV splitting and marks selection complete', ()
   assert.equal(get([step('inference_run',{inference_run_id:'run',status:'queued'})]).steps[4].status,'current');
 });
 
+test('history preview uses the archived ID without changing chat focus', async () => {
+  const history=await readFile(new URL('../src/components/assistant/ExperimentHistory.tsx',import.meta.url),'utf8');
+  assert.doesNotMatch(history,/agent[.]selectExperiment/);
+  assert.match(history,/setSelected[(]row[)].*查看/);
+  assert.ok(history.includes('experimentId={selected.experiment_id}'));
+});
+
 test('the panel fills only the composer and preserves the original input across fills for undo', async () => {
   const server = await createServer({server: {middlewareMode: true, watch: null, hmr:false}, appType:'custom'});
   try {
@@ -131,6 +139,22 @@ test('the panel fills only the composer and preserves the original input across 
       const value = {...session, ...initial, content:'', canSend, state:{...session.state,entries,pending}};
       return renderToStaticMarkup(createElement(Panel, {session:value, onFill() {}}));
     };
+    const samplingPanel = (entries, status, stage, samplingHidden=false) => renderToStaticMarkup(createElement(Panel, {
+      session:{...initial, content:'', canSend:true, records:[record(status)], state:{entries,pending:null},
+        active:stage ? {workflow_state:{stage}} : null},
+      samplingHidden, onSampling:assert.fail, onFill:assert.fail,
+    }));
+    for (const [entry,stage] of [[ready,'training_draft_ready'],[archive,'archived_result']]) {
+      const panel=samplingPanel([entry],'need_preprocess');
+      assert.ok(panel.includes('data-stage="'+stage+'"'));
+      assert.equal(panel.split('采样提取为轻数据（CSV / NPZ）').length,2);
+    }
+    assert.match(samplingPanel([],'ready'),/用当前已保存标注建立分类训练方案.*采样提取为轻数据/);
+    assert.doesNotMatch(samplingPanel([],'ready','sampling_review',false),/采样提取为轻数据/);
+    assert.match(samplingPanel([],'ready','sampling_review',true),/<button type="button">采样提取为轻数据（CSV \/ NPZ）/);
+    for (const hidden of [false,true])
+      assert.doesNotMatch(samplingPanel([],'ready','sampling_running',hidden),/采样提取为轻数据/);
+    assert.doesNotMatch(samplingPanel([ready],'need_annotation'),/采样提取为轻数据/);
     const enviGuide = render([ready], null, true);
     const csvGuide = render([step('draft_presentation', {draft_ready:true, csv_selection:true})], null, true);
     assert.match(enviGuide, /当前阶段可用算子与模型/);
@@ -154,7 +178,11 @@ test('the panel fills only the composer and preserves the original input across 
     let input = '保留这段原稿', last = null;
     const fill = prompt => {last = guideFill(input, prompt, last); input = prompt;};
     const tree = GuideActions({items: get([ready]).actions, disabled:false, fill});
-    for (const button of tree.props.children) {
+    const sampling = renderToStaticMarkup(createElement(GuideActions, {
+      items: [{label:'配置训练',prompt:'配置训练'}], disabled:false, fill, onSampling:assert.fail,
+    }));
+    assert.match(sampling, /<div class="guide-actions"><button[^>]*><span>配置训练<.*<button[^>]*>采样提取为轻数据.*<\/button><\/div>/);
+    for (const button of Children.toArray(tree.props.children)) {
       assert.equal(button.props.type, 'button');
       button.props.onClick();
     }

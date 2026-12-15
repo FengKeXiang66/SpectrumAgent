@@ -25,15 +25,6 @@ export default function ExperimentHistory({sessionId,enabled,onInfer,onAction,on
     }
     return()=>{active=false;};
   },[enabled,sessionId,offset,refresh]);
-  async function select(row:ArchivedExperiment) {
-    setBusy(true);setError('');
-    try {
-      const value=await agent.selectExperiment(sessionId,row.experiment_id);
-      if(value.archived_experiment_id!==row.experiment_id)throw new Error('实验身份不一致');
-      setSelected({...row,status:value.status});
-    } catch {setError('无法打开该实验，请刷新列表并核对归档文件。');}
-    finally {setBusy(false);}
-  }
   async function compare() {
     if(pair.length!==2)return;
     setBusy(true);setError('');setComparison(null);
@@ -55,8 +46,8 @@ export default function ExperimentHistory({sessionId,enabled,onInfer,onAction,on
                 setPair(old=>event.target.checked?[...old,row.experiment_id]:old.filter(id=>id!==row.experiment_id));setComparison(null);
               }}/></td>
             <th>{row.name}<br/><small>{row.experiment_id.slice(0,8)} · {row.created_at?new Date(row.created_at).toLocaleString():'时间未知'}</small></th>
-            <td>{statusNames[row.status]??row.status}</td><td>{row.task_type==='regression'?<>R² {row.test_r2?.toFixed(4)} · RMSE {row.test_rmse?.toFixed(4)}</>:percent(row.test_accuracy)}</td><td>{unit(row.evaluation_unit)}／{purpose(row.test_usage)}</td>
-            <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>void select(row)}>查看</button></td>
+            <td>{statusNames[row.status]??row.status}</td><td>{row.task_type==='regression'?<>R² ↑ {row.test_r2?.toFixed(4)} · RMSE ↓ {row.test_rmse?.toFixed(4)}</>:percent(row.test_accuracy)}</td><td>{unit(row.evaluation_unit)}／{purpose(row.test_usage)}</td>
+            <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>{setError('');setSelected(row);}}>查看</button></td>
           </tr>)}
         </tbody></table></div>
         <button disabled={!enabled||busy||offset===0} onClick={()=>setOffset(x=>Math.max(0,x-20))}>上一页</button>
@@ -69,7 +60,7 @@ export default function ExperimentHistory({sessionId,enabled,onInfer,onAction,on
         {!comparison.comparable&&<p>不同项：{Object.entries(comparison.checks).filter(([,same])=>!same).map(([key])=>checks[key]??key).join('、')}</p>}
         <div className="experiment-table"><table><caption>保存指标对比</caption><thead><tr><th>指标</th><th>{comparison.first.slice(0,8)}</th><th>{comparison.second.slice(0,8)}</th></tr></thead><tbody>
           {comparison.task_type==='regression'?(['r2','rmse','mae','bias','rpd'] as const).map(k=>
-            <tr key={k}><th>测试 {k.toUpperCase()}</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test[k]?.toFixed(4)??'—'}</td>)}</tr>):<>
+            <tr key={k}><th>测试 {{r2:'R² ↑',rmse:'RMSE ↓',mae:'MAE ↓',bias:'Bias（越近 0 越好）',rpd:'RPD ↑'}[k]}</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test[k]?.toFixed(4)??'—'}</td>)}</tr>):<>
           <tr><th>训练准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{percent(score.train.accuracy)}</td>)}</tr>
           <tr><th>测试准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{percent(score.test.accuracy)}</td>)}</tr>
           <tr><th>测试宏平均 F1</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test.macro_f1.toFixed(6)}</td>)}</tr></>}

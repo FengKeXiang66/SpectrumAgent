@@ -16,6 +16,7 @@ from test_experiments import config_for, workspace
 from spectrumagent.experiments.schema import ExperimentConfig
 
 
+@pytest.mark.filterwarnings("error:Glyph .* missing from font")
 @pytest.mark.parametrize('kind,model,method', [
     ('npz',dict(kind='plsr',n_components=2,scale=False,max_iter=1000),'plsr_vip'),
     ('mat',dict(kind='svr',kernel='linear',C=1),'svr_linear_weight'),

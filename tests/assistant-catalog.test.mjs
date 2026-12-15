@@ -176,6 +176,11 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(render(retry), /创建缺失标签（2）/);
       assert.doesNotMatch(render({...retry,annotation_retry:false}), /创建缺失标签/);
       assert.doesNotMatch(render({...retry,missing_labels:[]}), /创建缺失标签/);
+      const linked = render({...retry, missing_labels:[], ready_count:1});
+      assert.match(linked, /标签已补齐，请点击“重新接入标注”/);
+      assert.match(linked, /<button class="draft-primary">重新接入标注/);
+      assert.equal(linked.match(/class="draft-primary"/g)?.length, 1);
+      assert.doesNotMatch(linked, /点击“开始数据标注”/);
       const review = render({...card, stage:'review', missing_labels:['EPS','纸']});
       assert.match(review, /当前项目缺少标签：EPS、纸/);
       assert.match(review, /创建缺失标签（2）/);

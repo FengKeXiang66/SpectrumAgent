@@ -282,7 +282,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const createSession = async () => {
     if (!projectRef.current) return;
     const current=activeRef.current;
-    if (!state.busy && !inFlight.current && current && current.request?.status!=='running' && !current.title && current.history_watermark===0 && !state.entries.length && !state.pending) return;
+    if (!state.busy && !inFlight.current && current && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
+        !state.entries.length && !state.pending && (!current.workflow_state || current.workflow_state.stage==='empty')) return;
     const operation=beginSessionChange(true);
     if (!operation) return;
     const ticket=epoch.current;

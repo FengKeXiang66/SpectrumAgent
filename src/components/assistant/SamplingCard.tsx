@@ -20,8 +20,18 @@ type Card={status:'review'|'running'|'succeeded'|'failed';review_token:string;sp
 type SamplingAction={kind:'sampling_open'}|{kind:'sampling_update';spec:Spec;review_token:string}|
   {kind:'sampling_confirm';review_token:string;ordinary_without_complete_batches:true};
 
+function samplingStorage(id:string, field:'hidden'|'anchor', value?:string|null){
+  const key='spectrumagent.sampling-'+field+'.'+id;
+  try {
+    if(value===undefined)return sessionStorage.getItem(key);
+    if(value===null)sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key,value);
+  } catch { /* Keep the current view usable when storage is unavailable. */ }
+  return null;
+}
+
 export function useSampling(session:AssistantSession){
-  const [current,setCurrent]=useState<{id:string;card:Card}|null>(null);
+  const [current,setCurrent]=useState<{id:string;card:Card;hidden:boolean;buttonAfter?:string}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const version=useRef(0);
   const id=session.activeSessionId;
@@ -36,7 +46,16 @@ export function useSampling(session:AssistantSession){
       try{
         const result=await extractions.call<{card:Card|null}>('current',{session_id:id,sampling:true});
         if(ticket!==version.current||!session.isCurrentEpoch(session.selectionEpoch))return;
-        setCurrent(result.card?{id,card:result.card}:null);
+        const next=result.card;
+        const anchor=samplingStorage(id,'anchor')?.split(':');
+        const hidden=samplingStorage(id,'hidden');
+        if(next && hidden && hidden!==next.review_token)samplingStorage(id,'hidden',null);
+        setCurrent(previous=>next?{
+          id,card:next,
+          hidden:next.status!=='running' && (hidden===next.review_token ||
+            (previous?.id===id && previous.card.review_token===next.review_token && previous.hidden)),
+          buttonAfter:anchor?.[0]===next.review_token?anchor[1]:undefined,
+        }:null);
         setError('');
         if(result.card?.status==='running')timer=setTimeout(read,1000);
         else if(status!==result.card?.status)void session.refreshSession().catch(()=>{});
@@ -57,13 +76,22 @@ export function useSampling(session:AssistantSession){
       if(!session.isCurrentEpoch(epoch))return;
       const next=await extractions.call<Card>('prepare',{session_id:sid,ui_action});
       if(session.isCurrentEpoch(epoch)){
-        setCurrent({id:sid,card:next});
+        const buttonAfter=ui_action.kind==='sampling_open'
+          ? session.state.entries.at(-1)?.requestId??(session.state.entries.length?'latest':'') : current?.buttonAfter;
+        samplingStorage(sid,'hidden',null);
+        samplingStorage(sid,'anchor',buttonAfter===undefined?null:next.review_token+':'+buttonAfter);
+        setCurrent({id:sid,card:next,hidden:false,buttonAfter});
         await session.refreshSession();
       }
     }catch(e){if(session.isCurrentEpoch(epoch))setError(requestError(e));}
     finally{if(session.isCurrentEpoch(epoch))setBusy(false);}
   }
-  return {card,busy,error,act};
+  function hide(){
+    if(!current||current.id!==id||current.card.status==='running'||busy)return;
+    samplingStorage(current.id,'hidden',current.card.review_token);
+    setCurrent({...current,hidden:true});
+  }
+  return {card,busy,error,act,hide,hidden:!!current?.hidden,buttonAfter:current?.buttonAfter};
 }
 export type SamplingState=ReturnType<typeof useSampling>;
 
@@ -83,7 +111,7 @@ function title(s:Spec){
   if(s.method==='region_cluster')return '每区域 '+s.n_clusters+' 簇 · '+(s.metric==='cosine'?'余弦':'欧氏')+' · '+(s.representative==='mean'?'均值':'中位数');
   return methods[s.method];
 }
-export default function SamplingCard({card,disabled,act,send}:{card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
+export default function SamplingCard({card,disabled,act,send,onHide}:{onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const [s,setSpec]=useState(card.spec),[ordinary,setOrdinary]=useState(false),[error,setError]=useState('');
   const mode=samplingMode(s.method);
   const dirty=JSON.stringify(s)!==JSON.stringify(card.spec);
@@ -103,7 +131,9 @@ export default function SamplingCard({card,disabled,act,send}:{card:Card;disable
   }
   return <section className="draft-review sampling-card" aria-label="光谱采样方案">
     <header><strong>光谱采样 · {{review:'待确认',running:'执行中',succeeded:'已完成',failed:'失败'}[card.status]}</strong>
-      <span>{card.external?'外部 ENVI + JSON':'工作台已保存标注'} · {card.images} {card.external?'对':'幅'}</span></header>
+      <span>{card.external?'外部 ENVI + JSON':'工作台已保存标注'} · {card.images} {card.external?'对':'幅'}</span>
+      {card.status!=='running'&&<button type="button" onClick={onHide}
+        title="隐藏后仍可在「项目光谱表」页签查看、下载或建模">隐藏</button>}</header>
     <p>{card.regions} 个标注区域 · {card.classes.join('、')}</p>
     {card.status==='review'?<fieldset disabled={disabled}>
       <div className="sample-modes">{modes.map((label,i)=><button type="button" key={label} aria-pressed={mode===i}
@@ -115,7 +145,7 @@ export default function SamplingCard({card,disabled,act,send}:{card:Card;disable
           <label>空间范围<select value={s.method} onChange={e=>update({method:e.target.value as Spec['method']})}>
             <option value="stride">1×1 单像元</option><option value="patch_mean">无重叠完整块</option></select></label>
           {s.method==='stride'?field('step','采样步长（像元）'):<>{field('patch_size','奇数边长（像元）',3)}
-            {field('max_per_region','每区域上限')}{field('max_per_class','每类上限')}</>}
+            {field('max_per_region','每区域上限（条）')}{field('max_per_class','每类上限（条）')}</>}
         </>}
         {mode===1&&<><label>代表谱<select value={s.method} onChange={e=>update({method:e.target.value as Spec['method']})}>
           <option value="region_mean">均值</option><option value="region_median">中位数</option><option value="eroded_mean">腐蚀后均值</option></select></label>
@@ -125,7 +155,7 @@ export default function SamplingCard({card,disabled,act,send}:{card:Card;disable
             <option value="cosine">余弦方向</option><option value="euclidean">欧氏距离</option></select></label>
           <label>原始谱代表值<select value={s.representative} onChange={e=>update({representative:e.target.value as Spec['representative']})}>
             <option value="mean">均值</option><option value="median">中位数</option></select></label></>}
-        {(s.method==='patch_mean'||mode===2)&&field('seed','随机种子',0)}
+        {(s.method==='patch_mean'||mode===2)&&field('seed','随机种子（≥ 0 整数）',0)}
       </div>
       {['patch_mean','region_cluster','eroded_mean'].includes(s.method)&&<label><input type="checkbox" checked={s.finite_spectrum}
         onChange={e=>update({finite_spectrum:e.target.checked})}/>过滤非有限光谱{s.method==='patch_mean'?'（整块剔除）':''}</label>}

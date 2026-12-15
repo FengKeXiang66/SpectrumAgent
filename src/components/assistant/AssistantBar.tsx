@@ -165,7 +165,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const [away,setAway]=useState(false);
   const [target,setTarget]=useState<HTMLLIElement|null>(null);
   const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
-  const samplingAction=samplingDock(sampling?.card?.status);
+  const samplingAction=sampling?.hidden?undefined:samplingDock(sampling?.card?.status);
   let dock:ReturnType<typeof deriveActiveDock>=null;
   useLayoutEffect(()=>{
     replaceAttachments([]);
@@ -244,6 +244,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   }, [active, enabled, session.projectId, attach]);
   const prepareInference=(modelId:string)=>editDraft('使用模型 '+modelId+' 进行推理，数据目录为');
   const sendAction:SendAction=session.sendAction;
+  const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
+    <div ref={setSamplingTarget}>
+      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act} onHide={sampling.hide}
+        disabled={sampling.busy||!session.canSend||!!state.pending} send={sendAction}/>
+    </div>
+  </li>;
   async function pickPath(directory:boolean, importing = false){
     setPickerError('');
     const ticket = session.currentEpoch();
@@ -316,6 +322,26 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         if (entry.event === 'step' && entry.data.tool === 'experiments.csv_import_presentation')
           latestCsvBySource.set(entry.data.result_summary.source_ref, index);
       });
+      // A button opens a fresh card after the current request, independent of older chat previews.
+      let samplingAnchor=-1;
+      if(samplingItem){
+        const after=sampling?.buttonAfter;
+        if(after!==undefined){
+          samplingAnchor=state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
+        }else{
+          let awaitingReply=false;
+          state.entries.forEach((row,i)=>{
+            if(row.event==='step'&&row.data.status==='ok'&&row.data.tool==='experiments.sampling_presentation'){
+              samplingAnchor=i;
+              awaitingReply=true;
+            }else if(row.event==='user')awaitingReply=false;
+            else if(awaitingReply&&(row.event==='clarify'||row.event==='done')){
+              samplingAnchor=i;
+              awaitingReply=false;
+            }
+          });
+        }
+      }
       let csv: {card: Scalars; index: number}|undefined;
       let draftCard: Scalars|undefined;
       let inferCard: InferenceDraft|undefined;
@@ -324,6 +350,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       let pairedPreview: string|undefined;
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
+          {sampling?.buttonAfter===''&&samplingItem}
           {state.entries.map((entry, index) => {
             if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
@@ -504,8 +531,9 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 onOpen={() => session.openBatch(card)} onRetry={() => session.retryBatch(card)} />
 
             </div>
-          </li>),index===pendingAnchor&&pendingMessage];})}
+          </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
           {pendingAnchor<0&&pendingMessage}
+          {samplingAnchor<0&&sampling?.buttonAfter!==''&&samplingItem}
         </ol>
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
           <summary>执行日志（{logs.length}）</summary>
@@ -529,10 +557,6 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         </details>}
       </>;
     })()}
-    {sampling?.card&&<div ref={setSamplingTarget}>
-      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act}
-        disabled={sampling.busy||!session.canSend||!!state.pending} send={sendAction}/>
-    </div>}
     {sampling?.busy&&<p role="status">正在核对采样方案…</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>

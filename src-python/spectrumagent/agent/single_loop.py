@@ -76,7 +76,7 @@ CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差
 已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
-用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；目标列用于回归须用户明确声明 target_kind=regression，连续列建议不等于用户确认。清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。已标注 ENVI 采样为 CSV/NPZ 是与训练并列的轻数据流程，展开 experiment 调用 experiments.sampling_draft，仅生成待审阅方案，须用户亲自点击确认执行采样。
+用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；目标列用于回归须用户明确声明 target_kind=regression，连续列建议不等于用户确认。清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。已标注 ENVI 采样为 CSV/NPZ 是与训练并列的轻数据流程。用户想从已标注原图提取轻数据、采样或导出光谱表时，先展开 experiment，参数不全也直接调用 experiments.sampling_draft 打开交互式采样表单，不要长篇追问。未指定图片时默认使用全部已保存标注，方式、步长、块边长、簇数、上限和种子均有安全默认值，可传 {}。仅在用户明确挑选具体图名且编号未核对时先查 datasets.list。用户再次要求提取数据、采样或重新设置采样卡时，即使历史中已有表单，也必须调用 experiments.sampling_draft 重新弹出卡片。用户可能已隐藏旧卡片，不要只用文字让用户查找旧卡片。简短提醒用户在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，点击「确认执行采样」才会开始计算。
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
 RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
@@ -328,6 +328,10 @@ class SingleLoop:
         infer = self.inference.read(self.owner)
         if 'experiments.draft_get' in self.names and ((draft and draft['active']) or self.study):
             self.kits.add('experiment')
+        elif 'experiments.sampling_draft' in self.names:
+            sampling = self.dialogue.sampling
+            if sampling.read(sampling.caller(self.owner)).get('card', {}).get('status') == 'review':
+                self.kits.add('experiment')
         if {'experiments.csv_probe', 'experiments.csv_import_draft'} <= self.names:
             csv_import = getattr(self.dialogue, 'csv_import', None)
             if csv_import is not None and csv_import.has_pending(self.owner):
@@ -569,7 +573,7 @@ class SingleLoop:
             answer = '\n\n'.join(filter(None, (unapplied, card.get('draft_advice'), card.get('draft_notes'), plan)))
             return 'experiments.draft_presentation', card, answer, True
         if name == 'experiments.sampling_draft':
-            return 'experiments.sampling_presentation', summary, '采样方案已准备，请核对来源、参数及批次声明后点击「确认执行采样」。', True
+            return 'experiments.sampling_presentation', summary, '采样方案表单已打开，可直接在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，核对后点击「确认执行采样」才会开始计算。', True
         if name == 'experiments.csv_import_draft':
             state = self.dialogue.csv_import.read(self.owner, summary['source_ref'])
             if imported := (state.get('native') or {}).get('imported'):

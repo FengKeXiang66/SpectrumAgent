@@ -34,7 +34,7 @@ function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps
 
 export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}) {
   return <div className="experiment-table"><table><caption>回归指标 · 残差为预测减实测</caption>
-    <thead><tr>{['数据','观测数','R²','RMSE','MAE','RPD','Bias'].map(label=><th key={label}>{label}</th>)}</tr></thead>
+    <thead><tr>{['数据','观测数','R² ↑','RMSE ↓','MAE ↓','RPD ↑','Bias（越近 0 越好）'].map(label=><th key={label}>{label}</th>)}</tr></thead>
     <tbody>{(['train','test'] as const).map(role=><tr key={role}><th>{role==='train'?'训练':'测试'}</th>
       <td>{metrics[role].n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
         <td key={k}>{metrics[role][k]?.toFixed(4)??'—'}</td>)}</tr>)}</tbody></table></div>;

@@ -36,20 +36,24 @@ def regression_metrics(y, prediction):
 def regression_plots(folder,train,test,predictions):
     from matplotlib.figure import Figure
     from spectrumagent.storage import guard as storage
+    labels = {'train': '训练集', 'test': '测试集'}
+    font = _label_font([*labels.values(), '实测值', '预测值', '残差（预测 − 实测）'])
     for residual in (False,True):
         fig=Figure(figsize=(7,5), constrained_layout=True)
         ax=fig.subplots()
         for role,y in [('train',train),('test',test)]:
             pred=predictions[role]
-            ax.scatter(pred if residual else y,pred-y if residual else pred,label=role,s=12,alpha=.6)
+            ax.scatter(pred if residual else y,pred-y if residual else pred,label=labels[role],s=12,alpha=.6)
         if residual:
             ax.axhline(0,color='grey')
-            ax.set(xlabel='Prediction',ylabel='Prediction - measured')
+            ax.set_xlabel('预测值', fontproperties=font)
+            ax.set_ylabel('残差（预测 − 实测）', fontproperties=font)
         else:
             axis=[min(train.min(),test.min()),max(train.max(),test.max())]
             ax.plot(axis,axis,'k--')
-            ax.set(xlabel='Measured',ylabel='Prediction')
-        ax.legend()
+            ax.set_xlabel('实测值', fontproperties=font)
+            ax.set_ylabel('预测值', fontproperties=font)
+        ax.legend(prop=font)
         file='regression_residuals.png' if residual else 'regression_scatter.png'
         fig.savefig(storage.resolve_write(folder/file,kind='EXPERIMENT_PLOT'))
 

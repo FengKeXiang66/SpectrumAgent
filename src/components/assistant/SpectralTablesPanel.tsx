@@ -15,7 +15,7 @@ export function CsvTableActions({table,disabled,send,onConversation,onPreview}:{
 }){
   return <div className="work-actions">
     <button type="button" className="draft-primary" disabled={disabled||!table.has_target}
-      onClick={()=>{onConversation?.();void send({kind:'csv_start_training',table_id:table.id});}}>用此 CSV 新建训练方案</button>
+      onClick={()=>{onConversation?.();void send({kind:'csv_start_training',table_id:table.id});}}>用此表新建训练方案</button>
     <button type="button" disabled={disabled}
       onClick={()=>{onConversation?.();void send({kind:'inference_from_csv',table_id:table.id});}}>用已归档模型预测此表</button>
     <button type="button" onClick={onPreview}>查看数据集与统计</button>
@@ -65,7 +65,7 @@ export default function SpectralTablesPanel({session,onSampling,onConversation}:
   const [stage,setStage]=useState(''),[unit,setUnit]=useState(''),[waves,setWaves]=useState('');
   const [tableId,setTableId]=useState('');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
-  const [expanded,setExpanded]=useState(true);
+  const [manual,setManual]=useState(false);
   const [datasetPreview,setDatasetPreview]=useState<{id:string;data:DatasetView}|null>(null);
   const [axisKind,setAxisKind]=useState(''),[dtype,setDtype]=useState(''),[targetKind,setTargetKind]=useState(''),[targetDtype,setTargetDtype]=useState('');
   const [batch,setBatch]=useState(''),[ordinary,setOrdinary]=useState(false),[native,setNative]=useState(false),[metaPath,setMetaPath]=useState(''),[evidencePath,setEvidencePath]=useState('');
@@ -126,7 +126,7 @@ export default function SpectralTablesPanel({session,onSampling,onConversation}:
     const entry=[...session.state.entries].reverse().find(row=>row.event==='user');
     if(entry?.event!=='user')return;
     const match=entry.data.content.match(/["“]([^"”\n]+\.csv)["”]|([A-Za-z]:[\\/][^\s"“”]+\.csv)/i);
-    if(match){setExpanded(true);setPath(match[1]||match[2]);setPreview(null);}
+    if(match){setManual(true);setPath(match[1]||match[2]);setPreview(null);}
   },[session.state.entries]);
   useEffect(()=>{
     if(!session.enabled)return;
@@ -140,8 +140,33 @@ export default function SpectralTablesPanel({session,onSampling,onConversation}:
     finally{if(mounted.current)setBusy(false);}
   }
   return <><button type="button" className="draft-primary" disabled={disabled||!onSampling} onClick={onSampling}>从已标注 ENVI 采样提取新表</button>
-  <details className="spectral-tables" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary>项目 CSV 光谱表（{tables.length}）</summary>
-    <p>导入、查看或下载光谱表。每行是一条观测，监督训练需要明确的分类目标与物理波长轴。</p>
+  <section className="spectral-tables"><h3>项目光谱表（{tables.length}）</h3>
+    <p>导入、查看或下载光谱表。每行是一条观测，监督训练需要明确的分类或回归目标与物理波长轴。</p>
+    {!tables.length&&!busy&&<p>当前项目暂无光谱表，可直接拖入 CSV 到对话区导入，或点击上方按钮从已标注 ENVI 采样提取。</p>}
+    {!!tables.length&&<fieldset disabled={disabled}><legend>本项目光谱表（只读）</legend>
+      <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
+      {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
+      {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'选中此表后，可在对话中配置分类训练或推理。'}</p>
+        <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
+        {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
+          ()=>downloadCurrent(selected.id,'readable.csv',`${selected.name}-wavelengths.csv`))}>下载通用 CSV（波长表头）</button>}
+        {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
+          ()=>downloadCurrent(selected.id,'data.npz',selected.name+'.npz'))}>下载标准 NPZ</button>}
+        {selected.storage_kind==='csv_v3'&&<CsvTableActions table={selected} disabled={!session.canSend||!!session.state.pending}
+          send={session.sendAction} onConversation={onConversation} onPreview={()=>void perform(async()=>{
+            const epoch=session.currentEpoch();
+            const data=await spectralTables.call<DatasetView>('read',{table_id:selected.id});
+            if(mounted.current&&session.isCurrentEpoch(epoch))setDatasetPreview({id:selected.id,data});
+          })}/>}
+        {datasetPreview?.id===selected.id&&<CsvDatasetPreview data={datasetPreview.data}
+          sourceNames={new Map(session.records.map(record=>[record.id,displayName(record)]))}/>}
+        {selected.storage_kind==='csv_v3'&&['metadata.json','evidence.json'].map(filename=><button key={filename} type="button" onClick={()=>void perform(async()=>{await downloadCurrent(selected.id,filename);})}>下载 {filename}</button>)}
+        {selected.storage_kind==='legacy_readonly'&&<button type="button" onClick={()=>{setManual(true);setNative(false);setLegacyId(selected.id);setPreview({name:selected.name,sha256:selected.sha256,columns:['sample_id','target',...Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0'))],row_count:selected.n_samples,preview:[],suggested_spectra:[],suggested_sample:'',suggested_target:''});setName(selected.name+' · CSV');setColumns(Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0')));setSample('');setTarget(selected.has_target?'target':'');setStage('');setUnit('nm');setWaves(selected.wavelengths_nm.join(','));setOrdinary(false);requestId.current=crypto.randomUUID();}}>明确另存为 CSV（保留原 NPZ）</button>}
+      </>}
+    </fieldset>}
+    {busy&&<p role="status">正在读取或保存，请稍候…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
+    <details open={manual} onToggle={e=>setManual(e.currentTarget.open)}>
+    <summary>高级／离线手动导入 CSV</summary>
     <fieldset disabled={disabled}><legend>导入光谱表</legend>
       <label><input type="checkbox" checked={native} onChange={e=>{setNative(e.target.checked);setLegacyId('');setPending(null);requestId.current=crypto.randomUUID();}}/>原文件为 SA-CSV-3，并有完整 v3 元数据及证据</label>
       {native&&<><label>元数据 JSON 文件<input value={metaPath} onChange={e=>setMetaPath(e.target.value)}/></label><label>证据 JSON 文件<input value={evidencePath} onChange={e=>setEvidencePath(e.target.value)}/></label></>}
@@ -173,27 +198,6 @@ export default function SpectralTablesPanel({session,onSampling,onConversation}:
 
       </>}
     </fieldset>
-    {!!tables.length&&<fieldset disabled={disabled}><legend>本项目 CSV 产物（只读）</legend>
-      <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
-      {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
-      {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'选中此表后，可在对话中配置分类训练或推理。'}</p>
-        <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
-        {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
-          ()=>downloadCurrent(selected.id,'readable.csv',`${selected.name}-wavelengths.csv`))}>下载通用 CSV（波长表头）</button>}
-        {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
-          ()=>downloadCurrent(selected.id,'data.npz',selected.name+'.npz'))}>下载标准 NPZ</button>}
-        {selected.storage_kind==='csv_v3'&&<CsvTableActions table={selected} disabled={!session.canSend||!!session.state.pending}
-          send={session.sendAction} onConversation={onConversation} onPreview={()=>void perform(async()=>{
-            const epoch=session.currentEpoch();
-            const data=await spectralTables.call<DatasetView>('read',{table_id:selected.id});
-            if(mounted.current&&session.isCurrentEpoch(epoch))setDatasetPreview({id:selected.id,data});
-          })}/>}
-        {datasetPreview?.id===selected.id&&<CsvDatasetPreview data={datasetPreview.data}
-          sourceNames={new Map(session.records.map(record=>[record.id,displayName(record)]))}/>}
-        {selected.storage_kind==='csv_v3'&&['metadata.json','evidence.json'].map(filename=><button key={filename} type="button" onClick={()=>void perform(async()=>{await downloadCurrent(selected.id,filename);})}>下载 {filename}</button>)}
-        {selected.storage_kind==='legacy_readonly'&&<button type="button" onClick={()=>{setNative(false);setLegacyId(selected.id);setPreview({name:selected.name,sha256:selected.sha256,columns:['sample_id','target',...Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0'))],row_count:selected.n_samples,preview:[],suggested_spectra:[],suggested_sample:'',suggested_target:''});setName(selected.name+' · CSV');setColumns(Array.from({length:selected.n_bands},(_,i)=>'f'+String(i+1).padStart(6,'0')));setSample('');setTarget(selected.has_target?'target':'');setStage('');setUnit('nm');setWaves(selected.wavelengths_nm.join(','));setOrdinary(false);requestId.current=crypto.randomUUID();}}>明确另存为 CSV（保留原 NPZ）</button>}
-      </>}
-    </fieldset>}
-    {busy&&<p role="status">正在读取或保存，请稍候…</p>}{error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
-  </details></>;
+    </details>
+  </section></>;
 }
