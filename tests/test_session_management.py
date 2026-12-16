@@ -132,3 +132,52 @@ def test_soft_archive_preserves_audit_model_and_inference_report(application,tmp
                             ('agent_session_event','session_id'),('agent_session_archive','session_id')):
             assert db.execute(f'SELECT COUNT(*) FROM {table} WHERE {field}=?',(owner,)).fetchone()[0]==1
     assert before==(model_file.read_bytes(),report.read_bytes())
+
+
+def test_snapshot_uses_only_sqlite_and_tracks_live_tasks(application, tmp_path, monkeypatch):
+    from pathlib import Path
+    import json
+    from spectrumagent import projects
+    from spectrumagent.data import DataError
+    from spectrumagent.experiments.session_state import record_task, snapshot
+
+    base = application.state.agent_tools.experiment_dialogue
+    db_path = base.database
+    sid = AgentStore(db_path).create_session()['id']
+    project = projects.session_project(db_path, sid)
+    other = projects.Projects(db_path).create('其他会话')['id']
+    with pytest.raises(DataError) as blocked:
+        snapshot(db_path, sid, project_id=other)
+    assert blocked.value.status_code == 404
+
+    def read():
+        with monkeypatch.context() as m:
+            for method in ('glob','rglob','read_text','read_bytes'):
+                m.setattr(Path, method, lambda *args, **kwargs: pytest.fail('snapshot read a file'))
+            state = snapshot(db_path, sid, project_id=project)
+        assert 'secret' not in str(state) and str(tmp_path) not in str(state)
+        return state
+
+    task, study, experiment, run = [str(uuid4()) for _ in range(4)]
+    with projects.bind(project), connect_database(db_path) as db:
+        projects.register(db, 'study', study)
+        projects.register(db, 'experiment', experiment)
+        db.execute('INSERT INTO experiment_dialogue(session_id,document_json,revision) VALUES(?,?,1)',
+                   (sid, json.dumps({'train':{'kind':'npz','paths':[str(tmp_path)]}, 'notes':'secret'})))
+        db.execute('INSERT INTO experiment_task VALUES (?,?,1,?,?)', (task,sid,'queued','{}'))
+    assert read()['stage'] == 'training_running'
+    with connect_database(db_path) as db:
+        db.execute("UPDATE experiment_task SET status='cancelled' WHERE task_id=?", (task,))
+        record_task(db, dict(study_id=study,session_id=sid,status='running',started_at=1,revision=1,candidate_count=42))
+    assert read()['stage'] == 'study_running' and read()['study']['candidate_count'] == 42
+    with connect_database(db_path) as db:
+        record_task(db, dict(study_id=study,session_id=sid,status='cancelled',started_at=1))
+        base.set_focus(db, sid, 'inference', experiment, run)
+        record_task(db, dict(owner_session_id=sid, model_id=experiment, run_id=run, status='running'))
+    assert read()['stage'] == 'inference_running'
+    with connect_database(db_path) as db:
+        record_task(db, dict(owner_session_id=sid, model_id=experiment, run_id=run, status='succeeded'))
+    assert read()['stage'] == 'inference_completed'
+    with connect_database(db_path) as db:
+        db.execute("UPDATE project_resource SET project_id=? WHERE resource_id=?", (other,experiment))
+    assert read()['latest_experiment_id'] is None and read()['inference'] is None

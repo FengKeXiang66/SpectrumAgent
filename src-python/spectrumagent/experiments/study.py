@@ -17,6 +17,7 @@ from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
 from .confirmation import command as confirmation_command
+from .session_state import candidate_count, record_task, restore_tasks, update_task
 from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning
 from .inputs import check_sources, load_input, sha256
 from .mat_io import archive_files, archive_groups, archive_labels, load_archive_arrays
@@ -124,6 +125,21 @@ def classifier_spec(text, inherited_kinds=None):
 def classifier_settings(spec, *, current_model=None):
     kinds = list(dict.fromkeys(spec.get('model_kinds', ['plsda'])))
     other_models = []
+    from .schema import SVRConfig, RandomForestRegressorConfig
+    current=current_model or {}
+    if 'svr' in kinds:
+        base=current if current.get('kind')=='svr' else {}
+        for kernel in dict.fromkeys(spec.get('svm_kernels',[base['kernel']] if 'kernel' in base else ['linear','rbf'])):
+            for cost in dict.fromkeys(spec.get('svm_c',[base['C']] if 'C' in base else [1.,10.])):
+                other_models.append(SVRConfig(kind='svr',kernel=kernel,C=cost,gamma=base.get('gamma','scale'),
+                    epsilon=spec.get('svr_epsilon',base.get('epsilon',.1)),
+                    max_iter=spec.get('svr_max_iter',base.get('max_iter',20000))).model_dump())
+    if 'rfr' in kinds:
+        base=current if current.get('kind')=='rfr' else {}
+        for trees in dict.fromkeys(spec.get('rf_n_estimators',[base.get('n_estimators',100)])):
+            for depth in dict.fromkeys(spec.get('rf_max_depths',[base.get('max_depth')])):
+                other_models.append(RandomForestRegressorConfig.model_validate({**base,'kind':'rfr',
+                    'n_estimators':trees,'max_depth':depth}).model_dump())
     if 'svm' in kinds:
         kernels = dict.fromkeys(spec.get('svm_kernels', ['linear', 'rbf']))
         costs = dict.fromkeys(spec.get('svm_c', [1., 10.]))
@@ -153,6 +169,10 @@ def classifier_options(text):
 def model_candidates(config, options):
     # Existing Study plans only stored the PLS component range.
     models = []
+    if 'plsr' in options.get('model_kinds',[]):
+        from .schema import PLSRConfig
+        base=config.model.model_dump() if config.model.kind=='plsr' else dict(scale=False,max_iter=1000)
+        models.extend(PLSRConfig.model_validate({**base,'n_components':n}).model_dump() for n in options['components'])
     if 'plsda' in options.get('model_kinds', ['plsda']):
         params = config.model.model_dump() if getattr(config.model, 'kind', 'plsda') == 'plsda' else {}
         base = PLSDAConfig.model_validate({'scale':False,'max_iter':1000,**params,'n_components':1}).model_dump()
@@ -162,6 +182,10 @@ def model_candidates(config, options):
 
 def model_description(params):
     kind = params['kind']
+    if kind in ('svr','rfr','plsr'):
+        key={'svr':'svm','rfr':'rf','plsr':'plsda'}[kind]
+        label,complexity=model_description({**params,'kind':key})
+        return kind.upper()+' · '+label.split(' · ',1)[1],complexity
     if kind == 'plsda':
         components = params['n_components']
         return f'PLS-DA · LV {components}', [0, components]
@@ -234,7 +258,7 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
     model_kinds, other_models = classifier_settings(spec, current_model=current_model)
     low = spec.get('components_min', 2)
     high = spec.get('components_max', min(16, len(waves)))
-    if ('plsda' in model_kinds and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
+    if (any(k in model_kinds for k in ('plsda','plsr')) and not 1 <= low <= high <= min(64, len(waves))) or not 0 <= seed < 2**32:
         raise ValueError('请指定合法的潜变量范围和 32 位非负随机种子')
     delta = np.diff(waves)
     uniform = np.allclose(delta, delta[0], rtol=1e-8, atol=1e-10)
@@ -268,7 +292,7 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
                                 for norm in normalization)
     if spec.get('include_current_preprocessing'):
         preparations.append({'name':'当前预处理', 'steps':current})
-    components = list(range(low,high+1)) if 'plsda' in model_kinds else []
+    components = list(range(low,high+1)) if any(k in model_kinds for k in ('plsda','plsr')) else []
     return dict(folds=folds, seed=seed, components=components, preparations=preparations,
                 grouping=spec.get('grouping', 'auto'), evaluation_target=spec.get('evaluation_target', default_target),
                 model_kinds=model_kinds, other_models=other_models)
@@ -345,6 +369,7 @@ def roi_group_support(config, rows, kind):
 
 
 def study_group_support(config, rows, kind):
+    if not config.classes:return None
     if kind != 'npz_group':
         return roi_group_support(config,rows,kind)
     spec = config.train
@@ -391,6 +416,13 @@ def make_folds(data, kind, opts, config):
                     raise ValueError('同一实物出现在多个批次，请改为按实物分组')
         groups = np.asarray(groups,dtype=str)
     n = opts['folds']
+    if not config.classes:
+        from sklearn.model_selection import KFold, GroupKFold
+        if groups is not None:
+            folds=list(GroupKFold(n).split(data.X,groups=groups))
+        else:
+            folds=list(KFold(n,shuffle=True,random_state=opts['seed']).split(data.X))
+        return groups,folds,{},opts['seed']
     labels = sorted(config.classes)
     support = {str(label):int(len(np.unique(groups[data.y == label])) if groups is not None
                               else np.count_nonzero(data.y == label)) for label in labels}
@@ -421,7 +453,7 @@ def evaluate(config, data, folds, opts, progress, groups=None):
     labels = np.array(sorted(config.classes))
     classifiers = model_candidates(config, opts)
     total = len(opts['preparations'])*len(classifiers)
-    check_rank = any(params['kind']=='plsda' for params in classifiers)
+    check_rank = any(params['kind'] in ('plsda','plsr') for params in classifiers)
     rows = []
     target=opts.get('evaluation_target','pixel')
     scorer=None
@@ -484,17 +516,25 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                 progress(candidate=row['id'],total=total,component=components,model_label=label,fold=index,folds=len(folds))
                 try:
                     model = make_estimator(kind, params)
-                    if kind == 'svm':
+                    if kind in ('svm','svr'):
                         from sklearn.exceptions import ConvergenceWarning
                         with warnings.catch_warnings():
                             warnings.simplefilter('ignore', ConvergenceWarning)
                             fit_estimator(model, kind, X, y, labels)
                         if getattr(model, 'fit_status_', 0) != 0:
+                            if kind=='svr':
+                                row.update(error_code='svr_not_converged',error=f'第 {index} 折 SVR 达到迭代上限未收敛')
+                                break
                             row['error_code'] = 'svm_not_converged'
                             row['error'] = f"第 {index} 折的 " + svm_convergence_warning(params.get('max_iter', SVM_MAX_ITER))
                             break
                     else:
                         fit_estimator(model, kind, X, y, labels, check=progress)
+                    if not config.classes:
+                        from .report import regression_metrics
+                        scores.append([regression_metrics(truth,responses_for(model,kind,matrix,labels)[:,0])
+                                       for matrix,truth in ((X,y),(V,v))])
+                        continue
                     estimations = [labels[responses_for(model, kind, samples, labels).argmax(axis=1)] for samples in (X,V)]
                 except (ValueError, DataError, FloatingPointError, np.linalg.LinAlgError) as error:
                     if isinstance(error, DataError) and error.code == 'STUDY_CANCELLED':
@@ -515,6 +555,13 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                     objects=scorer.score(estimations[1],validation)
                     object_folds.append(dict(fold=index,**objects))
             if 'error' in row:
+                continue
+            if not config.classes:
+                for j, prefix in enumerate(('train_', 'cv_')):
+                    for metric in ('rmse','r2','mae','rpd'):
+                        values=[pair[j][metric] for pair in scores]
+                        row[prefix+metric]=None if None in values else float(np.mean(values))
+                        row[prefix+metric+'_sd']=None if None in values else float(np.std(values,ddof=1))
                 continue
             means, stds = np.mean(scores,axis=0), np.std(scores,axis=0,ddof=1)
             if not np.all(assigned==1): raise ValueError('OOF验证预测须恰好覆盖每条训练观测一次')
@@ -542,6 +589,19 @@ def evaluate(config, data, folds, opts, progress, groups=None):
                 row.update(cv_precision=row['pixel_fold_precision'],cv_precision_sd=row['pixel_fold_precision_sd'],
                            cv_recall=row['pixel_fold_recall'],cv_recall_sd=row['pixel_fold_recall_sd'],
                            cv_f1=float(means[2]),cv_accuracy=float(means[3]),cv_f1_sd=float(stds[2]),cv_accuracy_sd=float(stds[3]))
+    if not config.classes:
+        def complexity(row):
+            return row['model_complexity'],len(row['preprocessing']),row['id']
+        valid=sorted((r for r in rows if 'cv_rmse' in r),key=lambda r:(r['cv_rmse'],complexity(r)))
+        if not valid:raise ValueError('无有效回归候选：'+rows[0]['error'])
+        for i,row in enumerate(valid,1):row['rank']=i
+        best=valid[0]
+        limit=best['cv_rmse']+best['cv_rmse_sd']/np.sqrt(len(folds))
+        simple=min((r for r in valid if r['cv_rmse']<=limit),key=complexity)
+        return dict(task_type='regression',evaluation_target='pixel',protocol='regression_cv_v1',
+                    scoring='fold_mean_rmse',recommendation_rule='one_se',one_se_threshold=float(limit),
+                    best=best['id'],recommended=simple['id'],ranking_status='ready',component_upper_reached=False,
+                    candidates=valid+[r for r in rows if 'error' in r])
     valid = [row for row in rows if 'cv_f1' in row]
     if not valid:
         if any(row.get('error_code') == 'CNN1D_RUNTIME_UNAVAILABLE' for row in rows):
@@ -717,6 +777,13 @@ class StudyService:
         explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
                            'rf_n_estimators', 'rf_max_depths', 'cnn_epochs', 'cnn_learning_rates'}
         model = record['document'].get('model') or {}
+        if patch.get('task_type',config.task_type)!=config.task_type:
+            raise ValueError('寻优任务类型须与训练草稿一致')
+        if not config.classes:
+            patch.setdefault('model_kinds',[model.get('kind','plsr')])
+            if patch.get('evaluation_target')=='sample' or patch.get('sample_mode') or patch.get('sample_minimum_valid'):raise ValueError('回归不使用分类投票')
+        if any((k in ('plsr','svr','rfr'))!= (not config.classes) for k in patch.get('model_kinds',[])):
+            raise ValueError('回归与分类候选不可混用')
         if not changing and explicit_models.isdisjoint(patch):
             # The training-only config uses a PLS placeholder. Read the actual model from the draft.
             if model.get('kind') == 'rf':
@@ -777,7 +844,7 @@ class StudyService:
         identifier = str(uuid4())
         config=config.model_copy(update={'study_selection':StudySelection(study_id=identifier,
             evaluation_target=settings['evaluation_target'],grouping=grouping,
-            scoring=FIXED_COHORT_SCORING if settings['evaluation_target']=='sample' else 'fold_mean_macro_f1',
+            scoring='fold_mean_rmse' if not config.classes else FIXED_COHORT_SCORING if settings['evaluation_target']=='sample' else 'fold_mean_macro_f1',
             definition_digest=training_digest(config,config.sample_evaluation.model_dump() if config.sample_evaluation else None))})
         document = dict(id=identifier, turn=turn, revision=record['revision'], snapshot=record,
                         config=config.model_dump(mode='json', exclude={'test'}), options=settings, grouping=grouping,
@@ -825,12 +892,17 @@ class StudyService:
         sampling = sampling_text(config.train)
         axis_notice = hint+'\n' if hint else ''
         models = model_candidates(config, settings)
+        if not config.classes:
+            grouping_text = grouping_text.replace('分层 CV','KFold')
         overview = f'{settings["folds"]} 折 · {grouping_text} · {len(settings["preparations"])*len(models)} 个候选'
         model_notes = []
         if settings['components']:
             model_notes.append(f'PLS-DA 潜变量 {settings["components"][0]} 至 {settings["components"][-1]}')
         model_notes.extend(model_description(params)[0] for params in models if params['kind']!='plsda')
         overview += ' · '+('实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值')
+        if not config.classes:
+            notice='仅训练集内交叉验证，按 RMSE 从低到高排名，1-SE 内推荐最简模型。'
+            model_notes=[model_description(m)[0] for m in models]
         reply = (f'{base}寻优方案 · {settings["folds"]} 折，{grouping_text}，分折种子 {settings["seed"]}。\n'
                 + (fold_note+'\n' if fold_note else '') + f'预处理候选 {candidates}。'+ ('SG 窗口 '+'、'.join(map(str,windows))+'，二阶多项式。' if windows else '') +
                 ('包含中心化。' if patch.get('center', True) else '') +
@@ -838,7 +910,7 @@ class StudyService:
                 f'可说“调整寻优，折数 3，潜变量 2-8”，也可以直接说明要比较哪些预处理或模型。审阅后回复“{confirmation}”。')
 
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
-                         'study_sampling':sampling}) if structured else reply
+                         'study_sampling':sampling, 'task_type':config.task_type}) if structured else reply
 
     def submit(self, owner, turn, content):
         match = CONFIRM.fullmatch(content.strip())
@@ -875,10 +947,12 @@ class StudyService:
                     folder = self.folder(identifier)
                     guard.mkdir(folder,parents=True)
                     state = dict(study_id=identifier,session_id=owner,status='queued',phase='checking',
+                                 revision=draft['revision'],candidate_count=candidate_count(draft['options']),
                                  started_at=time(),finished_at=None,evaluation_target=draft['options'].get('evaluation_target','pixel'))
                     write_json(folder/'plan.json',draft)
                     state['plan_sha256'] = sha256(folder/'plan.json')
                     write_json(folder/'status.json',state)
+                    record_task(db, state)
                     self.discard_preview(db, owner)
                     db.execute('UPDATE experiment_dialogue SET active=0 WHERE session_id=?', (owner,))
                 event = Event()
@@ -887,6 +961,9 @@ class StudyService:
                     Thread(target=project_worker(self.run),args=(draft,state,event),daemon=True).start()
                 except Exception:
                     self.active.pop(identifier,None)
+                    state.update(status='failed', finished_at=time(), error='寻优任务启动失败')
+                    write_json(folder/'status.json',state)
+                    update_task(self.dialogue.database, state)
                     raise
             except Exception:
                 self.service.lock.release()
@@ -904,6 +981,8 @@ class StudyService:
                 raise DataError('STUDY_CANCELLED','寻优已在安全边界取消')
             if changes:
                 phase_changed = changes.get('phase',state['phase']) != state['phase']
+                if state['status'] == 'queued':
+                    update_task(self.dialogue.database, {**state, 'status': 'running'})
                 state.update(status='running',**changes)
                 now = monotonic()
                 if phase_changed or last_write is None or now-last_write >= .25:
@@ -948,7 +1027,10 @@ class StudyService:
         finally:
             try:
                 state['finished_at'] = time()
-                write_json(folder/'status.json',state)
+                try:
+                    update_task(self.dialogue.database, state)
+                finally:
+                    write_json(folder/'status.json',state)
             finally:
                 with self.lock:
                     self.active.pop(identifier,None)
@@ -978,14 +1060,18 @@ class StudyService:
         return state
 
     def recover(self):
+        recovered = []
         for path in (path for root in self.service.archive_roots() for path in (root / 'studies').glob('*/status.json')):
             try:
                 state = read_json(path)
                 if state['status'] not in TERMINAL:
                     state.update(status='interrupted',finished_at=time(),error='引擎退出时寻优尚未完成')
                     write_json(path,state)
+                if state['study_id'] == path.parent.name and state.get('session_id') and state.get('started_at') is not None:
+                    recovered.append(state)
             except (OSError,ValueError,KeyError):
                 continue
+        restore_tasks(self.dialogue.database, recovered)
 
     def latest(self, owner, *, succeeded=False):
         states = []
@@ -1022,7 +1108,7 @@ class StudyService:
 
     def adopt(self, owner, identifier, choice):
         result = self.result(owner,identifier)
-        candidate = next((row for row in result['candidates'] if row['id']==choice and 'cv_f1' in row and 'error' not in row
+        candidate = next((row for row in result['candidates'] if row['id']==choice and ('cv_f1' in row or 'cv_rmse' in row) and 'error' not in row
                           and row.get('evaluation_target','pixel')==result['evaluation_target']),None)
         if not candidate:
             raise DataError('STUDY_CHOICE_INVALID','请选择有效的已评测候选')

@@ -73,6 +73,18 @@ export function CandidateTable({rows,result,title,enabled,adopt,sortKey}:{sortKe
   </table></div>;
 }
 
+export function RegressionRanking({result,enabled,send,limit}:{result:StudyResult;enabled:boolean;send:SendAction;limit?:number}) {
+  const rows=[...result.candidates].sort((a,b)=>(a.cv_rmse??Infinity)-(b.cv_rmse??Infinity));
+  return <section><h4>回归寻优 · CV RMSE 升序</h4>
+    <p>最低误差 #{result.best} · 1-SE 内最简候选 #{result.recommended}（上限 {result.one_se_threshold?.toFixed(4)}）</p>
+    <div className="experiment-table"><table><thead><tr>{['编号','预处理','模型','CV RMSE ↓ ± SD','R² ↑','MAE ↓','RPD ↑','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+    <tbody>{rows.slice(0,limit).map(r=><tr key={r.id}><th>{r.id}</th><td>{r.name}</td><td>{r.model_label}</td>
+      {r.error?<td colSpan={5}>{r.error}</td>:<><td>{r.cv_rmse?.toFixed(4)} ± {r.cv_rmse_sd?.toFixed(4)}</td>
+      <td>{r.cv_r2?.toFixed(4)??'—'}</td><td>{r.cv_mae?.toFixed(4)}</td><td>{r.cv_rpd?.toFixed(4)??'—'}</td>
+      <td><button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:r.id})}>
+        {r.id===result.recommended?'采用推荐':'采用'}</button></td></>}</tr>)}</tbody></table></div></section>;
+}
+
 export default function StudyLeaderboard({result,enabled,send}:{result:StudyResult;enabled:boolean;send:SendAction}) {
   const [name,setName] = useState('');
   const [search,setSearch] = useState('');
@@ -82,6 +94,7 @@ export default function StudyLeaderboard({result,enabled,send}:{result:StudyResu
   const available=hasPrecisionRecall(candidates);
   const sortKey=available?sort:'balanced';
   const rows = sortCandidates(filterCandidates(candidates,name,search),sortKey);
+  if(result.task_type==='regression')return <RegressionRanking {...{result,enabled,send}}/>;
   return <section aria-label="完整候选排行榜">
     <h3>候选排行榜</h3>
     <StudyProtocol result={result}/>

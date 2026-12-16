@@ -77,11 +77,22 @@ def test_intake_action_replay_uses_server_label_and_does_not_duplicate_import(cl
 def test_study_adopt_and_train_infer_actions_share_confirmation_guards(application, client, tmp_path, monkeypatch):
     no_llm(monkeypatch)
     base, sid, training, _ = grouped_draft(application, tmp_path)
+    from backend.database import connect_database
+
+    def workflow(stage):
+        state = client.get(f'/api/v1/agent/sessions/{sid}').json()['workflow_state']
+        assert state['stage'] == stage, state
+        assert str(tmp_path) not in str(state) and training.name not in str(state)
+        return state
+    assert workflow('training_draft_incomplete')['training_draft']['input_kind'] == 'npz'
     revision = base._read(sid)['revision']
     rejected = action(client, sid, 'study_auto_start', revision=revision+1, folds=2)
     assert '草稿已更新' in rejected[-1]['question']
     preview = step(action(client, sid, 'study_auto_start', revision=revision, folds=2), 'experiments.study_preview')
     assert not base.study.has_active(sid)
+    current = workflow('study_preview')
+    assert current['study']['candidate_count'] > 0 and current['study']['preview_pending']
+    assert current['active_confirmation']['review_token'] == preview['study_preview_id']
     action(client, sid, 'study_confirm', study_preview_id=str(uuid4()))
     assert not base.study.has_active(sid)
     with base.service.lock:
@@ -92,10 +103,16 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     study = step(action(client, sid, 'study_confirm', study_preview_id=preview['study_preview_id']), 'experiments.study')
     study_id = study['study_id']
     assert until(base.study, sid, study_id)['status'] == 'succeeded'
+    assert workflow('study_completed')['study']['status'] == 'succeeded'
+    with connect_database(base.database) as db:
+        db.execute('DELETE FROM study_task WHERE study_id=?',(study_id,))
+    base.study.recover()
+    assert workflow('study_completed')['study']['study_id'] == study_id
     result = base.study.result(sid, study_id)
     draft = step(action(client, sid, 'study_adopt', study_id=study_id, candidate_id=result['best']),
                  'experiments.draft_presentation')
     assert draft['draft_ready'] and draft['draft_review_token']
+    assert workflow('training_draft_ready')['active_confirmation']['review_token'] == draft['draft_review_token']
     query = step(send(client, sid, content='查询寻优结果'), 'experiments.study')
     assert query['study_query'] and query['study_id'] == study_id
     action(client, sid, 'experiment_confirm', revision=draft['draft_revision'], review_token=str(uuid4()))
@@ -107,20 +124,30 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert task['status'] == 'succeeded', task
     assert step(action(client, sid, 'experiment_confirm', request, **fields), 'experiments.run') == started
     assert len(base.tasks.rows) == 1
+    result_state = workflow('experiment_archived')
+    assert result_state['latest_experiment_id'] == task['experiment_id']
+    assert result_state['training_draft']['task_id'] == started['experiment_task_id']
 
     inference = base.inference
     inference.capture(sid, f'使用模型 {task["experiment_id"]} 推理 "{training}"')
+    assert not workflow('inference_draft_incomplete')['inference']['ready']
     inference.update(sid, InferenceUpdate(expected_revision=inference.read(sid)['revision'], input={
         'kind': 'npz', 'source_refs': ['I1'], 'spectra_key': 'X', 'wavelengths_key': 'wavelengths_nm',
         'input_stage': 'spectra', 'evaluation_unit': 'spectrum'}))
     infer = inference.presented(sid, str(uuid4()))
     assert infer['can_run'], infer
+    assert workflow('inference_draft_ready')['active_confirmation']['kind'] == 'inference'
     fields = {name: infer['presentation'][name] for name in ('revision', 'review_token')}
     action(client, sid, 'inference_confirm', revision=fields['revision']-1, review_token=fields['review_token'])
     assert inference.read(sid)['run_id'] is None
     action(client, sid, 'inference_confirm', **fields)
     run = inference.read(sid)['run_id']
     assert run and wait(inference.service, task['experiment_id'], run)['status'] == 'succeeded'
+    assert workflow('inference_completed')['inference']['run_id'] == run
+    with connect_database(base.database) as db:
+        db.execute('DELETE FROM experiment_inference_task WHERE run_id=?',(run,))
+    inference.service.recover()
+    assert workflow('inference_completed')['inference']['run_id'] == run
     assert action(client, sid, 'inference_view_latest')[-1]['reply_status'] == 'replied'
     new_input, _, _ = input_file(tmp_path)
     text = f'使用模型 {task["experiment_id"]} 推理 "{new_input}"'

@@ -36,7 +36,18 @@ test('profile renders matrices, switches selected metric, and gracefully handles
     assert.match(render('sam_deg'),/随机种子 42.*样本分布不平衡.*含 NaN 4 行/s);
     let selected='sam_deg';
     const available=['sam_deg','cosine','euclidean'];
-    ProfileMetricButtons({metric:selected,select:value=>{selected=value;},available}).props.children[2].props.onClick();
+    const controls=(direction)=>ProfileMetricButtons({metric:selected,select:value=>{selected=value;},available,direction}).props.children;
+    assert.equal(controls().filter(item=>item.type==='button').length,2);
+    assert.equal(controls()[0].props.children,'光谱角（方向距离）');
+    assert.equal(controls()[2].props.children[0].props.children,'角度 (°)');
+    assert.equal(controls()[2].props.children[1].props.children,'余弦距离 (1 - cos)');
+    controls()[2].props.children[1].props.onClick();
+    assert.equal(selected,'cosine');
+    controls()[1].props.onClick();
+    assert.equal(controls()[2],false);
+    controls('cosine')[0].props.onClick();
+    assert.equal(selected,'cosine');
+    controls()[1].props.onClick();
     assert.equal(selected,'euclidean');
     assert.match(render(selected),/欧氏距离.*受亮度影响/s);
     const buttons=renderToStaticMarkup(createElement(ProfileMetricButtons,{metric:selected,select(){},available}));
@@ -59,6 +70,13 @@ test('profile renders matrices, switches selected metric, and gracefully handles
     assert.match(show('processed'),/aria-pressed="true">预处理后.*类间中心距离.*Top 差异分量.*特征 2 · F 99/s);
     assert.doesNotMatch(show('processed'),/1,100 nm|成对可分性对照/);
     assert.match(show('raw'),/aria-pressed="true">原始输入.*Top 差异波段.*1,100 nm/s);
+    for (const view of ['compare','raw','processed']) {
+      const html=renderToStaticMarkup(createElement(ProfileDetails,{
+        profile:{...profile,preprocessing_comparison:comparison},view,metric:'cosine',onSelectMetric(){}}));
+      assert.match(html,/方向距离单位/);
+      if (view==='compare') assert.match(html,/disabled="" aria-pressed="false">余弦距离.*成对可分性对照/s);
+      else assert.match(html,/aria-pressed="true">余弦距离.*类间中心距离/s);
+    }
     const degraded=show('compare',{available:false,pipeline_label:'SNV',reason:'零方差光谱'});
     assert.match(degraded,/draft-unapplied.*SNV.*零方差光谱.*类间中心距离/s);
     assert.doesNotMatch(degraded,/体检视角|成对可分性对照/);

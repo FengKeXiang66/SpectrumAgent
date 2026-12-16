@@ -312,6 +312,108 @@
       "title": "CenterParams",
       "type": "object"
     },
+    "ClusterParams": {
+      "additionalProperties": false,
+      "properties": {
+        "finite_spectrum": {
+          "title": "Finite Spectrum",
+          "type": "boolean"
+        },
+        "metric": {
+          "enum": [
+            "cosine",
+            "euclidean"
+          ],
+          "title": "Metric",
+          "type": "string"
+        },
+        "n_clusters": {
+          "minimum": 2,
+          "title": "N Clusters",
+          "type": "integer"
+        },
+        "representative": {
+          "enum": [
+            "mean",
+            "median"
+          ],
+          "title": "Representative",
+          "type": "string"
+        },
+        "seed": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "n_clusters",
+        "metric",
+        "representative",
+        "seed",
+        "finite_spectrum"
+      ],
+      "title": "ClusterParams",
+      "type": "object"
+    },
+    "ClusterSupport": {
+      "additionalProperties": false,
+      "properties": {
+        "cluster_id": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Cluster Id",
+          "type": "integer"
+        },
+        "cluster_size": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Cluster Size",
+          "type": "integer"
+        },
+        "filtered_pixels": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Filtered Pixels",
+          "type": "integer"
+        },
+        "original_pixels": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Original Pixels",
+          "type": "integer"
+        },
+        "participating_pixels": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Participating Pixels",
+          "type": "integer"
+        },
+        "support_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Support Sha256",
+          "type": "string"
+        },
+        "zero_norm_removed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Zero Norm Removed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "original_pixels",
+        "filtered_pixels",
+        "participating_pixels",
+        "support_sha256",
+        "cluster_id",
+        "cluster_size",
+        "zero_norm_removed"
+      ],
+      "title": "ClusterSupport",
+      "type": "object"
+    },
     "CsvDescription": {
       "additionalProperties": false,
       "properties": {
@@ -1110,6 +1212,103 @@
       "title": "ParentV3",
       "type": "object"
     },
+    "PatchMean": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_version": {
+          "const": 1,
+          "title": "Definition Version",
+          "type": "integer"
+        },
+        "implementation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperationIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "method": {
+          "const": "patch_mean",
+          "title": "Method",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/PatchParams"
+        },
+        "row_semantics": {
+          "const": "region_aggregate",
+          "title": "Row Semantics",
+          "type": "string"
+        }
+      },
+      "required": [
+        "definition_version",
+        "implementation",
+        "method",
+        "params",
+        "row_semantics"
+      ],
+      "title": "PatchMean",
+      "type": "object"
+    },
+    "PatchParams": {
+      "additionalProperties": false,
+      "properties": {
+        "finite_spectrum": {
+          "title": "Finite Spectrum",
+          "type": "boolean"
+        },
+        "max_per_class": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Per Class"
+        },
+        "max_per_region": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Per Region"
+        },
+        "patch_size": {
+          "minimum": 3,
+          "title": "Patch Size",
+          "type": "integer"
+        },
+        "seed": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "patch_size",
+        "max_per_class",
+        "max_per_region",
+        "seed",
+        "finite_spectrum"
+      ],
+      "title": "PatchParams",
+      "type": "object"
+    },
     "Pixel": {
       "additionalProperties": false,
       "properties": {
@@ -1335,6 +1534,48 @@
         "row_semantics"
       ],
       "title": "RegionCenter",
+      "type": "object"
+    },
+    "RegionCluster": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_version": {
+          "const": 1,
+          "title": "Definition Version",
+          "type": "integer"
+        },
+        "implementation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperationIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "method": {
+          "const": "region_cluster",
+          "title": "Method",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/ClusterParams"
+        },
+        "row_semantics": {
+          "const": "region_aggregate",
+          "title": "Row Semantics",
+          "type": "string"
+        }
+      },
+      "required": [
+        "definition_version",
+        "implementation",
+        "method",
+        "params",
+        "row_semantics"
+      ],
+      "title": "RegionCluster",
       "type": "object"
     },
     "RegionMapPolicy": {
@@ -2175,7 +2416,9 @@
           "discriminator": {
             "mapping": {
               "eroded_mean": "#/$defs/ErodedMean",
+              "patch_mean": "#/$defs/PatchMean",
               "region_center": "#/$defs/RegionCenter",
+              "region_cluster": "#/$defs/RegionCluster",
               "region_mean": "#/$defs/RegionMean",
               "region_median": "#/$defs/RegionMedian",
               "specified_pixels": "#/$defs/SpecifiedPixels",
@@ -2184,6 +2427,12 @@
             "propertyName": "method"
           },
           "oneOf": [
+            {
+              "$ref": "#/$defs/PatchMean"
+            },
+            {
+              "$ref": "#/$defs/RegionCluster"
+            },
             {
               "$ref": "#/$defs/SpecifiedPixels"
             },
@@ -2304,6 +2553,9 @@
     "support": {
       "items": {
         "anyOf": [
+          {
+            "$ref": "#/$defs/ClusterSupport"
+          },
           {
             "$ref": "#/$defs/Support"
           },

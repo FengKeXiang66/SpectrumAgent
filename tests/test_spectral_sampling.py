@@ -1,0 +1,229 @@
+import json
+from io import BytesIO
+import time
+
+import numpy as np
+import pytest
+from spectral.io import envi
+
+from spectrumagent.data import DataError
+from spectrumagent.extraction.kernel import declaration,selections,compute
+from spectrumagent.extraction.sampling import Confirm,Open,SamplingDraft,Update
+from spectrumagent.experiments.inference import InferenceConfig
+from spectrumagent.experiments.schema import ExperimentConfig
+from test_spectral_extraction import application,workspace,saved,raster,region
+from test_extraction_ui import client,call
+from test_experiment_conversation import machine_for,ScriptedModel,enable_kit,tool
+from test_experiment_inference import wait
+from test_experiments import config_for
+
+
+@pytest.mark.parametrize('k',[3,5])
+def test_full_tiles(k):
+    a=np.arange(12*23*2,dtype=float).reshape(12,23,2)
+    r=raster(a,regions=[region('r-0001','add',[[i,1,11] for i in range(1,12)]),
+                        region('r-0002','add',[[i,12,11] for i in range(1,12)]),region('r-0003','erase',[[2,2,1]])])
+    method=declaration('patch_mean',dict(patch_size=k))
+    groups=selections([r],method)
+    rows,points=compute(groups,method)
+    expected=[a[i:i+k,j:j+k].mean((0,1)) for start in (1,12) for i in range(1,13-k,k)
+              for j in range(start,start+12-k,k) if (i,j)!=(1,1)]
+    np.testing.assert_array_equal(rows,expected)
+    assert len({tuple(p) for block in points for p in block})==len(points)*k*k
+    assert all(len({int(c>=12) for _,c in block})==1 for block in points)
+    limited=declaration('patch_mean',dict(patch_size=k,max_per_class=2,max_per_region=1))
+    assert len(compute(groups,limited)[0])==2
+
+
+@pytest.mark.parametrize('metric',['cosine','euclidean'])
+def test_cluster_values(metric):
+    a=np.array([[[0.,0.],[5.,0.],[7.,0.],[0.,8.],[0.,10.]]])
+    m=declaration('region_cluster',dict(n_clusters=2,metric=metric))
+    groups=selections([raster(a)],m)
+    expanded=[]
+    rows,points=compute(groups,m,expanded=expanded)
+    assert (rows,points)==compute(groups,m)
+    assert [g.cluster_id for g in expanded]==[1,2]
+    assert sum(map(len,points))==(4 if metric=='cosine' else 5)
+    if metric=='cosine':
+        assert sorted(rows)==[[0.,9.],[6.,0.]] and expanded[0].zero_removed==1
+    bad=declaration('region_cluster',dict(n_clusters=6,metric=metric))
+    with pytest.raises(DataError) as exc:compute(groups,bad)
+    assert 'r-0001' in exc.value.payload.detail and '有效像元' in exc.value.payload.detail
+
+
+def confirm(review):
+    return Confirm(kind='sampling_confirm',review_token=review['review_token'],ordinary_without_complete_batches=True)
+
+
+def test_workspace_token_input_and_scope(saved):
+    app,service,caller,cube,_,_,folder=saved
+    s=service.sampling
+    initial=s.action(caller,Open(kind='sampling_open'))
+    updated=s.action(caller,Update(kind='sampling_update',review_token=initial['review_token'],
+                     spec=SamplingDraft(cube_ids=[cube],method='patch_mean')))
+    with pytest.raises(DataError):s.action(caller,confirm(initial))
+    (folder/'image.dat').write_bytes(bytes(400))
+    with pytest.raises(DataError):s.action(caller,confirm(updated))
+
+
+def test_blank_session_does_not_load_sampling(application):
+    from test_single_loop_agent import owner, say
+    from spectrumagent.agent.workflow import CORE_TOOLS
+
+    model = ScriptedModel(say('你好。'))
+    list(machine_for(application, owner(application), model).message(content='你好'))
+    names = {t['function']['name'] for t in model.requests[0][1]}
+    assert names == CORE_TOOLS and len(names) == 5
+    assert 'experiments.sampling_draft' not in names
+
+
+def test_sampling_review_enables_experiment_on_reopen(saved):
+    from spectrumagent.agent.single_loop import CORE_PROMPT
+
+    app, service, caller, *_ = saved
+    name = 'experiments.sampling_draft'
+    first = ScriptedModel(enable_kit('experiment'), tool(name, {}))
+    list(machine_for(app, caller.session_id, first).message(content='从已标注原图提取轻数据'))
+    cold = {t['function']['name'] for t in first.requests[0][1]}
+    assert name not in cold
+    initial = service.sampling.read(caller)['card']
+    assert initial['status'] == 'review'
+    assert '必须调用 experiments.sampling_draft 重新弹出卡片' in CORE_PROMPT
+
+    again = ScriptedModel(tool(name, {}))
+    events = list(machine_for(app, caller.session_id, again).message(content='重新设置采样卡'))
+    assert len(again.requests) == 1
+    assert name in {t['function']['name'] for t in again.requests[0][1]}
+    assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
+    reopened = service.sampling.read(caller)['card']
+    assert reopened['status'] == 'review' and reopened['review_token'] != initial['review_token']
+
+
+def test_empty_sampling_form_preserves_training_draft(saved):
+    from spectrumagent.agent.single_loop import CORE_PROMPT
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    app, service, caller, *_ = saved
+    dialogue = app.state.agent_tools.experiment_dialogue
+    owner = caller.session_id
+    dialogue.capture(owner, '新建实验方案')
+    dialogue.update(owner, DraftUpdate(expected_revision=0, name='保留的训练方案'))
+    before = dialogue._read(owner)
+    model = ScriptedModel(tool('experiments.sampling_draft', {}))
+    events = list(machine_for(app, owner, model).message(content='从已标注原图提取轻数据'))
+    assert len(model.requests) == 1
+    description = next(t['function']['description'] for t in model.requests[0][1]
+                       if t['function']['name'] == 'experiments.sampling_draft')
+    for prompt in (CORE_PROMPT, description):
+        assert all(key in prompt for key in ('参数不全也直接', '{}', '交互式采样表单', '不要长篇追问'))
+    card = service.sampling.read(caller)['card']
+    assert card['status'] == 'review' and card['images'] == 1
+    assert any(d.get('tool') == 'experiments.sampling_presentation' for _, d in events)
+    assert events[-1][0] == 'clarify'
+    assert '点击「确认执行采样」才会开始计算' in events[-1][1]['question']
+    after = dialogue._read(owner)
+    assert (after['revision'], after['document']) == (before['revision'], before['document'])
+
+
+def test_native_external_roundtrip(saved,tmp_path):
+    app,service,caller,*_=saved
+    s=service.sampling
+    folder=tmp_path/'private-set'
+    folder.mkdir()
+    hdr=folder/'private-source.hdr'
+    ann=folder/'private-label.json'
+    a=np.random.default_rng(7).normal(size=(8,8,9))
+    a[:4]+=5
+    envi.save_image(str(hdr),a,dtype=np.float64,ext='.img',metadata={'wavelength':list(range(1100,1145,5))})
+    ann.write_text(json.dumps(dict(source_hdr=str(hdr),imageHeight=8,imageWidth=8,shapes=[
+        dict(label=name,shape_type='rectangle',points=[[0,i],[7,i+3]]) for name,i in [('A',0),('B',4)]])))
+    args=dict(image_refs=['S1'],annotation_refs=['S2'],method='region_cluster',n_clusters=3)
+    model=ScriptedModel(enable_kit('experiment'),tool('experiments.sampling_draft',args))
+    events=list(machine_for(app,caller.session_id,model).message(content=f'采样提取光谱 "{hdr}" 和标注 "{ann}"'))
+    card=s.read(caller)['card']
+    assert card['status']=='review' and card['images']==1 and card['regions']==2
+    assert any(d.get('tool')=='experiments.sampling_presentation' for _,d in events)
+    for secret in (str(folder),hdr.name,ann.name,str(a[0,0,0]),card['review_token']):
+        assert secret not in str(model.requests)
+    assert s.action(caller,confirm(card))['status']=='running'
+    for _ in range(600):
+        card=s.read(caller)['card']
+        if card['status']!='running':break
+        time.sleep(.05)
+    assert card['status']=='succeeded',card
+    table=card['table_id']
+    assert 'cluster_id,cluster_size' in service.store.export_readable_csv(table).decode('utf-8-sig')
+    raw=service.store.download(table,'data.npz')
+    with np.load(BytesIO(raw),allow_pickle=False) as data:
+        assert data['X'].shape==(6,9) and set(data['y'])=={'A','B'}
+        assert set(data['source_name'])=={'private-source'}
+        assert sum(data['cluster_size'])==64
+        assert list(data['cluster_id'])==[1,2,3]*2
+        assert all(not data[key].dtype.hasobject for key in data.files)
+    path=tmp_path/'export.npz'
+    path.write_bytes(raw)
+    body=config_for(tmp_path)
+    body['train']['paths']=[str(path)]
+    model_id=app.state.experiments.run(ExperimentConfig.model_validate(body))['model_id']
+    inference=app.state.agent_tools.experiment_dialogue.inference.service
+    config=InferenceConfig.model_validate(dict(model_id=model_id,input=dict(body['train'],wavelengths_key='wavelengths_nm')))
+    run=inference.submit(caller.session_id,config,inference.inspect(config))['inference_run_id']
+    assert wait(inference,model_id,run)['status']=='succeeded'
+
+
+def test_native_workspace_patch(saved,client):
+    _,service,caller,cube,_,X,_=saved
+    def act(kind,**payload):
+        return call(client,'prepare',dict(session_id=caller.session_id,ui_action=dict(kind=kind,**payload)))
+    first=act('sampling_open')
+    review=act('sampling_update',review_token=first['review_token'],
+               spec=dict(first['spec'],cube_ids=[cube],method='patch_mean'))
+    act('sampling_confirm',review_token=review['review_token'],ordinary_without_complete_batches=True)
+    for _ in range(600):
+        card=call(client,'current',dict(session_id=caller.session_id,sampling=True))['card']
+        if card['status']!='running':break
+        time.sleep(.05)
+    assert card['status']=='succeeded',card
+    expected=[X[:3,:3].mean(axis=(0,1))]
+    np.testing.assert_array_equal(service.store.read(card['table_id']).X,expected)
+    url="/api/v1/agent/spectral-tables/"+card['table_id']+"/files/"
+    response = client.get(url+'readable.csv')
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'application/octet-stream'
+    assert response.headers['content-disposition'] == 'attachment; filename="readable.csv"'
+    from hashlib import sha256
+    assert response.headers['x-content-sha256'] == sha256(response.content).hexdigest()
+    with np.load(BytesIO(client.get(url+'data.npz').content),allow_pickle=False) as npz:
+        np.testing.assert_array_equal(npz['X'],expected)
+        np.testing.assert_array_equal(npz['wavelengths_nm'],[1000.,1010.])
+        assert 'groups' in npz and 'cluster_id' not in npz
+
+
+def test_cluster_failure_card_and_approval_boundary(saved,client):
+    from spectrumagent.experiments.session_state import snapshot
+    _,service,caller,*_=saved
+    sampling=service.sampling
+    card=sampling.action(caller,Open(kind='sampling_open'))
+    card=sampling.action(caller,Update(kind='sampling_update',review_token=card['review_token'],
+                         spec=SamplingDraft(method='region_cluster',n_clusters=30)))
+    assert snapshot(service.database,caller.session_id,project_id=caller.project_id)['stage']=='sampling_review'
+    rejected=client.post('/api/v1/agent/extractions/prepare',json=dict(session_id=caller.session_id,
+        ui_action=dict(kind='sampling_confirm',review_token=card['review_token'],ordinary_without_complete_batches=False)))
+    assert rejected.status_code>=400
+    sampling.action(caller,confirm(card))
+    for _ in range(600):
+        card=sampling.read(caller)['card']
+        if card['status']!='running':break
+        time.sleep(.05)
+    assert card['status']=='failed' and '有效像元' in card['error'] and '30' in card['error'],card
+
+
+def test_download_unlabelled_project_csv(application,tmp_path):
+    from test_csv_primary_store import make_csv_env,external,commit
+    env=make_csv_env(application,tmp_path)
+    result=commit(env,external(env,tmp_path))
+    raw=env[1].store.download(result['dataset']['id'],'data.npz')
+    with np.load(BytesIO(raw),allow_pickle=False) as npz:
+        assert set(npz.files)=={'X','source_name'}
+        assert npz['source_name'].shape==(2,)
+        np.testing.assert_array_equal(npz['X'],[[1.,2.],[3.,4.]])

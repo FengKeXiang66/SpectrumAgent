@@ -72,3 +72,38 @@ def frozen(sessions,selections,expected=None):
         for raster in rasters:snapshots.check(sessions,raster.snapshot)
         if any(digest(p)!=s.parts[k] for s in rasters for k,p in s.paths.items()):
             fail('读取到发布期间输入变化','EXTRACTION_SOURCE_CHANGED')
+
+
+@contextmanager
+def external_frozen(pairs, expected=None):
+    from types import SimpleNamespace
+    import json
+    from spectrumagent.experiments.inputs import roi_maps
+    from spectrumagent.experiments.pairing import open_envi
+
+    rasters=[]; fixed=[]
+    with ExitStack() as stack:
+        for pair in pairs:
+            paths={'source/header':pair['hdr'],'source/data':pair['img'],'annotation/annotation.json':pair['annotation']}
+            for path in paths.values():stack.enter_context(readonly_pin(path))
+            parts={k:digest(p) for k,p in paths.items()}
+            if parts['source/header']!=pair['hdr_sha256'] or parts['annotation/annotation.json']!=pair['annotation_sha256']:
+                fail('外部配对已变化，请重新核验','EXTRACTION_SOURCE_CHANGED')
+            ds=open_envi(Path(pair['hdr']),Path(pair['img']),raw=True)
+            labels=pair['labels']
+            regions,classes=roi_maps(Path(pair['annotation']),ds.shape[:2],dict(enumerate(labels,1)),pair['hdr_sha256'])
+            shapes=json.loads(Path(pair['annotation']).read_text('utf-8-sig'))['shapes']
+            entries=[dict(region_id=str(i),op='add',class_index=labels.index(shape['label']))
+                     for i,shape in enumerate(shapes,1)]
+            snap=SimpleNamespace(version_id=pair['annotation_sha256'],label_map=classes-1,
+                document=dict(classes=[dict(code=name,name=name) for name in labels],regions=entries))
+            sid=pair['source_id']
+            fixed.append(dict(cube_id=sid,annotation_version_id=snap.version_id,parts=parts))
+            rasters.append(Raster(sid,ds,snap,parts,paths,(regions-1,entries)))
+        if expected is not None and fixed!=expected:fail('外部原图或标注内容已变化，请重新审阅','EXTRACTION_SOURCE_CHANGED')
+        yield rasters,fixed
+
+
+def inputs_for(sessions,binding):
+    if binding.get('external'):return external_frozen(binding['external'],binding['fixed'])
+    return frozen(sessions,binding['selections'],binding['fixed'])

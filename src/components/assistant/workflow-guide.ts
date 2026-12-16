@@ -1,7 +1,7 @@
+import type { WorkflowState } from './api';
 import type { CatalogRecord } from '../datasets/types';
 import type { InferenceDraft } from './InferenceDraftCard';
 import type { ChatEntry, Scalars } from './sse';
-import type {PipelineProgress} from './pipeline-progress';
 
 export function inferenceDraft(summary: Scalars): InferenceDraft | undefined {
   if (typeof summary.inference_card_json !== 'string') return;
@@ -121,8 +121,15 @@ const guide = (stage: GuideStage, progress: number, note: string, ...actions: Gu
   ({ stage, progress, note, actions });
 const firstLine = (value: unknown) => typeof value === 'string' ? value.trim().split(/\r?\n/, 1)[0] : '';
 const listData = action('查看已导入的数据');
+export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
 const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = action('开始标注尚未标注的数据');
+export const regressionStudy=operator('回归 Study 寻优','在训练集内比较 PLSR、SVR 与随机森林回归，按 CV RMSE 排名');
+export const regressionGroups = [...operatorGroups.slice(0,3),{title:'回归模型',actions:[
+  operator('PLSR','模型改用 PLSR',true), operator('SVR','模型改用 SVR',true),
+  operator('随机森林回归','模型改用随机森林回归',true),regressionStudy,
+]}];
+
 const multistudy = operatorGroups[4].actions[0];
 const backToTraining = action('返回修改预处理与训练方案', '回到训练方案编辑');
 
@@ -210,19 +217,91 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
 }
 
 const progressLabels = ['导入', '标注', '配方案', '寻优/训练', '解读/推理'];
-export function workflowGuide({ projectId, records, catalogPhase, state }: {
+function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[], phase: string | undefined,
+  entries: readonly ChatEntry[]): Guide {
+  const {stage, training_draft:train, study, inference, data_intake:intake, latest_experiment_id:id} = snapshot;
+  switch (stage) {
+    case 'sampling_review':
+      return guide('intake_active',2,'请在采样卡中核对来源与普通表声明，确认后才会开始采样。');
+    case 'sampling_running':
+      return guide('intake_active',2,'正在从标注区域采样，完成后可下载或直接建模。');
+    case 'training_running':
+    case 'study_running':
+      return guide('ready_for_training', 3, stage === 'study_running' ? '正在寻优，请在任务卡查看进度。' : '正在训练，请在任务卡查看进度。');
+    case 'inference_running':
+      return guide('inference_draft', 4, '正在推理，请在任务卡查看进度。');
+    case 'study_preview':
+      return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
+        action(study?.exploratory ? '确认探索性寻优' : '确认寻优'),
+        action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, action('取消寻优'));
+    case 'study_completed':
+      return guide('archived_result', 4, '寻优结果已保存，可选择候选进行正式训练。',
+        action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);
+    case 'experiment_archived':
+      return guide('archived_result', 4, '归档实验 ' + id?.slice(0, 8) + ' 可供分析。',
+        action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'), backToTraining,
+        action('打开实物级评价表单', '打开上次实验的实物级评价表单'),
+        action('解释测试集混淆情况', '解释刚才实验的测试集混淆情况'),
+        action('基于归档实验数据寻优', '基于此数据寻优 ' + id),
+        action('使用已归档模型推理', '使用模型 ' + id + ' 进行推理，数据目录为 '));
+    case 'inference_completed':
+      return guide('archived_result', 4, '推理已完成，可查看结果或继续调整训练方案。',
+        action('查看推理结果'), backToTraining);
+    case 'inference_draft_ready':
+    case 'inference_draft_incomplete': {
+      const inputs = action('补充推理数据目录', '推理数据目录为 ');
+      const ready = stage === 'inference_draft_ready';
+      return guide('inference_draft', 4, ready ? '请审阅推理方案，确认后开始推理。' : '请补充推理输入或筛选参数。',
+        ...(ready ? [action('确认推理')] : []), inputs,
+        ...(inference?.envi ? [action('重新探查前景', '探查前景')] : []), backToTraining, action('取消推理'));
+    }
+    case 'training_draft_ready':
+    case 'training_draft_incomplete': {
+      // Keep revision-specific wavelength and fold suggestions when their card is still visible.
+      const entry = entries[guideCards(entries).latestDraft];
+      if (entry?.event === 'step' && entry.data.tool === 'experiments.draft_presentation' &&
+          entry.data.result_summary.draft_revision === train?.revision && entry.data.result_summary.draft_ready === train?.ready)
+        return deriveLegacyStage(records, phase, [entry], {});
+      if (stage === 'training_draft_ready')
+        return guide(stage, 2, '训练方案已就绪，请审阅后确认。', action('确认执行训练','确认训练'), action('在训练集内发起寻优','发起寻优'));
+      if (train?.needs_test && train.input_kind === 'csv')
+        return guide(stage, 2, '项目 CSV 已接入，请先划分测试集。', action('按 20% 划分测试集', '将当前项目 CSV 按 20% 划分测试集'));
+      return guide(stage, 2, train?.needs_test ? '请指定测试集。' : '请核对训练方案缺项。',
+        action('补齐训练方案', '请告诉我当前训练方案还需要补充哪些信息'));
+    }
+    case 'csv_review':
+      return guide('intake_active', 0, snapshot.csv_import?.ready ? '请在 CSV 审阅卡核对后确认导入。' : '请补充 CSV 导入卡中的待确认项。');
+    case 'csv_imported':
+      return guide('ready_for_training', 2, 'CSV 已导入，请在项目光谱表中选择数据用于训练或推理。');
+    case 'data_intake':
+      if (intake?.stage === 'imported')
+        return intake.ready_count > 0 ? guide('ready_for_training', 2, '本批已有保存的标注。', training, listData)
+          : guide('awaiting_annotation', 1, '本次导入的数据尚未保存标注。', listData, annotate);
+      if (intake?.stage === 'need_images') return guide('intake_active', 0, '请补充原图位置。', action('补充原图目录','原图目录为 '));
+      if (intake?.stage === 'need_annotations') return guide('intake_active', 0, '请补充标注位置。', action('补充标注目录','标注目录为 '));
+      return guide('intake_active', 0, intake?.missing_labels.length ? '请在接入卡核对缺少的项目标签。' : '请在对话卡中核对接入方式、配对或标签。');
+    case 'empty':
+      return deriveLegacyStage(records, phase, [], {});
+  }
+}
+
+export function workflowGuide({ projectId, records, catalogPhase, state, active }: {
+  active?: {workflow_state?:WorkflowState} | null;
   projectId?: string | null;
   records: readonly GuideRecord[];
   catalogPhase?: string;
   state: { entries: readonly ChatEntry[]; pending: unknown };
 }, tasks: GuideTaskStatuses = {}) {
-  const stage = projectId ? deriveLegacyStage(records, catalogPhase, state.entries, tasks)
+  const snapshot = active?.workflow_state;
+  const stage = projectId ? snapshot ? snapshotGuide(snapshot, records, catalogPhase, state.entries)
+    : deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
   const current = state.entries[guideCards(state.entries, tasks).latestDraft];
   const draft = current?.event === 'step' && current.data.tool === 'experiments.draft_presentation'
     ? current.data.result_summary : undefined;
-  const projectCsv = draft?.csv_selection === true;
-  const table = projectCsv || draft?.input_kind === 'npz';
+  const source = snapshot?.training_draft?.input_kind;
+  const projectCsv = snapshot ? source === 'csv' || snapshot.stage === 'csv_imported' : draft?.csv_selection === true;
+  const table = projectCsv || (snapshot ? source === 'npz' : draft?.input_kind === 'npz');
   const steps = progressLabels.map((label, index) => ({
     ...(index===1&&table?{label:'标注／选表'}:{label}),
     status: index < stage.progress || index===1&&table ? 'done' : index === stage.progress ? 'current' : 'upcoming',
@@ -241,66 +320,4 @@ export function guideFill(current: string, prompt: string, last: GuideFill | nul
 
 export function guideUndo(current: string, last: GuideFill | null): string | undefined {
   return current === last?.prompt ? last.previous : undefined;
-}
-
-export type PipelineStage='unknown'|'import'|'annotation'|'extraction'|'csv'|'preprocessing'|'modeling'|'results';
-export type PipelineFacts={
-  phase:'loading'|'ready'|'error';
-  sources:readonly {cube_id:string;annotation_version_id:string|null}[];
-  tables:readonly {id:string;storage_kind:string;history?:readonly unknown[]}[];
-  modelRuns:readonly {id:string;table_id:string}[];
-  selectedTableId?:string;
-  progress?:PipelineProgress|null;
-  review?:{kind:'extraction'|'preprocessing'|'modeling';status?:string;taskStatus?:string;hasDataset?:boolean;hasModel?:boolean}|null;
-};
-export const pipelineLabels=['导入','保存标注','光谱提取','CSV','预处理','建模','结果'] as const;
-export const pipelineStageNames:Record<PipelineStage,string>={unknown:'状态未知',import:'导入',annotation:'保存标注',extraction:'光谱提取',csv:'CSV',preprocessing:'预处理',modeling:'建模',results:'结果'};
-const stageOrder:PipelineStage[]=['import','annotation','extraction','csv','preprocessing','modeling','results'];
-
-// An unfinished trusted draft/task owns the working stage. Historical chat
-// suggestions and a manually selected display mode are never evidence here.
-export function deriveStage(facts:PipelineFacts):PipelineStage {
-  if(facts.phase!=='ready')return 'unknown';
-  const r=facts.review,p=facts.progress;
-  if(p){
-    if(p.tableId&&!facts.tables.some(t=>t.id===p.tableId&&t.storage_kind==='csv_v3'))return 'unknown';
-    if(r&&r.status!=='cancelled'&&!['succeeded','failed'].includes(r.taskStatus??'')&&r.kind!==p.stage)return 'unknown';
-    switch(p.stage){
-      case 'results':return 'results';
-      case 'modeling':return r?.kind==='modeling'&&r.taskStatus==='succeeded'?'results':'modeling';
-      case 'preprocessing':return r?.kind==='preprocessing'&&r.taskStatus==='succeeded'&&r.hasDataset?'modeling':'preprocessing';
-      case 'csv':return 'csv';
-      case 'extraction':return r?.kind==='extraction'&&r.taskStatus==='succeeded'&&r.hasDataset?'csv':facts.sources.length?'extraction':'unknown';
-      case 'annotation':return facts.sources.length?'annotation':'unknown';
-      case 'import':if(facts.sources.length)return 'annotation';break;
-    }
-  }
-  if(r&&r.status!=='cancelled'){
-    if(r.taskStatus!=='succeeded')return r.kind;
-    if(r.kind==='modeling')return 'results';
-    if(r.kind==='preprocessing'&&r.hasDataset)return 'modeling';
-    return 'csv';
-  }
-  if(facts.modelRuns.length)return 'results';
-  if(facts.tables.length)return 'csv';
-  if(facts.sources.some(s=>s.annotation_version_id))return 'extraction';
-  if(facts.sources.length)return 'annotation';
-  return 'import';
-}
-
-export function currentWorkflowGuide(facts:PipelineFacts){
-  const stage=deriveStage(facts),progress=stageOrder.indexOf(stage);
-  const csvEntry=!facts.sources.length&&facts.tables.some(t=>t.storage_kind==='csv_v3');
-  const notes:Record<PipelineStage,string>={
-    unknown:facts.phase==='error'?'读取项目数据状态失败，请刷新核对后继续。原草稿和任务仍保留。':'正在核对影像、已保存标注、CSV 和模型结果，请稍候。',
-    import:'先导入影像；已有 CSV 可从 CSV 核对接入，再按顺序继续。',
-    annotation:'确认类别并保存区域标注，准备好后确认进入光谱提取。',
-    extraction:'从已保存标注提取光谱并保存为 CSV。只显示当前提取阶段的算子。',
-    csv:'核对 CSV、标签和数据统计，确认后进入预处理。',
-    preprocessing:'仅处理已确认的 CSV，完成本步后进入建模。',
-    modeling:'使用上一步产物配置模型，核对划分后明确训练。',
-    results:'查看训练结果，或使用项目内已保存模型预测新数据；预测仍需独立核对和明确执行。',
-  };
-  return {stage,label:pipelineStageNames[stage],note:notes[stage],steps:pipelineLabels.map((label,index)=>({label,
-    status:(csvEntry&&(index===1||index===2)&&progress>index?'skipped':index===progress?'current':index<progress?'done':'upcoming') as 'skipped'|'current'|'done'|'upcoming'}))};
 }

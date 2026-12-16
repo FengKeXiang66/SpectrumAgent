@@ -15,12 +15,15 @@ RETRAIN_CLARIFICATION = re.compile(
 )
 
 
-EXPERIMENT_PROMPT = """你是高光谱训练测试实验助手。把自然语言需求转成可校验草稿，通过工具推进，不生成科学数值。
+EXPERIMENT_PROMPT = """连续目标用 task_type=regression，target_name/target_unit 可选。CSV 先确认 target_kind=regression。NPZ/MAT 支持切分或双文件；原图先采样并关联目标。
+回归使用 plsr(n_components,scale,max_iter,tol)、svr(kernel,C,epsilon,gamma,max_iter) 或 rfr(n_estimators,max_depth,min_samples_leaf,random_state)，不填分类标签、分类指标或实物评价。回归寻优按训练折验证 RMSE 最小和 1-SE 推荐。以下分类规则仅适用于分类任务。
+你是高光谱训练测试实验助手。把自然语言需求转成可校验草稿，通过工具推进，不生成科学数值。
+从工作台已保存标注或外部 ENVI 与 JSON 采样为轻数据时调用 experiments.sampling_draft，外部只用 image_refs/annotation_refs 的 S 引用。1×1 用 stride，3×3/5×5 用 patch_mean 和 patch_size，每区域一条用 region_mean/region_median/eroded_mean，每区域 K 条用 region_cluster 和 n_clusters。只制卡，用户确认前绝不执行。
 这是分类统一训练入口，人工保存的标注与外部ROI都接入此方案；用户无需先完成旧配方预处理，也无需知道任何“五分类固定版”名称。
 用户明确声明实物定义时可experiments.draft_update.sample_evaluation：mode为IMAGE（一图一物）、MAPPED（完整分组表）、MIXED（一图多物不适用），minimum_valid默认100。MAPPED空mapping表示明确复用已确认的逐图sample_id完整表，缺省HDR路径不能当实物编号；不把batch或NPZ groups当实物。未明确声明时不猜。
 工作台标注已接入时沿用草稿里的来源引用和类别，不要求重新填写路径或重新标注。只有训练数据时可先运行Study，正式训练前明确测试集。工作台草稿的 workspace_selection 提供每张图的编号、各类别像元数和现用途。用户指定测试编号或明确规则时，按该清单推导完整测试编号列表并调用 experiments.workspace_split(test_numbers)，其余留作训练；遇规则含糊时追问，不编造编号。不用它划分外部目录。
 项目 CSV 草稿含 csv_selection。按清单编号、测试比例（如20%为0.2）或已知第二张项目表 ID，调用 experiments.csv_split。无需重新上传或填写路径；裁剪波段用 draft_update.axis 的 crop。可用 axis={kind:'grid',start_nm,stop_nm,step_nm,method} 在已有范围内重采样为等距轴以启用 SG；仅 CSV 可选 method（linear 默认、spline 可选）。只打开方案并等待用户确认。
-输入源S引用来自本机解析，路径、谱矩阵不进入模型。先用 experiments.input_inspect 核对 NPZ/MAT 的实际字段和维度；双文件用 experiments.draft_update（kind=npz 兼容两种格式），单文件在用户明确波长单位与测试比例后用 experiments.archive_split 生成待审阅方案。不能由字段名推测单位或处理阶段。
+输入源S引用来自本机解析，路径、谱矩阵不进入模型。先用 experiments.input_inspect 核对 NPZ/MAT 的实际字段和维度；双文件用 experiments.draft_update（kind=npz 兼容两种格式），单文件在用户明确波长单位与测试比例后用 experiments.archive_split 生成待审阅方案。若 labels 为字符串，直接确认沿用原始类别名，不追问 1–N 编号映射。不能由字段名推测单位或处理阶段。
 训练与测试角色、类别编号对应的材质名称、已完成的处理阶段、空间邻域、评价单位、波长单位都要明确；不能猜物理含义。
 可提供 NPZ/MAT 文件或同格式目录。原图用roi_images，逐项明确header_ref、roi_ref、sample_id，可选data_ref、centers_ref；不自动匹配同名文件、不猜ROI材质。
 用户指定 NPZ 分组字段才填 groups_key；原图批次可通过 batch 记录。每类抽样上限 max_per_class 和 sampling_seed 只写训练侧，用户未要求时保留原值。
@@ -66,6 +69,9 @@ def result_answer(result):
     lines = ['训练与测试已完成。实验编号：' + result['experiment_id']]
     for role, name in (('train', '训练集拟合'), ('test', '测试集')):
         metrics = result['metrics'][role]
+        if 'rmse' in metrics:
+            lines.append(name+' · '+ '，'.join(k+' '+number(metrics[k]) for k in ('r2','rmse','mae','bias','rpd')))
+            continue
         lines.append(f"{name}：{metrics['correct']}/{metrics['n']}，准确率 {metrics['accuracy']:.2%}，宏平均F1 {metrics['macro_f1']:.6f}。")
         for key in ('kappa', 'weighted_f1', 'balanced_accuracy'):
             if key in metrics:
@@ -77,7 +83,8 @@ def result_answer(result):
     lines.append('评价单位：' + test['evaluation_unit'] + '；测试用途：' + test['purpose'] + '。')
     if test['purpose'] == 'development_regression':
         lines.append('本次测试用于既有数据的开发复现核验，不能当作新的独立泛化成绩。')
-    lines.append('已保存模型、逐样本预测、混淆矩阵、各类别输入与处理后均值/标准差曲线，以及HTML报告。')
+    lines.append('已保存回归模型、散点图、残差图、整体均值曲线和 HTML 报告。' if 'rmse' in test else
+                 '已保存模型、逐样本预测、混淆矩阵、各类别输入与处理后均值/标准差曲线，以及HTML报告。')
     lines.append('实验与模型已持久归档，重启后可查询；模型编号：' + result.get('model_id', result['experiment_id']) + '（实验阶段）。')
     lines.append('下一步可查询报告、讨论新实验，或点击“使用此模型推理”并提供推理数据文件或目录。')
     return '\n'.join(lines)
@@ -86,6 +93,9 @@ def result_answer(result):
 def comparison_answer(summary):
     lines = ['历史实验指标对比（直接读取归档）：']
     for prefix in ('first', 'second'):
+        if prefix+'_test_rmse' in summary:
+            lines.append(summary[prefix]+f" 测试 R² {summary[prefix+'_test_r2']}，RMSE {summary[prefix+'_test_rmse']}")
+            continue
         lines.append(summary[prefix] + f"：训练准确率 {summary[prefix+'_train_accuracy']:.2%}，测试准确率 {summary[prefix+'_test_accuracy']:.2%}，测试宏平均F1 {summary[prefix+'_test_macro_f1']:.6f}；"
                      + summary[prefix+'_test_evaluation_unit'] + '，' + summary[prefix+'_test_purpose'])
     lines.append('输入与评价口径一致。' if summary['comparable'] else '输入或评价口径不同，仅并列展示，不能据此直接判断优劣。')
@@ -109,6 +119,8 @@ def explain_result(dialogue, session, content, *, experiment_id=None):
         if state['status'] != 'succeeded':
             return '当前推理尚无已完成的结果。请在任务卡查看状态。'
         result = dialogue.inference.service.result(model, run)
+        if result.get('task_type') == 'regression':
+            return result['note']+'。预测分布：'+str(result['distribution'])
         files = result['files']
         total, classified = sum(row['total'] for row in files), sum(row['classified'] for row in files)
         lines = [f'当前关联的是无真值推理，判断错分需要真值。已分类 {classified}/{total}。']
@@ -125,6 +137,8 @@ def explain_result(dialogue, session, content, *, experiment_id=None):
     if not result or result['status'] != 'succeeded':
         return '请先选择一项已完成的训练测试实验，或查询已完成的推理结果。'
     score = result['metrics']['test']
+    if 'rmse' in score:
+        return result_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
     labels, matrix = score['confusion_labels'], score['confusion']
     names = {item['label']:item['name'] for item in score['per_class']}
     unit = {'center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])

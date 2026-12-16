@@ -25,15 +25,6 @@ export default function ExperimentHistory({sessionId,enabled,onInfer,onAction,on
     }
     return()=>{active=false;};
   },[enabled,sessionId,offset,refresh]);
-  async function select(row:ArchivedExperiment) {
-    setBusy(true);setError('');
-    try {
-      const value=await agent.selectExperiment(sessionId,row.experiment_id);
-      if(value.archived_experiment_id!==row.experiment_id)throw new Error('实验身份不一致');
-      setSelected({...row,status:value.status});
-    } catch {setError('无法打开该实验，请刷新列表并核对归档文件。');}
-    finally {setBusy(false);}
-  }
   async function compare() {
     if(pair.length!==2)return;
     setBusy(true);setError('');setComparison(null);
@@ -48,15 +39,15 @@ export default function ExperimentHistory({sessionId,enabled,onInfer,onAction,on
       {error&&<p role="alert">{error}</p>}
       {!page?<p role="status">正在读取归档…</p>:<>
         <p>共 {page.total} 个实验；当前第 {page.total?offset+1:0}–{Math.min(offset+page.items.length,page.total)} 条。</p>
-        <div className="experiment-table"><table><thead><tr><th>对比</th><th>实验</th><th>状态</th><th>测试准确率</th><th>评价单位／用途</th><th>操作</th></tr></thead><tbody>
+        <div className="experiment-table"><table><thead><tr><th>对比</th><th>实验</th><th>状态</th><th>测试指标</th><th>评价单位／用途</th><th>操作</th></tr></thead><tbody>
           {page.items.map(row=><tr key={row.experiment_id}>
             <td><input type="checkbox" aria-label={`对比 ${row.name} ${row.experiment_id.slice(0,8)}`} checked={pair.includes(row.experiment_id)}
               disabled={busy||row.status!=='succeeded'||(pair.length>=2&&!pair.includes(row.experiment_id))} onChange={event=>{
                 setPair(old=>event.target.checked?[...old,row.experiment_id]:old.filter(id=>id!==row.experiment_id));setComparison(null);
               }}/></td>
             <th>{row.name}<br/><small>{row.experiment_id.slice(0,8)} · {row.created_at?new Date(row.created_at).toLocaleString():'时间未知'}</small></th>
-            <td>{statusNames[row.status]??row.status}</td><td>{percent(row.test_accuracy)}</td><td>{unit(row.evaluation_unit)}／{purpose(row.test_usage)}</td>
-            <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>void select(row)}>查看</button></td>
+            <td>{statusNames[row.status]??row.status}</td><td>{row.task_type==='regression'?<>R² ↑ {row.test_r2?.toFixed(4)} · RMSE ↓ {row.test_rmse?.toFixed(4)}</>:percent(row.test_accuracy)}</td><td>{unit(row.evaluation_unit)}／{purpose(row.test_usage)}</td>
+            <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>{setError('');setSelected(row);}}>查看</button></td>
           </tr>)}
         </tbody></table></div>
         <button disabled={!enabled||busy||offset===0} onClick={()=>setOffset(x=>Math.max(0,x-20))}>上一页</button>
@@ -68,9 +59,11 @@ export default function ExperimentHistory({sessionId,enabled,onInfer,onAction,on
         <p>{comparison.comparable?'输入与评价口径一致。':'输入或评价口径不同，仅并列展示，不能直接据此判断优劣。'}</p>
         {!comparison.comparable&&<p>不同项：{Object.entries(comparison.checks).filter(([,same])=>!same).map(([key])=>checks[key]??key).join('、')}</p>}
         <div className="experiment-table"><table><caption>保存指标对比</caption><thead><tr><th>指标</th><th>{comparison.first.slice(0,8)}</th><th>{comparison.second.slice(0,8)}</th></tr></thead><tbody>
+          {comparison.task_type==='regression'?(['r2','rmse','mae','bias','rpd'] as const).map(k=>
+            <tr key={k}><th>测试 {{r2:'R² ↑',rmse:'RMSE ↓',mae:'MAE ↓',bias:'Bias（越近 0 越好）',rpd:'RPD ↑'}[k]}</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test[k]?.toFixed(4)??'—'}</td>)}</tr>):<>
           <tr><th>训练准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{percent(score.train.accuracy)}</td>)}</tr>
           <tr><th>测试准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{percent(score.test.accuracy)}</td>)}</tr>
-          <tr><th>测试宏平均 F1</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test.macro_f1.toFixed(6)}</td>)}</tr>
+          <tr><th>测试宏平均 F1</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test.macro_f1.toFixed(6)}</td>)}</tr></>}
           <tr><th>测试样本数</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test.n}</td>)}</tr>
           <tr><th>评价单位／用途</th>{comparison.metrics.map((score,i)=><td key={i}>{unit(score.test.evaluation_unit)}／{purpose(score.test.purpose)}</td>)}</tr>
         </tbody></table></div><p>{comparison.note}</p>

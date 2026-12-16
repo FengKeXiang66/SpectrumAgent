@@ -54,3 +54,21 @@ test('welcome offers multi-format file selection and describes dropping paths in
     assert.match(html,/CSV \/ ENVI \/ NPZ \/ MAT 文件或目录拖入对话区，核对路径后点击发送/);
   } finally { await vite.close(); }
 });
+
+import {mergeAttachments,composeOutgoingMessage,extractDisplayAttachments} from '../src/components/assistant/chat-drop.ts';
+
+test('multiple attachment sources share limits, deletion and quoted display',()=>{
+  const first=mergeAttachments([],['D:\\one file.csv','d:/one file.csv','bad\npath']);
+  assert.equal(first.rejected,1);
+  assert.equal(first.attachments.length,1);
+  assert.equal(composeOutgoingMessage('',first.attachments),'导入并检查 CSV "D:\\one file.csv"');
+  const more=mergeAttachments(first.attachments,Array.from({length:21},(_,i)=>'D:/'+i+'.mat'));
+  assert.equal(more.truncated,2);
+  const remaining=more.attachments.filter(a=>a.kind!=='csv');
+  assert.equal(remaining.length,19);
+  assert.match(composeOutgoingMessage('',remaining),/^检查光谱文件 /);
+  const items=mergeAttachments([],['D:/A.hdr','\\\\server\\share\\数据.npz','D:/dir','D:/a.json']).attachments;
+  assert.deepEqual(items.map(i=>i.kind),['envi','npz','dir','file']);
+  assert.deepEqual(extractDisplayAttachments(composeOutgoingMessage('使用 "PE"',items)),{text:'使用 "PE"',attachments:items});
+  assert.equal(composeOutgoingMessage('',mergeAttachments([],['D:/v.2'],true).attachments),'导入路径 "D:/v.2" 下的数据');
+});

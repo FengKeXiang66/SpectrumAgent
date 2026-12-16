@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement } from 'react';
+import { readFile } from 'node:fs/promises';
+import { Children, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { guideCards, guideFill, guideUndo, operatorGroups, workflowGuide } from '../src/components/assistant/workflow-guide.ts';
@@ -106,13 +107,19 @@ test('the unified guide proposes CSV splitting and marks selection complete', ()
   assert.equal(get([step('inference_run',{inference_run_id:'run',status:'queued'})]).steps[4].status,'current');
 });
 
+test('history preview uses the archived ID without changing chat focus', async () => {
+  const history=await readFile(new URL('../src/components/assistant/ExperimentHistory.tsx',import.meta.url),'utf8');
+  assert.doesNotMatch(history,/agent[.]selectExperiment/);
+  assert.match(history,/setSelected[(]row[)].*查看/);
+  assert.ok(history.includes('experimentId={selected.experiment_id}'));
+});
+
 test('the panel fills only the composer and preserves the original input across fills for undo', async () => {
   const server = await createServer({server: {middlewareMode: true, watch: null, hmr:false}, appType:'custom'});
   try {
     const {default: S01} = await server.ssrLoadModule('/src/screens/S01.tsx');
     const {default: useSession} = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {default: Panel, GuideActions} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
-    const {CsvWorkflowProvider} = await server.ssrLoadModule('/src/components/assistant/csv-workflow.tsx');
     let session;
     function Probe() {session = useSession({enabled:true, generation:1}); return null;}
     renderToStaticMarkup(createElement(Probe));
@@ -130,9 +137,24 @@ test('the panel fills only the composer and preserves the original input across 
     assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /算子提示词模板/);
     const render = (entries, pending, canSend) => {
       const value = {...session, ...initial, content:'', canSend, state:{...session.state,entries,pending}};
-      return renderToStaticMarkup(createElement(CsvWorkflowProvider, {session:value},
-        createElement(Panel, {session:value, onFill() {}})));
+      return renderToStaticMarkup(createElement(Panel, {session:value, onFill() {}}));
     };
+    const samplingPanel = (entries, status, stage, samplingHidden=false) => renderToStaticMarkup(createElement(Panel, {
+      session:{...initial, content:'', canSend:true, records:[record(status)], state:{entries,pending:null},
+        active:stage ? {workflow_state:{stage}} : null},
+      samplingHidden, onSampling:assert.fail, onFill:assert.fail,
+    }));
+    for (const [entry,stage] of [[ready,'training_draft_ready'],[archive,'archived_result']]) {
+      const panel=samplingPanel([entry],'need_preprocess');
+      assert.ok(panel.includes('data-stage="'+stage+'"'));
+      assert.equal(panel.split('采样提取为轻数据（CSV / NPZ）').length,2);
+    }
+    assert.match(samplingPanel([],'ready'),/用当前已保存标注建立分类训练方案.*采样提取为轻数据/);
+    assert.doesNotMatch(samplingPanel([],'ready','sampling_review',false),/采样提取为轻数据/);
+    assert.match(samplingPanel([],'ready','sampling_review',true),/<button type="button">采样提取为轻数据（CSV \/ NPZ）/);
+    for (const hidden of [false,true])
+      assert.doesNotMatch(samplingPanel([],'ready','sampling_running',hidden),/采样提取为轻数据/);
+    assert.doesNotMatch(samplingPanel([ready],'need_annotation'),/采样提取为轻数据/);
     const enviGuide = render([ready], null, true);
     const csvGuide = render([step('draft_presentation', {draft_ready:true, csv_selection:true})], null, true);
     assert.match(enviGuide, /当前阶段可用算子与模型/);
@@ -156,7 +178,11 @@ test('the panel fills only the composer and preserves the original input across 
     let input = '保留这段原稿', last = null;
     const fill = prompt => {last = guideFill(input, prompt, last); input = prompt;};
     const tree = GuideActions({items: get([ready]).actions, disabled:false, fill});
-    for (const button of tree.props.children) {
+    const sampling = renderToStaticMarkup(createElement(GuideActions, {
+      items: [{label:'配置训练',prompt:'配置训练'}], disabled:false, fill, onSampling:assert.fail,
+    }));
+    assert.match(sampling, /<div class="guide-actions"><button[^>]*><span>配置训练<.*<button[^>]*>采样提取为轻数据.*<\/button><\/div>/);
+    for (const button of Children.toArray(tree.props.children)) {
       assert.equal(button.props.type, 'button');
       button.props.onClick();
     }
@@ -185,4 +211,24 @@ test('Study owns confirmation, running progress and candidate selection until th
   const query=step('study',{study_id:'s', study_query:true});
   assert.equal(get([...entries,ready,query],{},done).stage,'training_draft_ready');
   assert.equal(get([...entries,study,query],{},done).stage,'study_preview');
+});
+
+test('session snapshot wins over stale receipts even outside the last 50 messages', () => {
+  const entries = [ready, ...Array.from({length:55},()=>({event:'done', data:{content:'你好'}}))];
+  function from(stage, extra={}) {
+    return workflowGuide({...initial, state:{entries,pending:null}, active:{workflow_state:{stage,...extra}}});
+  }
+  assert.equal(from('empty').stage, 'empty_project');
+  assert.equal(from('data_intake',{data_intake:{stage:'imported', ready_count:0}}).stage,'awaiting_annotation');
+  assert.equal(from('csv_review',{csv_import:{ready:true}}).stage,'intake_active');
+  assert.equal(from('csv_imported').projectCsv,true);
+  assert.equal(from('training_draft_incomplete',{training_draft:{input_kind:'csv',needs_test:true}}).actions[0].label,'按 20% 划分测试集');
+  assert.equal(from('training_draft_ready',{training_draft:{revision:5,ready:true}}).actions[0].prompt,'确认训练');
+  assert.equal(from('study_preview',{study:{exploratory:true}}).actions[0].prompt,'确认探索性寻优');
+  for(const stage of ['study_running','training_running','inference_running'])assert.equal(from(stage).actions.length,0);
+  assert.equal(from('study_completed').actions[0].label,'查询寻优结果');
+  assert.equal(from('experiment_archived',{latest_experiment_id:'real-experiment'}).actions[0].label,'解读关键波段与模型权重');
+  assert.equal(from('inference_draft_ready').actions[0].prompt,'确认推理');
+  assert.equal(from('inference_draft_incomplete').actions[0].label,'补充推理数据目录');
+  assert.equal(from('inference_completed').actions[0].label,'查看推理结果');
 });

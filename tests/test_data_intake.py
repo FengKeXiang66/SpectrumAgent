@@ -144,7 +144,7 @@ def test_failed_intake_shows_first_reason_and_retry_replaces_issues(application,
         'ui_action': {'kind': 'intake_view_issues', 'intake_id': card['id']}, 'request_id': str(uuid4())})
     assert response.status_code == 200, response.text
     details = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')][-1]['content']
-    assert details.splitlines() == [f'plastic{i}.hdr：登记失败，{reason}' for i in range(2)]
+    assert details == f'原图登记失败，{reason}：plastic0.hdr、plastic1.hdr（共 2 个）'
     if from_annotation_choice:
         assert all(str(record.id) not in details for record in foreign)
 
@@ -409,3 +409,45 @@ def test_create_labels_preserves_roi_preview(application, tmp_path):
     assert application.state.dataset_registry.catalog()['total'] == 0
     reply, _ = send(f'使用已配对标注 {intake}')
     assert reply['data_intake']['ready_count'] == 2
+
+
+def test_review_registration_retry_and_explicit_label_button(application, tmp_path, monkeypatch):
+    from spectrumagent.agent.data_intake import issue_summary
+    from spectrumagent.data import DataError
+
+    images, annotations = source(tmp_path, 6)
+    sid, send = session(application)
+    first, _ = send(f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"')
+    card = first['data_intake']
+    assert card['missing_labels'] == ['pe', 'pet']
+    state = application.state.agent_sessions.detail(sid)['workflow_state']
+    assert state['stage'] == 'data_intake' and state['data_intake']['missing_labels'] == ['pe', 'pet']
+    assert str(tmp_path) not in str(state)
+    command = f"使用已配对标注 {card['id']}"
+
+    def fail(path):
+        raise DataError('DATASET_IMPORT_FAILED', '模拟登记错误')
+    with monkeypatch.context() as m:
+        m.setattr(application.state.dataset_registry, 'import_path', fail)
+        for _ in range(2):
+            assert send(command)[0]['data_intake']['issue_count'] == 6
+        report = send(f"查看导入异常 {card['id']}")[0]['content']
+        assert report.count('模拟登记错误') == 1 and '等共 6 个' in report and 'plastic5.hdr' not in report
+    after = send(command)[0]['data_intake']
+    assert after['stage'] == 'imported' and after['missing_labels'] == ['pe', 'pet']
+    assert after['issue_count'] == 6 and after['annotation_retry']
+    report = send(f"查看导入异常 {card['id']}")[0]['content']
+    assert '登记错误' not in report and '缺少项目标签' in report
+    assert '未配对原图' in issue_summary({'issues': [], 'unused':[str(images/'missing.hdr')]})
+    def create(names):
+        events = list(machine_for(application, sid, ScriptedModel()).message(ui_action={
+            'kind':'intake_create_labels','intake_id':card['id'],'names':names}))
+        return events[-1][1]['data_intake']
+    assert create(['PE', 'PET'])['missing_labels'] == []
+    done = send(command)[0]['data_intake']
+    assert done['ready_count'] == 6 and not done['issue_count'] and not done['annotation_retry']
+    assert application.state.agent_sessions.detail(sid)['workflow_state']['data_intake']['ready_count'] == 6
+    fresh, _ = session(application)
+    reply = list(machine_for(application, fresh, ScriptedModel()).message(
+        content=f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"'))[-1][1]
+    assert reply['data_intake']['missing_labels'] == []

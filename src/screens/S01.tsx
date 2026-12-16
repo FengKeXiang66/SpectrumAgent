@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {useSampling} from '../components/assistant/SamplingCard';
 import AssistantBar from '../components/assistant/AssistantBar';
 import type { AssistantSession } from '../components/assistant/useSession';
 import { displayName as datasetDisplayName } from '../components/datasets/types';
@@ -14,7 +15,7 @@ import { useSidebarResize } from '../components/assistant/useSidebarResize';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
-const tabs = {guide:'对话', tables:'项目 CSV', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
+const tabs = {guide:'对话', tables:'项目光谱表', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
 export default function S01({ session, initialTab = 'guide' }: { session: AssistantSession; initialTab?: 'guide' | 'tables' }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
@@ -26,7 +27,11 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
   const tasks = taskStatuses.owner === sessionId ? taskStatuses.tasks : undefined;
-  const [extractionOpen,setExtractionOpen] = useState(false);
+  const sampling=useSampling(session);
+  function openSampling(){
+    openTab('guide');
+    void sampling.act({kind:'sampling_open'});
+  }
   const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
     setTaskStatuses(previous => {
       const tasks = previous.owner === owner ? previous.tasks : {};
@@ -38,7 +43,7 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
   const previousSession = useRef(sessionId);
   useEffect(()=>{
     if (previousSession.current && previousSession.current!==sessionId) {
-      setViewer(null);setTab('guide');setCollapsed(false);setExtractionOpen(false);
+      setViewer(null);setTab('guide');setCollapsed(false);
     }
     previousSession.current=sessionId;
   },[sessionId]);
@@ -48,6 +53,10 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     setCollapsed(false);
     if(next==='history'&&!sessionId&&!sessionButtonsDisabled)session.startNew();
   }
+  const sendFromTab: typeof session.sendAction = action => {
+    openTab('guide');
+    return session.sendAction(action);
+  };
   function openViewer(target:ViewerTarget) {
     setViewer({owner:sessionId,target});
     openTab('viewer');
@@ -74,19 +83,19 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
         </nav>
       <div className="assistant-chat-view" hidden={tab!=='guide'}>
         <AssistantBar session={session} active={tab === 'guide'} onHistory={()=>openTab('history')} onViewer={openViewer} composerRef={composerRef} onTaskStatus={onTaskStatus}
-          onOpenExtraction={()=>{setExtractionOpen(true);openTab('tables');}}/>
+          sampling={sampling} onOpenExtraction={openSampling}/>
       </div>
       {tab!=='guide'&&<div className="work-panel assistant-main-view">
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
-          session={session} openExtraction={extractionOpen} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
+          session={session} onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
           onInfer={modelId=>fillComposer('使用模型 '+modelId+' 进行推理，数据目录为')}
-          onAction={session.sendAction}
+          onAction={sendFromTab}
           onInferenceView={(result,fileIndex)=>openViewer({kind:'inference',result,fileIndex})}/>
           :<p role="status">{session.loading?'正在打开历史实验…':'会话尚未就绪。'}</p>)}
         {tab==='viewer'&&<WorkViewer key={sessionId} target={viewer?.owner===sessionId?viewer?.target??null:null}
           sessionId={sessionId} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
-          send={session.sendAction}/>}
+          send={sendFromTab}/>}
         {tab==='context'&&<>
       <SessionScope session={session} compact />
       <p className="assistant-context" aria-label="当前对话对象">{workspace.cube_id
@@ -114,7 +123,7 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
       <header className="work-tabs"><strong>引导与算子</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button></header>
       <div className="work-panel"><WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
-        tasks={tasks} onFill={fillComposer} onTables={()=>openTab('tables')}/></div>
+        tasks={tasks} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>
     </aside>
     </div>
   </section></SampleEvaluationRevisions.Provider>;

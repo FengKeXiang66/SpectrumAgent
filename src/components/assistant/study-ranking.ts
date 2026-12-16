@@ -11,11 +11,11 @@ export function hasPrecisionRecall(rows:StudyCandidate[]) {
 }
 
 export const modelLabel = (row:StudyCandidate) => row.model_label ?? (
-  row.n_components == null ? ({svm:'SVM',rf:'随机森林',cnn1d:'1D-CNN',plsda:'PLS-DA'}[row.model_kind ?? 'plsda']) : `${row.n_components} 潜变量`
+  row.n_components == null ? ({plsr:'PLSR',svr:'SVR',rfr:'随机森林回归',svm:'SVM',rf:'随机森林',cnn1d:'1D-CNN',plsda:'PLS-DA'}[row.model_kind ?? 'plsda']) : `${row.n_components} 潜变量`
 );
 
 function compareComplexity(a:StudyCandidate,b:StudyCandidate) {
-  const order={plsda:0,svm:1,rf:2,cnn1d:3};
+  const order={plsr:0,svr:1,rfr:2,plsda:0,svm:1,rf:2,cnn1d:3};
   const key=(row:StudyCandidate)=>row.model_complexity ?? [order[row.model_kind??'plsda'],row.n_components??0];
   const left=key(a), right=key(b);
   for(let i=0;i<Math.min(left.length,right.length);i++){

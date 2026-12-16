@@ -15,6 +15,7 @@ export type DataIntake = {
   label_form_open?: boolean;
   label_draft?: string[];
   annotation_retry?: boolean;
+  missing_labels?: string[];
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
@@ -68,6 +69,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       if (live.current) setDeleting(false);
     }
   }
+  const retryPaired = card.annotation_retry && !card.missing_labels?.length;
   const remaining = Math.max(0, card.imported_count - card.ready_count);
   const act = (kind: IntakeCardAction) => send({kind, intake_id: card.id});
   const choose = async (directory: boolean) => {
@@ -118,6 +120,11 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
         {viewIssues}
       </div>
     </>}
+    {(card.stage === 'review' || (card.stage === 'imported' && card.annotation_retry)) && !!card.missing_labels?.length && <div className="draft-todo">
+        <p>当前项目缺少标签：{card.missing_labels.join('、')}</p>
+        <button disabled={!canAct} onClick={() => send({kind:'intake_create_labels', intake_id:card.id,
+          names:card.missing_labels!.slice(0,100)})}>创建缺失标签（{card.missing_labels.length > 100 ? '前 100 个' : card.missing_labels.length}）</button>
+      </div>}
     {card.stage === 'review' && <>
       <p>原图 {card.image_count} 个 · 成功配对 {card.paired_count} 个 · 未配对 {card.missing_count} 个 · 异常 {card.issue_count} 条</p>
       <p>类别：{card.classes.join('、') || '尚未识别到有效类别'}</p>
@@ -135,19 +142,19 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     {card.stage === 'imported' && <>
       <p>已登记 {card.imported_count} 个数据集 · 已保存区域标注 {card.ready_count} 个 · 待标注 {remaining} 个</p>
       {!!card.labels?.length && <p role="status">标签类别已就绪：{card.labels.map(label => label.name).join('、')}</p>}
-      {remaining > 0 && <p className="draft-todo">{card.labels?.length
-        ? '点击“开始数据标注”进入工作台，在工作台中自动生成区域，再逐个核查类别。保存后可配置分类训练或提取 CSV。'
+      {retryPaired ? <p className="draft-todo"><strong>标签已补齐，请点击“重新接入标注”挂接已配对的 ROI 标注。</strong></p> : remaining > 0 && <p className="draft-todo">{card.labels?.length
+        ? '点击“开始数据标注”进入工作台，自动生成区域后核查类别并确认保存。保存后可配置分类训练或采样提取为轻数据（CSV / NPZ）。'
         : '先创建标签类别，再点击“开始数据标注”进入工作台。'}</p>}
-      {remaining > 0 && <p>创建标签只准备类别名称；点选区域并保存后，才计入已保存区域标注。</p>}
+      {!retryPaired && remaining > 0 && <p>创建标签只准备类别名称。核查并确认保存后，才计入已保存区域标注。</p>}
       <div className="work-actions">
-        {card.ready_count > 0 && <button className="draft-primary" disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}
-        {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>提取为 CSV（6 种方法）</button>}
+        {card.ready_count > 0 && <button className={retryPaired ? undefined : 'draft-primary'} disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}
+        {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
         {card.ready_count > 0 && <button type="button" disabled={!canAct}
           onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
-        {card.annotation_retry && <button disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
-        <button type="button" className={card.labels?.length ? undefined : 'draft-primary'} disabled={!canAct} aria-expanded={labelForm}
+        {card.annotation_retry && <button className={retryPaired ? 'draft-primary' : undefined} disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
+        <button type="button" className={retryPaired || card.labels?.length ? undefined : 'draft-primary'} disabled={!canAct} aria-expanded={labelForm}
           onClick={() => { setError(''); setLabelForm(value => !value); }}>{card.labels?.length ? '添加标签' : '创建标签'}</button>
-        <button className={remaining > 0 && card.labels?.length ? 'draft-primary' : undefined} disabled={!canAct}
+        <button className={!retryPaired && remaining > 0 && card.labels?.length ? 'draft-primary' : undefined} disabled={!canAct}
           onClick={() => act('intake_enter_annotation')}>开始数据标注</button>
         {viewIssues}
       </div>

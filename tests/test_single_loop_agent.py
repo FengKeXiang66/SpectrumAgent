@@ -121,6 +121,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
             'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', 'tools.enable_kit',
         }
         assert '只有未标注原图需人工标注时走工作台' in system_messages(messages)
+        assert 'experiments.archive_split' in system_messages(messages)
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert all(path not in str(messages) for path in paths)
         return enable('experiment')
@@ -130,6 +131,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert next(m['content'] for m in reversed(messages) if m['role'] == 'user').endswith('训练 S1，测试 S2')
         assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
+        assert 'experiments.archive_split' in system_messages(messages)
         return tool('experiments.draft_update', patch)
 
     model = Model(cold, active)
@@ -852,3 +854,45 @@ def test_cold_greeting_still_only_offers_five_core_tools(single_app):
     model = Model(say('你好。'))
     assert send(single_app, owner(single_app), '你好', model)[-1][0] == 'done'
     assert len(CORE_TOOLS) == 5 and names(model.requests[0][1]) == CORE_TOOLS
+
+
+def test_results_corrects_only_own_task_id_once(single_app, tmp_path):
+    from spectrumagent.data import DataError
+    from spectrumagent import projects
+    from backend.database import connect_database
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    review = base.presented(sid, str(uuid4()))
+    assert review['can_run']
+    started = card(send(single_app, sid, '确认训练', Model()), 'experiments.run')
+    task_id = started['experiment_task_id']
+    result = wait_task(base.tasks, sid, task_id)
+    identifier = result['experiment_id']
+    assert result['status'] == 'succeeded'
+
+    def mistake(messages, tools):
+        prompt = system_messages(messages)
+        assert 'current_experiment_id' in prompt and identifier in prompt
+        assert 'current_model_kind' in prompt and 'plsda' in prompt and '1D-CNN' in prompt
+        return tool('experiments.explain_result', {'topic':'coefficients', 'experiment_id':task_id})
+
+    def correct(messages, tools):
+        assert any('仅重试一次' in m['content'] and identifier in m['content'] for m in messages if m.get('content'))
+        return tool('experiments.explain_result', {'topic':'coefficients'})
+
+    model = Model(enable('results'), mistake, correct)
+    events = send(single_app, sid, '解读关键波段与模型权重', model)
+    assert any(k=='step' and v['status']=='rejected' for k,v in events)
+    assert 'VIP' in events[-1][1]['content'] and len(model.requests) == 3
+    other = owner(single_app)
+    other_machine = machine_for(single_app, other, Model())
+    foreign = projects.Projects(base.database).create('另一个项目')['id']
+    foreign_id = str(uuid4())
+    with projects.bind(foreign), connect_database(base.database) as db:
+        projects.register(db, 'experiment', foreign_id)
+    loop = single_loop.SingleLoop(other_machine, other_machine.tools.snapshot())
+    for value in (task_id, foreign_id):
+        args = {'experiment_id':value, 'topic':'coefficients'}
+        loop.validate_arguments('experiments.explain_result', args, '')
+        with pytest.raises(DataError) as error:
+            other_machine.tools.preflight_group([dict(name='experiments.explain_result',arguments=args)])
+        assert error.value.status_code == 404 and error.value.code == 'RESOURCE_NOT_FOUND'

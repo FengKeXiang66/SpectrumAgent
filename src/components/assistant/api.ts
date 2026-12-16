@@ -5,7 +5,7 @@ export type StudyStatus = {study_id:string;status:'queued'|'running'|'succeeded'
   phase:string;candidate?:number;total?:number;component?:number|null;model_label?:string;fold?:number;folds?:number;
   file_index?:number;file_total?:number;rows_done?:number;rows_total?:number;error?:string};
 export type StudyCandidate = {id:number;name:string;n_components?:number|null;preprocessing:{op:string;[key:string]:unknown}[];
-  model_kind?:'plsda'|'svm'|'rf'|'cnn1d';model_label?:string;model_complexity?:number[];
+  model_kind?:'plsr'|'svr'|'rfr'|'plsda'|'svm'|'rf'|'cnn1d';model_label?:string;model_complexity?:number[];
   model_params?:Record<string,number|boolean|string|null>;
   evaluation_target?:'sample'|'pixel';pixel_rank?:number;sample_rank?:number;rank_change?:number|null;
   pixel_oof_f1?:number;pixel_oof_accuracy?:number;pixel_fold_f1?:number;pixel_fold_f1_sd?:number;
@@ -14,8 +14,9 @@ export type StudyCandidate = {id:number;name:string;n_components?:number|null;pr
   sample_folds?:(import('./sample-evaluation-form').SampleRole & {fold:number;defined:boolean;missing_classes:number[]})[];
   cv_precision?:number;cv_precision_sd?:number;cv_recall?:number;cv_recall_sd?:number;
   pixel_oof_precision?:number;pixel_oof_recall?:number;
+  cv_rmse?:number;cv_rmse_sd?:number;cv_r2?:number;cv_mae?:number;cv_rpd?:number;train_rmse?:number;
   cv_f1?:number;cv_f1_sd?:number;cv_accuracy?:number;cv_accuracy_sd?:number;train_f1?:number;train_accuracy?:number;error?:string};
-export type StudyResult = {study_id:string;best:number|null;recommended?:number|null;one_se_threshold?:number|null;folds:number;
+export type StudyResult = {task_type?:'classification'|'regression';study_id:string;best:number|null;recommended?:number|null;one_se_threshold?:number|null;folds:number;
   evaluation_target?:'sample'|'pixel';scoring?:string;protocol?:string;recommendation_rule?:string;ranking_status?:string;
   sample_evaluation?:{mode:string;minimum_valid:number}|null;pixel_ranking?:number[];
   classes?:Record<string,string>;
@@ -28,11 +29,11 @@ export type ExperimentTask = {task_id:string;session_id:string;status:'queued'|'
   phase:string|null;completed_phases:string[];elapsed_seconds:number;cancel_requested:boolean;
   experiment_id:string|null;error:string|null;failed_phase:string|null;train_accuracy:number|null;test_accuracy:number|null;
   subprogress?:{role:'train'|'test';file_index:number;file_total:number;rows_done:number;rows_total:number|null}|null};
-export type ExperimentScore = {n:number;correct:number;accuracy:number;macro_precision:number;macro_recall:number;macro_f1:number;
+export type ExperimentScore = {r2?:number;rmse?:number;mae?:number;bias?:number;rpd?:number|null;n:number;correct:number;accuracy:number;macro_precision:number;macro_recall:number;macro_f1:number;
   kappa?:number|null;weighted_f1?:number|null;balanced_accuracy?:number|null;evaluation_unit:string;purpose:string;
   confusion:number[][];confusion_labels:number[];macro_labels:number[];confusion_unclassified?:number[];unclassified?:number;
   per_class:{label:number;name:string;support:number;precision:number|null;recall:number|null;f1:number|null}[]};
-export type ExperimentResult = {experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
+export type ExperimentResult = {task_type?:'classification'|'regression';experiment_id:string;name:string;classes:Record<string,string>;processed_axis:'component'|'wavelength_nm';
   processed_wavelengths_nm?:number[];
   wavelength_importance?:{method:string;band_count:number;above_one_count?:number|null;
     top_wavelengths:{rank:number;wavelength_nm:number;vip?:number;score?:number}[];selected_wavelengths_nm?:number[]}|null;
@@ -44,7 +45,7 @@ export type ExperimentResult = {experiment_id:string;name:string;classes:Record<
   metrics:Record<'train'|'test',ExperimentScore>;score_definition:string;
   model:{model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
     parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string}};
-export type ArchivedExperiment = {experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
+export type ArchivedExperiment = {test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
   train_accuracy?:number|null;test_accuracy?:number|null;evaluation_unit?:string;test_usage?:string;phase?:string|null;error?:string|null};
 export type PairingSection = 'pairs' | 'unused' | 'issues';
 export type PairingRole = '训练' | '测试';
@@ -56,12 +57,12 @@ export type PairingQuery = {preview_id?:string;section:PairingSection;offset:num
   search?:string;role?:PairingRole;label?:string};
 
 export type ExperimentHistory = {items:ArchivedExperiment[];total:number;offset:number;limit:number;selected_experiment_id:string|null};
-export type ExperimentComparison = {first:string;second:string;comparable:boolean;checks:Record<string,boolean>;
+export type ExperimentComparison = {task_type?:'classification'|'regression';first:string;second:string;comparable:boolean;checks:Record<string,boolean>;
   metrics:Record<'train'|'test',ExperimentScore>[];note:string};
 export type InferenceStatus = {run_id:string;model_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
   kind:'npz'|'envi'|'csv';phase:string;checked_files?:number;completed_files:number;total_files:number;completed_rows:number;total_rows:number;elapsed_seconds:number;
   error:string|null;can_cancel:boolean;cancel_requested:boolean};
-export type InferenceResult = {run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi'|'csv';classes:Record<string,string>;colors:Record<string,string>;
+export type InferenceResult = {distribution?:Record<string,number>;task_type?:'classification'|'regression';run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi'|'csv';classes:Record<string,string>;colors:Record<string,string>;
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
   evaluation_unit:string;note:string;foreground?:{mode:string;[key:string]:unknown}|null;
@@ -101,6 +102,7 @@ export type DataProfileDistance = {
   closest: {first:string; second:string; ratio:number} | null;
 };
 export type DataProfile = {
+  target_distribution?:{n:number;mean?:number;std?:number;min?:number;median?:number;max?:number;missing:number;nonfinite:number};
   preprocessing_comparison?:DataProfileComparison|null;
   profile_id:string;
   source_kind:'project_csv'|'workspace_annotations'|'active_draft';
@@ -174,7 +176,21 @@ export type ProjectDeletionPreview = Project & {dataset_count:number;session_cou
 export type CreateSessionInput = { scope?: Scope; request_id?: string; project_id?:string };
 export type Availability = { available_members: number | null; total_members: number; availability_checked_at: string | null;
   availability_status: 'available' | 'partial' | 'unavailable' | 'unknown' };
-export type SessionDetail = Availability & { project_id?:string; project_name?:string; id: string; title: string; created_at: string; updated_at: string; boot_id: string;
+export type WorkflowState = {
+  sampling?:'review'|'running'|'succeeded'|'failed'|null;
+  stage: 'sampling_review'|'sampling_running'|'empty'|'data_intake'|'csv_review'|'csv_imported'|'training_draft_incomplete'|'training_draft_ready'|
+    'training_running'|'study_preview'|'study_running'|'study_completed'|'experiment_archived'|
+    'inference_draft_incomplete'|'inference_draft_ready'|'inference_running'|'inference_completed';
+  active_confirmation: {kind:'study'|'experiment'|'inference'; revision:number; review_token:string} | null;
+  training_draft: {task_type?:'classification'|'regression';active:boolean;revision:number;ready:boolean;has_preprocessing:boolean;needs_test:boolean;
+    input_kind:string|null;run_status:string;experiment_id:string|null;task_id:string|null} | null;
+  study: {study_id:string;status:string;preview_pending:boolean;candidate_count:number|null;exploratory?:boolean} | null;
+  inference: {active:boolean;revision:number;ready:boolean;run_status:string;run_id:string|null;envi?:boolean} | null;
+  csv_import: {pending:boolean;ready:boolean;source_ref:string;table_id:string|null;operation_ref:string|null;review_token:string|null} | null;
+  data_intake: {intake_id:string;stage:string;imported_count:number;ready_count:number;paired_count:number;missing_labels:string[]} | null;
+  latest_experiment_id: string | null;
+};
+export type SessionDetail = Availability & { workflow_state?: WorkflowState; project_id?:string; project_name?:string; id: string; title: string; created_at: string; updated_at: string; boot_id: string;
   annotation_flow?: {task_id:string;request_id?:string;cube_ids:string[];mode:'per_image'|'all';authorization_id:string};
   scope: { kind: 'global'; dataset_version_id: null; member_count: number };
   selected_cube_id: string | null; canvas_focus?: WorkspaceContext; selected_ordinal?: number | null; effective_tool_count: number; history_watermark: number;

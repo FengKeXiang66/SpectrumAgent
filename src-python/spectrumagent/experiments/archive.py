@@ -58,6 +58,8 @@ class ExperimentArchive:
         return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'],
                 'created_at': record.get('started_at', record.get('created_at', '')),
                 'model_id': record.get('model_id', identifier) if record['status'] == 'succeeded' else None,
+                'task_type':config.get('task_type','classification'),
+                'test_r2':scores.get('test',{}).get('r2'), 'test_rmse':scores.get('test',{}).get('rmse'),
                 'train_accuracy': scores.get('train', {}).get('accuracy'),
                 'test_accuracy': scores.get('test', {}).get('accuracy'),
                 'evaluation_unit': config['test']['evaluation_unit'], 'test_usage': config['test_usage'],
@@ -83,7 +85,7 @@ class ExperimentArchive:
         kind = config['model'].get('kind', 'plsda')
         from .classifiers import SCORE_DEFINITIONS
         return {'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
-                'name': config['name'], 'stage': 'experiment', 'format': f'explicit_{kind}_joblib_v1',
+                'name': config['name'], 'stage': 'experiment', 'task_type':config.get('task_type','classification'), 'target_name':config.get('target_name'),'target_unit':config.get('target_unit'), 'format': f'explicit_{kind}_joblib_v1',
                 'score_definition': record.get('score_definition', SCORE_DEFINITIONS[kind]),
                 'sha256': record['model_sha256'], 'classes': config['classes'],
                 'wavelengths_nm': config['wavelengths_nm'], 'preprocessing': config['preprocessing'],
@@ -116,6 +118,9 @@ class ExperimentArchive:
             saved_config['model'] = model.config.model.model_dump(mode='json')
             # Old archives can lack the discriminator in both the JSON and the pickle.
             for document in (config, saved_config):
+                document.setdefault('task_type','classification')
+                document.setdefault('target_name',None)
+                document.setdefault('target_unit',None)
                 document['model'] = {'kind': 'plsda', **document['model']}
                 for role in ('train', 'test'):
                     if document[role]['kind'] == 'roi_images':
@@ -134,6 +139,8 @@ class ExperimentArchive:
         a, b = (self.service.get(identifier) for identifier in (first, second))
         if any(row['status'] != 'succeeded' for row in (a, b)):
             raise DataError('EXPERIMENT_RESULT_NOT_READY', '仅可比较两个已成功完成的实验')
+        if a['config'].get('task_type','classification')!=b['config'].get('task_type','classification'):
+            raise DataError('EXPERIMENT_COMPARISON_INVALID','分类与回归不能混比')
         scores = [json.loads(self.service.artifact(identifier, 'metrics.json').read_text('utf-8'))
                   for identifier in (first, second)]
         checks = {'evaluation_unit': scores[0]['test']['evaluation_unit'] == scores[1]['test']['evaluation_unit'],
@@ -143,8 +150,10 @@ class ExperimentArchive:
                   'source_fingerprints': a['artifacts']['sources.json']['sha256'] == b['artifacts']['sources.json']['sha256'],
                   'wavelength_axis': a['config']['wavelengths_nm'] == b['config']['wavelengths_nm'],
                   'metric_definition': scores[0]['test']['definition'] == scores[1]['test']['definition']}
+        if a['config'].get('task_type') == 'regression':
+            checks['target'] = all(a['config'].get(k)==b['config'].get(k) for k in ('target_name','target_unit'))
         # Verify both provenance manifests rather than trusting a listed hash alone.
         for identifier in (first, second):
             self.service.artifact(identifier, 'sources.json')
-        return {'first': first, 'second': second, 'comparable': all(checks.values()), 'checks': checks,
+        return {'task_type':a['config'].get('task_type','classification'), 'first': first, 'second': second, 'comparable': all(checks.values()), 'checks': checks,
                 'metrics': scores, 'note': '仅核对评价口径和输入一致性；不能依据测试或7t结果反向选择训练参数。'}

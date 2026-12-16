@@ -96,6 +96,13 @@ def test_project_csv_split_modes(csv_env,tmp_path,method):
             split_csv(base,worker.paths,owner,test_table_id=table)
     train, y_train, _ = covered(record,'train')
     test, y_test, _ = covered(record,'test')
+    review = base.draft_presentation(owner, base.view(owner))
+    detail = review['draft_split_detail']
+    for role, labels in [('train',y_train),('test',y_test)]:
+        assert detail[role+'_total'] == len(labels)
+        assert detail[role+'_class_counts'] == {'PE':labels.count(1), 'PET':labels.count(2)}
+    assert '[训练]' in review['draft_images'] and '[测试]' in review['draft_images']
+    assert 'PE ' in review['draft_summary'] and str(tmp_path) not in str(detail)
     assert not train & test and set(y_train)==set(y_test)=={1,2}
     if method=='row':
         assert len(y_test)==12 and '实物独立性未知' in record['document']['notes']
@@ -266,7 +273,7 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
 
 
 @pytest.mark.parametrize(('target','bad','code'),[
-    ('regression',None,'CSV_CLASSIFICATION_REQUIRED'),('none',None,'CSV_CLASSIFICATION_REQUIRED'),
+    ('regression','missing','CSV_MISSING_TARGETS'),('none',None,'CSV_CLASSIFICATION_REQUIRED'),
     ('classification','missing','CSV_MISSING_LABELS'),('classification','nonfinite','CSV_NONFINITE')])
 def test_invalid_csv_training_does_not_replace_draft(csv_env,tmp_path,target,bad,code):
     app,worker,caller = csv_env

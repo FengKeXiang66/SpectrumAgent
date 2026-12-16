@@ -37,7 +37,12 @@ def verify_snapshot(path, digest, manifest_digest, database=None):
 
 def _partition(y, groups, fraction, mode, seed):
     count = max(1, round(len(y) * fraction))
-    if groups is None:
+    if y.dtype.kind=='f' and groups is not None and mode=='random':
+        from sklearn.model_selection import GroupShuffleSplit
+        _,rows=next(GroupShuffleSplit(n_splits=1,test_size=fraction,random_state=seed).split(y,groups=groups))
+        mask=np.zeros(len(y),bool)
+        mask[rows]=True
+    elif groups is None:
         rows = (np.arange(len(y) - count, len(y)) if mode == 'tail'
                 else np.random.default_rng(seed).choice(len(y), count, replace=False))
         mask = np.zeros(len(y), dtype=bool)
@@ -58,7 +63,7 @@ def _partition(y, groups, fraction, mode, seed):
             selected += len(rows)
             if selected >= count:
                 break
-    if not mask.any() or set(y[~mask]) != set(y):
+    if not mask.any() or mask.all() or (y.dtype.kind!='f' and set(y[~mask]) != set(y)):
         raise ValueError('此切分无法保留全部训练类别并产生非空测试集，请调整比例、分组或切分方式。')
     return mask
 
@@ -84,7 +89,11 @@ def prepare(dialogue, owner, spec, *, check=None):
         X = spectra_matrix(data[spec.spectra_key])
         axis = wavelengths_nm(data[spec.wavelengths_key], spec.wavelength_unit)
         raw = as_1d_vector(data[spec.labels_key], '标签')
-        if raw.dtype.kind in 'US':
+        if spec.task_type=='regression':
+            from .inputs import continuous
+            classes={}
+            y=continuous(raw)
+        elif raw.dtype.kind in 'US':
             names = sorted(set(raw.astype(str)))
             if any(not name.strip() for name in names):
                 raise ValueError('标签名称不可为空。')
@@ -93,8 +102,8 @@ def prepare(dialogue, owner, spec, *, check=None):
             classes = {int(label): f'类别 {label}' for label in np.unique(raw)}
         else:
             raise ValueError('标签须为整数编号或非空文本。')
-        y = archive_labels(raw, classes)
-        if len(classes) < 2 or X.shape != (len(y), len(axis)):
+        if classes:y = archive_labels(raw, classes)
+        if (classes and len(classes) < 2) or X.shape != (len(y), len(axis)):
             raise ValueError('切分需要至少两个类别，且光谱行数与标签数、列数与波长数须一致。')
         groups = archive_groups(data[spec.groups_key], len(y)) if spec.groups_key else None
         test = _partition(y, groups, spec.test_fraction, spec.split_mode, spec.seed)
@@ -120,6 +129,16 @@ def prepare(dialogue, owner, spec, *, check=None):
                     axis=dict(kind='saved_native', wavelengths=axis.tolist(), declared_unit='nm'),
                     wavelengths_nm=axis.tolist(), test_usage='development_regression',
                     notes=scope + f' 训练 {int((~test).sum())} 条，测试 {int(test.sum())} 条。')
+    if not classes:
+        document.update(task_type='regression',target_name=spec.target_name or spec.labels_key,target_unit=spec.target_unit)
+        document['model']['kind']='plsr'
+    from .split_detail import table_split
+    strategy = ('按组' if groups is not None else '按行') + ('随机划分' if spec.split_mode == 'random' else '尾部划分')
+    masks = {'train': ~test, 'test': test}
+    document['split_preview'] = table_split(strategy, document['classes'],
+        {key: (y[mask], None) for key, mask in masks.items()},
+        seed=spec.seed if spec.split_mode == 'random' else None,
+        numbers={key: np.flatnonzero(mask) + 1 for key, mask in masks.items()})
     fingerprints = {}
     with connect_database(dialogue.database) as db:
         project = projects.current(db)

@@ -1,0 +1,205 @@
+"""Native sampling reviews. The model only receives a count-only acknowledgement."""
+from collections import Counter
+import json
+from threading import RLock, Thread
+from typing import Annotated, Literal
+from uuid import uuid4, uuid5, NAMESPACE_URL
+
+import numpy as np
+
+from pydantic import Field, model_validator
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.csv_store.models import Closed
+from spectrumagent.data import DataError
+from spectrumagent.tasks import Caller
+from spectrumagent.exports import region_map
+from .inputs import frozen, external_frozen
+from .kernel import fail
+from .models import Prepare
+
+Ref = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
+
+
+class SamplingDraft(Closed):
+    cube_ids: list[str] | None = None
+    image_refs: list[Ref] | None = None
+    annotation_refs: list[Ref] | None = None
+    name: str = Field(default='标注光谱', min_length=1, max_length=100)
+    method: Literal['stride','patch_mean','region_mean','region_median','eroded_mean','region_cluster']='stride'
+    step: int = Field(default=1,ge=1)
+    patch_size: int = Field(default=3,ge=3)
+    max_per_class: int | None = Field(default=None,ge=1)
+    max_per_region: int | None = Field(default=None,ge=1)
+    seed: int = Field(default=42,ge=0,le=2**32-1)
+    finite_spectrum: bool = False
+    radius: int = Field(default=1,ge=1)
+    minimum_retained_pixels: int = Field(default=1,ge=1)
+    n_clusters: int = Field(default=2,ge=2)
+    metric: Literal['cosine','euclidean']='cosine'
+    representative: Literal['mean','median']='mean'
+
+    @model_validator(mode='after')
+    def valid(self):
+        if self.patch_size%2==0 or not self.name.strip():
+            raise ValueError('请填写表名并使用奇数块边长')
+        if bool(self.image_refs)!=bool(self.annotation_refs) or (self.image_refs and self.cube_ids is not None):
+            raise ValueError('请选择工作台样品或同时提供外部原图和标注引用')
+        if any(v==[] or v and len(set(v))!=len(v) for v in (self.cube_ids,self.image_refs,self.annotation_refs)):
+            raise ValueError('选择不能为空或重复')
+        return self
+
+    def params(self):
+        from .service import PARAMS
+        values=self.model_dump()
+        values['quality_filter']=dict(mode='enabled',rules=[dict(kind='finite_spectrum')],combination='all') if self.finite_spectrum else dict(mode='disabled')
+        return {key:values[key] for key in PARAMS[self.method]}
+
+
+class Open(Closed):
+    kind: Literal['sampling_open']
+
+
+class Update(Closed):
+    kind: Literal['sampling_update']
+    review_token: str
+    spec: SamplingDraft
+
+
+class Confirm(Closed):
+    kind: Literal['sampling_confirm']
+    review_token: str
+    ordinary_without_complete_batches: Literal[True]
+
+
+class SamplingAction(Closed):
+    session_id: str
+    ui_action: Annotated[Open | Update | Confirm,Field(discriminator='kind')]
+
+
+class SamplingQuery(Closed):
+    session_id: str
+    sampling: Literal[True]
+
+
+class Sampling:
+    def __init__(self,dialogue,service):
+        self.dialogue=dialogue
+        self.service=service
+        self.database=service.database
+        self.lock=RLock()
+        with connect_database(self.database) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS sampling_review(
+                session_id TEXT PRIMARY KEY REFERENCES agent_session(id), state_json TEXT NOT NULL)""")
+            db.execute("""UPDATE sampling_review SET state_json=json_set(state_json,'$.card.status','failed',
+                '$.card.error','引擎已重启，请先核对项目光谱表。') WHERE json_extract(state_json,'$.card.status')='running'""")
+
+    def caller(self,owner):
+        return Caller(project_id=projects.session_project(self.database,owner),session_id=owner,
+                      principal='authenticated-desktop-user',channel='native-extraction')
+
+    def read(self,caller):
+        with connect_database(self.database) as db:
+            self.service.protocol._scope(db,caller)
+            if not db.execute("SELECT 1 FROM agent_session_scope WHERE session_id=? AND scope_kind='global'",(caller.session_id,)).fetchone():
+                fail('仅项目全局对话支持采样')
+            row=db.execute('SELECT state_json FROM sampling_review WHERE session_id=?',(caller.session_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def save(self,caller,state):
+        with connect_database(self.database) as db:
+            self.service.protocol._scope(db,caller)
+            db.execute("""INSERT INTO sampling_review VALUES(?,?) ON CONFLICT(session_id)
+                DO UPDATE SET state_json=excluded.state_json""",(caller.session_id,json.dumps(state,ensure_ascii=False)))
+
+    def select(self,caller,spec):
+        if spec.image_refs:
+            from spectrumagent.experiments.pairing import inventory
+            record=self.dialogue._read(caller.session_id)
+            def resolve(refs):
+                return [self.dialogue._source(record,ref) for ref in refs]
+            report=inventory({'采样原图':resolve(spec.image_refs),'采样标注':resolve(spec.annotation_refs)},roles=('采样',))
+            pairs=report['pairs']
+            if report['issues'] or not pairs:fail(f"外部配对失败，异常 {len(report['issues'])} 条，请先核对原图与 JSON")
+            for pair in pairs:
+                pair['source_id']=str(uuid5(NAMESPACE_URL,caller.project_id+':'+pair['hdr']))
+            selected=[dict(cube_id=p['source_id'],annotation_version_id=p['annotation_sha256']) for p in pairs]
+            return selected,pairs
+        saved={r['cube_id']:r['annotation_version_id'] for r in self.service.inputs(caller)['inputs'] if r['annotation_version_id']}
+        ids=spec.cube_ids or list(saved)
+        if not ids or not set(ids)<=saved.keys():fail('请先在本项目保存所选图像的标注')
+        return [dict(cube_id=i,annotation_version_id=saved[i]) for i in ids],None
+
+    def draft(self,owner,args):
+        caller=self.caller(owner)
+        with self.lock:
+            old=self.read(caller).get('card',{})
+            patch=args.model_dump(exclude_unset=True)
+            if old.get('status')=='review' and not patch.keys() & {'cube_ids','image_refs','annotation_refs'}:
+                args=SamplingDraft.model_validate({**old['spec'],**patch})
+            card=self.prepare(caller,args)
+            return dict(status='review',method=args.method,images=card['images'],regions=card['regions'])
+
+    def prepare(self,caller,spec):
+        if self.read(caller).get('card',{}).get('status')=='running':fail('采样正在运行，请等待完成')
+        selected,pairs=self.select(caller,spec)
+        with (external_frozen(pairs) if pairs else frozen(self.service.sessions,selected)) as (rasters,fixed):
+            classes=set()
+            regions=0
+            for r in rasters:
+                doc=r.snapshot.document
+                owner,index=r.ownership if r.ownership is not None else region_map.replay(doc,r.source_id,r.dataset.shape)
+                visible={index[i]['region_id'] for i in np.unique(owner[owner>=0])}
+                for region in doc['regions']:
+                    if region['op']=='add' and region['region_id'] in visible:
+                        regions+=1
+                        classes.add(doc['classes'][region['class_index']]['name'])
+            if not regions:fail('没有已标注区域')
+        card=dict(status='review',review_token=str(uuid4()),spec=spec.model_dump(),images=len(selected),
+                  regions=regions,classes=sorted(classes),external=bool(pairs))
+        self.save(caller,dict(card=card,selected=selected,external=pairs,fixed=fixed))
+        return card
+
+    def action(self,caller,action):
+        with self.lock:
+            state=self.read(caller)
+            if isinstance(action,Open):return self.prepare(caller,SamplingDraft())
+            card=state.get('card',{})
+            if card.get('status')!='review' or card.get('review_token')!=action.review_token:
+                fail('采样方案已变更，请刷新后重新核对','CSV_REVIEW_STALE')
+            if isinstance(action,Update):return self.prepare(caller,action.spec)
+            if not isinstance(action,Confirm) or action.ordinary_without_complete_batches is not True:fail('须明确确认普通表声明')
+            spec=SamplingDraft.model_validate(card['spec'])
+            body=Prepare(session_id=caller.session_id,client_request_id=action.review_token,
+                inputs=state['selected'],name=spec.name,method=spec.method,standalone=True,new_import_intent=True,
+                ordinary_without_complete_batches=True,parameters=dict(target_kind='classification',grouping_basis='source',
+                    grouping_scope_id=caller.project_id,**spec.params()))
+            review=self.service.prepare(caller,body,external=state['external'],expected=state['fixed'])
+            if not review.get('review_token'):fail('采样参数未齐备，请重新核对方案')
+            card.update(status='running')
+            self.save(caller,state)
+            response=dict(card)
+            Thread(target=projects.worker(self.run),args=(caller,state,review),daemon=True).start()
+            return response
+
+    def run(self,caller,state,review):
+        card=state['card']
+        try:
+            with projects.activity(self.database,caller.project_id):
+                result=self.service.commit(caller,review['operation_ref'],review['review_token'])
+                if not result['dataset']:
+                    task=self.service.query(caller,review['operation_ref'])['task']
+                    fail((task.get('error') or {}).get('detail','采样失败，请核对区域与参数'))
+                table_id=result['task']['task_id']
+                data=self.service.store.read(table_id,cache=False)
+                doc=data.metadata
+                waves=doc.axis.wavelengths
+                zeros={(s,r):v.zero_norm_removed for s,r,v in zip(doc.rows.source_ids,doc.rows.region_ids,doc.support)
+                       if getattr(v,'zero_norm_removed',0)}
+                card.update(status='succeeded',table_id=table_id,shape=list(data.X.shape),
+                    counts=Counter(doc.targets.classes.get(y,y) for y in data.table.y),
+                    zero_removed=sum(zeros.values()),wavelengths=[min(waves),max(waves)] if waves else None)
+        except Exception as error:
+            card.update(status='failed',error=error.payload.detail if isinstance(error,DataError) else '采样失败，请检查来源与参数')
+        with self.lock:self.save(caller,state)

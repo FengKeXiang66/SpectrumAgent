@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { formatDroppedPaths, isDropInside, MAX_DROPPED_PATHS, sanitizeDroppedPaths } from './chat-drop';
+import SamplingCard,{type SamplingState} from './SamplingCard';
+import ActiveActionDock, {deriveActiveDock,samplingDock} from './ActiveActionDock';
+import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
+import RichMessage from './RichMessage';
+import { composeOutgoingMessage, extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
 import InferenceDraftCard, { inferenceDraft, type InferenceDraft } from './InferenceDraftCard';
 import { open } from '@tauri-apps/plugin-dialog';
 import { scalarText, friendlyError, type ChatEntry, type PendingCheck, type Scalars } from './sse.ts';
@@ -57,6 +61,18 @@ function agentName(event: ChatEntry['event'], business = '已回复'): string {
   }
 }
 
+function Chips({items,remove}:{items:Attachment[];remove?:(item:Attachment)=>void}){
+  return <div className="attachment-chips">{items.map((item,i)=>
+    <span key={i} title={item.path}><b>{item.kind==='dir'?'目录':item.kind.toUpperCase()}</b>
+      <span>{item.name}</span>{remove&&<button type="button" aria-label={'移除 '+item.name} onClick={()=>remove(item)}>×</button>}
+    </span>)}</div>;
+}
+
+function UserText({value}:{value:string}){
+  const {text,attachments}=extractDisplayAttachments(value);
+  return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
+}
+
 function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess}:{
   card:Scalars;details:string;active:boolean;canAct:boolean;send:SendAction;
   onViewer:(target:ViewerTarget)=>void;onEdit:()=>void;onPreprocess:()=>void;
@@ -65,6 +81,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
   if(typeof card.wavelength_details==='string'){
     try {spectrum=JSON.parse(card.wavelength_details) as WavelengthDetails;} catch { /* Older cards still show full configuration. */ }
   }
+  const split=card.draft_split_detail as unknown as SplitDetail|undefined;
   const revision = card.draft_revision;
   const folds = card.study_folds;
   const changes = typeof card.draft_changes==='string' ? card.draft_changes.split('\n').filter(Boolean) : [];
@@ -75,6 +92,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
   const planStart = details.indexOf('当前实验方案（修订 ' + String(revision) + '）：');
   const fullPlan = planStart > 0 ? details.slice(planStart) : details;
   return <section className="draft-review" aria-label="当前实验方案">
+    {card.task_type==='regression'&&<strong>连续目标回归 · R² / RMSE / MAE / RPD / Bias</strong>}
     {typeof card.draft_unapplied==='string'&&card.draft_unapplied&&<section className="draft-unapplied">
       <strong>{card.draft_changed===false ? '本轮请求未生效（原方案保持不变）' : '本轮部分请求未生效'}</strong>
       <ul>{card.draft_unapplied.split('\n').filter(Boolean).map((item,index)=><li key={index}>{item}</li>)}</ul>
@@ -104,7 +122,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
       {card.draft_ready===true&&typeof revision==='number'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:typeof card.draft_review_token==='string'?card.draft_review_token:undefined})}>
         {card.study_folds?'直接运行当前方案':'确认训练'}</button>}
     </div>}
-    {pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
+    {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
     </details>}
@@ -118,8 +136,8 @@ const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:
 
 type AssistantBarProps={session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
   composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
-  active?:boolean;onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,onOpenExtraction,active=true}:AssistantBarProps) {
+  sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
+export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -128,11 +146,64 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
   const container = useRef<HTMLElement>(null);
-  const contentRef = useRef(content);
-  useLayoutEffect(() => { contentRef.current = content; }, [content]);
+  const [pendingAttachments,setAttachments]=useState<Attachment[]>([]);
+  const attachmentsRef=useRef<Attachment[]>([]);
+  const replaceAttachments=useCallback((items:Attachment[])=>{
+    attachmentsRef.current=items;
+    setAttachments(items);
+  },[]);
+  const attach=useCallback((paths:string[],directory=false)=>{
+    const result=mergeAttachments(attachmentsRef.current,paths,directory);
+    replaceAttachments(result.attachments);
+    setPickerError([result.rejected?'无效路径 '+result.rejected+' 个。':'',
+      result.truncated?'最多添加 20 个附件，另有 '+result.truncated+' 个未添加。':''].join(''));
+    input.current?.focus();
+  },[input,replaceAttachments]);
+  const scrollRoot=useRef<HTMLDivElement>(null);
+  const pinned=useRef(true);
+  const returning=useRef(false);
+  const [away,setAway]=useState(false);
+  const [target,setTarget]=useState<HTMLLIElement|null>(null);
+  const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
+  const samplingAction=sampling?.hidden?undefined:samplingDock(sampling?.card?.status);
+  let dock:ReturnType<typeof deriveActiveDock>=null;
+  useLayoutEffect(()=>{
+    replaceAttachments([]);
+    setPickerError('');
+    pinned.current=true;
+    returning.current=false;
+    setAway(false);
+  },[editorOwner,session.active?.id,replaceAttachments]);
+  useLayoutEffect(()=>{
+    const root=scrollRoot.current;
+    if(!active||!root)return;
+    const follow=()=>{if(pinned.current)root.scrollTop=root.scrollHeight;};
+    follow();
+    if(typeof ResizeObserver==='undefined')return;
+    const observer=new ResizeObserver(follow);
+    observer.observe(root);
+    for(const child of Array.from(root.children))observer.observe(child);
+    return ()=>observer.disconnect();
+  },[active,editorOwner,state.entries,state.busy]);
+  async function submit(){
+    if(!session.canSend||state.busy)return;
+    if(!pendingAttachments.length)return request({content});
+    const ticket=session.currentEpoch();
+    const outgoing=composeOutgoingMessage(content,pendingAttachments);
+    let accepted=false;
+    replaceAttachments([]);
+    setContent('');
+    try{
+      await request({content:outgoing},{preserveComposer:true,onReply:()=>{accepted=true;}});
+    }finally{
+      if(!accepted&&session.isCurrentEpoch(ticket)){
+        replaceAttachments(mergeAttachments(pendingAttachments,attachmentsRef.current).attachments);
+        setContent(next=>next||content);
+      }
+    }
+  }
   const [dragOver, setDragOver] = useState(false);
   const editDraft = useCallback((prompt:string) => {
-    contentRef.current = prompt;
     setContent(prompt);
     const field = input.current;
     field?.focus();
@@ -157,16 +228,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         if (payload.type !== 'drop') return setDragOver(inside);
         clear();
         if (!inside) return;
-        const clean = sanitizeDroppedPaths(payload.paths);
-        if (!clean.paths.length) {
-          setPickerError('没有可填入的路径，请选择非空且不含换行或双引号的路径。');
-          return;
-        }
-        editDraft(formatDroppedPaths(contentRef.current, clean.paths));
-        const notes = [];
-        if (clean.rejected) notes.push(`已忽略 ${clean.rejected} 个无效路径。`);
-        if (clean.truncated) notes.push(`每次最多填入 ${MAX_DROPPED_PATHS} 个路径，另有 ${clean.truncated} 个未填入。`);
-        setPickerError(notes.join(''));
+        attach(payload.paths);
       });
       if (disposed) stop();
       else unlisten = stop;
@@ -179,9 +241,15 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       unlisten?.();
       clear();
     };
-  }, [active, enabled, session.projectId, editDraft]);
+  }, [active, enabled, session.projectId, attach]);
   const prepareInference=(modelId:string)=>editDraft('使用模型 '+modelId+' 进行推理，数据目录为');
   const sendAction:SendAction=session.sendAction;
+  const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
+    <div ref={setSamplingTarget}>
+      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act} onHide={sampling.hide}
+        disabled={sampling.busy||!session.canSend||!!state.pending} send={sendAction}/>
+    </div>
+  </li>;
   async function pickPath(directory:boolean, importing = false){
     setPickerError('');
     const ticket = session.currentEpoch();
@@ -189,8 +257,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ / MAT）':'选择数据文件',directory,multiple:false,
         ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','csv','npz','mat']}]}:{})});
       if (!session.isCurrentEpoch(ticket)) return;
-      if(typeof selected==='string')editDraft(directory && importing && !contentRef.current.trim() ? '导入路径 "'+selected+'" 下的数据'
-        : formatDroppedPaths(contentRef.current, [selected]));
+      if(typeof selected==='string')attach([selected],directory);
     }catch{if (session.isCurrentEpoch(ticket)) setPickerError('无法打开文件选择器，请重试。');}
   }
   const renderCheck = (state: { pending: PendingCheck; busy: boolean }) => <section className="agent-check" aria-label="人工确认">
@@ -222,8 +289,16 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         当前对话：{session.loading ? '正在加载…' : session.active?.title || (state.entries.length ? '未命名对话' : '新对话')}</p>
     </div>
     </header>
-    {dragOver && <p className="assistant-drop-banner" role="status">松开即可将本地路径填入输入框（不会自动发送）</p>}
-    <div className="assistant-content">
+    {dragOver && <p className="assistant-drop-banner" role="status">松开即可添加附件（不会自动发送）</p>}
+    <div className="assistant-scroll-frame">
+    <div className="assistant-content assistant-messages" ref={scrollRoot}
+      onWheel={()=>{returning.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
+      const el=event.currentTarget;
+      const gap=el.scrollHeight-el.clientHeight-el.scrollTop;
+      pinned.current=gap<4;
+      if(gap<=120)returning.current=false;
+      setAway(!returning.current&&gap>120);
+    }}>
     {!state.entries.length && !session.loading && <ProjectWelcome session={session}
       onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
     {editorOpen===editorOwner&&<PreprocessingEditorCard key={editorOwner} session={session}
@@ -247,6 +322,26 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         if (entry.event === 'step' && entry.data.tool === 'experiments.csv_import_presentation')
           latestCsvBySource.set(entry.data.result_summary.source_ref, index);
       });
+      // A button opens a fresh card after the current request, independent of older chat previews.
+      let samplingAnchor=-1;
+      if(samplingItem){
+        const after=sampling?.buttonAfter;
+        if(after!==undefined){
+          samplingAnchor=state.entries.reduce((last,row,i)=>after&&row.requestId===after?i:last,-1);
+        }else{
+          let awaitingReply=false;
+          state.entries.forEach((row,i)=>{
+            if(row.event==='step'&&row.data.status==='ok'&&row.data.tool==='experiments.sampling_presentation'){
+              samplingAnchor=i;
+              awaitingReply=true;
+            }else if(row.event==='user')awaitingReply=false;
+            else if(awaitingReply&&(row.event==='clarify'||row.event==='done')){
+              samplingAnchor=i;
+              awaitingReply=false;
+            }
+          });
+        }
+      }
       let csv: {card: Scalars; index: number}|undefined;
       let draftCard: Scalars|undefined;
       let inferCard: InferenceDraft|undefined;
@@ -255,6 +350,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       let pairedPreview: string|undefined;
       return <>
         <ol className="assistant-events" aria-label="对话记录" aria-live="polite">
+          {sampling?.buttonAfter===''&&samplingItem}
           {state.entries.map((entry, index) => {
             if(entry.event==='user'){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             if(entry.event==='step'&&entry.data.status==='ok'){
@@ -282,7 +378,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const current = index>=requestStart;
             const retained = typeof retainedStudyId==='string'&&
               (study?.study_preview_id===undefined||study.study_preview_id===retainedStudyId);
-            const studyActive = studyIndex===latestStudyPreview&&(current||retained);
+            const workflow=session.active?.workflow_state;
+            const stillPending=workflow?.stage==='study_preview'&&workflow.study?.preview_pending&&
+              workflow.study.study_id===study?.study_preview_id&&workflow.active_confirmation?.review_token===study?.study_preview_id;
+            const studyActive = studyIndex===latestStudyPreview&&(current||retained||stillPending);
             if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;
             const canAct = current&&actionsEnabled;
@@ -302,7 +401,14 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               : card ? <DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
                     canAct={currentDraft&&actionsEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
                     onPreprocess={() => setEditorOpen(editorOwner)}/> : null;
-            return [visible&&<li key={`message:${index}`} data-event={entry.event}
+            const candidate=visible&&reply?deriveActiveDock(workflow,{
+              train:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
+              study:studyActive?study:undefined,
+              csv:csvView&&csvView.index===latestCsvBySource.get(csvView.card.source_ref)?csvView.card:undefined,
+              intake:index===latestIntake&&entry.event==='done'?entry.data.data_intake:undefined
+            },!actionsEnabled||!session.canSend):null;
+            if(candidate)dock=candidate;
+            return [visible&&<li ref={candidate?setTarget:undefined} key={`message:${index}`} data-event={entry.event}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
             <span className="agent-avatar" aria-hidden="true">{entry.event === 'user' ? '我' : 'AI'}</span>
@@ -312,7 +418,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 :study?'寻优方案 · 待确认':agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
-                  ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? entryText(entry)
+                  ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>
                     : study ? <section className="draft-review">
                       <p className="draft-todo">{String(study.study_overview)}</p>
                       {study.study_fold_note&&<p>{String(study.study_fold_note)}</p>}
@@ -325,13 +431,15 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                       {studyActive&&<div className="work-actions">
                         <button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
+                        {study.task_type!=='regression'&&<>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>
+                        </>}
                       </div>}
                     </section>
                     : draftContent ? currentDraft ? draftContent : <details className="draft-history">
                       <summary>{draftTitle} · 修订 {String(revision)}</summary>{draftContent}</details>
-                    : <>{readableText(actualText, choices, records)}
+                    : <><RichMessage text={readableText(actualText, choices, records)}/>
                       {readableText(actualText, choices, records) !== actualText && <details className="assistant-references">
                         <summary>查看完整引用</summary><p>{actualText}</p>
                       </details>}</>}
@@ -431,8 +539,9 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 onOpen={() => session.openBatch(card)} onRetry={() => session.retryBatch(card)} />
 
             </div>
-          </li>),index===pendingAnchor&&pendingMessage];})}
+          </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
           {pendingAnchor<0&&pendingMessage}
+          {samplingAnchor<0&&sampling?.buttonAfter!==''&&samplingItem}
         </ol>
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
           <summary>执行日志（{logs.length}）</summary>
@@ -456,20 +565,30 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         </details>}
       </>;
     })()}
+    {sampling?.busy&&<p role="status">正在核对采样方案…</p>}
+    {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>
     {state.error && <p role="alert" className="agent-error">{state.error}</p>}
     {pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
     </div>
-    <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void request({content}); }}>
+    {away&&<button className="chat-bottom" aria-label="回到底部" onClick={()=>{
+      returning.current=true;
+      scrollRoot.current?.scrollTo({top:scrollRoot.current.scrollHeight,behavior:'smooth'});
+      setAway(false);
+    }}>↓</button>}
+    </div>
+    <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>
+    <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <p className="assistant-project-destination">当前操作项目：<strong>{currentProjectName(session)}</strong> · 新导入的数据保存在此项目</p>
       <label htmlFor="assistant-message">对话</label>
-      <MessageInput id="assistant-message" session={session} inputRef={input}/>
+      {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
+      <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}/>
       {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
       <div className="assistant-compose-actions">
       <button type="button" disabled={!enabled} onClick={()=>void pickPath(true)}>选择目录</button>
       <button type="button" disabled={!enabled} onClick={()=>void pickPath(false)}>选择文件</button>
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止…':'停止'}</button>
-        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || !content.trim()} title={session.sendBlockedReason??(!content.trim()?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
+        :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>
   </section>;

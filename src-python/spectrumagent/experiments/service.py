@@ -90,7 +90,7 @@ class ExperimentModel:
         features = self.pipeline.fit_transform(X, y, default_components=components,
                                                wavelengths_nm=self.config.wavelengths_nm)
         kind = getattr(self.config.model, "kind", "plsda")
-        if kind == "plsda":
+        if kind in ("plsda","plsr"):
             rank = int(np.linalg.matrix_rank(features-features.mean(axis=0)))
             if components > min(rank, len(X)-1, features.shape[1]):
                 raise DataError("EXPERIMENT_LV_INVALID", "潜变量数量超出训练样本或特征秩", rank=rank)
@@ -98,6 +98,8 @@ class ExperimentModel:
             warnings.simplefilter("always")
             fit_estimator(self.estimator, kind, features, y, self.classes_, check=check)
         self.fit_warnings = [str(item.message) for item in caught]
+        if kind=="svr" and self.estimator.fit_status_:
+            self.fit_warnings.append("SVR 达到最大迭代次数仍未收敛")
         if kind == "cnn1d":
             self.fit_warnings.extend(self.estimator.fit_warnings_)
         if kind == "svm" and getattr(self.estimator, "fit_status_", 0) != 0:
@@ -114,6 +116,8 @@ class ExperimentModel:
         return responses_for(self.estimator, getattr(self.config.model, "kind", "plsda"), features, self.classes_)
 
     def predict(self, X, wavelengths_nm):
+        if getattr(self,"score_definition",None) == "continuous_estimate":
+            return self.decision_function(X,wavelengths_nm)[:,0]
         return self.classes_[self.decision_function(X, wavelengths_nm).argmax(axis=1)]
 
 
@@ -307,7 +311,7 @@ class ExperimentService:
                 external_sources.append(path)
         if external_sources:
             storage.for_database(self.paths.database).add_sources(external_sources)
-        if set(train.y.tolist()) != set(config.classes):
+        if config.classes and set(train.y.tolist()) != set(config.classes):
             raise DataError("EXPERIMENT_CLASSES_MISSING", "训练数据必须覆盖所有声明类别")
         if train.sampling:
             config = config.model_copy(update={'training_sampling':TrainingSampling.model_validate(train.sampling)})
@@ -327,7 +331,7 @@ class ExperimentService:
         for role, data, features in (("train", train, train_features), ("test", test, test_features)):
             responses = np.concatenate([model.decision_function(data.X[start:start+8192], config.wavelengths_nm)
                                         for start in range(0, len(data.X), 8192)])
-            prediction = model.classes_[responses.argmax(axis=1)]
+            prediction = model.classes_[responses.argmax(axis=1)] if config.classes else responses[:,0]
             predictions[role] = prediction
             scores[role] = metrics(data.y, prediction, config.classes, config.additional_metrics)
             scores[role].update(evaluation_unit=data.unit, purpose="training_fit" if role == "train" else config.test_usage)
@@ -349,6 +353,9 @@ class ExperimentService:
                 name = role + "_" + stage
                 curves[name] = representative_curves(matrix, data.y, config.classes, x_axis)
                 curve_plot(curves[name], storage.resolve_write(folder / (name+".png"), kind="EXPERIMENT_PLOT"), name)
+        if config.task_type=='regression':
+            from .report import regression_plots
+            regression_plots(folder,train.y,test.y,predictions)
         import joblib
         import scipy
         import sklearn
@@ -368,7 +375,7 @@ class ExperimentService:
                   "created_at": datetime.now(timezone.utc).isoformat(), "config": config_document,
                   "config_sha256": hashlib.sha256(encode(config_document).encode()).hexdigest(),
                   "model_sha256": sha256(model_path), "score_definition": getattr(model, "score_definition", SCORE_DEFINITIONS["plsda"]),
-                  "metrics": scores, "datasets": summaries, "fit_warnings": model.fit_warnings,
+                  "task_type":config.task_type, "metrics": scores, "datasets": summaries, "fit_warnings": model.fit_warnings,
                   "split_checks": split_checks,
                   "environment": {"python": platform.python_version(), "numpy": np.__version__,
                                   "scipy": scipy.__version__, "sklearn": sklearn.__version__, "joblib": joblib.__version__},

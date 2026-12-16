@@ -2,6 +2,7 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 from spectrumagent.experiments.schema import Step
+from spectrumagent.agent.ui_actions import CsvImportUpdateAction
 from spectrumagent.spectral_tables import SpectralTables
 from spectrumagent.data import DataError
 from spectrumagent.csv_store.models import Prepare, Commit, TaskQuery, Download, DatasetQuery
@@ -16,6 +17,11 @@ from starlette.responses import Response
 
 class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+
+class ChatReview(Input):
+    session_id: str
+    ui_action: CsvImportUpdateAction
 
 
 class Inspect(Input):
@@ -124,7 +130,14 @@ def make_router(paths,service=None):
         worker,caller=intake(request,body.session_id)
         return worker.query(caller,body.operation_ref)
     @router.post('/review')
-    def review(body:TaskQuery,request:Request):
+    def review(body:TaskQuery | ChatReview,request:Request):
+        if isinstance(body, ChatReview):
+            from spectrumagent.agent.tools.experiments import CsvImportDraft
+            service = request.app.state.agent_tools.experiment_dialogue.csv_import
+            action = body.ui_action
+            args = CsvImportDraft(source_ref=action.source_ref, **action.declarations())
+            service.inspect(body.session_id, args, draft=True, expected_sha256=action.expected_sha256)
+            return service.read(body.session_id, action.source_ref)['card']
         worker,caller=intake(request,body.session_id)
         return worker.review(caller,body.operation_ref)
     @router.post('/resume')
@@ -150,11 +163,12 @@ def make_router(paths,service=None):
         return dict(filename=body.filename,sha256=sha(raw),content_base64=base64.b64encode(raw).decode('ascii'))
     @router.get('/{table_id}/files/{filename}')
     def download_file(table_id:str,filename:str):
+        """Download verified files, including generated SA-CSV-3 data.npz and original legacy NPZ bytes."""
         # Validate the full authority before sending the frozen bounded bytes;
         # later filesystem edits cannot change an in-flight download.
         if filename == 'readable.csv':
             raw = service.csv_store.export_readable_csv(table_id)
-            return Response(raw, media_type='text/csv', headers={
+            return Response(raw, media_type='application/octet-stream', headers={
                 'Content-Disposition':'attachment; filename="readable.csv"', 'X-Content-SHA256':sha(raw)})
         if filename not in ('data.csv','metadata.json','evidence.json','original.csv','data.npz'):
             raise DataError('CSV_DOWNLOAD_INVALID','下载文件不在登记白名单内')

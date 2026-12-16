@@ -52,6 +52,7 @@ class ProfileInput:
     waves: np.ndarray | None
     batches: Iterable[tuple[np.ndarray, list[str | None] | None]]
     note: str
+    targets: object = None
 
 
 def wavelength_axis(values, unit, features):
@@ -233,6 +234,15 @@ def analyze(source, *, check=lambda: None):
                    distances=distances, distance_note=None if distances else SKIPPED,
                    top_bands=top, high_score_ranges=ranges,
                    band_note=None if scores is not None else '逐波段 F 值需要至少两个有效类别，且有效观测数大于类别数。')
+    if source.targets is not None:
+        y = np.asarray(source.targets, dtype=float)
+        finite = y[np.isfinite(y)]
+        stats = dict(n=int(finite.size), missing=int(np.isnan(y).sum()), nonfinite=int(np.isinf(y).sum()))
+        if finite.size:
+            stats.update(mean=float(finite.mean()), std=float(finite.std()), min=float(finite.min()),
+                         median=float(np.median(finite)), max=float(finite.max()))
+        summary.update(target_distribution=stats, distance_note='连续回归目标展示整体光谱，不计算类间距离。',
+                       band_note=None, classes=[])
     return summary, axis, curves, scores
 
 
@@ -292,11 +302,12 @@ def processed_profile(raw, document, config, samples, check):
         return dict(available=False, pipeline_label=label, reason=reason), None
 
     source = ProfileInput(raw['source_name'], X.shape[1], np.asarray(waves) if waves is not None else None,
-                          blocks(X, [config.classes[int(i)] for i in samples.y]), raw['source_note'])
+                          blocks(X, [config.classes[int(i)] for i in samples.y] if config.classes else None),
+                          raw['source_note'], None if config.classes else samples.y)
     processed, axis, curves, scores = analyze(source, check=check)
     names = [row['name'] for row in raw['classes']]
     metrics = {key: compare_distances(raw['distances'].get(key, {}), processed['distances'].get(key, {}), names)
-               for key in DISTANCES}
+               for key in DISTANCES} if config.classes else {}
     comparison = dict(available=True, pipeline_label=label, training_only_note='预处理仅在当前草稿训练侧拟合，未读取留出测试集。',
                       output_feature_count=X.shape[1], output_axis_kind='component' if waves is None else 'wavelength',
                       output_wavelength_range_nm=processed['wavelength_range_nm'], metrics=metrics,
@@ -359,7 +370,8 @@ class DataProfiles:
         labels = dataset.table.y if dataset.metadata.targets.kind == 'classification' else None
         labels = [None if value is None else str(value) for value in labels] if labels is not None else None
         return ProfileInput(public_name(dataset.record['name'], '项目 CSV'), features, waves,
-                            blocks(dataset.X, labels), '校验 SA-CSV-3 原表，保留其声明的数值阶段。')
+                            blocks(dataset.X, labels), '校验 SA-CSV-3 原表，保留其声明的数值阶段。',
+                            dataset.table.y if dataset.metadata.targets.kind == 'regression' else None)
 
     def _draft(self, record, check):
         from .inputs import load_input
@@ -370,9 +382,9 @@ class DataProfiles:
         check()
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
         waves = np.asarray(config.wavelengths_nm)
-        labels = [config.classes[int(value)] for value in samples.y]
+        labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
         data = ProfileInput(public_name(config.name, '当前训练草稿'), len(waves), waves, blocks(samples.X, labels),
-                            '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。')
+                            '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。', None if config.classes else samples.y)
         return data, config, samples
 
     def _workspace(self, project, check):
@@ -529,6 +541,8 @@ def tool_summary(summary):
         'source_name', 'source_kind', 'source_note', 'notice', 'feature_count', 'wavelength_range_nm',
         'equidistant', 'sg_ready', 'sampled', 'cap_per_class', 'seed', 'imbalanced', 'imbalance_ratio', 'quality',
         'top_bands', 'high_score_ranges', 'distance_note', 'band_note')}
+    if 'target_distribution' in summary:
+        details['target_distribution'] = summary['target_distribution']
     details['class_count'] = len(summary['classes'])
     details['classes'] = summary['classes'][:20]
     details['distances'] = {key: {**{field: metric[field] for field in ('explanation', 'closest', 'note')},

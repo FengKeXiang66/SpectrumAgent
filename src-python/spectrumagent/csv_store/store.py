@@ -369,12 +369,35 @@ class CsvStore:
             fail('历史 NPZ 行列布局不符')
         return record,arrays
 
+    def export_npz(self,identifier):
+        data=self.read(identifier,cache=False)
+        doc=data.metadata
+        arrays={'X':data.X.astype(np.float64,copy=False)}
+        if doc.axis.axis_kind=='wavelength':
+            arrays['wavelengths_nm']=np.asarray(doc.axis.wavelengths,dtype=np.float64)*(1 if doc.axis.wavelength_unit=='nm' else 1000)
+        if doc.targets.kind=='classification':
+            arrays['y']=np.asarray([doc.targets.classes.get(v,v) if v is not None else '' for v in data.table.y],dtype=str)
+        elif doc.targets.kind=='regression':
+            arrays['y']=np.asarray(data.table.y,dtype=np.float64)
+        groups=next((v for v in (doc.rows.group_ids,doc.rows.sample_ids,doc.rows.batch_ids) if any(v)),[])
+        for key,values in [('groups',groups),('source_name',self._source_names(data)),('region_id',doc.rows.region_ids)]:
+            if any(values):arrays[key]=np.asarray([v or '' for v in values],dtype=str)
+        if doc.extraction and doc.extraction.method=='region_cluster':
+            for field in ('cluster_id','cluster_size'):
+                arrays[field]=np.asarray([getattr(v,field) for v in doc.support],dtype=np.int64)
+        stream=BytesIO()
+        np.savez_compressed(stream,**arrays)
+        return stream.getvalue()
+
     def export_readable_csv(self, identifier):
         if self.record(identifier).get('storage_kind') != 'csv_v3':
             fail('通用 CSV 导出仅支持 SA-CSV-3 光谱表。','CSV_DOWNLOAD_INVALID')
         dataset = self.read(identifier, cache=False)
         doc = dataset.metadata
-        sources = doc.rows.source_ids
+        return self._readable(dataset,doc)
+
+    def _source_names(self,dataset):
+        sources = dataset.metadata.rows.source_ids
         names = {}
         if any(sources):
             from spectrumagent.api.registry import display_names
@@ -382,10 +405,18 @@ class CsvStore:
                 registered = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid',
                                         (projects.current(db),))
                 names = display_names((key, json.loads(payload).get('name'), raw) for key,payload,raw in registered)
+            for item in dataset.evidence['sources']:
+                if item['part']=='part:source/header' and item.get('path'):
+                    names.setdefault(item['source_id'],Path(item['path']).stem)
+        return [names.get(source,source) for source in sources]
+
+    def _readable(self,dataset,doc):
         identifiers = [(name, values) for name, values in (
-            ('source', [names.get(source, source) for source in sources]),
+            ('source', self._source_names(dataset)),
             ('sample_id', doc.rows.sample_ids), ('batch_id', doc.rows.batch_ids),
             ('region_id', doc.rows.region_ids)) if any(values)]
+        if doc.extraction and doc.extraction.method=='region_cluster':
+            identifiers.extend((key,[getattr(v,key) for v in doc.support]) for key in ('cluster_id','cluster_size'))
         target = {'classification':'label', 'regression':'target'}.get(doc.targets.kind)
         features = ([decimal_text(wave) for wave in doc.axis.wavelengths] if doc.axis.axis_kind == 'wavelength'
                     else doc.axis.names or doc.csv.feature_columns)
@@ -406,6 +437,7 @@ class CsvStore:
     def download(self, identifier, filename):
         record=self.record(identifier)
         if record.get('storage_kind')=='csv_v3':
+            if filename=='data.npz':return self.export_npz(identifier)
             self.read(identifier,cache=False)
             plan=self.plan(record['task_id'])
             if filename not in plan['files']:fail('下载文件未登记','CSV_DOWNLOAD_INVALID')

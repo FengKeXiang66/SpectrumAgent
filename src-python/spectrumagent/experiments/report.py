@@ -10,13 +10,57 @@ from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 
 
 IMPORTANCE_LABELS = {
+    "plsr_vip": ("PLSR VIP","VIP","PLSR 关键波段"),
+    "svr_linear_weight": ("SVR weights","Absolute weight","线性 SVR 权重"),
+    "rfr_importance": ("Forest importance","Importance","回归森林重要性"),
     "plsda_vip": ("PLS-DA wavelength importance", "VIP", "关键波段贡献（VIP）"),
     "rf_gini_importance": ("Random forest wavelength importance", "Gini importance", "随机森林波段重要性"),
     "svm_linear_weight": ("Linear SVM wavelength weights", "Weight norm", "线性 SVM 波段权重"),
 }
 
 
+def regression_metrics(y, prediction):
+    from sklearn.metrics import r2_score
+    from spectrumagent.data import DataError
+    if not np.isfinite(prediction).all():
+        raise DataError('EXPERIMENT_DEGENERATE','回归预测非有限')
+    delta = prediction-y
+    rmse=float(np.sqrt(np.mean(delta**2)))
+    std=float(np.std(y))
+    return dict(n=len(y),r2=float(r2_score(y,prediction)) if len(y)>1 and std else None,
+                rmse=rmse,mae=float(np.mean(abs(delta))),bias=float(np.mean(delta)),
+                rpd=std/rmse if std and rmse else None,y_std=std,y_min=float(min(y)),y_max=float(max(y)),
+                definition='continuous_v1; residual=prediction-truth; std ddof=0')
+
+
+def regression_plots(folder,train,test,predictions):
+    from matplotlib.figure import Figure
+    from spectrumagent.storage import guard as storage
+    labels = {'train': '训练集', 'test': '测试集'}
+    font = _label_font([*labels.values(), '实测值', '预测值', '残差（预测 − 实测）'])
+    for residual in (False,True):
+        fig=Figure(figsize=(7,5), constrained_layout=True)
+        ax=fig.subplots()
+        for role,y in [('train',train),('test',test)]:
+            pred=predictions[role]
+            ax.scatter(pred if residual else y,pred-y if residual else pred,label=labels[role],s=12,alpha=.6)
+        if residual:
+            ax.axhline(0,color='grey')
+            ax.set_xlabel('预测值', fontproperties=font)
+            ax.set_ylabel('残差（预测 − 实测）', fontproperties=font)
+        else:
+            axis=[min(train.min(),test.min()),max(train.max(),test.max())]
+            ax.plot(axis,axis,'k--')
+            ax.set_xlabel('实测值', fontproperties=font)
+            ax.set_ylabel('预测值', fontproperties=font)
+        ax.legend(prop=font)
+        file='regression_residuals.png' if residual else 'regression_scatter.png'
+        fig.savefig(storage.resolve_write(folder/file,kind='EXPERIMENT_PLOT'))
+
+
 def metrics(y, prediction, classes, extras):
+    if not classes:
+        return regression_metrics(y,prediction)
     from sklearn.metrics import cohen_kappa_score, confusion_matrix, precision_recall_fscore_support
 
     labels = sorted(classes)
@@ -45,6 +89,8 @@ def metrics(y, prediction, classes, extras):
 
 
 def representative_curves(X, y, classes, axis):
+    if not classes:
+        classes,y={1:'Overall'},np.ones(len(y))
     rows = []
     for label in sorted(classes):
         values = X[y == label]
@@ -77,8 +123,17 @@ def wavelength_importance(estimator, wavelengths_nm, classes):
     from sklearn.ensemble import RandomForestClassifier
     from sklearn.svm import SVC
 
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.svm import SVR
     extras = {}
-    if isinstance(estimator, PLSRegression):
+    if isinstance(estimator, RandomForestRegressor):
+        method,key,values='rfr_importance','score',estimator.feature_importances_
+    elif isinstance(estimator, SVR) and estimator.kernel=='linear':
+        method,key,values='svr_linear_weight','score',abs(estimator.coef_[0])
+    elif isinstance(estimator, PLSRegression) and not classes:
+        method,key,values='plsr_vip','score',vip_scores(estimator)
+        if values is None:return None
+    elif isinstance(estimator, PLSRegression):
         method, key = "plsda_vip", "vip"
         values = vip_scores(estimator)
         if values is None:
@@ -222,6 +277,11 @@ def html_report(result):
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
             '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in config['classes'].items())) + '</p>']
+    if config.get('task_type')=='regression':
+        body[-1]='<p>回归目标 '+escape((config.get('target_name') or 'y')+' '+(config.get('target_unit') or ''))+'</p>'
+        body.append('<img src="regression_scatter.png"><img src="regression_residuals.png">')
+        if config['model']['kind']=='svr' and config['model']['kernel']=='rbf':
+            body.append('<p>RBF SVR 无直接线性波段权重。</p>')
     body.append('<p style="white-space:pre-line">' + escape(split_check_text(result.get('split_checks'))) + '</p>')
     body.append(split_warning_banner(config['test_usage'], result.get('split_checks')))
     if config.get('notes'):
@@ -244,6 +304,10 @@ def html_report(result):
                              for label, item in sampling['class_counts'].items())
             body.append(f'<p>训练类别抽样上限 {sampling["max_per_class"]}，种子 {sampling["sampling_seed"]}。'
                         f'实际抽样数／合格数 {escape(counts)}。</p>')
+        if 'rmse' in score:
+            body.append(f'<h2>{role}</h2><p>'+ ' · '.join(f'{k.upper()} {score[k]}' for k in ('n','r2','rmse','mae','rpd','bias','y_min','y_max','y_std'))+'</p>')
+            body.append(f'<img src="{role}_input.png"><img src="{role}_processed.png">')
+            continue
         body.append(f'<h2>{role}</h2><p>{score["correct"]}/{score["n"]}，准确率 {score["accuracy"]:.4%}，'
                     f'Macro-F1 {score["macro_f1"]:.6f}</p>')
         body.append('<table><tr><th>类别</th><th>真值数</th><th>精确率</th><th>召回率</th><th>F1</th></tr>')
@@ -261,6 +325,8 @@ def html_report(result):
         if method == "plsda_vip":
             body.append(f'<p>VIP ≥ 1.0 的波段 {importance["above_one_count"]} / {importance["band_count"]}。'
                         '图中系数使用 PLS 拟合尺度，VIP 来自训练模型。</p>')
+        elif method in ('plsr_vip','svr_linear_weight','rfr_importance'):
+            body.append('<p>回归训练侧波段贡献，不代表因果关系。</p>')
         elif method == "rf_gini_importance":
             body.append('<p>分数为各波段在训练森林中贡献的归一化基尼不纯度下降。</p>')
         else:

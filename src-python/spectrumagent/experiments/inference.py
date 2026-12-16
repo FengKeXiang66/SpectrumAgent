@@ -28,6 +28,7 @@ from spectrumagent.annotation.palette import model_colors
 from spectrumagent.data.readers import open_envi
 from spectrumagent.storage import guard as storage
 from . import inference_report
+from .session_state import restore_tasks, update_task
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .inputs import CheckedStream, file_snapshot, record_source, check_sources, mapping_weights, sha256
 from .mat_io import archive_files, load_archive_arrays, spectra_matrix, wavelengths_nm
@@ -264,6 +265,8 @@ class InferenceService:
 
     def inspect(self, config, *, check=None, on_file=None, register=True):
         metadata = self.experiments.archive.model_metadata(config.model_id,check=check)
+        if metadata['task_type']=='regression' and config.input.kind=='envi':
+            raise DataError('INFERENCE_INPUT_INVALID','回归不支持整图染色，请先采样为 CSV 或提供 NPZ、MAT')
         spec = config.input
         if spec.kind in ('npz', 'csv'):
             stage = metadata['input_stage']
@@ -335,6 +338,7 @@ class InferenceService:
                          'status': 'queued', 'phase': 'checking', 'checked_files': 0, 'completed_files': 0, 'total_files': len(reviewed['files']),
                          'completed_rows': 0, 'total_rows': 0, 'started_at': time(), 'finished_at': None, 'error': None}
                 write_json(folder / 'status.json', state)
+                update_task(self.experiments.paths.database, state)
                 self.active[(config.model_id, run_id)] = (owner, Event())
                 Thread(target=project_worker(self._work), args=(config, run_id, reviewed, state), daemon=True).start()
             except Exception:
@@ -372,6 +376,7 @@ class InferenceService:
         return self.status(model_id, run_id, owner)
 
     def recover(self):
+        recovered = []
         for model in self.experiments.archive.folders():
             for path in (model / 'inferences').glob('*/status.json'):
                 try:
@@ -379,8 +384,11 @@ class InferenceService:
                     if state['status'] in {'queued', 'running'}:
                         state.update(status='interrupted', finished_at=time(), error='INFERENCE_INTERRUPTED')
                         write_json(path, state)
+                    if state['run_id'] == path.parent.name and state['model_id'] == model.name and state.get('owner_session_id'):
+                        recovered.append(state)
                 except (OSError, ValueError, KeyError):
                     continue
+        restore_tasks(self.experiments.paths.database, recovered)
 
     def history(self, model_id):
         self.experiments.archive.model_metadata(model_id)
@@ -401,6 +409,8 @@ class InferenceService:
             nonlocal last_update
             check()
             phase_changed = fields.get('phase',state['phase']) != state['phase']
+            if state['status'] == 'queued':
+                update_task(self.experiments.paths.database, {**state, 'status':'running'})
             state.update(status='running', **fields)
             now = monotonic()
             checked = fields.get('checked_files')
@@ -461,13 +471,17 @@ class InferenceService:
                             progress(completed_rows=start, total_rows=len(X))
                             responses.append(model.decision_function(X[start:start+8192], model.config.wavelengths_nm))
                         responses = np.concatenate(responses)
-                        prediction = model.classes_[responses.argmax(axis=1)]
+                        prediction = model.classes_[responses.argmax(axis=1)] if len(model.classes_) else responses[:,0]
                         save_arrays(folder / f'{index}.npz', check=check, prediction=prediction, responses=responses)
                         with storage.resolve_write(folder / f'{index}.csv', kind='INFERENCE_CSV').open('w', encoding='utf-8-sig', newline='') as stream:
                             writer = csv.writer(CheckedStream(stream,check))
                             scores = [f'response_{int(label)}' for label in model.classes_] if config.input.kind == 'csv' else []
-                            writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores])
-                            for i, label in enumerate(prediction):
+                            if not len(model.classes_):
+                                writer.writerow([*identifiers,'index','prediction'])
+                                writer.writerows([*(records[i].get(k) for k in identifiers),i,float(v)] for i,v in enumerate(prediction))
+                            else:
+                                writer.writerow([*identifiers, 'index', 'class_id', 'class_name', *scores])
+                            for i, label in enumerate(prediction if len(model.classes_) else []):
                                 writer.writerow([*(records[i].get(key) for key in identifiers),
                                                  i, int(label), model.config.classes[int(label)],
                                                  *(responses[i] if scores else ())])
@@ -506,6 +520,21 @@ class InferenceService:
                       'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
                                +('未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
                                  if config.input.kind=='envi' else ''))}
+            if not len(model.classes_):
+                values=[]
+                with storage.resolve_write(folder/'predictions.csv',kind='INFERENCE_CSV').open('w',encoding='utf-8-sig',newline='') as stream:
+                    writer=csv.writer(stream)
+                    writer.writerow(['file_index','index','prediction'])
+                    for row in rows:
+                        idx=row['file_index']
+                        with np.load(folder/f'{idx}.npz',allow_pickle=False) as data:
+                            y=data['prediction']
+                        values.append(y)
+                        writer.writerows((idx,i,v) for i,v in enumerate(y))
+                y=np.concatenate(values)
+                result.update(task_type='regression',note='无真值标签，不计算 R²/RMSE；输出为连续回归估计',
+                    distribution=dict(n=len(y),min=float(y.min()),max=float(y.max()),mean=float(y.mean()),std=float(y.std()),
+                                      **dict(zip(['p5','median','p95'],np.percentile(y,[5,50,95]).tolist()))))
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
                                    for path in folder.iterdir() if path.is_file() and path.name not in {'status.json', 'result.json'}}
             for info in images.values():
@@ -538,7 +567,10 @@ class InferenceService:
             state.update(status='cancelled' if code == 'INFERENCE_CANCELLED' else 'failed', error=code, finished_at=time())
         finally:
             try:
-                write_json(folder / 'status.json', state)
+                try:
+                    update_task(self.experiments.paths.database, state)
+                finally:
+                    write_json(folder / 'status.json', state)
             finally:
                 with self.lock:
                     self.active.pop((config.model_id, run_id), None)

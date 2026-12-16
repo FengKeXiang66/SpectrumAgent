@@ -92,7 +92,8 @@ class SGDraft(ToolInput):
 
 
 class ModelDraft(ToolInput):
-    kind: Literal["plsda", "svm", "rf", "cnn1d"] | None = None
+    epsilon: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    kind: Literal["plsda", "svm", "rf", "cnn1d","plsr","svr","rfr"] | None = None
     n_components: int | None = None
     scale: bool | None = None
     max_iter: int | None = Field(default=None, description='PLS-DA 的正整数迭代上限，或 SVM 的迭代上限（100–1000000，默认 20000）。')
@@ -205,6 +206,9 @@ class PreprocessingEdit(ToolInput):
 
 
 class DraftUpdate(ToolInput):
+    task_type: Literal['classification','regression'] | None = None
+    target_name: str | None = None
+    target_unit: str | None = None
     expected_revision: Annotated[int, Field(ge=0)]
     reset: bool = False
     name: str | None = None
@@ -243,6 +247,8 @@ class CsvProbe(ToolInput):
 
 
 class CsvImportDraft(CsvProbe):
+    target_kind: Literal['classification','regression'] | None = None
+    target_unit: str | None = None
     name: Annotated[str, Field(min_length=1,max_length=100)] | None = None
     feature_col_start: ColumnRef | None = None
     feature_col_end: ColumnRef | None = None
@@ -291,6 +297,9 @@ class WorkspaceSplit(ToolInput):
 
 
 class ArchiveSplit(AdviceOnly):
+    task_type: Literal['classification','regression'] | None = None
+    target_name: str | None = None
+    target_unit: str | None = None
     source_ref: Reference
     spectra_key: str
     labels_key: str
@@ -395,7 +404,7 @@ def register_experiments(registry, dialogue):
             from ..single_loop import redact_values
             result = manager.result(owner, state['study_id'])
             summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
-            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'error') if key in row}
+            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error') if key in row}
                     for row in result['candidates'][:args.limit]]
             summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
         return summary
@@ -468,6 +477,9 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_prepare', StudySpec,
                       '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
                       lambda args: study_prepare(dialogue, args))
+    from spectrumagent.extraction.sampling import SamplingDraft
+    registry.register('experiments.sampling_draft', SamplingDraft, 'ENVI 采样参数均有安全默认值。参数不全也直接传已明确项或 {} 打开交互式采样表单，不要长篇追问。工作台默认全部已保存标注，可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。仅供审阅调整，不得启动采样。',
+                      lambda args: dialogue.sampling.draft(owner_session.get(), args))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args))
     registry.register('experiments.csv_import_draft', CsvImportDraft, '增量更新 CSV 导入审阅卡，只填用户明确的声明，不发布',

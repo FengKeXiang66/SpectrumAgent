@@ -285,7 +285,10 @@ def _roles(profiles, names, feature_indices):
                 profile['inferred_type'] == 'mixed' and profile['integer_count'] + profile['non_numeric_count'] == count)
             named = bool(TARGET.fullmatch(name))
             if discrete and unique <= 20 and (named or 2 <= unique <= max(2, count // 3) and unique < count):
-                targets.append(dict(field, reason='低基数离散值' + ('，列名也指向目标。' if named else '。'),
+                targets.append(dict(field, suggested_target_kind='classification', reason='低基数离散值' + ('，列名也指向目标。' if named else '。'),
+                                    empty_count=profile['empty_count']))
+            elif profile['inferred_type'] in ('number', 'integer') and unique > 1:
+                targets.append(dict(field, suggested_target_kind='regression', reason='数值连续或高基数，请确认用途。',
                                     empty_count=profile['empty_count']))
     return targets, identifiers, groups
 

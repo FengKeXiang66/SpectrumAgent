@@ -269,6 +269,10 @@ def owned(db, kind, identifier):
             # Legacy drafts/archives are indexed from their session at startup.
             # An unknown ID must not become accessible just in the default project.
             return bool(row and row[0] == project)
+        # A training task UUID is never a legacy filesystem archive.
+        if not row and db.execute("SELECT 1 FROM sqlite_master WHERE name='experiment_task'").fetchone() and db.execute(
+                'SELECT 1 FROM experiment_task WHERE task_id=?', (identifier,)).fetchone():
+            return False
         # Old filesystem archives stay with the legacy default project. They
         # are not assigned to whichever project first happens to open them.
         default = db.execute("SELECT id FROM project WHERE name='默认项目' ORDER BY created_at,id LIMIT 1").fetchone()

@@ -177,6 +177,7 @@ class SessionService:
         return result
 
     def detail(self, sid, *, refresh=True):
+        from spectrumagent.experiments.session_state import snapshot
         scope, row = self.scope(sid), self.store.session(sid)
         context = memory.upgrade_context(json.loads(row['context_json']))
         selected = context.get('selected_cube_id')
@@ -210,6 +211,7 @@ class SessionService:
                 'scope': {'kind': scope['scope_kind'], 'dataset_version_id': scope['dataset_version_ref'], 'member_count': scope['member_count']},
                 'selected_cube_id': selected, 'selected_ordinal':selected_ordinal,
                 'canvas_focus': focus,
+                'workflow_state': snapshot(self.database, sid, project_id=row['project_id']),
                 'history_watermark': watermark, **self._counts(sid, refresh),
                 'pending': self.pending_view(pending), 'request': request[0] if request else None}
 

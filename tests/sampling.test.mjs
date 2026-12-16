@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createElement as h} from 'react';
+import {renderToStaticMarkup as render} from 'react-dom/server';
+import {createServer} from 'vite';
+
+test('sampling modes, explicit confirmation and published table actions',async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const root='/src/components/assistant/';
+  const {default:Card,samplingMode,validSpec}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const spec={name:'光谱',step:1,patch_size:3,seed:42,max_per_class:null,max_per_region:null,
+    finite_spectrum:false,radius:1,minimum_retained_pixels:1,n_clusters:2,metric:'cosine',representative:'mean'};
+  function view(method,more={}){
+    const card={status:'review',review_token:'secret',spec:{...spec,method},images:2,regions:4,classes:['PE','PP'],...more};
+    return render(h(Card,{card,disabled:false,act:assert.fail,send:assert.fail}));
+  }
+  for(const [method,mode,label] of [['stride',0,'采样步长'],['patch_mean',0,'奇数边长'],['region_mean',1,'代表谱'],['region_cluster',2,'每区域簇数 K']]){
+    assert.equal(samplingMode(method),mode);
+    const html=view(method);
+    assert.ok(html.includes(label));
+    assert.match(html,/disabled="">确认执行采样/);
+    assert.doesNotMatch(html,/secret/);
+    assert.equal(html.includes('聚类距离'),mode===2);
+  }
+  assert.match(view('patch_mean'),/每区域上限（条）.*每类上限（条）.*随机种子（≥ 0 整数）/);
+  for(const status of ['review','failed','succeeded','running']){
+    const html=view('stride',{status,shape:[1,2]});
+    assert.equal(html.includes('>隐藏</button>'),status!=='running');
+  }
+  const {default:Bar}=await server.ssrLoadModule(root+'AssistantBar.tsx');
+  const {default:useSession}=await server.ssrLoadModule(root+'useSession.ts');
+  let base;
+  function Probe(){base=useSession({enabled:true,generation:1});return null;}
+  render(h(Probe));
+  const entries=[
+    {event:'step',requestId:'A',data:{status:'ok',tool:'experiments.sampling_presentation',result_summary:{}}},
+    {event:'clarify',requestId:'A',data:{question:'核对采样'}},
+    {event:'user',requestId:'B',data:{content:'继续训练'}},
+  ];
+  const card={status:'review',review_token:'secret',spec:{...spec,method:'stride'},images:2,regions:4,classes:['PE']};
+  const chat=patch=>render(h(Bar,{session:{...base,projectId:'test',state:{...base.state,entries}},sampling:{card,...patch}}));
+  const anchored=chat({});
+  assert.match(anchored,/核对采样.*data-event="sampling".*继续训练/s);
+  assert.equal(anchored.split('data-event="sampling"').length,2);
+  assert.doesNotMatch(chat({hidden:true}),/data-event="sampling"|光谱采样方案/);
+  assert.match(chat({buttonAfter:''}),/data-event="sampling".*核对采样/s);
+  assert.match(chat({buttonAfter:'B'}),/继续训练.*data-event="sampling"/s);
+  assert.ok(validSpec(spec));
+  for(const bad of [{patch_size:4},{seed:-1},{n_clusters:1},{max_per_class:0},{name:' '}]){
+    assert.equal(validSpec({...spec,...bad}),false);
+  }
+  const result=view('region_cluster',{status:'succeeded',table_id:'table',shape:[8,200]});
+  for(const label of ['8 条光谱 × 200 波段','下载通用 CSV（波长表头）','下载标准 NPZ','用此表新建训练方案','查看数据分布与类间差异'])assert.ok(result.includes(label));
+  assert.doesNotMatch(result,/确认执行采样/);
+  const {default:Tables}=await server.ssrLoadModule(root+'SpectralTablesPanel.tsx');
+  const session={enabled:true,state:{entries:[]}};
+  const tables=render(h(Tables,{session,onSampling:assert.fail}));
+  assert.match(tables,/从已标注 ENVI 采样提取新表.*分类或回归目标/);
+  assert.match(tables,/<details><summary>高级／离线手动导入 CSV/);
+  const source=await readFile('.'+root+'SpectralTablesPanel.tsx','utf8');
+  assert.match(source,/本项目光谱表（只读）.*<CsvDatasetPreview.*高级／离线手动导入 CSV/s);
+  assert.match(source,/downloadCurrent\(selected.id,'data.npz'.*下载标准 NPZ/);
+  const screen=await readFile('src/screens/S01.tsx','utf8');
+  assert.match(screen,/sampling.act\(\{kind:'sampling_open'/);
+});

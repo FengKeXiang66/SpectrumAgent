@@ -530,6 +530,7 @@ class StateMachine:
     @staticmethod
     def _pairing_history(messages):
         # These local inventory pages include user paths and discovered filenames.
+        from pathlib import PureWindowsPath
         from spectrumagent.experiments.conversation import PATHS
         from spectrumagent.experiments.pairing import requested
         from spectrumagent.experiments.group_split import requested as split_requested
@@ -543,8 +544,16 @@ class StateMachine:
                     'ENVI 原图与标注配对预览', '配对明细 ·', '未配对原图 ·', '配对异常 ·', '未生成新的配对预览。',
                     '中心取谱核验通过', '中心取谱核验未完成', '数据划分 ·','原图与标注目录用途')):
                 message['content'] = '本地配对信息已展示给用户。'
+            elif message['role'] == 'assistant' and '当前实验方案（修订' in text and '项目 CSV' in text:
+                message['content'] = '项目 CSV 训练方案已在本机展示，按当前草稿核对。'
             elif message['role'] == 'user' and PATHS.search(text):
-                message['content'] = PATHS.sub('本地输入源', text)
+                # CSV training replaces the original S references with frozen NPZ snapshots.
+                names = {PureWindowsPath(m['quoted'] or m['bare']).name for m in PATHS.finditer(text)}
+                safe = PATHS.sub('本地输入源', text)
+                for name in sorted(names, key=len, reverse=True):
+                    if name.lower().endswith('.csv'):
+                        safe = re.sub(re.escape(name), '本地 CSV 文件', safe, flags=re.I)
+                message['content'] = safe
         return messages
 
     def _chat(self, messages, tools, *, available_names=()):

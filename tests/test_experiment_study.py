@@ -809,6 +809,11 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     review_events = chat(application,owner,TRAIN_COMMAND)
     review = review_events[-1][1]['question']
     card = next(event['result_summary'] for kind,event in review_events if kind=='step')
+    detail = card['draft_split_detail']
+    assert detail['strategy'] == '外部显式配对'
+    assert detail['train_class_counts'] == {'PE':2, 'EPS':2} and detail['test_class_counts'] == {'PE':1, 'EPS':1}
+    assert '[训练]' in card['draft_images'] and '[测试]' in card['draft_images']
+    assert str(tmp_path) not in str(detail)
     proposal = json.loads(card['wavelength_details'])
     assert '1105–1120 nm' in card['wavelength_label']
     assert proposal['overlap_start'] == pytest.approx(1100.2)

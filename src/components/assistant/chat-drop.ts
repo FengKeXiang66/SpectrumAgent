@@ -37,3 +37,42 @@ export function isDropInside(
   const y = position.y / scale;
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
+
+export type Attachment = {path:string; name:string; kind:'csv'|'mat'|'npz'|'envi'|'dir'|'file'};
+
+function attachment(path:string, directory=false):Attachment {
+  const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
+  const ext = name.split('.').pop()?.toLowerCase();
+  const kind = directory || !name.includes('.') ? 'dir' :
+    ext==='csv'||ext==='mat'||ext==='npz' ? ext : ext==='hdr'||ext==='img' ? 'envi' : 'file';
+  return {path,name,kind};
+}
+
+export function mergeAttachments(current:readonly Attachment[], incoming:readonly (string|Attachment)[], directory=false) {
+  const unique = new Map<string,Attachment>();
+  let rejected=0;
+  for(const item of [...current,...incoming]){
+    const raw=typeof item==='string'?item:item.path;
+    const path=sanitizeDroppedPaths([raw]).paths[0];
+    if(!path){rejected++;continue;}
+    const key=path.replaceAll('/','\\').toLowerCase();
+    if(!unique.has(key))unique.set(key,attachment(path,typeof item==='string'?directory:item.kind==='dir'));
+  }
+  return {attachments:[...unique.values()].slice(0,MAX_DROPPED_PATHS),rejected,
+    truncated:Math.max(0,unique.size-MAX_DROPPED_PATHS)};
+}
+
+export function composeOutgoingMessage(text:string, attachments:readonly Attachment[]){
+  if(!text.trim() && attachments.length===1 && attachments[0].kind==='dir')
+    return '导入路径 "'+attachments[0].path+'" 下的数据';
+  return formatDroppedPaths(text,attachments.map(a=>a.path));
+}
+
+export function extractDisplayAttachments(userText:string){
+  const attachments:Attachment[]=[];
+  const text=userText.replace(/"((?:[a-z]:[\\/]|\\\\|\/)[^"\r\n]+)"/gi,(_,path:string)=>{
+    attachments.push(attachment(path));
+    return '';
+  });
+  return {text:attachments.length?text.replace(/[ \t]{2,}/g,' ').trim():text,attachments};
+}

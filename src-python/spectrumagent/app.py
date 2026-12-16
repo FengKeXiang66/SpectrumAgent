@@ -162,6 +162,8 @@ def create_app(paths, identity):
     from spectrumagent.extraction.service import ExtractionService
     from spectrumagent.extraction.api import router as extraction_router
     app.state.extraction = ExtractionService(app.state.annotation_sessions, app.state.csv_intake)
+    from spectrumagent.extraction.sampling import Sampling
+    dialogue.sampling = app.state.extraction.sampling = Sampling(dialogue,app.state.extraction)
     app.include_router(extraction_router(app.state.extraction))
     from spectrumagent.project_results import ProjectResults
     from spectrumagent.api.project_results import make_router as make_project_results_router, make_overview_router

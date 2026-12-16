@@ -1,7 +1,7 @@
 import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from './api';
-import { CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
+import { RegressionRanking, CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
 import { compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
 
 const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
@@ -91,6 +91,9 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{s
     setError('');void poll();
     return()=>{active=false;clearTimeout(timer);};
   },[sessionId,id,enabled,revision,onStatus]);
+  if(result?.task_type==='regression')return <section className="experiment-task-card">
+    <RegressionRanking {...{result,enabled,send}} limit={10}/>
+    <button onClick={()=>onView(result)}>完整候选排行榜</button></section>;
   const candidates=result?compatibleCandidates(result):[];
   const available=hasPrecisionRecall(candidates);
   const sortKey=available?sort:'balanced';

@@ -22,7 +22,7 @@ class Prepare(Closed):
     session_id:str
     client_request_id:Annotated[str,Field(pattern=r'^[0-9a-f-]{36}$')]
     inputs:Annotated[list[SavedInput],Field(min_length=1)]
-    method:Literal['specified_pixels','region_center','stride','region_mean','region_median','eroded_mean']
+    method:Literal['specified_pixels','region_center','stride','region_mean','region_median','eroded_mean','patch_mean','region_cluster']
     name:Annotated[str,Field(min_length=1,max_length=100)]
     parameters:dict[str,JsonValue]=Field(default_factory=dict)
     ordinary_without_complete_batches:bool|None=None

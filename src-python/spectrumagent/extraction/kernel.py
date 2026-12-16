@@ -14,7 +14,7 @@ from spectrumagent.data import DataError
 from spectrumagent.exports import region_map
 from spectrumagent.annotation.raster import rasterize
 
-METHODS=('specified_pixels','region_center','stride','region_mean','region_median','eroded_mean')
+METHODS=('specified_pixels','region_center','stride','region_mean','region_median','eroded_mean','patch_mean','region_cluster')
 BLOCK_BYTES=8*1024*1024
 MEDIAN_MEMORY_BYTES=64*1024*1024  # Spill threshold, never an input-size limit.
 
@@ -30,6 +30,12 @@ def identity(method):
 
 def declaration(method, values):
     """Fill frozen constants, never invent missing scientific parameters."""
+    if method in ('patch_mean','region_cluster'):
+        schema=v3.PatchParams if method=='patch_mean' else v3.ClusterParams
+        defaults=dict(max_per_class=None,max_per_region=None,seed=42,finite_spectrum=False,metric='cosine',representative='mean')
+        params=schema.model_validate({k:v for k,v in {**defaults,**values}.items() if k in schema.model_fields})
+        return TypeAdapter(v3.Extraction).validate_python(dict(definition_version=1,method=method,params=params,
+            row_semantics='region_aggregate',implementation=identity(method).model_dump()))
     fixed={
         'specified_pixels':dict(duplicate_policy='reject',invalid_policy='reject'),
         'region_center':dict(distance='squared_euclidean_to_geometric_centroid',tie_break='row_then_col',selection_domain='final_valid_region'),
@@ -43,7 +49,7 @@ def declaration(method, values):
            'eroded_mean':['radius','minimum_retained_pixels','quality_filter']}
     params={**fixed[method],**{k:values[k] for k in names[method]}}
     return TypeAdapter(v3.Extraction).validate_python(dict(definition_version=1,method=method,params=params,
-        row_semantics='region_aggregate' if method in ('region_mean','region_median','eroded_mean') else 'pixel',
+        row_semantics='region_aggregate' if method in ('region_mean','region_median','eroded_mean','patch_mean','region_cluster') else 'pixel',
         implementation=identity(method).model_dump()))
 
 
@@ -54,6 +60,7 @@ class Raster:
     snapshot:object
     parts:dict
     paths:dict
+    ownership:tuple|None=None
 
 
 @dataclass
@@ -64,6 +71,8 @@ class Selection:
     original:int
     pixels:list
     aggregate:bool
+    cluster_id:int=0
+    zero_removed:int=0
 
 
 def selections(rasters, extraction):
@@ -77,9 +86,12 @@ def selections(rasters, extraction):
         dtype,axis,bands=key
         snap=source.snapshot
         regions=snap.document['regions']
-        actual=rasterize(snap.document,ds.shape)
-        if not np.array_equal(actual,snap.label_map):fail('保存JSON与保存标签图不一致','EXTRACTION_SNAPSHOT_INVALID')
-        owner,index=region_map.replay(snap.document,source.source_id,ds.shape)
+        if source.ownership is not None:
+            owner,index=source.ownership
+        else:
+            actual=rasterize(snap.document,ds.shape)
+            if not np.array_equal(actual,snap.label_map):fail('保存JSON与保存标签图不一致','EXTRACTION_SNAPSHOT_INVALID')
+            owner,index=region_map.replay(snap.document,source.source_id,ds.shape)
         valid=(snap.label_map>=0)&(owner>=0)
         if method=='specified_pixels':lookup[source.source_id]=(owner,valid,index)
         by_id={r['region_id']:r for r in snap.document['regions'] if r['op']=='add'}
@@ -103,7 +115,17 @@ def selections(rasters, extraction):
                 if len(selected)<params.minimum_retained_pixels:fail('腐蚀后保留像元不足，不能回退均值','EXTRACTION_INSUFFICIENT')
             selection=Selection(source,item['region_id'],region['class_index'],len(pixels),selected,
                 extraction.row_semantics=='region_aggregate')
-            groups.append(selection)
+            if method=='patch_mean':
+                k=params.patch_size
+                mask=valid & (owner==i)
+                rr,cc=np.nonzero(mask)
+                for row in range(int(rr.min()),int(rr.max())+2-k,k):
+                    for col in range(int(cc.min()),int(cc.max())+2-k,k):
+                        if mask[row:row+k,col:col+k].all():
+                            block=[[r,c] for r in range(row,row+k) for c in range(col,col+k)]
+                            groups.append(Selection(source,item['region_id'],region['class_index'],len(pixels),block,True))
+            else:
+                groups.append(selection)
     if method=='specified_pixels':
         ordered=[]
         regions={(g.raster.source_id,g.region_id):g for g in groups}
@@ -177,11 +199,60 @@ def median_workspace(shape,dtype,*,memory_bytes,temporary_root):
             matrix._mmap.close()
 
 
-def compute(groups, extraction, *, block_bytes=BLOCK_BYTES,median_memory_bytes=MEDIAN_MEMORY_BYTES,temporary_root=None):
+def sampled_groups(groups, extraction, block_bytes):
+    from collections import defaultdict
+    from dataclasses import replace
+    p=extraction.params
+    if extraction.method=='patch_mean':
+        rng=np.random.default_rng(p.seed)
+        if p.finite_spectrum:
+            groups=[g for g in groups if all(np.isfinite(a).all() for _,a in blocks(g,block_bytes=block_bytes))]
+        if not groups:fail('质量过滤后没有完整有效块','EXTRACTION_EMPTY')
+        for cap,key in ((p.max_per_region,lambda g:(g.raster.source_id,g.region_id)),
+                        (p.max_per_class,lambda g:g.raster.snapshot.document['classes'][g.class_index]['code'])):
+            if cap is None:continue
+            indices=defaultdict(list)
+            for i,g in enumerate(groups):indices[key(g)].append(i)
+            kept=set()
+            for ids in indices.values():
+                kept.update(rng.choice(ids,cap,replace=False) if len(ids)>cap else ids)
+            groups=[g for i,g in enumerate(groups) if i in kept]
+        return groups
+    if extraction.method!='region_cluster':return groups
+    from sklearn.cluster import KMeans
+    from threadpoolctl import threadpool_limits
+    result=[]
+    for g in groups:
+        values=np.concatenate([a for _,a in blocks(g,block_bytes=block_bytes)]).astype(np.float64)
+        keep=np.isfinite(values).all(axis=1)
+        if not p.finite_spectrum and not keep.all():fail('区域 '+g.region_id+' 存在非有限光谱，请启用有限值筛选')
+        zeros=0
+        if p.metric=='cosine':
+            norm=np.linalg.norm(values,axis=1)
+            zeros=int(np.sum(keep & (norm==0)))
+            keep &= norm>0
+            features=values[keep]/norm[keep,None]
+        else:
+            features=values[keep]
+        if len(features)<p.n_clusters:
+            fail(f'区域 {g.region_id} 有效像元 {len(features)} 个（剔除零范数 {zeros} 个），不足 {p.n_clusters} 簇','EXTRACTION_INSUFFICIENT')
+        with threadpool_limits(limits=1):
+            labels=KMeans(n_clusters=p.n_clusters,random_state=p.seed,n_init=10).fit_predict(features)
+        points=np.asarray(g.pixels)[keep]
+        for i in range(p.n_clusters):
+            pixels=points[labels==i].tolist()
+            if not pixels:fail(f'区域 {g.region_id} 有效像元 {len(points)} 个，不同光谱不足 {p.n_clusters} 簇')
+            result.append(replace(g,pixels=pixels,cluster_id=i+1,zero_removed=zeros))
+    return result
+
+
+def compute(groups, extraction, *, expanded=None,block_bytes=BLOCK_BYTES,median_memory_bytes=MEDIAN_MEMORY_BYTES,temporary_root=None):
+    groups=sampled_groups(groups,extraction,block_bytes)
+    if expanded is not None:expanded.extend(groups)
     X=[];supports=[]
     for group in groups:
         selected=[];n=0;acc=np.zeros(group.raster.dataset.shape[2],dtype=np.float64);matrix=[]
-        if extraction.method=='region_median':
+        if extraction.method=='region_median' or (extraction.method=='region_cluster' and extraction.params.representative=='median'):
             with median_workspace((len(group.pixels),len(acc)),group.raster.dataset.dtype,
                                   memory_bytes=median_memory_bytes,temporary_root=temporary_root) as values:
                 offset=0

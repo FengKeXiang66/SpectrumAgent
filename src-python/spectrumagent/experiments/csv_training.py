@@ -39,8 +39,10 @@ def confirmed_samples(rows):
 def _checked(store, table_id):
     data = store.read(table_id, cache=False)
     targets = data.metadata.targets
-    if targets.kind != 'classification':
-        raise DataError('CSV_CLASSIFICATION_REQUIRED', '统一训练仅支持分类标签 CSV；当前表为回归数值或无目标。')
+    if targets.kind=='regression' and (targets.missing_count or not np.isfinite(np.asarray(data.table.y,float)).all()):
+        raise DataError('CSV_MISSING_TARGETS','连续目标缺失或非有限，请修正后再导入')
+    if targets.kind not in ('classification','regression'):
+        raise DataError('CSV_CLASSIFICATION_REQUIRED', '训练需要已声明的分类标签或连续目标。')
     if targets.missing_count or any(label is None for label in data.table.y):
         raise DataError('CSV_MISSING_LABELS', 'CSV 有缺失分类标签，请修正后重新导入。')
     if not np.isfinite(data.X).all():
@@ -251,6 +253,8 @@ def _save(dialogue, owner, previous, document, sources):
 
 
 def _encode(data, classes):
+    if not classes:
+        return np.asarray(data.table.y,dtype=np.float64)
     ids = {entry['name']: entry['label'] for entry in classes}
     try:
         return np.asarray([ids[str(label)] for label in data.table.y], dtype=np.int64)
@@ -286,6 +290,8 @@ def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=Non
 
 
 def _test_data(train, train_axis, test, test_axis, classes, kind, train_groups):
+    if train.metadata.targets.kind!=test.metadata.targets.kind or train.metadata.targets.unit!=test.metadata.targets.unit:
+        raise DataError('EXPERIMENT_CONFIG_INVALID','训练和测试任务或目标单位不一致')
     if train.record['sha256'] == test.record['sha256']:
         raise DataError('CSV_SPLIT_OVERLAP', '训练与测试表的数据内容一致，请选择另一张表。')
     if train_axis.shape != test_axis.shape or not np.allclose(train_axis, test_axis, rtol=0, atol=1e-6):
@@ -309,7 +315,10 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
     data, axis = _checked(store, table_id)
     labels = [str(label) for label in data.table.y]
     classes = [dict(label=index, name=name) for index, name in enumerate(sorted(set(labels)), 1)]
-    if len(classes) < 2:
+    if data.metadata.targets.kind=='regression':
+        labels=['观测']*len(labels)
+        classes=[]
+    elif len(classes) < 2:
         raise DataError('INSUFFICIENT_CLASSES', '分类训练至少需要两种标签。')
     kind = _group_kind(data.metadata.rows)
     groups = _groups(data.metadata.rows, kind)
@@ -317,6 +326,10 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
     document = dict(name=selection['table_name']+' PLS-DA', csv_selection=selection, classes=classes,
                     preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000),
                     additional_metrics=['kappa'], test_usage='independent_test', notes=GROUP_NAMES[kind]+'。')
+    if not classes:
+        document.update(name=selection['table_name']+' PLSR',task_type='regression',target_name=safe_name(((data.evidence.get('provenance') or {}).get('mapping') or {}).get('target_column') or 'y'),
+                        target_unit=data.metadata.targets.unit,additional_metrics=[])
+        document['model']['kind']='plsr'
     manifest = {**_identity(data), 'group_kind': kind}
     splits = {'train': (data.X, _encode(data, classes), groups)}
     if test_table_id:
@@ -324,6 +337,9 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
         splits['test'] = _test_data(data, axis, test, test_axis, classes, kind, groups)
         manifest.update(test_table_id=test_table_id, test_source=_identity(test))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
+    if test_table_id:
+        from .split_detail import table_split
+        document['split_preview'] = table_split('项目 CSV 双表划分', classes, {k: v[1:] for k, v in splits.items()})
     sources = _freeze(dialogue, document, axis, splits, manifest)
     _save(dialogue, owner, previous, document, sources)
 
@@ -334,6 +350,9 @@ def _split_mask(selection, y, groups, numbers, fraction, seed):
         if not numbers or not set(numbers) < set(by_number):
             raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。')
         mask = np.isin(groups, [by_number[number] for number in numbers])
+    elif y.dtype.kind=='f':
+        from .archive_split import _partition
+        return _partition(y,groups,fraction,'random',seed)
     elif groups is not None:
         from .group_split import physical_test
         # Aggregate by class and group before calling the shared stratified group solver.
@@ -356,6 +375,7 @@ def _split_mask(selection, y, groups, numbers, fraction, seed):
             if len(rows) < 2:
                 raise DataError('INVALID_SPLIT', '按行分层划分要求每类至少有两条观测。')
             mask[rows[:max(1, min(len(rows)-1, round(len(rows)*fraction)))]] = True
+    if y.dtype.kind=="f" and mask.any() and not mask.all():return mask
     if not mask.any() or set(y[~mask]) != set(y) or (numbers is None and set(y[mask]) != set(y)):
         raise DataError('INVALID_SPLIT', '该划分无法覆盖所需类别，请调整测试组或补充数据。')
     return mask
@@ -398,8 +418,15 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
                   for role, rows in (('train', ~mask), ('test', mask))}
         manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed)
         if kind == 'row':
-            document['notes'] = '按行分层划分，实物独立性未知。'
+            document['notes'] = ('按行分层划分' if classes else '按行随机划分')+'，实物独立性未知。'
         _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+    from .split_detail import table_split
+    strategy = ('项目 CSV 双表划分' if test_table_id else ('按行分层划分' if classes else '按行随机划分') if kind == 'row' else GROUP_NAMES[kind])
+    document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
+        seed=seed if not test_table_id and test_numbers is None else None,
+        groups=None if test_table_id else selection['groups'],
+        numbers={'train': np.flatnonzero(~mask) + 1, 'test': np.flatnonzero(mask) + 1}
+                if not test_table_id and kind == 'row' else None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
     invalidated = _save(dialogue, owner, record, document, sources)
     return dict(training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),

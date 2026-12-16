@@ -387,7 +387,7 @@ impl AgentRequest {
                 uuid(project_id)?; uuid(id)?;
                 let inference_name = name.strip_prefix("input-").or_else(||name.strip_prefix("prediction-"))
                     .and_then(|s|s.strip_suffix(".png")).is_some_and(|s|!s.is_empty()&&s.len()<=6&&s.bytes().all(|c|c.is_ascii_digit()));
-                if !(kind=="experiment"&&["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png"].contains(&name.as_str()) || kind=="inference"&&inference_name) {return Err(invalid_request());}
+                if !(kind=="experiment"&&["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png","regression_scatter.png","regression_residuals.png"].contains(&name.as_str()) || kind=="inference"&&inference_name) {return Err(invalid_request());}
                 Ok(())
             }
             Self::LocalExchange { id, body } => {
@@ -489,7 +489,7 @@ impl AgentRequest {
             Self::ExperimentResult { id, task_id } => { uuid(id)?; uuid(task_id) }
             Self::ExperimentPlot { id, task_id, name } | Self::ArchivedExperimentPlot { id, experiment_id: task_id, name } => {
                 uuid(id)?; uuid(task_id)?;
-                if !["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png"].contains(&name.as_str()) { return Err(invalid_request()); }
+                if !["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png","regression_scatter.png","regression_residuals.png"].contains(&name.as_str()) { return Err(invalid_request()); }
                 Ok(())
             }
             Self::ExperimentExport { id, task_id, kind, destination } | Self::ArchivedExperimentExport { id, experiment_id: task_id, kind, destination } => {
@@ -1744,7 +1744,7 @@ mod streaming_tests {
         let tid = "00000000-0000-0000-0000-000000000002";
         let request = parse_request(json!({"op":"experiment_result","id":sid,"task_id":tid}))?;
         assert_eq!(request.destination(1234)?.0.path(), format!("/api/v1/agent/sessions/{sid}/experiments/{tid}/result"));
-        for name in ["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png"] {
+        for name in ["train_input.png","train_processed.png","test_input.png","test_processed.png","wavelength_importance.png","regression_scatter.png","regression_residuals.png"] {
             let request = parse_request(json!({"op":"experiment_plot","id":sid,"task_id":tid,"name":name}))?;
             assert_eq!(request.destination(1234)?.0.path(), format!("/api/v1/agent/sessions/{sid}/experiments/{tid}/plots/{name}"));
         }

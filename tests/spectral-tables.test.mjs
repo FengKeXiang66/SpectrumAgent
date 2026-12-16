@@ -10,7 +10,9 @@ test('CSV entry supports explicit stages and column roles without an annotation 
     const {default:Panel,csvImportBody,parseWavelengthHeaders}=await server.ssrLoadModule('/src/components/assistant/SpectralTablesPanel.tsx');
     const session={enabled:true,loading:false,content:'',records:[],workspace:{},state:{busy:false,entries:[]},currentEpoch:()=>1,isCurrentEpoch:()=>true};
     const html=renderToStaticMarkup(createElement(Panel,{session}));
-    assert.match(html,/项目 CSV 光谱表/);assert.match(html,/导入、查看或下载/);assert.match(html,/导入光谱表/);
+    assert.match(html,/<section class="spectral-tables"><h3>项目光谱表（0）/);
+    assert.match(html,/当前项目暂无光谱表.*<details><summary>高级／离线手动导入 CSV/s);
+    assert.match(html,/导入、查看或下载/);assert.match(html,/导入光谱表/);
     const preview={sha256:'a'.repeat(64)};
     assert.throws(()=>csvImportBody(preview,'E:\\data.csv','utf-8-sig','test',['1000','1010'],'target','sample_id','','nm',''),/数据阶段/);
     const choices={client_request_id:'00000000-0000-0000-0000-000000000001',axis_kind:'unknown',dtype:'uint64',target_kind:'classification',target_dtype:'utf8',batch_column:'',ordinary:false};
