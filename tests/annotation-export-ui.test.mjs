@@ -19,11 +19,13 @@ function find(predicate){
 const callback=name=>find(node=>ts.isVariableDeclaration(node)&&node.name.getText(source)===name).initializer.getText(source);
 const element=text=>find(node=>ts.isJsxElement(node)&&node.children.some(
   child=>ts.isJsxText(child)&&child.text.includes(text)));
-const exportButton=element('导出已保存标注');
+const exportButton=element('导出上次已保存标注');
 const disabled=exportButton.openingElement.attributes.properties.find(attr=>attr.name?.text==='disabled').initializer.expression;
 const hint=element('将导出上次保存的快照').parent;
 const actual=ts.transpileModule(`
   const save=${callback('save')};
+  const cancelSave=${callback('cancelSave')};
+  const completeSave=${callback('completeSave')};
   const undo=${callback('undo')};
   const exportData=${callback('exportData')};
   function exportDisabled(){return (${disabled.getText(source)});}
@@ -33,6 +35,8 @@ const actual=ts.transpileModule(`
 function workbench({failSave=false}={}){
   const factory=new Function('React','failSave',`
     let hasSaved=false,busy=false,exportStale=true,path='';
+    let intent=null;
+    const busyRef={current:false},setIntent=v=>{intent=v},setReviewEpoch=()=>{};
     const draft=null,onSaved=undefined;
     const events=[],errors=[],id='cube',hasLabels=true,ready=true,note='',exportFormat='npz';
     const alive={current:true},postSave={current:null};
@@ -56,7 +60,12 @@ function workbench({failSave=false}={}){
       }catch{return false;}finally{busy=false;}
     };
     ${actual}
-    return {save,undo,exportData,exportDisabled,snapshotHint,events,errors,
+    const confirm=async()=>{
+      if(!await save())return false;
+      try{const saved=await api.save();await completeSave([{cube_id:id,saved}],true);return true;}
+      catch{return false;}
+    };
+    return {save:confirm,undo,exportData,exportDisabled,snapshotHint,events,errors,
       get hasSaved(){return hasSaved;},get path(){return path;}};
   `);
   return factory(React,failSave);

@@ -710,7 +710,7 @@ class Workflows:
             before = (state.document_json, state.label_map.copy())
             patch = {"deleted": True} if arguments.action == "delete" else {"class_code": arguments.class_code}
             self.sessions.drafts.patch(arguments.cube_id, arguments.region_id, arguments.revision, patch)
-            state.undo_stack.append(before)
+            state.remember_edit(before)
             result = self.context(arguments)
             result.update(status="applied", region_id=arguments.region_id)
             return result

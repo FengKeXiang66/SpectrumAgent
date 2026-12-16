@@ -233,7 +233,7 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       agent.selectCube=async(_sid,cube)=>{selected=cube;return {};};
       agent.startAnnotation=async()=>{throw Error('Opening must not start segmentation');};
       await session.sendAction({kind:'intake_enter_annotation',intake_id:id});
-      assert.equal(selected,targetIds[0]);assert.deepEqual(opened,{ids:targetIds,method:'sam'});
+      assert.equal(selected,targetIds[0]);assert.deepEqual(opened,{ids:targetIds,method:'automatic'});
       opened=undefined;selected=undefined;
       await session.request({content:'看看当前数据'}); // An unrelated reply/history never auto-opens the workbench.
       assert.equal(opened,undefined);assert.equal(selected,undefined);

@@ -1,0 +1,466 @@
+"""Project-scoped folder plans. Only sample metadata is written at apply time."""
+from collections import defaultdict, OrderedDict
+from threading import Lock
+from hashlib import sha256
+import hmac
+import json
+from pathlib import Path
+import re
+import secrets
+import unicodedata
+from uuid import uuid4
+
+from backend.database import connect_database
+from spectrumagent.data import DataError
+from spectrumagent.dataset_version.store import cube_content_hash
+from spectrumagent.storage.guard import for_database
+from .labels import CustomRequest, ImportTreeScope, insert_label, invalid, now, LABEL_COLORS
+
+# Previews have no durable side effects. A restart requires a fresh preview,
+# while already committed receipts can still be replayed.
+_SECRET = secrets.token_bytes(32)
+# A small diagnostic cache contains only hashes. It never authorizes a write.
+_previews = OrderedDict()
+_preview_lock = Lock()
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def norm(value):
+    return ' '.join(unicodedata.normalize('NFKC', value).split()).casefold()
+
+
+def kind(value):
+    value = norm(value)
+    if re.search(r'混合|混装|混放|多类|多种|mixed|mixture|^mix$|[+、&]', value):
+        return '混合目录'
+    if re.fullmatch(r'(train(ing)?|test(ing)?|val(idation)?|训练|测试|验证)(集|数据|[ _-]?set)?', value):
+        return '数据用途'
+    if re.match(r'^(批次|批号|batch|lot)', value):
+        return '批次'
+    if re.fullmatch(r'(19|20)\d\d([-_.年]?\d{1,2}[-_.月]?\d{1,2}日?)?', value):
+        return '日期'
+    if re.match(r'^(实物|编号|样本号|样品号|sample[_ -]?\d|id[_ -]?\d|样品\d|扫描\d)', value) or value.isdecimal():
+        return '实物编号'
+    if re.match(r'^(背景|参考板|黑板|白板|background|bg$|dark$|white$)', value):
+        return '背景或参考板'
+    return ''
+
+
+def stamp(path):
+    s = path.stat()
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def source(dataset, root):
+    from spectrumagent.preprocess.run import file_sha256
+    paths = [Path(dataset[k]) for k in ('header_path', 'data_path')]
+    for path in paths:
+        if (not path.is_file() or path.resolve(strict=True) != path or path.is_symlink()
+                or any(p.is_symlink() or p.is_junction() for p in path.parents)):
+            raise OSError('source missing or linked')
+    if not paths[0].is_relative_to(root):
+        raise OSError('outside root')
+    before = [stamp(p) for p in paths]
+    content = cube_content_hash(*(file_sha256(p) for p in paths))
+    if before != [stamp(p) for p in paths]:
+        raise stale()
+    return content, dict(zip(paths, before))
+
+
+def stale():
+    return DataError('FOLDER_STALE', '项目、范围、目录映射、源文件或标签发生变化，请重新预览并核对差异')
+
+
+def catalog(db, project):
+    return [dict(id=i, name=n, code=c, color_hex=color, is_background=bool(bg), deleted=deleted)
+            for i,n,c,color,bg,deleted in db.execute(
+                'SELECT id,name,code,color_hex,is_background,deleted_at FROM label WHERE project_id=? ORDER BY id',
+                (project,))]
+
+
+def context(store, project):
+    with connect_database(store.database) as db:
+        store.require_project(db, project)
+        roots = for_database(store.database).sources
+        relevant = set()
+        for (header,) in db.execute("SELECT json_extract(payload,'$.header_path') FROM dataset_registry WHERE project_id=?", (project,)):
+            relevant.update(p for p in Path(header).parents if p in roots)
+        labels = [v for v in catalog(db, project) if v['deleted'] is None and not v['is_background']]
+        batches = [dict(json.loads(receipt), created_at=t, root=root, undone=bool(done), mode=mode)
+                   for receipt,t,root,done,mode in db.execute(
+                       'SELECT receipt,created_at,root,undone,mode FROM folder_batch WHERE project_id=? ORDER BY rowid DESC',
+                       (project,))]
+        return dict(roots=sorted(map(str, relevant), key=lambda p: (len(Path(p).parts), p)),
+                    batches=batches, labels=labels,
+                    project_name=db.execute('SELECT name FROM project WHERE id=?', (project,)).fetchone()[0])
+
+
+def history(db, project):
+    last = {}
+    for cube,header,label,folder,live,content in db.execute("""
+            SELECT i.cube_id,i.header,i.label_id,i.directory,i.live,i.source_hash FROM folder_item i
+            JOIN folder_batch b ON b.id=i.batch_id WHERE b.project_id=? AND b.undone IS NULL ORDER BY i.rowid""",
+            (project,)):
+        last[cube] = (header,label,folder,live,content)
+    return last
+
+
+def recommended(groups, names):
+    scores = defaultdict(int)
+    for parts, members in groups.items():
+        for level, part in enumerate(parts[:10], 1):
+            weight = 5 if names.get(norm(part)) else -2 if kind(part) else 1
+            scores[level] += len(members)*weight
+    return max(scores, key=lambda i: (scores[i], -i), default=1)
+
+
+def scan(store, db, req):
+    project = req.project_id
+    store.require_project(db, project)
+    root = store._import_root(req.root)
+    labels = catalog(db, project)
+    lookup = defaultdict(dict)
+    active = {}
+    for label in labels:
+        if label['deleted'] is None:
+            active[label['id']] = label
+            for field in ('code', 'name'):
+                lookup[norm(label[field])][label['id']] = label
+    rules = {r.directory:r for r in req.rules}
+    ids = set(req.cube_ids)
+    # Exactly one project registry pass, independent of the directory count.
+    index = {cube:json.loads(payload) for cube,payload in db.execute(
+        'SELECT id,payload FROM dataset_registry WHERE project_id=? ORDER BY id', (project,)) if cube in ids}
+    if index.keys() != ids:
+        raise DataError('FOLDER_STALE', f'所选图片中有 {len(ids-index.keys())} 张已移除或不属于当前项目，请重新预览')
+    groups, skipped, hashes, stamps = defaultdict(list), [], {}, {}
+    for cube, dataset in index.items():
+        path = Path(dataset['header_path'])
+        if not path.is_relative_to(root):
+            skipped.append(dict(cube_id=cube, name=path.name, reason='不在所选根目录'))
+            continue
+        try:
+            hashes[cube], check = source(dataset, root)
+            stamps.update(check)
+        except (OSError, RuntimeError):
+            skipped.append(dict(cube_id=cube, name=path.name, reason='源文件不可读或含链接'))
+            continue
+        groups[path.parent.relative_to(root).parts].append(cube)
+    depth = req.depth or recommended(groups, lookup)
+    try:
+        folders = store._tree_directories(root, depth)
+    except (OSError, RuntimeError) as exc:
+        raise invalid('root', '无法扫描目录，请检查源文件') from exc
+    names = {Path(*p).as_posix():p for p in groups}
+    covered = {p[:depth] for p in groups}
+    for f in folders:
+        parts = f.relative_to(root).parts
+        if parts not in covered:
+            names[f.relative_to(root).as_posix()] = parts
+    if len(names) > 1000:
+        raise invalid('root', '目录超过 1000 个，请缩小范围')
+    if not rules.keys() <= names.keys():
+        raise stale()
+    prior = history(db, project)
+    existing = defaultdict(list)
+    for cube,label,origin,at in db.execute(
+            'SELECT cube_id,label_id,source,created_at FROM sample_label WHERE project_id=? ORDER BY label_id', (project,)):
+        if cube in ids:
+            existing[cube].append((label,origin,at))
+    used = {norm(v[k]) for v in labels for k in ('name','code')} | {'bg'}
+    # Internal codes must not shadow another incoming name, including an
+    # explicit name entered for a different directory in this same plan.
+    used.update(norm(r.name) for r in req.rules if r.name)
+    used.update(norm(p) for parts in names.values() for p in parts)
+    used.add(norm(root.name))
+    planned, rows, changes = {}, [], []
+    serial = 0
+    sources = for_database(store.database).sources
+    base = next((p for p in reversed(root.parents) if p in sources),root)
+    prefix = (base.name,*root.relative_to(base).parts)
+    for directory,parts in sorted(names.items()):
+        members = groups[parts]
+        segments = parts or (root.name,)
+        part = segments[depth-1] if len(segments) >= depth else ''
+        rule = rules.get(directory)
+        name = (rule.name if rule and rule.name else part).strip()
+        manual = rule and (rule.name or rule.label_id)
+        markers = [kind(p) for p in segments]
+        blocked = any(m in ('混合目录','背景或参考板') for m in [*markers, *map(kind, prefix)])
+        reason = problem = ''
+        matches = lookup.get(norm(name), {})
+        label = None
+        if not members:
+            reason = '无匹配的已登记图片'
+        elif rule and rule.exclude:
+            reason = '已排除'
+        elif rule and rule.label_id:
+            label = active.get(rule.label_id)
+            if not label or label['is_background']:
+                raise stale()
+        elif not manual and (not name or kind(part)):
+            reason = kind(part) or '层级不足'
+        elif len(matches) > 1:
+            problem = '名称或编码对应多个标签，请选定已有类别'
+        elif matches:
+            label = next(iter(matches.values()))
+            if label['is_background']:
+                problem = '匹配背景标签，请重新选择'
+        if label:
+            name, code, color = label['name'], label['code'], label['color_hex']
+        elif not reason and not problem:
+            key = norm(name)
+            if key not in planned:
+                serial += 1
+                while norm(f'L{serial:03d}') in used:
+                    serial += 1
+                code = f'L{serial:03d}'
+                used.add(norm(code))
+                planned[key] = name,code,LABEL_COLORS[len(planned)%len(LABEL_COLORS)]
+            name,code,color = planned[key]
+        else:
+            code = color = ''
+        target = label['id'] if label else None
+        same = bool(rule and rule.same_class)
+        if same and (blocked or reason or problem):
+            raise DataError('FOLDER_RULE', '混合、背景或未映射目录不能统一预填，请重新预览')
+        other = 0
+        for cube in members:
+            header = index[cube]['header_path']
+            if any(i != target for i,_,_ in existing[cube]):
+                other += 1
+            if cube in prior:
+                old, old_label, old_dir, live, old_hash = prior[cube]
+                if old != header or hashes[cube] != old_hash or old_label != target or not live:
+                    changes.append(dict(cube_id=cube, before=old, after=header,
+                        previous_label=active.get(old_label, {}).get('name','已失效'),
+                        next_label=name, source_changed=hashes[cube] != old_hash))
+        rows.append(dict(directory=directory, sample_count=len(members), cube_ids=members, name=name,
+            code=code, color_hex=color, label_id=target, reuse=bool(target), reason=reason, conflict=problem,
+            metadata=[f'{p} · {m}' for p,m in zip(segments,markers) if m], other_labels=other,
+            prefill_allowed=not (blocked or reason or problem), same_class=same))
+    result = dict(root=str(root), depth=depth, candidates=rows, skipped=skipped, changes=changes,
+                  matched=sum(len(r['cube_ids']) for r in rows if not r['reason'] and not r['conflict']))
+    latest = db.execute('SELECT id,undone FROM folder_batch WHERE project_id=? ORDER BY rowid DESC LIMIT 1',
+                        (project,)).fetchone()
+    identity = {'项目或所选图片':digest([project,sorted(ids)]), '根目录或映射规则':digest(req.model_dump()),
+                '登记路径或样品':digest(index), '源文件':digest([hashes,sorted((str(p),s) for p,s in stamps.items())]),
+                '项目标签':digest(labels), '已有图片关联或批次':digest([existing,latest]), '目录预览':digest(result)}
+    return result, identity, index, hashes, stamps
+
+
+def quick_scope(db, project, status):
+    """Offer direct material folders, leaving nested or ambiguous layouts to the data page."""
+    ids = {cube for cube, state in status.items() if state in ('new', 'pending', 'retry')}
+    if not ids:
+        return None
+    parents = {cube: Path(header).parent for cube, header in db.execute(
+        "SELECT id,json_extract(payload,'$.header_path') FROM dataset_registry WHERE project_id=?",
+        (project,)) if cube in ids}
+    paths = set(parents.values())
+    if not paths or len({path.parent for path in paths}) != 1:
+        return None
+    root = next(iter(paths)).parent if len(paths) > 1 else next(iter(paths))
+    labels = [r for r in catalog(db, project) if r['deleted'] is None]
+    rules = []
+    for path in sorted(paths):
+        if kind(path.name) or len(path.name) > 128:
+            return None
+        matches = [r for r in labels if norm(path.name) in (norm(r['name']), norm(r['code']))]
+        if len(matches) > 1 or matches and matches[0]['is_background']:
+            return None
+        if not matches and len(paths) == 1:
+            return None
+        mapping = {'label_id': matches[0]['id']} if matches else {
+            'name': path.name.upper() if re.fullmatch('[a-zA-Z]{2,5}', path.name) else path.name}
+        rules.append(dict(directory=path.relative_to(root).as_posix(), same_class=True, **mapping))
+    return dict(project_id=project, root=str(root), depth=1, mode='prefill', rules=rules,
+                cube_ids=[key for key in status if key in parents])
+
+
+def signature(nonce, identity):
+    return nonce+'.'+hmac.digest(_SECRET, (nonce+digest(identity)).encode(), 'sha256').hex()
+
+
+def preview(store, req):
+    with connect_database(store.database) as db:
+        db.execute('BEGIN')
+        result, identity, *_ = scan(store, db, req)
+    token = signature(uuid4().hex, identity)
+    with _preview_lock:
+        _previews[token] = identity
+        if len(_previews) > 128:
+            _previews.popitem(last=False)
+    return dict(result, preview_token=token)
+
+
+def apply(store, request):
+    req = ImportTreeScope(**request.model_dump(exclude={'preview_token'}))
+    batch = request.preview_token.split('.')[0]
+    key = digest(request.model_dump())
+    with store.lock, connect_database(store.database, timeout=10) as db:
+        db.execute('BEGIN IMMEDIATE')
+        store.require_project(db, req.project_id)
+        receipt = db.execute('SELECT request_hash,receipt,undone FROM folder_batch WHERE id=?', (batch,)).fetchone()
+        if receipt:
+            if receipt[0] != key or receipt[2]:
+                raise stale()
+            return json.loads(receipt[1])
+        result, identity, index, hashes, stamps = scan(store, db, req)
+        if not hmac.compare_digest(signature(batch, identity), request.preview_token):
+            with _preview_lock:
+                old = _previews.get(request.preview_token)
+            if old:
+                diff = '、'.join(k for k,v in identity.items() if old.get(k) != v)
+                raise DataError('FOLDER_STALE', f'{diff}已变化，本批未应用，请重新预览')
+            raise stale()
+        rows = [r for r in result['candidates'] if not r['reason']]
+        if not rows or any(r['conflict'] for r in rows):
+            raise invalid('rules', '请排除冲突或选择有效类别后重新预览')
+        if req.mode == 'prefill' and not any(r['same_class'] for r in rows):
+            raise invalid('rules', '请先明确确认需要预填的目录内每张图的目标同类')
+        db.execute('INSERT INTO folder_batch VALUES (?,?,?,?,?,?,?,?,NULL)',
+                   (batch,req.project_id,key,result['root'],result['depth'],req.mode,now(),'{}'))
+        planned = {}
+        added = authorized = 0
+        for row in rows:
+            label = row['label_id']
+            if not label:
+                if row['code'] not in planned:
+                    planned[row['code']] = insert_label(db, CustomRequest(project_id=req.project_id,
+                        code=row['code'], name=row['name'], color_hex=row['color_hex'], tree_path='材料'),
+                        origin='custom')['id']
+                label = planned[row['code']]
+            for cube in row['cube_ids']:
+                inserted = db.execute("""INSERT OR IGNORE INTO sample_label
+                    (project_id,cube_id,label_id,source,created_at) VALUES (?,?,?,'folder',?)""",
+                    (req.project_id,cube,label,now())).rowcount
+                added += inserted
+                authorized += int(row['same_class'])
+                db.execute("""INSERT INTO folder_item
+                    (batch_id,cube_id,label_id,directory,header,source_hash,same_class,inserted)
+                    VALUES (?,?,?,?,?,?,?,?)""", (batch,cube,label,row['directory'],index[cube]['header_path'],
+                                                  hashes[cube],row['same_class'],inserted))
+        try:
+            if any(stamp(p) != s for p,s in stamps.items()):
+                raise stale()
+        except OSError as exc:
+            raise stale() from exc
+        receipt = dict(batch_id=batch, created_labels=len(planned), created_samples=added,
+                       skipped=result['matched']-added, authorized=authorized)
+        db.execute('UPDATE folder_batch SET receipt=? WHERE id=?', (json.dumps(receipt),batch))
+        return receipt
+
+
+def undo(store, req):
+    with store.lock, connect_database(store.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        store.require_project(db, req.project_id)
+        batch = db.execute('SELECT undone FROM folder_batch WHERE id=? AND project_id=?',
+                           (req.batch_id,req.project_id)).fetchone()
+        if not batch:
+            raise stale()
+        if batch[0]:
+            return json.loads(batch[0])
+        removed, skipped = 0, []
+        # live is invalidated on association writes, independently of undo.
+        # Keep the creator's evidence while any batch still needs the same link.
+        items = db.execute('SELECT cube_id,label_id,live FROM folder_item WHERE batch_id=?',
+                           (req.batch_id,)).fetchall()
+        for cube, label, live in items:
+            owned, shared = db.execute("""
+                SELECT max(i.inserted), max(b.undone IS NULL AND i.batch_id<>?)
+                FROM folder_item i JOIN folder_batch b ON b.id=i.batch_id
+                WHERE b.project_id=? AND i.cube_id=? AND i.label_id=? AND i.live=1
+                """, (req.batch_id, req.project_id, cube, label)).fetchone()
+            if not live:
+                reason = '已修改、移除或合并'
+            elif not owned:
+                reason = '原有关联'
+            elif shared:
+                reason = '其他批次仍在使用，撤销最后一批时再核对移除'
+            elif db.execute("""DELETE FROM sample_label WHERE project_id=? AND cube_id=? AND label_id=?
+                    AND source='folder'""", (req.project_id,cube,label)).rowcount:
+                removed += 1
+                continue
+            else:
+                reason = '关联已变化'
+            skipped.append(dict(cube_id=cube,reason=reason))
+        receipt = dict(removed=removed, skipped=skipped)
+        db.execute('UPDATE folder_batch SET undone=? WHERE id=?', (json.dumps(receipt),req.batch_id))
+        return receipt
+
+def hint(db, cube, job):
+    """Only the latest applied rule can authorize suggestions. Never revive an
+    older authorization after undo, relink, deletion or label merge."""
+    row = db.execute("""SELECT i.batch_id,i.label_id,i.directory,i.header,i.source_hash,i.same_class,
+            i.live,b.undone,l.name,l.code,l.is_background,d.payload,b.mode,b.root,
+            EXISTS(SELECT 1 FROM sample_label s WHERE s.cube_id=i.cube_id AND s.label_id=i.label_id),
+            EXISTS(SELECT 1 FROM sample_label s WHERE s.cube_id=i.cube_id AND s.label_id<>i.label_id)
+        FROM folder_item i JOIN folder_batch b ON b.id=i.batch_id
+        JOIN dataset_registry d ON d.id=i.cube_id AND d.project_id=b.project_id
+        LEFT JOIN label l ON l.id=i.label_id AND l.project_id=b.project_id AND l.deleted_at IS NULL
+        WHERE i.cube_id=? ORDER BY i.rowid DESC LIMIT 1""", (str(cube),)).fetchone()
+    if not row or row[7] or (row[12] != 'prefill' and not any(
+            kind(p) == '混合目录' for p in Path(row[3]).parent.parts)):
+        return None
+    batch,label,directory,header,content,same,live,_,name,code,bg,payload,_,root,attached,other = row
+    if not live or not name or bg or not attached:
+        return None
+    moved = header != json.loads(payload)['header_path'] or content != job['baseline']
+    reason = ('源文件或路径已变，请重新预览' if moved else '仅作目录提示，未确认同类' if not same
+              else '图片有其他材料标签，请逐项判断' if other else '')
+    return dict(batch_id=batch, label_id=label, name=name, code=code, directory=directory,
+                root=root, source_hash=content, reason=reason)
+
+
+def check_foreground(db, cube, info, classes, label_map):
+    """Test the same-class promise against final pixels, not edit history."""
+    if not info or label_map is None:
+        return info
+    import numpy as np
+    visible = {classes[int(i)]['code'] for i in np.unique(label_map) if i >= 0}
+    if not visible:
+        return info
+    # Persisted documents identify classes by code, not by current palette order.
+    allowed = {code for (code,) in db.execute("""
+        SELECT l.code FROM label l JOIN dataset_registry d ON d.project_id=l.project_id
+        WHERE d.id=? AND l.deleted_at IS NULL AND (l.id=? OR l.is_background=1)
+        """, (str(cube), info['label_id']))}
+    if not visible <= allowed:
+        return dict(info, conflict=True, reason='图中已有与目录不同的前景类别，仅作提示，请逐项判断')
+    return info
+
+
+def suggestion(job, candidate, info, occupied):
+    if not info or candidate['status'] != 'pending':
+        return None
+    from .auto_model import matches_source
+    from .contours import bound_key
+    rec = candidate['recommendation']
+    reason = info['reason']
+    conflict = bool(info.get('conflict') or (rec.get('label_id') and rec['label_id'] != info['label_id']))
+    if not reason:
+        if job['request'].get('reference_id') and (not matches_source(job,candidate) or not rec.get('label_id')):
+            reason = '项目参考谱需重新核对，请逐项判断'
+        elif conflict:
+            reason = '目录与模型类别冲突，请逐项判断'
+        elif (job.get('needs_refresh') or not bound_key(job) or candidate.get('parent_ref')
+                or candidate.get('foreground') != 'no_warning' or candidate.get('contour_quality') != 'pass'
+                or not candidate.get('clear_foreground') or candidate.get('overlap')
+                or candidate.get('pixel_count',0) < 4 or job['statistics']['at_limit']
+                or candidate.get('origin',{}).get('invalidated')
+                or candidate.get('risk') not in ('unknown','normal')
+                or job.get('model') and (candidate['risk'] != 'normal' or not matches_source(job,candidate))):
+            reason = '前景或推荐依据不足，请人工判断'
+    if not reason and occupied is not None:
+        if any(occupied[y,x:x+n].any() for y,x,n in candidate['rows']):
+            reason = '已有人工标注或不确定像素覆盖，请刷新或手动核对'
+    if reason:
+        return dict(info, reason=reason, conflict=conflict)
+    token = digest([info, job['job_ref'], job['cache_key'], job.get('configuration_id'),
+                    candidate['candidate_ref'], candidate['rows'], candidate.get('origin'), rec])
+    return dict(info, token=token, conflict=False)

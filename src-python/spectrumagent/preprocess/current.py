@@ -20,9 +20,11 @@ def initialize(database):
 
 def input_identity(db, annotation_id, recipe_id):
     row = db.execute("""SELECT c.document_sha256,h.sha256 FROM annotation_confirmation_state c
+        JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
         JOIN recipe_pipeline_hash h ON h.recipe_version_id=?
         JOIN preprocess_recipe_version v ON v.id=h.recipe_version_id
-        WHERE c.annotation_version_id=? AND v.version_no=(SELECT MAX(n.version_no) FROM preprocess_recipe_version n WHERE n.recipe_id=v.recipe_id)""", (str(recipe_id), str(annotation_id))).fetchone()
+        WHERE c.annotation_version_id=? AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)
+        AND v.version_no=(SELECT MAX(n.version_no) FROM preprocess_recipe_version n WHERE n.recipe_id=v.recipe_id)""", (str(recipe_id), str(annotation_id))).fetchone()
     return tuple(row) if row else None
 
 
@@ -50,7 +52,10 @@ class CurrentWorkspace:
                 annotation = db.execute('SELECT * FROM annotation_version WHERE cube_id=? ORDER BY version_no DESC LIMIT 1', (cube[0],)).fetchone()
                 member = dict(cube_id=cube[0], annotation_id=annotation['id'] if annotation else None,
                               run_id=None, recipe_id=None, status='need_annotation')
-                if annotation:
+                if annotation and db.execute('SELECT 1 FROM annotation_confirmation_state c JOIN annotation_draft d '
+                        'ON d.cube_id=c.cube_id AND d.revision=c.draft_revision WHERE c.annotation_version_id=? '
+                        'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)',
+                        (annotation['id'],)).fetchone():
                     member['status'] = 'need_preprocess'
                     run = db.execute("SELECT * FROM preprocess_run WHERE cube_id=? AND status='succeeded' ORDER BY created_at DESC,id DESC LIMIT 1", (cube[0],)).fetchone()
                     if run is not None and is_current_run(db, run):
@@ -71,9 +76,10 @@ class CurrentWorkspace:
         with lease, self.sessions._lock, self.runner.recipes.lock:
             with connect_database(self.database) as db:
                 row = db.execute('SELECT c.annotation_version_id,c.draft_revision,d.revision FROM annotation_confirmation_state c '
-                                 'LEFT JOIN annotation_draft d ON d.cube_id=c.cube_id WHERE c.cube_id=?', (str(cube_id),)).fetchone()
+                                 'LEFT JOIN annotation_draft d ON d.cube_id=c.cube_id WHERE c.cube_id=? '
+                                 'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)', (str(cube_id),)).fetchone()
             if row is None or row[1] != row[2]:
-                annotation_id = self.sessions.save(cube_id)['id']
+                raise DataError('ANNOTATION_REQUIRED', '还有未保存的核查结果，请返回标注工作台核查并确认保存。')
             else:
                 annotation_id = row[0]
             recipe = self.runner.recipes.get(recipe_id)

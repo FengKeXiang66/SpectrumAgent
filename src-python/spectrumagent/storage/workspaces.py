@@ -246,7 +246,11 @@ def _persist_project(db, project, root, tables):
     action_tables = {'operator_action_card','operator_action','operator_action_member','operator_action_event',
                      'business_operation_intent','business_operation_event'}
     for table, columns in tables.items():
-        if table in action_tables:
+        # Candidate masks, mutable documents and commit journals stay in SQLite.
+        if table in action_tables or table in {'annotation_auto_job', 'annotation_contour_cache', 'folder_batch', 'folder_item', 'annotation_draft',
+                'annotation_standard_version', 'annotation_reference_round', 'annotation_reference_proof', 'annotation_reference_usage',
+                'annotation_reference_identity', 'annotation_reference_audit',
+                'annotation_publication', 'annotation_save_item', 'annotation_review_open'}:
             continue  # Full intents/events belong in actions/<UUID>, not chats.
         if 'project_id' in columns and table != 'agent_session':
             metadata[table] = [dict(row) for row in db.execute(f'SELECT * FROM "{table}" WHERE project_id=?', (project,))]

@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from 'react';
+import { publication, type SaveReceipt, type SaveSummary } from './api.ts';
+import { describeAnnotationError } from './types.ts';
+
+export type Intent = 'single' | 'next' | 'finish' | 'batch';
+type Props = {
+  id: string; note: string; intent: Intent; images: { id: string; name: string }[];
+  inline?: boolean; batchRef?: string; disabled?: boolean; includeSuggestions?: boolean;
+  initialIds?: string[]; onSelection?(ids: string[]): void;
+  onPublishing?(value: boolean): void;
+  cancel(): void; complete(results: SaveReceipt[], done: boolean): Promise<void>;
+};
+
+export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, batchRef, disabled, includeSuggestions, initialIds, onSelection, onPublishing }: Props) {
+  const batch = intent === 'batch';
+  const dialog = useRef<HTMLDialogElement>(null), sending = useRef(false);
+  const [selected, setSelected] = useState(() => initialIds ?? (inline ? images.map(i=>i.id) : batch ? [] as string[] : [id]));
+  const select = (ids: string[]) => {
+    setSummary(null);
+    setSelected(ids);
+    onSelection?.(ids);
+  };
+  const [summary, setSummary] = useState<SaveSummary | null>(null);
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [receipts, setReceipts] = useState<SaveReceipt[]>([]);
+  const [uncertain, setUncertain] = useState(false);
+  useEffect(() => {
+    if (inline) return;
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, [inline]);
+  const scope = JSON.stringify(images.map(i => i.id));
+  useEffect(() => {
+    let active = true;
+    let issued: string | null = null;
+    const revoke = () => {
+      if (issued && !sending.current) void publication.cancel(id, issued).catch(() => {});
+    };
+    setSummary(null); setError('');
+    if (selected.length > 1000) setError('一次最多勾选 1000 张');
+    else if (selected.some(key => !images.some(image => image.id === key))) setError('范围已变化，请关闭后重新选择');
+    else if (selected.length) void publication.summary(id, selected, note, inline || includeSuggestions, batchRef)
+      .then(value => {
+        issued = value.operation;
+        if (active) setSummary(value);
+        else revoke();
+      })
+      .catch(e => { if (active) setError(describeAnnotationError(e)); });
+    return () => { active = false; revoke(); };
+  }, [id, note, selected, scope, inline, includeSuggestions, batchRef]);
+  const rows = summary?.items ?? [];
+  const valid = rows.filter(row => !row.issues.length);
+  const overwrite = valid.filter(row => row.overwrite).length;
+  const confirm = async () => {
+    if (disabled || sending.current || !summary?.operation || rows.length !== selected.length ||
+        rows.some((row, i) => row.cube_id !== selected[i] || row.issues.length)) return;
+    sending.current = true; onPublishing?.(true); setBusy(true); setError('');
+    try {
+      const { results } = await publication.submit(id, summary);
+      if (results.length !== selected.length || selected.some(key => !results.some(r => r.cube_id === key))) throw Error('回执范围不完整');
+      const failed = results.filter(r => !r.saved?.export.ok);
+      setUncertain(false); setReceipts(results); setSummary(null);
+      if (failed.length) select(failed.map(r => r.cube_id));
+      onPublishing?.(false);
+      await complete(results, failed.length === 0);
+    } catch (e) {
+      setError(describeAnnotationError(e)); setUncertain(true);
+    } finally { onPublishing?.(false); sending.current = false; setBusy(false); }
+  };
+  const details = <>
+    {batch && <div className="save-choices">{images.map(image =>
+      <label key={image.id}><input type="checkbox" disabled={busy || uncertain} checked={selected.includes(image.id)}
+        onChange={e => select(e.target.checked ? [...selected, image.id] : selected.filter(key => key !== image.id))}/>
+        {image.name}</label>)}</div>}
+    {batch && rows.length > valid.length && <p role="alert">请取消勾选暂不可保存的图片，或返回工作台处理后再核对。</p>}
+    {receipts.map(r => <p key={r.cube_id} role="status">{images.find(i => i.id === r.cube_id)?.name} · {r.saved?.export.ok ? '已保存' : r.error || '保存失败'} </p>)}
+    {receipts.length > 0 && <p>请重新核对失败项后重试。</p>}
+    {!inline && !!selected.length && !summary && !error && !busy && <p>正在核对源文件与草稿…</p>}
+    <div className="save-rows">{rows.map(row => <section key={row.cube_id}>
+      <strong>{images.find(i=>i.id===row.cube_id)?.name || row.filename} · {row.issues.length ? '暂不可保存' : row.overwrite ? '覆盖上次结果' : '新建'}</strong>
+      {row.classes && <p>{row.regions} 个有效区域 · {Object.entries(row.classes).map(([name, n]) => name+' × '+n).join('，')}
+        {' · 忽略 '+row.ignored.length+' 项'}{row.ignored.length ? '（'+row.ignored.join('、')+'）' : ''} · 不确定 {row.uncertain} 像素</p>}
+      {row.issues.map(issue => <p key={issue} role="alert">{issue}</p>)}
+    </section>)}</div>
+    {note && <p>备注 · {note}</p>}
+    {!inline && error && <p role="alert">{error}</p>}
+
+  </>;
+  if (inline) {
+    const totals = new Map<string, number>();
+    for (const row of valid) for (const [name, n] of Object.entries(row.classes))
+      totals.set(name, (totals.get(name) ?? 0) + n);
+    const issues = rows.length - valid.length;
+    return <section className="aw-final" aria-label="确认自动标注">
+      <strong>{batch ? '本批已选 '+selected.length+' 张' : '当前图片'}{summary && ' · '+valid.reduce((n,r)=>n+r.regions,0)+' 个可保存区域'}</strong>
+      {valid.length > 0 && <p>{[...totals].map(([name,n])=>name+' × '+n).join('　')}</p>}
+      {overwrite > 0 && <p className="annotation-warning">将覆盖 {overwrite} 张已有标注</p>}
+      {note && <p>保存备注 · {note}</p>}
+      {issues > 0 && <p role="alert">{issues} 张需处理 · {rows.find(row=>row.issues.length)?.issues[0]}</p>}
+      {receipts.length>0 && <p role="status">已保存 {receipts.filter(r=>r.saved?.export.ok).length} 张，请核对失败项。</p>}
+      {error && <p role="alert">{error}</p>}
+      <details><summary>{batch ? '查看或调整保存范围' : '查看保存详情'}</summary>
+        {batch && <div className="review-actions">
+          <button disabled={busy || uncertain} onClick={()=>select(images.map(i=>i.id))}>全选</button>
+          {images.some(i=>i.id===id) && <button disabled={busy || uncertain} onClick={()=>select([id])}>只选本图</button>}
+        </div>}
+        {details}
+      </details>
+      {issues && valid.length ? <button disabled={busy} onClick={()=>select(valid.map(r=>r.cube_id))}>只选可保存的 {valid.length} 张</button>
+        : error && !uncertain ? <button disabled={busy} onClick={()=>select([...selected])}>重新核对</button>
+        : <button className="annotation-primary" disabled={disabled || busy || !summary?.operation}
+            onClick={event => { if (event.detail > 0) void confirm(); }}>
+            {busy ? '保存中…' : uncertain ? '重查本次提交' : issues ? '请先处理异常' : !selected.length ? '请选择图片' :
+              !summary ? '正在核对标注…' : batch ? '确认保存 '+selected.length+' 张' : '确认保存本图'}
+          </button>}
+    </section>;
+  }
+  return <dialog ref={dialog} className="annotation-save" aria-label="核对保存范围"
+    onCancel={event => { event.preventDefault(); if (!sending.current) cancel(); }}
+    onKeyDown={e => { if (e.key === 'Enter' || (e.key === ' ' && e.target instanceof HTMLButtonElement) || (e.ctrlKey && e.key.toLowerCase() === 's')) e.preventDefault(); }}>
+    <h2>核对保存范围</h2>
+    <p>已选 {selected.length} 张 · 可保存 {valid.length} 张 · 新建 {valid.length - overwrite} 张 · 覆盖 {overwrite} 张</p>
+    {summary && <p>共 {valid.reduce((total, row) => total + row.regions, 0)} 个可保存区域 · 暂不可保存 {rows.length - valid.length} 张</p>}
+    {details}
+    <footer><button disabled={busy} onClick={cancel}>取消</button>
+      <button className="annotation-primary" disabled={busy || !summary?.operation}
+        onClick={event => { if (event.detail > 0) void confirm(); }}>
+        {busy ? '保存中…' : uncertain ? '重查本次提交' : batch ? '确认保存所选 '+selected.length+' 张' :
+          intent === 'next' ? '确认保存并下一张' : '确认保存本图'}</button></footer>
+  </dialog>;
+}

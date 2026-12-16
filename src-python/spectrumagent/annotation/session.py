@@ -22,7 +22,7 @@ from backend.database import connect_database
 from spectrumagent.data import DataError
 from .engines.superpixels import ReadableRows, row_blocks
 from .labels import AssignSamples, LabelStore, invalid, now
-from .draft import DraftStore, remap_document, conflict
+from .draft import DraftStore, remap_document, conflict, folder_suffix
 from .raster import encode_rle, rasterize, rasterize_with_conflicts_v1
 from .segmentation_resources import managed
 
@@ -141,7 +141,7 @@ class WorkingState:
     params: dict | None = None
     candidates: list = field(default_factory=list)
     gestures: dict = field(default_factory=dict)
-    # §5.4 requires >=5; TASK-12 raises to 30. No operation history is persisted.
+    # Pure manual history is session-local. L2 has its own transactional log.
     undo_stack: deque = field(default_factory=lambda: deque(maxlen=UNDO_DEPTH))
     document_json: str | None = None
     revision: int = 0
@@ -149,6 +149,11 @@ class WorkingState:
     segmentation_algorithm_version: str | None = None
     segmentation_ref: str | None = None
     segmentation_notice: str | None = None
+    review_active: bool = False
+
+    def remember_edit(self, before):
+        if not self.review_active:
+            self.undo_stack.append(before)
 
 
 class SessionStore:
@@ -159,6 +164,8 @@ class SessionStore:
         self._lock = RLock()
         self.drafts = DraftStore(self.database, registry)
         self.resources = None
+        from .publication import initialize
+        initialize(self)
 
     def _label_ids(self, cube_id):
         cube_id = str(cube_id)
@@ -178,6 +185,10 @@ class SessionStore:
         from spectrumagent import projects
         with connect_database(self.database) as db:
             projects.require(db, 'cube', cube_id)
+            review_active = bool(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='annotation_auto_job'").fetchone()
+                and db.execute('SELECT 1 FROM annotation_auto_job WHERE cube_id=? LIMIT 1',
+                               (str(cube_id),)).fetchone())
         cube_id = str(cube_id)
         if self.resources is not None:
             dataset, _ = self.registry.get(cube_id)
@@ -227,7 +238,18 @@ class SessionStore:
         old_ids = state.label_ids if row and state.revision == row["revision"] and state.document_json else None
         normalized = remap_document(document, labels, old_ids)
         if normalized != document or state.label_ids != ids:
-            row = self.drafts.replace(cube_id, normalized, row["revision"] if row else 0)
+            # A folder import appends unused entries to the project palette.
+            # Project them in memory until an actual edit, keeping the saved
+            # revision, the existing draft and training eligibility untouched.
+            n = len(document['classes']) if row else len(state.label_ids)
+            suffix = ids[n:]
+            extended = (suffix and normalized['classes'][:n] == document['classes'][:n]
+                        and normalized['regions'] == document['regions'] and state.label_ids[:n] == ids[:n])
+            if extended:
+                with connect_database(self.database) as db:
+                    extended = folder_suffix(db, suffix)
+            if not extended:
+                row = self.drafts.replace(cube_id, normalized, row["revision"] if row else 0)
         encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         # The draft is still read and checked on every access. Reuse only the
         # exact projection of that document, never an independently edited map.
@@ -236,6 +258,7 @@ class SessionStore:
         state.document_json = encoded
         state.revision = row["revision"] if row else 0
         state.undo_stack = undo
+        state.review_active = review_active
         state.label_ids = ids
         self._states[cube_id] = state
         return state
@@ -313,7 +336,7 @@ class SessionStore:
                             op="add" if action == "confirm" else action,
                             class_code=json.loads(state.document_json)["classes"][value]["code"] if action == "confirm" else None,
                             source=source or "manual", confidence=confidence, provenance=provenance)
-            state.undo_stack.append((state.document_json, state.label_map.copy()))
+            state.remember_edit((state.document_json, state.label_map.copy()))
             if action != "erase" and state.segments is not None:
                 # Consume explicitly selected candidates; generation belongs to 10.3.5.
                 state.candidates[:] = [candidate for candidate in state.candidates
@@ -324,6 +347,9 @@ class SessionStore:
     def undo(self, cube_id):
         with self._lock:
             state = self._state(cube_id)
+            from .review import undo_review
+            if undo_review(self, cube_id, state):
+                return self.working(cube_id)
             if not state.undo_stack:
                 raise AnnotationConflict("撤销栈为空")
             document, label_map = state.undo_stack[-1]
@@ -349,7 +375,7 @@ class SessionStore:
     def save(self, cube_id, *, overwrite=False, confirm=False, note: str | None = None, frozen=None):
         return self._save(cube_id, note=note, frozen=frozen)
 
-    def _save(self, cube_id, *, note: str | None = None, frozen=None, external=False):
+    def _save(self, cube_id, *, note: str | None = None, frozen=None, external=False, ticket=None, auto_service=None):
         if note is not None and (not isinstance(note, str) or len(note) > 2000):
             raise DataError("INVALID_VERSION_NOTE", "保存备注须为不超过 2000 字符的文本")
         cube_id = str(cube_id)
@@ -358,9 +384,21 @@ class SessionStore:
             state = self._state(cube_id) if frozen is None else replace(
                 self._states[cube_id], document_json=frozen[0], label_map=frozen[1], revision=frozen[2],
                 label_ids=self._label_ids(cube_id))
+            from . import confirmation, publication, prefill
+            if auto_service is not None:
+                base, decision_time = state, now()
+            if auto_service is None and not np.any(state.label_map >= 0):
+                raise DataError('EMPTY_ANNOTATION', '无有效标注，不能保存空结果')
+            publication.recover(self, cube_id)
             if external and (not state.document_json or not json.loads(state.document_json)['regions']):
                 raise DataError('EXTERNAL_ANNOTATION_INVALID', '外部标注没有有效区域')
             with connect_database(self.database) as db:
+                if auto_service is not None:
+                    state, reviewed, _ = prefill.resolve(db, auto_service, cube_id, base, ticket, decision_time)
+                else:
+                    if ticket is not None:
+                        state = confirmation.publication_state(db, cube_id, state)
+                    reviewed = confirmation.validate_write(db, self, cube_id, state, ticket)
                 latest = db.execute("SELECT id,version_no,created_at FROM annotation_version "
                                     "WHERE cube_id=? ORDER BY version_no DESC LIMIT 1", (cube_id,)).fetchone()
                 latest_ref = db.execute("SELECT snapshot_ref FROM annotation_version WHERE id=?", (latest[0],)).fetchone()[0] if latest else None
@@ -403,28 +441,39 @@ class SessionStore:
                 cube_id, version_id, state, aggregates, dataset.name, timestamp)
             relative = latest_ref if overwrite else PurePosixPath(cube_id, "current").as_posix()
             directory = self.paths.snapshots.joinpath(*PurePosixPath(relative).parts)
-            storage.mkdir(directory.parent, parents=True, exist_ok=True)
-            temporary = directory.with_name(directory.name + f".{uuid4().hex}.tmp")
-            backup = directory.with_name(directory.name + f".{uuid4().hex}.backup.tmp")
-            storage.mkdir(temporary)
-            published = False
+            if not directory.resolve().is_relative_to((self.paths.snapshots / cube_id).resolve()):
+                raise AnnotationConflict('快照目录与图片不一致，不能覆盖')
+            from .projection_io import write_projection
+            with connect_database(self.database) as db:
+                project = db.execute('SELECT project_id FROM dataset_registry WHERE id=?', (cube_id,)).fetchone()[0]
+            document = json.loads(state.document_json)
+            index = {str(i): c["code"] for i, c in enumerate(document["classes"])}
+            path, values, obsolete = write_projection(self.paths, cube_id, project, dataset.header_path,
+                version_no, state.label_map, index, document=document, plan_only=True,
+                audit=confirmation.audit(reviewed, ticket[0] if ticket else None, state.revision, timestamp))
+            plan = publication.Publication(self, cube_id, directory, values, obsolete)
+            plan.operation = ticket[0] if ticket else None
             try:
-                self._write_snapshot(temporary, state, aggregates)
+                plan.stage(state, aggregates)
                 transaction_started = perf_counter()
                 with connect_database(self.database) as db:
                     db.execute("BEGIN IMMEDIATE")
+                    binding = {}
+                    if auto_service is not None:
+                        final, job, binding['source'] = prefill.resolve(
+                            db, auto_service, cube_id, base, ticket, decision_time, commit=True)
+                        if final.document_json != state.document_json or job != reviewed or not np.array_equal(final.label_map, state.label_map):
+                            raise AnnotationConflict('保存期间自动标注已改变，请重新核对')
+                    else:
+                        job = confirmation.validate_write(db, self, cube_id, state, ticket, binding)
                     current = db.execute("SELECT id,version_no,created_at FROM annotation_version "
                                          "WHERE cube_id=? ORDER BY version_no DESC LIMIT 1", (cube_id,)).fetchone()
                     if current != latest:
                         raise AnnotationConflict("保存期间标注已改变，请重试")
-                    if frozen is not None:
-                        current_draft = db.execute("SELECT revision FROM annotation_draft WHERE cube_id=?", (cube_id,)).fetchone()
-                        if (current_draft[0] if current_draft else 0) != frozen[2]:
-                            raise conflict()
-                    if directory.exists():
-                        storage.replace(directory, backup)
-                    storage.replace(temporary, directory)
-                    published = True
+                    if overwrite:
+                        from .references import index_previous
+                        index_previous(db, cube_id, directory, state.label_map.shape)
+                    plan.publish(db)
                     values = (relative, int(state.label_map.size), int(np.count_nonzero(state.label_map >= 0)),
                               0, json.dumps(state.params), note)
                     if overwrite:
@@ -448,28 +497,32 @@ class SessionStore:
                     db.execute('INSERT INTO annotation_confirmation_state VALUES (?,?,?,?) ON CONFLICT(cube_id) DO UPDATE SET '
                                'annotation_version_id=excluded.annotation_version_id,draft_revision=excluded.draft_revision,document_sha256=excluded.document_sha256',
                                (cube_id,version_id,state.revision,sha256(document.encode()).hexdigest()))
-                from spectrumagent.exports.snapshots import saved as export_snapshot_saved
-                export_snapshot_saved(self.database, cube_id)
-                transaction_seconds = perf_counter() - transaction_started
+                    result = dict(id=version_id, cube_id=cube_id, version_no=version_no,
+                                  snapshot_ref=relative, created_at=created, note=note, quality=quality,
+                                  elapsed_seconds=perf_counter()-started,
+                                  transaction_seconds=perf_counter()-transaction_started,
+                                  export=dict(ok=True, path=path, error=None))
+                    if ticket:
+                        from .references import bind
+                        bind(db, cube_id, ticket[0], binding['source'], directory)
+                    else:
+                        db.execute('DELETE FROM annotation_reference_proof WHERE cube_id=?', (cube_id,))
+                    confirmation.finish(db, cube_id, state, job, ticket, dict(cube_id=cube_id, saved=result))
             except BaseException:
-                if published:
-                    storage.rmtree(directory)
-                if backup.exists():
-                    storage.replace(backup, directory)
+                publication.recover(self, cube_id)
                 raise
-            finally:
-                if temporary.exists():
-                    storage.rmtree(temporary)
-            if backup.exists():
-                storage.rmtree(backup)
+            from spectrumagent.exports.snapshots import saved as export_snapshot_saved
+            export_snapshot_saved(self.database, cube_id)
+            plan.cleanup()
+            if job:
+                state.undo_stack.clear()
             if overwrite:
                 from spectrumagent.agent.mat import MatStore
-                MatStore(self.registry, self.paths).discard_invalidated(cube_id, version_id)
-            export = self._project_saved(cube_id, version_no, state, dataset.header_path)
-            return {"id": version_id, "cube_id": cube_id, "version_no": version_no,
-                    "snapshot_ref": relative, "created_at": created, "note": note,
-                    "quality": quality, "elapsed_seconds": perf_counter() - started,
-                    "transaction_seconds": transaction_seconds, "export": export}
+                try:
+                    MatStore(self.registry, self.paths).discard_invalidated(cube_id, version_id)
+                except OSError:
+                    logging.exception("已失效的训练缓存未清理")
+            return result
 
     @managed(restore=False)
     def import_external(self, cube_id, document):
@@ -479,6 +532,10 @@ class SessionStore:
         overwritten by import; retries of the exact document remain idempotent.
         """
         with self._lock:
+            from .review import latest
+            with connect_database(self.database) as db:
+                if latest(db, cube_id):
+                    raise AnnotationConflict("存在自动核查任务，请先在标注工作台处理")
             old = self.drafts.get(cube_id)
             if old:
                 def semantic(doc):
@@ -495,21 +552,6 @@ class SessionStore:
             state = self._state(cube_id)
             state.params = {'block_size': 32, 'source': 'external_roi'}
             return self._save(cube_id, external=True, note='导入已确认的外部 ROI 标注')
-
-    def _project_saved(self, cube_id, version_no, state, source_hdr):
-        # The version transaction and four-file snapshot have already succeeded.
-        try:
-            from .projection_io import write_projection
-            with connect_database(self.database) as db:
-                project_id = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (cube_id,)).fetchone()[0]
-            document = json.loads(state.document_json)
-            label_index = {str(i): item["code"] for i, item in enumerate(document["classes"])}
-            path, _ = write_projection(self.paths, cube_id, project_id, source_hdr, version_no,
-                                       state.label_map, label_index, document=document)
-            return {"ok": True, "path": path, "error": None}
-        except Exception as error:
-            logging.getLogger(__name__).exception("JSON 投影失败 cube_id=%s", cube_id)
-            return {"ok": False, "path": None, "error": str(error)}
 
     @staticmethod
     def _write_snapshot(directory, state, aggregates):
@@ -531,14 +573,32 @@ class SessionStore:
         # ROI's auxiliary legacy means are explicitly unavailable.
         present = [int(i) for i in np.unique(state.label_map) if i >= 0]
         geometries = {i: [] for i in present}
-        for region in json.loads(state.document_json)["regions"]:
-            if region["op"] == "add" and region["class_index"] in geometries:
-                geometries[region["class_index"]].append(region["region_id"])
+        sources = {i: {} for i in present}
+        from .raster import polygon_mask, decode_rle
+        regions = json.loads(state.document_json)['regions']
+        l2 = any((r.get('provenance') or {}).get('method') == 'automatic_l2' for r in regions)
+        remaining = np.ones(state.label_map.shape, bool) if l2 else None
+        for region in reversed(regions):
+            pixels = None
+            if l2:
+                geom = region['geometry']
+                mask = (polygon_mask(remaining.shape,geom['points']) if geom['type']=='polygon'
+                        else decode_rle(geom['rows'],remaining.shape))
+                pixels = int(np.count_nonzero(mask & remaining))
+                remaining[mask] = False
+            if region['op'] == 'add' and region['class_index'] in geometries:
+                geometries[region['class_index']].append(region['region_id'])
+                info = region.get('provenance') or {}
+                sources[region['class_index']][region['region_id']] = dict(
+                    source=region['source'], method=info.get('method'), choice=info.get('choice'), pixels=pixels,
+                    **({'folder':info['folder']} if info.get('folder') else {}))
         annotation_rows, spectrum_rows = [], []
         for i in present:
             count = int(np.count_nonzero(state.label_map == i))
             annotation_rows.append((str(uuid4()), cube_id, version_id, "sample", state.label_ids[i],
-                                    json.dumps({"region_ids": geometries[i]}), count, "manual", timestamp))
+                                    json.dumps({"region_ids": geometries[i][::-1], **({"origins":sources[i]} if l2 else {})}), count,
+                                    "transfer" if any(v['source']=='folder' and v['pixels'] for v in sources[i].values()) else
+                                    "model" if any(v['source']=='model' and v['pixels'] for v in sources[i].values()) else "manual", timestamp))
             if i in aggregates.labels:
                 moments = aggregates.labels[i]
                 spectrum_rows.append((str(uuid4()), cube_id, version_id, state.label_ids[i], sample_code,
@@ -605,6 +665,7 @@ class SessionStore:
             result = {}
             for row in rows:
                 label = dict(row)
+                label.pop("deleted_at", None)
                 cube_id = label.pop("cube_id")
                 if wanted is None or cube_id in wanted:
                     result.setdefault(cube_id, []).append(label)

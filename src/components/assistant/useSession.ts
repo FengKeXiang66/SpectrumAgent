@@ -51,7 +51,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onWorkspaceNavigate?(selection: WorkspaceEventData): void;
   onBatchOpen?(scope: BatchScope): void;
   onBatchReset?(): void;
-  onAnnotationOpen?(cubeIds: string[], method: 'sam' | 'superpixels'): void;
+  onAnnotationOpen?(cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic'): void;
   onPreviewCandidate?(cubeId: string, candidateRef: string): void;
   onDataChanged?(cubeIds: string[]): void;
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
@@ -686,7 +686,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         } else {
           try {
             await agent.selectCube(requestSessionId, targets[0]);
-            if (currentTicket(requestEpoch) && sessionId.current === requestSessionId) onAnnotationOpen?.(targets, 'sam');
+            if (currentTicket(requestEpoch) && sessionId.current === requestSessionId) onAnnotationOpen?.(targets, 'automatic');
           } catch (error) {
             if (currentTicket(requestEpoch)) setSyncError('工作台打开失败，请重试：'+requestError(error));
           }
@@ -751,7 +751,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     onDataChanged?.(result.readyMembers.map(m=>m.cubeId));
     callbacks.current.onBatchOpen?.({result,epoch:epoch.current,generation,targetCubeIds,onDemand:true,authorizationId:card.authorizationId??result.authorizationId});
   };
-  const openAnnotation = async (cubeIds: string[], method: 'sam' | 'superpixels' = 'sam') => {
+  const openAnnotation = async (cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic' = 'automatic') => {
     if (!enabled || inFlight.current || state.busy || !cubeIds.length || cubeIds.some(cube => !records.some(r => r.id === cube))) return;
     const ticket = epoch.current;
     try {

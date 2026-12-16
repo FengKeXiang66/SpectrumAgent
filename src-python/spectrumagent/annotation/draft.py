@@ -45,7 +45,7 @@ class Class(Input):
 class Region(Input):
     region_id: Annotated[str, Field(pattern=r"^r-[0-9]{4,}$")]
     geometry: Annotated[Polygon | PixelSet, Field(discriminator="type")]
-    source: Literal["manual", "algorithm", "library", "migration", "model"]
+    source: Literal["manual", "algorithm", "library", "migration", "model", "folder"]
     created_at: Nonempty
     provenance: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -107,6 +107,12 @@ def conflict():
     error = DataError("DRAFT_REVISION_CONFLICT", "草稿已变化，请重新读取后提交")
     error.status_code = 409
     return error
+
+
+def folder_suffix(db, suffix):
+    """Only folder imports can extend the working palette without a draft edit."""
+    mapped = {r[0] for r in db.execute('SELECT DISTINCT label_id FROM folder_item')}
+    return bool(suffix) and set(suffix) <= mapped
 
 
 def remap_document(document, labels, old_ids=None):
@@ -181,7 +187,7 @@ class DraftStore:
             resources.ensure(allocation, cube=str(cube_id))
             return self._change_checked(cube_id, revision, change, allocation=allocation)
 
-    def _change_checked(self, cube_id, revision, change, *, allocation=0):
+    def _change_checked(self, cube_id, revision, change, *, allocation=0, on_write=None):
         cube_id = str(cube_id)
         self.registry.get(cube_id)
         if type(revision) is not int or revision < 0:
@@ -207,6 +213,12 @@ class DraftStore:
             elif db.execute("UPDATE annotation_draft SET document_json=?,revision=revision+1,updated_at=? "
                             "WHERE cube_id=? AND revision=?", (text, timestamp, cube_id, revision)).rowcount != 1:
                 raise conflict()
+            if on_write:
+                on_write(db, document, revision + 1)
+            else:
+                from .review import record_edit
+                record_edit(db, cube_id, revision, row[1] if row else None, document,
+                            self.registry.get(cube_id)[0].shape[:2])
         return {"revision": revision + 1, "document": document, "updated_at": timestamp, **result}
 
     def replace(self, cube_id, document, revision):
@@ -221,6 +233,13 @@ class DraftStore:
         if "gesture_ref" in geometry:
             raise invalid("手势引用尚未接入")
         def change(document, next_revision):
+            # Include newly available classes when the first real edit occurs.
+            current = self.empty(cube_id)['classes']
+            if current[:len(document['classes'])] == document['classes']:
+                document['classes'] = current
+            used = {r['region_id'] for r in document['regions']}
+            while f'r-{next_revision:04d}' in used:
+                next_revision += 1
             region = {"region_id": f"r-{next_revision:04d}", "op": op, "geometry": deepcopy(geometry),
                       "source": source, "created_at": now()}
             if provenance is not None:
@@ -255,6 +274,8 @@ class DraftStore:
                 if region["op"] != "add" and {"class_code", "confidence"} & set(patch):
                     raise invalid("uncertain/erase 禁传 class_code/confidence")
                 if "class_code" in patch:
+                    if (region.get("provenance") or {}).get("method") == "automatic_l2":
+                        raise invalid("请在自动标注中展开「修改已采纳类别」，改类后重新完成整图核查")
                     index = next((c["index"] for c in document["classes"] if c["code"] == patch["class_code"]), None)
                     if index is None:
                         raise DataError("LABEL_NOT_FOUND", "项目中没有该类 code")

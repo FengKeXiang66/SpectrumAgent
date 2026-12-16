@@ -79,25 +79,54 @@ class LabelPatch(Input):
         return self
 
 
-class ImportTreeScope(Input):
+class FolderRule(Input):
+    directory: Nonempty
+    label_id: Nonempty | None = None
+    name: Annotated[str, Field(max_length=128)] | None = None
+    exclude: StrictBool = False
+    same_class: StrictBool = False
+
+    @model_validator(mode='after')
+    def unique_mapping(self):
+        if (self.name is not None and (self.label_id or not self.name.strip())
+                or self.exclude and (self.same_class or self.label_id or self.name)):
+            raise ValueError('每行只能选择一种映射或排除')
+        return self
+
+
+class FolderProject(Input):
     project_id: Nonempty
+
+
+class ImportTreeScope(FolderProject):
     root: Nonempty
-    depth: Annotated[int, Field(strict=True, ge=1, le=10)] = 1
+    cube_ids: Annotated[list[Nonempty], Field(min_length=1, max_length=1000)]
+    depth: Annotated[int, Field(strict=True, ge=1, le=10)] | None = None
+    mode: Literal['image', 'prefill'] = 'image'
+    rules: list[FolderRule] = Field(default_factory=list, max_length=1000)
 
-
-class ImportTreeCandidate(Input):
-    directory: Nonempty  # Relative to the guarded root, never a caller-supplied cube list.
-    code: Annotated[str, Field(pattern=r"^[A-Z0-9_]{1,16}$")]
-    name: Nonempty
-    color_hex: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
-    sample_count: Annotated[int, Field(strict=True, ge=0)]
-    reuse: StrictBool
-    needs_naming: StrictBool
-    confirmed: StrictBool = False
+    @model_validator(mode='after')
+    def valid_scope(self):
+        if len(set(self.cube_ids)) != len(self.cube_ids) or len({r.directory for r in self.rules}) != len(self.rules):
+            raise ValueError('图片或目录重复，请重新预览')
+        if self.mode != 'prefill' and any(r.same_class for r in self.rules):
+            raise ValueError('图片赋类不能授权预填')
+        return self
 
 
 class ImportTreeApply(ImportTreeScope):
-    candidates: Annotated[list[ImportTreeCandidate], Field(min_length=1, max_length=1000)]
+    @model_validator(mode='before')
+    @classmethod
+    def require_preview(cls, data):
+        if isinstance(data, dict) and 'candidates' in data:
+            raise DataError('FOLDER_STALE', '旧请求未绑定选择范围和映射，请在数据页重新预览')
+        return data
+
+    preview_token: Annotated[str, Field(pattern=r'^[a-f0-9]{32}\.[a-f0-9]{64}$')]
+
+
+class FolderUndo(FolderProject):
+    batch_id: Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')]
 
 
 class AssignSamples(Input):
@@ -382,6 +411,10 @@ class LabelStore:
                 counts[table] = db.execute(f"UPDATE {table} SET label_id=? WHERE label_id=?",
                                            (str(target_id), str(source_id))).rowcount
             counts["sample_label"] = db.execute("SELECT count(*) FROM sample_label WHERE label_id=?", (str(source_id),)).fetchone()[0]
+            # A preexisting target now also represents the merged source.
+            # A later batch undo may not delete that association.
+            db.execute('''UPDATE folder_item SET live=0 WHERE label_id=? AND cube_id IN
+                          (SELECT cube_id FROM sample_label WHERE label_id=?)''', (str(target_id),str(source_id)))
             # Preserve an existing target association (including its provenance).
             db.execute("INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) "
                        "SELECT project_id,cube_id,?,source,created_at FROM sample_label WHERE label_id=?",
@@ -392,8 +425,11 @@ class LabelStore:
 
     def _import_root(self, root):
         from spectrumagent.storage import guard as storage
+        if '\0' in str(root):
+            raise invalid('root', '根目录路径无效')
         path = Path(root)
-        if not path.is_absolute() or ".." in path.parts:
+        if not path.is_absolute() or ".." in path.parts or any(
+                p.is_symlink() or p.is_junction() for p in (path, *path.parents)):
             raise invalid("root", "根目录必须位于已登记数据根内，不接受相对或遍历路径")
         try:
             path = path.resolve(strict=True)
@@ -413,78 +449,15 @@ class LabelStore:
                         if not child.resolve().is_relative_to(root) or child.is_symlink() or child.is_junction():
                             raise invalid("root", "目录树包含链接，不能用于归类")
                         children.append(child)
+                        if len(children) > 1000:
+                            raise invalid('depth', '候选目录超过 1000 个，请缩小范围')
             folders = sorted(children, key=lambda p: (p.relative_to(root).as_posix().casefold(), p.relative_to(root).as_posix()))
-            if len(folders) > 1000:
-                raise invalid("depth", "候选目录超过 1000 个，请缩小范围")
         return folders
 
-    @staticmethod
-    def _registered_samples(db, project_id, folder):
-        rows = db.execute("SELECT id,payload FROM dataset_registry WHERE project_id=? ORDER BY id", (project_id,))
-        return [row[0] for row in rows if Path(json.loads(row[1])["header_path"]).resolve().is_relative_to(folder)]
+    def import_tree(self, request: ImportTreeScope):
+        from .folders import preview
+        return preview(self, request)
 
-    def import_tree(self, root, depth=1, *, project_id=None):
-        root = self._import_root(root)
-        # Reuse the same strict depth validation for direct service consumers.
-        if type(depth) is not int or not 1 <= depth <= 10:
-            raise invalid("depth", "深度须为 1–10 的整数")
-        with connect_database(self.database) as db:
-            project_id = project_id or db.execute("SELECT id FROM project ORDER BY created_at,id LIMIT 1").fetchone()[0]
-            self.require_project(db, project_id)
-            existing = {code.upper(): color for code, color in db.execute("SELECT code,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL", (project_id,))}
-            folders = self._tree_directories(root, depth)
-            reserved = {folder.name.upper() for folder in folders if re.fullmatch(r"[A-Za-z0-9_]{1,16}", folder.name)}
-            used = set(existing) | reserved | {"BG"}
-            planned, result, serial = set(), [], 1
-            palette = ("#2563eb", "#16a34a", "#d97706", "#9333ea", "#dc2626", "#0891b2")
-            for index, folder in enumerate(folders):
-                needs_naming = re.fullmatch(r"[A-Za-z0-9_]{1,16}", folder.name) is None
-                if needs_naming:
-                    while f"L{serial:03d}" in used:
-                        serial += 1
-                    code = f"L{serial:03d}"
-                    used.add(code)
-                else:
-                    code = folder.name.upper()
-                reuse = code in existing or code in planned
-                planned.add(code)
-                result.append(ImportTreeCandidate(directory=folder.relative_to(root).as_posix(), code=code, name=folder.name,
-                    sample_count=len(self._registered_samples(db, project_id, folder)), color_hex=existing.get(code, palette[index % len(palette)]),
-                    reuse=reuse, needs_naming=needs_naming).model_dump())
-            return result
-
-    def apply_tree(self, candidates, *, project_id, root, depth=1):
-        request = ImportTreeApply(project_id=project_id, root=str(root), depth=depth, candidates=candidates)
-        root = self._import_root(request.root)
-        directories = {folder.relative_to(root).as_posix(): folder for folder in self._tree_directories(root, depth)}
-        with self.lock, connect_database(self.database, timeout=10) as db:
-            db.execute("BEGIN IMMEDIATE")
-            self.require_project(db, project_id)
-            counts = dict(created_labels=0, created_samples=0, skipped=0)
-            seen = set()
-            for candidate in request.candidates:
-                folder = directories.get(candidate.directory)
-                if folder is None or candidate.directory in seen:
-                    raise invalid("candidates.directory", "目录已变化、重复或超出预览范围，请重新预览")
-                seen.add(candidate.directory)
-                needs_naming = re.fullmatch(r"[A-Za-z0-9_]{1,16}", folder.name) is None
-                if needs_naming and not candidate.confirmed:
-                    raise invalid("candidates.confirmed", "占位 code 与名称须经用户确认")
-                samples = self._registered_samples(db, project_id, folder)
-                if len(samples) != candidate.sample_count:
-                    raise invalid("candidates.sample_count", "登记样品数已变化，请重新预览")
-                labels = db.execute("SELECT id FROM label WHERE project_id=? AND upper(code)=? AND deleted_at IS NULL ORDER BY code", (project_id, candidate.code)).fetchall()
-                if len(labels) > 1:
-                    raise invalid("code", "存在大小写冲突的既有 code，请先合并标签")
-                if labels:
-                    label_id = labels[0][0]
-                else:
-                    label_id = insert_label(db, CustomRequest(project_id=project_id, code=candidate.code, name=candidate.name,
-                        color_hex=candidate.color_hex, tree_path="材料"), origin="custom")["id"]
-                    counts["created_labels"] += 1
-                for cube_id in samples:
-                    inserted = db.execute("INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) VALUES (?,?,?,'folder',?)",
-                                          (project_id, cube_id, label_id, now())).rowcount
-                    counts["created_samples"] += inserted
-                    counts["skipped"] += 1 - inserted
-            return counts
+    def apply_tree(self, request: ImportTreeApply):
+        from .folders import apply
+        return apply(self, request)

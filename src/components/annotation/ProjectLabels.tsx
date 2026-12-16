@@ -35,9 +35,13 @@ export default function ProjectLabels({ api = annotations, onOpenData }: { api?:
       setSelected(value => orderedLabels(tree).some(label => label.id === value) ? value : null);
     } finally { setBusy(false); }
   };
-  return <section className="annotation-workbench ui-page" aria-label="S05 标注工作台">
-    <h2>标注工作台</h2>
-    <p>{project ? '可先创建项目标签，也可以在标注图像时添加。输入同名标签将复用已有颜色。' : '请先打开项目。'}</p>
+  return <section className="annotation-workbench ui-page aw-empty" aria-label="标注工作台">
+    <div className="aw-start">
+      <h2>从一张图片开始标注</h2>
+      <p>导入光谱图像后，自动识别物体轮廓，核对类别后再确认保存。</p>
+      <button type="button" className="annotation-primary" onClick={onOpenData}>前往数据页选择图片</button>
+    </div>
+    <p>{project ? '也可以提前添加项目标签。' : '请先打开项目。'}</p>
     {projects.length > 1 && <label>项目<select value={project} disabled={busy} onChange={event => setProject(event.target.value)}>
       {projects.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
     </select></label>}
@@ -49,6 +53,5 @@ export default function ProjectLabels({ api = annotations, onOpenData }: { api?:
       })}
       onDelete={id => mutate(() => api.deleteLabel(id))} />}
     {busy && <p role="status">正在读取标签…</p>}
-    <p>导入数据后，选择图片即可开始标注。</p><button type="button" onClick={onOpenData}>前往数据屏</button>
   </section>;
 }

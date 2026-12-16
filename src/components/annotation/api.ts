@@ -45,16 +45,19 @@ export const requests = {
     ...(onlyUnused ? { only_unused: true } : {}) }),
   mergeLabels: (body: MergeLabels): AnnotationRequest => ({ op: 'merge_labels', body: { source_id: body.source_id, target_id: body.target_id } }),
   importTreePreview: (body: ImportTreeScope): AnnotationRequest => ({ op: 'import_tree_preview', body: treeScope(body) }),
-  importTreeApply: (body: ImportTreeApply): AnnotationRequest => ({ op: 'import_tree_apply', body: { ...treeScope(body), candidates: body.candidates.map(c => ({
-    directory: c.directory, code: c.code, name: c.name, color_hex: c.color_hex, sample_count: c.sample_count,
-    reuse: c.reuse, needs_naming: c.needs_naming, confirmed: c.confirmed })) } }),
+  folderContext: (project_id:string):AnnotationRequest => ({op:'folder_context',body:{project_id}}),
+  folderUndo: (project_id:string,batch_id:string):AnnotationRequest => ({op:'folder_undo',body:{project_id,batch_id}}),
+  importTreeApply: (body: ImportTreeApply): AnnotationRequest => ({ op: 'import_tree_apply', body: {
+    ...treeScope(body), preview_token:body.preview_token } }),
   assignSamples: (body: AssignSamples): AnnotationRequest => ({ op: 'assign_samples', body: { project_id: body.project_id,
     cube_ids: [...body.cube_ids], label_id: body.label_id, source: body.source } }),
   sampleLabels: (projectId?: string): AnnotationRequest => ({ op: 'sample_labels', ...(projectId !== undefined ? { project_id: projectId } : {}) }),
 };
 
 function treeScope(body: ImportTreeScope): ImportTreeScope {
-  return { project_id: body.project_id, root: body.root, ...(body.depth !== undefined ? { depth: body.depth } : {}) };
+  return { project_id: body.project_id, root: body.root, cube_ids:[...body.cube_ids],
+    ...(body.rules ? {rules:body.rules.map(({directory,name,label_id,same_class,exclude})=>
+      ({directory,name,label_id,same_class,exclude}))} : {}), ...(body.mode ? {mode:body.mode}:{}), ...(body.depth !== undefined ? { depth: body.depth } : {}) };
 }
 
 function promptBody(seed: Seed): Seed {
@@ -89,8 +92,25 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
     addLabel: body => forward(requests.addLabel(body)), catalog: () => forward(requests.catalog()),
     patchLabel: (id, body) => forward(requests.patchLabel(id, body)), deleteLabel: (id, onlyUnused) => forward(requests.deleteLabel(id, onlyUnused)),
     mergeLabels: body => forward(requests.mergeLabels(body)), importTreePreview: body => forward(requests.importTreePreview(body)),
+    folderContext: project => forward(requests.folderContext(project)),
+    folderUndo: (project,batch) => forward(requests.folderUndo(project,batch)),
     importTreeApply: body => forward(requests.importTreeApply(body)), assignSamples: body => forward(requests.assignSamples(body)),
     sampleLabels: id => forward(requests.sampleLabels(id)),
   };
 }
 export const annotations = annotationClient();
+
+export type SummaryItem = { cube_id: string; filename: string; issues: string[]; revision: number;
+  overwrite: boolean; classes: Record<string, number>; regions: number; ignored: string[]; uncertain: number };
+export type SaveSummary = { operation: string | null; items: SummaryItem[] };
+export type SaveReceipt = { cube_id: string; saved?: import('./types.ts').Saved; error?: string };
+export const publication = {
+  summary: (id: string, cube_ids: string[], note: string, includeSuggestions = false, batchRef?: string) => invoke<SaveSummary>('annotations_forward',
+    { request: { op: 'auto_summary', id, body: { cube_ids, note: note || null,
+      ...(includeSuggestions ? {include_suggestions:true} : {}), ...(batchRef ? {batch_ref:batchRef} : {}) } } }),
+  cancel: (id: string, cancel_operation: string) => invoke('annotations_forward',
+    { request: { op: 'auto_summary', id, body: { cancel_operation } } }),
+  submit: (id: string, summary: SaveSummary) => invoke<{results: SaveReceipt[]}>('annotations_forward',
+    { request: { op: 'auto_submit', id, body: { operation: summary.operation,
+      revisions: Object.fromEntries(summary.items.map(item => [item.cube_id, item.revision])) } } }),
+};

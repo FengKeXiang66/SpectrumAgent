@@ -18,6 +18,8 @@ const production=ts.transpileModule(`
   const pending=${initializer('pending')};
   const isLastImage=${initializer('isLastImage')};
   const save=${initializer('save')};
+  const cancelSave=${initializer('cancelSave')};
+  const completeSave=${initializer('completeSave')};
   const canNavigate=${initializer('canNavigate')};
   const saveAndNavigate=${initializer('saveAndNavigate')};
   const finishAnnotation=${initializer('finishAnnotation')};
@@ -27,10 +29,13 @@ const production=ts.transpileModule(`
 
 function workbench(options={}){
   return new Function('React','options','pendingImages',`
+    let intent=null;
+    const setIntent=value=>{intent=value},setReviewEpoch=()=>{},datasetScopeCurrent=()=>true;
     const onSaved=options.onSaved;
     const records=[{id:'first',display_name:'第一张',workflow_status:options.firstStatus},{id:'last',display_name:'最后一张'}];
     const id=options.id??'last',record=records.find(r=>r.id===id),batch=options.batch;
     let busy=!!options.busy,ready=options.ready??true,synchronized=true;
+    const awaitingReview=!!options.awaitingReview;
     const hasLabels=options.hasLabels??true,draft=options.draft??null,note=options.note??'';
     const alive={current:true},busyRef={current:busy},postSave={current:null},events=[],errors=[];
     let release,screen='s05';
@@ -57,7 +62,14 @@ function workbench(options={}){
       finally{busyRef.current=false;busy=false;}
     };
     ${production}
-    return {finishAnnotation,saveAndNavigate,onReturnToAssistant,renderNavigation,events,errors,requests,failures,release:()=>release?.(),get screen(){return screen;}};
+    const confirm=async()=>{
+      if(!intent)return;
+      try{
+        const saved=await api.save();
+        await completeSave([{cube_id:id,saved}],saved.export.ok);
+      }catch(error){errors.push(error);}
+    };
+    return {confirm,cancelSave,finishAnnotation,saveAndNavigate,onReturnToAssistant,renderNavigation,events,errors,requests,failures,release:()=>release?.(),get screen(){return screen;}};
   `)(React,options,pendingImages);
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
@@ -68,25 +80,32 @@ test('last image shows one Finish action; earlier images keep Next and Save-and-
   const pending=renderToStaticMarkup(workbench({firstStatus:'need_annotation'}).renderNavigation());
   assert.match(pending,/下一张待标注（另有 1 张）/);
   const earlier=renderToStaticMarkup(workbench({id:'first'}).renderNavigation());
-  assert.match(earlier,/下一张 →/);assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>完成<\/button>/);
+  assert.match(source.text,/aria-label="下一张"[^>]*disabled=\{!canNavigate\(1\)\}/);
+  assert.match(renderToStaticMarkup(workbench({id:'first',awaitingReview:true}).renderNavigation()),/disabled=""[^>]*>保存并下一张/);
+  assert.match(earlier,/保存并下一张 →/);assert.doesNotMatch(earlier,/>完成<\/button>/);
   // The last image is the end of the actual annotation scope, including a single ready image.
   const one=renderToStaticMarkup(workbench({id:'first',batch:{readyCubeIds:['first']}}).renderNavigation());
   assert.match(one,/>完成<\/button>/);
 });
 
+test('canceling the summary never saves or navigates',async()=>{
+  const ui=workbench();ui.finishAnnotation();ui.cancelSave();await ui.confirm();
+  assert.deepEqual(ui.events,[]);assert.deepEqual(ui.requests,[]);
+});
+
 test('Finish saves once, waits for success and returns to the existing assistant screen',async()=>{
   const saved=[];
-  const ui=workbench({defer:true,onSaved:id=>saved.push(id)});ui.finishAnnotation();ui.finishAnnotation();
+  const ui=workbench({defer:true,onSaved:id=>saved.push(id)});ui.finishAnnotation();ui.finishAnnotation();assert.deepEqual(ui.events,[]);void ui.confirm();
   assert.deepEqual(ui.events,['save']);assert.equal(ui.screen,'s05');
   ui.release();await settle();
   assert.deepEqual(saved,['last']);
   assert.deepEqual(ui.events,['save','released','assistant','preprocessing']);assert.equal(ui.screen,'s01');
-  assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['first','last']}},settings:{preserveComposer:true}}]);
+  assert.deepEqual(ui.requests,[{payload:{ui_action:{kind:'annotation_complete',cube_ids:['last']}},settings:{preserveComposer:true}}]);
 });
 
 test('Finish hands off the actual batch scope; ordinary return only opens the assistant',async()=>{
   const ui=workbench({id:'first',batch:{readyCubeIds:['first']}});
-  ui.finishAnnotation();await settle();
+  ui.finishAnnotation();await ui.confirm();await settle();
   assert.deepEqual(ui.requests[0].payload.ui_action.cube_ids,['first']);
   const ordinary=workbench();ordinary.onReturnToAssistant();
   assert.equal(ordinary.screen,'s01');assert.deepEqual(ordinary.requests,[]);
@@ -94,7 +113,7 @@ test('Finish hands off the actual batch scope; ordinary return only opens the as
 
 test('a blocked or pending conversation keeps saved annotations and explains the handoff failure',async()=>{
   for(const options of [{chatBlocked:true},{pending:{kind:'confirmation'}}]){
-    const ui=workbench(options);ui.finishAnnotation();await settle();
+    const ui=workbench(options);ui.finishAnnotation();await ui.confirm();await settle();
     assert.deepEqual(ui.events,['save','released','assistant']);assert.equal(ui.screen,'s01');
     assert.deepEqual(ui.requests,[]);assert.equal(ui.failures[0].type,'failed');
     assert.match(ui.failures[0].detail,/标注已保存/);
@@ -103,19 +122,19 @@ test('a blocked or pending conversation keeps saved annotations and explains the
 
 test('failed save, failed readback or failed JSON projection stays on the last image',async()=>{
   for(const options of [{fail:true},{readFailure:true},{projectionFailure:true}]){
-    const ui=workbench(options);ui.finishAnnotation();await settle();
+    const ui=workbench(options);ui.finishAnnotation();await ui.confirm();await settle();
     assert.deepEqual(ui.events,['save']);assert.equal(ui.screen,'s05');
   }
 });
 
 test('earlier images still save and move forward without returning to the assistant',async()=>{
-  const ui=workbench({id:'first'});ui.saveAndNavigate(1);await settle();
+  const ui=workbench({id:'first'});ui.saveAndNavigate(1);assert.deepEqual(ui.events,[]);await ui.confirm();await settle();
   assert.deepEqual(ui.events,['save','released','navigate:last']);assert.equal(ui.screen,'s05');
 });
 
 test('unfinished, busy, unread or unlabeled images cannot complete or create empty versions',async()=>{
   for(const options of [{draft:{polygon:[[1,1],[2,3],[3,1]]}},{busy:true},{ready:false},{hasLabels:false},{id:'first'}]){
-    const ui=workbench(options);ui.finishAnnotation();await settle();
+    const ui=workbench(options);ui.finishAnnotation();await ui.confirm();await settle();
     assert.deepEqual(ui.events,[]);assert.equal(ui.screen,'s05');
   }
 });

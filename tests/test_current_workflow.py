@@ -53,8 +53,9 @@ def test_current_data_flows_through_processing_training_and_prediction(workspace
     recipe = runner.recipes.create('current-test','当前配方',None,{'steps':[]})
     with TestClient(app,headers={'Authorization':'Bearer '+identity.token}) as client:
         for cube in cubes:
-            # Processing automatically saves current annotations; no confirm or
-            # version identifiers appear in this request.
+            blocked = client.post(f'/api/v1/preprocess/current/datasets/{cube}/run',json={'recipe_id':recipe['id']})
+            assert not blocked.is_success
+            sessions.save(cube)  # Explicit pure manual save.
             response = client.post(f'/api/v1/preprocess/current/datasets/{cube}/run',json={'recipe_id':recipe['id']})
             assert response.status_code == 200, response.text
             assert response.json()['status'] == 'succeeded', response.text
@@ -167,7 +168,7 @@ def test_current_data_flows_through_processing_training_and_prediction(workspace
         # A change with the SAME number of labeled pixels must invalidate a run.
         mask = np.zeros((8,8),bool);mask[0,0] = True
         sessions.edit(cubes[0],mask,action='confirm',label_id=labels[1]['id'])
-        assert next(row for row in current.state()['members'] if row['cube_id']==cubes[0])['status'] == 'need_preprocess'
+        assert next(row for row in current.state()['members'] if row['cube_id']==cubes[0])['status'] == 'need_annotation'
         sessions.save(cubes[0])
         with pytest.raises(ModelingError):
             app.state.training_runs.classify(**body)

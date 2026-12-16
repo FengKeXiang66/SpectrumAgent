@@ -132,22 +132,12 @@ class LabelMerge(ToolInput):
 class TreeScope(ToolInput):
     project_id: Reference
     root: Annotated[str,Field(min_length=1)]
+    cube_ids: Annotated[list[Reference],Field(min_length=1,max_length=1000)]
     depth: Annotated[int,Field(ge=1,le=10)] = 1
 
 
-class TreeCandidate(ToolInput):
-    directory: Annotated[str,Field(min_length=1)]
-    code: Annotated[str,Field(pattern=r'^[A-Z0-9_]{1,16}$')]
-    name: Annotated[str,Field(min_length=1)]
-    color_hex: Annotated[str,Field(pattern=r'^#[0-9a-fA-F]{6}$')]
-    sample_count: Annotated[int,Field(ge=0)]
-    reuse: bool
-    needs_naming: bool
-    confirmed: bool = False
-
-
 class TreeApply(TreeScope):
-    candidates: Annotated[list[TreeCandidate],Field(min_length=1,max_length=1000)]
+    preview_token: Annotated[str,Field(min_length=97,max_length=97)]
 
 
 class SampleLabels(ToolInput):
@@ -348,13 +338,18 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
         return {'target_id':row['target']['id'],**{'references_'+k:v for k,v in row['references'].items()}}
 
     def tree_preview(args):
-        rows=labels().import_tree(args.root,args.depth,project_id=args.project_id)
-        out={'count':len(rows)}
-        for i,row in enumerate(rows,1):out.update({f'item_{i}_{k}':v for k,v in row.items()})
+        from spectrumagent.annotation.labels import ImportTreeScope
+        plan = labels().import_tree(ImportTreeScope(**args.model_dump()))
+        rows = plan['candidates']
+        out = dict(count=len(rows), matched=plan['matched'], preview_token=plan['preview_token'])
+        for i,row in enumerate(rows,1):
+            out.update({f'item_{i}_{k}':row[k] for k in ('directory','name','code','sample_count','reason','conflict')})
         return out
 
     def tree_apply(args):
-        return labels().apply_tree([c.model_dump() for c in args.candidates],project_id=args.project_id,root=args.root,depth=args.depth)
+        # Only the data page can collect per-directory confirmation for prefill.
+        from spectrumagent.annotation.labels import ImportTreeApply
+        return labels().apply_tree(ImportTreeApply(**args.model_dump()))
 
     def sample_labels(args):
         if args.label_id:

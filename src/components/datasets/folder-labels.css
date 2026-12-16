@@ -1,0 +1,26 @@
+.folder-labels {
+  width:min(980px,94vw); max-height:88vh; padding:0; border:1px solid #ccd8df; border-radius:14px;
+  background:#fff; color:#19354a; box-shadow:0 18px 60px #16334b35; font:inherit; font-size:14px;
+}
+.folder-labels[open] { display:flex; flex-direction:column; }
+.folder-labels::backdrop { background:#10283d66; }
+.folder-labels header,.folder-labels footer,.folder-batch,.folder-mode { display:flex;gap:12px;align-items:center; }
+.folder-labels header,.folder-labels footer { padding:16px 22px;justify-content:space-between;flex-wrap:wrap; }
+.folder-labels header { border-bottom:1px solid #e3eaf0; }
+.folder-labels h2 { font-size:18px;margin:0; }
+.folder-labels footer { border-top:1px solid #d9e5ed; background:#f5f9fc; }
+.folder-labels footer span,.folder-batch span { flex:1; overflow-wrap:anywhere; }
+.folder-labels main { display:block; padding:12px 22px 20px;overflow:auto;min-height:0; }
+.folder-labels fieldset { min-width:0; padding:0; border:0; }
+.folder-labels summary { cursor:pointer; color:#236384; margin:6px 0; }
+.folder-batch { padding:8px 0; border-bottom:1px solid #e4edf3; }
+.folder-labels small,.folder-labels code,.folder-labels p { display:block; color:#536d7f; overflow-wrap:anywhere; margin:4px 0 10px; line-height:1.55; }
+.folder-config { display:grid;grid-template-columns:minmax(0,1fr) 170px;gap:14px;margin:14px 0; }
+.folder-labels select,.folder-labels input:not([type]) { box-sizing:border-box; display:block;margin:4px 0;width:100%; min-width:0;max-width:100%; padding:6px;border:1px solid #c0d1dd;border-radius:6px;background:white;color:inherit; }
+.folder-labels table { width:100%; min-width:0; border-collapse:collapse; table-layout:fixed; margin-top:12px; }
+.folder-labels th,.folder-labels td { text-align:left; padding:9px;overflow-wrap:anywhere;white-space:normal; border-bottom:1px solid #e4edf3; }
+.folder-labels th { background:#f0f6fa; }
+.folder-labels td i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+.folder-labels [role=alert] { color:#a54322; }
+.folder-labels button.folder-apply { background:#176e88; color:white; border-color:#176e88; }
+.folder-labels button:disabled { opacity:.48; }

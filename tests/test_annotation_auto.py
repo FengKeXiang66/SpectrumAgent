@@ -138,8 +138,19 @@ def test_real_http_candidates_preview_review_save_restart_and_idempotency(auto, 
         assert provenance['segmentation_model']['weight_hash'] == 'b'*64
         assert provenance['original_rows'] and provenance['edge_trim']['radius'] == 1
         saved = client.post(f'/api/v1/datasets/{cube}/annotations/save', json={})
-        assert saved.status_code == 200, saved.text
-        assert service.sessions.read_version(saved.json()['id'])['document'] == document
+        assert saved.status_code >= 400
+        checked = client.post(root+'/decide',json=dict(action='checked',job_ref=ref,revision=2))
+        assert checked.is_success, checked.text
+        summary = client.post(root+'/summary', json=dict(cube_ids=[cube])).json()
+        assert summary['operation'], summary
+        assert summary['items'][0]['classes'] == {'PP': 2}
+        body = dict(operation=summary['operation'], revisions={cube:checked.json()['revision']})
+        response = client.post(root+'/submit', json=body)
+        assert response.is_success, response.text
+        result = response.json()['results'][0]
+        assert 'saved' in result, result
+        assert service.sessions.read_version(result['saved']['id'])['document'] == document
+        assert client.post(root+'/submit', json=body).json() == response.json()
     restarted = create_app(workspace, EngineIdentity())
     recovered = restarted.state.automatic_annotation.read(cube, ref)
     assert [c['status'] for c in recovered['candidates']] == ['accepted', 'accepted']
@@ -179,14 +190,14 @@ def test_revision_source_reject_and_undo_rules(auto):
     assert caught.value.code == 'DRAFT_REVISION_CONFLICT'
     service.sessions.undo(cube)
     accepted.revision = service.sessions._state(cube).revision
-    with pytest.raises(DataError) as consumed:
-        service.review(cube, accepted)
-    assert consumed.value.code == 'AUTO_ALREADY_REVIEWED'
+    assert service.read(cube)['candidates'][0]['status'] == 'pending'
+    assert service.review(cube, accepted)['status'] == 'accepted'
+    accepted.revision = service.sessions._state(cube).revision
     rejected = AutoReview(job_ref=ref, candidate_ref=second['candidate_ref'], revision=accepted.revision, action='reject')
     before = service.sessions._state(cube).revision
     assert service.review(cube, rejected)['status'] == 'rejected'
     assert service.review(cube, rejected)['status'] == 'rejected'
-    assert service.sessions._state(cube).revision == before
+    assert service.sessions._state(cube).revision == before + 1
 
 
 def test_background_cancel_is_responsive_and_never_writes_labels(auto, monkeypatch):

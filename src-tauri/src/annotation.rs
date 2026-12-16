@@ -53,12 +53,18 @@ pub enum AnnotationRequest {
     PreparationCancel { id: String, body: Value },
     PreparationRetry { id: String, body: Value },
     AutoPick { id: String, body: Value },
+    AutoEvaluation { id: String, body: Value },
+    AutoStandards { id: String, body: Value },
+    AutoReferences { id: String, body: Value },
     AutoModels { id: String },
     AutoStart { id: String, body: Value },
     AutoRead { id: String, body: Value },
     AutoCancel { id: String, body: Value },
     AutoPreview { id: String, body: Value },
     AutoReview { id: String, body: Value },
+    AutoDecide { id: String, body: Value },
+    AutoSummary { id: String, body: Value },
+    AutoSubmit { id: String, body: Value },
     SamStatus {},
     SamView { id: String, body: Value },
     SamPredict { id: String, body: Value },
@@ -152,6 +158,8 @@ pub enum AnnotationRequest {
     PatchLabel { label_id: String, body: Value },
     DeleteLabel { label_id: String, #[serde(default)] confirm: bool, #[serde(default)] only_unused: bool },
     MergeLabels { body: Value },
+    FolderContext { body: Value },
+    FolderUndo { body: Value },
     ImportTreePreview { body: Value },
     ImportTreeApply { body: Value },
     AssignSamples { body: Value },
@@ -167,28 +175,69 @@ struct MergeLabelsBody { source_id: String, target_id: String }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FolderContext { project_id: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderUndo { project_id: String, batch_id: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TreeRule {
+    directory: String,
+    label_id: Option<String>,
+    name: Option<String>,
+    #[serde(default)]
+    exclude: bool,
+    #[serde(default)]
+    same_class: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TreeScope {
     project_id: String, root: String,
+    cube_ids: Vec<String>,
     #[serde(default, deserialize_with = "optional_present")]
     depth: Option<u8>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TreeCandidate {
-    directory: String, code: String, name: String, color_hex: String,
-    sample_count: u64, reuse: bool, needs_naming: bool,
+    #[serde(default, deserialize_with = "optional_present")]
+    mode: Option<String>,
     #[serde(default)]
-    confirmed: bool,
+    rules: Vec<TreeRule>,
+    #[serde(default, deserialize_with = "optional_present")]
+    preview_token: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TreeApply {
-    project_id: String, root: String,
-    #[serde(default, deserialize_with = "optional_present")]
-    depth: Option<u8>,
-    candidates: Vec<TreeCandidate>,
+fn hex_id(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_plan(body: &Value, apply: bool) -> Result<bool, ForwardError> {
+    let b: TreeScope = label_body(body)?;
+    let mut ids = std::collections::HashSet::new();
+    for id in &b.cube_ids {
+        uuid(id, "INVALID_DATASET_ID")?;
+        if !ids.insert(id) { return Ok(false); }
+    }
+    let mut paths = std::collections::HashSet::new();
+    for rule in &b.rules {
+        let path = &rule.directory;
+        if !paths.insert(path) || path.contains(['\\', ':', '\0'])
+            || (path != "." && path.split('/').any(|p| p.is_empty() || p == "." || p == ".."))
+            || (rule.same_class && b.mode.as_deref() != Some("prefill"))
+            || (rule.exclude && (rule.same_class || rule.label_id.is_some() || rule.name.is_some()))
+            || rule.name.as_ref().is_some_and(|n| n.trim().is_empty() || rule.label_id.is_some())
+        { return Ok(false); }
+        if let Some(id) = &rule.label_id { uuid(id, "INVALID_LABEL_ID")?; }
+    }
+    let token_ok = match (&b.preview_token, apply) {
+        (None, false) => true,
+        (Some(t), true) => t.split_once('.').is_some_and(|(id, hash)| hex_id(id, 32) && hex_id(hash, 64)),
+        _ => false,
+    };
+    Ok(tree_scope(&b.project_id, &b.root, b.depth)? && token_ok
+        && (1..=1000).contains(&ids.len()) && b.rules.len() <= 1000
+        && matches!(b.mode.as_deref(), None | Some("image" | "prefill")))
 }
 
 #[derive(Deserialize)]
@@ -249,8 +298,8 @@ impl AnnotationRequest {
         match self {
             Self::PreparationStart { id, .. } | Self::PreparationRead { id, .. }
             | Self::PreparationCancel { id, .. } | Self::PreparationRetry { id, .. }
-            | Self::AutoPick { id, .. } | Self::AutoModels { id } | Self::AutoStart { id, .. } | Self::AutoRead { id, .. }
-            | Self::AutoCancel { id, .. } | Self::AutoPreview { id, .. } | Self::AutoReview { id, .. } => Some(id),
+            | Self::AutoEvaluation { id, .. } | Self::AutoStandards { id, .. } | Self::AutoReferences { id, .. } | Self::AutoPick { id, .. } | Self::AutoModels { id } | Self::AutoStart { id, .. } | Self::AutoRead { id, .. }
+            | Self::AutoCancel { id, .. } | Self::AutoPreview { id, .. } | Self::AutoReview { id, .. } | Self::AutoDecide { id, .. } | Self::AutoSummary { id, .. } | Self::AutoSubmit { id, .. } => Some(id),
             Self::SamView { id, .. } | Self::SamPredict { id, .. } | Self::SamTrim { id, .. } | Self::SamAccept { id, .. } | Self::SamReject { id, .. } => Some(id),
             Self::SamStatus {} => None,
             Self::Superpixels { id, .. }
@@ -266,7 +315,7 @@ impl AnnotationRequest {
             | Self::Current { id } => Some(id),
             Self::Projects {} | Self::Labels { .. } | Self::AddLabel { .. } | Self::Catalog {}
             | Self::PatchLabel { .. } | Self::DeleteLabel { .. } | Self::MergeLabels { .. }
-            | Self::ImportTreePreview { .. } | Self::ImportTreeApply { .. }
+            | Self::FolderContext { .. } | Self::FolderUndo { .. } | Self::ImportTreePreview { .. } | Self::ImportTreeApply { .. }
             | Self::AssignSamples { .. } | Self::SampleLabels { .. } => {
                 None
             }
@@ -281,8 +330,8 @@ impl AnnotationRequest {
             Self::AutoModels { .. } => true,
             Self::PreparationStart { body, .. } | Self::PreparationRead { body, .. }
             | Self::PreparationCancel { body, .. } | Self::PreparationRetry { body, .. }
-            | Self::AutoPick { body, .. } | Self::AutoStart { body, .. } | Self::AutoRead { body, .. } | Self::AutoCancel { body, .. }
-            | Self::AutoPreview { body, .. } | Self::AutoReview { body, .. } =>
+            | Self::AutoEvaluation { body, .. } | Self::AutoStandards { body, .. } | Self::AutoReferences { body, .. } | Self::AutoPick { body, .. } | Self::AutoStart { body, .. } | Self::AutoRead { body, .. } | Self::AutoCancel { body, .. }
+            | Self::AutoPreview { body, .. } | Self::AutoReview { body, .. } | Self::AutoDecide { body, .. } | Self::AutoSummary { body, .. } | Self::AutoSubmit { body, .. } =>
                 body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::SamView { body, .. } | Self::SamPredict { body, .. } | Self::SamTrim { body, .. } | Self::SamAccept { body, .. } | Self::SamReject { body, .. } => body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::Superpixels {
@@ -353,24 +402,22 @@ impl AnnotationRequest {
                 uuid(&b.target_id, "INVALID_LABEL_ID")?;
                 !b.source_id.eq_ignore_ascii_case(&b.target_id)
             }
-            Self::ImportTreePreview { body } => {
-                let b: TreeScope = label_body(body)?;
-                tree_scope(&b.project_id, &b.root, b.depth)?
+            Self::FolderContext { body } => {
+                let b: FolderContext = label_body(body)?;
+                uuid(&b.project_id, "INVALID_PROJECT_ID")?;
+                true
             }
+            Self::FolderUndo { body } => {
+                let b: FolderUndo = label_body(body)?;
+                uuid(&b.project_id, "INVALID_PROJECT_ID")?;
+                hex_id(&b.batch_id, 32)
+            }
+            Self::ImportTreePreview { body } => valid_plan(body, false)?,
             Self::ImportTreeApply { body } => {
-                let b: TreeApply = label_body(body)?;
-                tree_scope(&b.project_id, &b.root, b.depth)? && (1..=1000).contains(&b.candidates.len())
-                    && b.candidates.iter().all(|c| {
-                        // Read metadata fields too: their types are checked by serde,
-                        // counts/reuse are rechecked against the database on apply.
-                        let _ = (c.sample_count, c.reuse);
-                        !c.directory.is_empty() && !std::path::Path::new(&c.directory).is_absolute()
-                            && !c.directory.contains(['\\', ':', '\0'])
-                            && !c.directory.split('/').any(|s| s == ".." || s == "." || s.is_empty())
-                            && (1..=16).contains(&c.code.len())
-                            && c.code.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                            && !c.name.trim().is_empty() && color(&c.color_hex) && (!c.needs_naming || c.confirmed)
-                    })
+                if body.get("preview_token").is_none() || body.get("cube_ids").is_none() {
+                    return Err(ForwardError::new("FOLDER_STALE", "缺少范围或预览凭据，请重新预览"));
+                }
+                valid_plan(body, true)?
             }
             Self::AssignSamples { body } => {
                 let b: AssignSamplesBody = label_body(body)?;
@@ -411,10 +458,12 @@ impl AnnotationRequest {
                 url.set_path(&format!("/api/v1/datasets/{id}/annotations/auto/models"));
                 return Ok((url, Method::GET, None));
             }
-            Self::AutoPick { id, body } | Self::AutoStart { id, body } | Self::AutoRead { id, body } | Self::AutoCancel { id, body }
-            | Self::AutoPreview { id, body } | Self::AutoReview { id, body } => {
-                let action = match self { Self::AutoPick { .. } => "pick", Self::AutoStart { .. } => "start", Self::AutoRead { .. } => "read",
-                    Self::AutoCancel { .. } => "cancel", Self::AutoPreview { .. } => "preview", _ => "review" };
+            Self::AutoEvaluation { id, body } | Self::AutoStandards { id, body } | Self::AutoReferences { id, body } | Self::AutoPick { id, body } | Self::AutoStart { id, body } | Self::AutoRead { id, body } | Self::AutoCancel { id, body }
+            | Self::AutoPreview { id, body } | Self::AutoReview { id, body } | Self::AutoDecide { id, body } | Self::AutoSummary { id, body } | Self::AutoSubmit { id, body } => {
+                let action = match self { Self::AutoEvaluation { .. } => "evaluation", Self::AutoStandards { .. } => "standards", Self::AutoReferences { .. } => "references", Self::AutoPick { .. } => "pick", Self::AutoStart { .. } => "start", Self::AutoRead { .. } => "read",
+                    Self::AutoCancel { .. } => "cancel", Self::AutoPreview { .. } => "preview",
+                    Self::AutoDecide { .. } => "decide", Self::AutoSummary { .. } => "summary",
+                    Self::AutoSubmit { .. } => "submit", _ => "review" };
                 url.set_path(&format!("/api/v1/datasets/{id}/annotations/auto/{action}"));
                 return Ok((url, Method::POST, Some(body.clone())));
             }
@@ -464,6 +513,14 @@ impl AnnotationRequest {
             }
             Self::MergeLabels { body } => {
                 url.set_path("/api/v1/labels/merge");
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
+            Self::FolderContext { body } | Self::FolderUndo { body } => {
+                url.set_path(if matches!(self, Self::FolderUndo { .. }) {
+                    "/api/v1/labels/import-tree/undo"
+                } else {
+                    "/api/v1/labels/import-tree/context"
+                });
                 return Ok((url, Method::POST, Some(body.clone())));
             }
             Self::ImportTreePreview { body } => {
@@ -519,12 +576,13 @@ impl AnnotationRequest {
 
 pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
-    let sam = matches!(request, AnnotationRequest::SamView { .. } | AnnotationRequest::SamPredict { .. });
-    let client = crate::http_client::shared(if sam { "sam-local" } else { "domain-short" }, || Client::builder()
+    let long_request = matches!(request, AnnotationRequest::SamView { .. } | AnnotationRequest::SamPredict { .. }
+        | AnnotationRequest::AutoEvaluation { .. } | AnnotationRequest::AutoStandards { .. } | AnnotationRequest::AutoReferences { .. } | AnnotationRequest::ImportTreePreview { .. } | AnnotationRequest::ImportTreeApply { .. });
+    let client = crate::http_client::shared(if long_request { "sam-local" } else { "domain-short" }, || Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(500))
-        .timeout(Duration::from_secs(if sam { 180 } else { 30 })))
+        .timeout(Duration::from_secs(if long_request { 180 } else { 30 })))
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
     if let Some(body) = body {
@@ -617,15 +675,40 @@ mod tests {
         assert!(super::parse_request(json!({"op":"sam_status","url":"https://example.com"})).is_err());
     }
     #[test]
+    fn l2_evidence_and_split_stay_on_existing_routes() {
+        let id = "10000000-0000-4000-8000-000000000001";
+        for (action, payload) in [
+            ("preview", json!({"job_ref":"j","mode":"spectra","candidate_ref":"c"})),
+            ("preview", json!({"job_ref":"j","mode":"thumbnails","candidates":["c"]})),
+            ("review", json!({"job_ref":"j","action":"split","axis":"y","position":40,"revision":3})),
+        ] {
+            let input = json!({"op":format!("auto_{action}"),"id":id,"body":payload});
+            let (url, method, body) = super::parse_request(input).unwrap().destination(12345).unwrap();
+            assert_eq!(url.path(),format!("/api/v1/datasets/{id}/annotations/auto/{action}"));
+            assert_eq!(method, reqwest::Method::POST);
+            assert_eq!(body,Some(payload));
+        }
+    }
+
+    #[test]
     fn automatic_routes_are_bounded_to_dataset_annotations() {
         let id = "10000000-0000-4000-8000-000000000001";
-        for action in ["start", "read", "cancel", "preview", "review", "pick"] {
+        for action in ["start", "read", "cancel", "preview", "review", "pick", "decide", "summary", "submit"] {
             let request = super::parse_request(json!({"op": format!("auto_{action}"), "id":id,"body":{}})).unwrap();
             let (url, method, body) = request.destination(12345).unwrap();
             assert_eq!(url.path(), format!("/api/v1/datasets/{id}/annotations/auto/{action}"));
             assert_eq!(method, reqwest::Method::POST);
             assert_eq!(body, Some(json!({})));
         }
+        let evaluation = super::parse_request(json!({"op":"auto_evaluation","id":id,"body":{"action":"read"}})).unwrap();
+        assert!(evaluation.destination(9221).unwrap().0.path().ends_with("/auto/evaluation"));
+        assert!(super::parse_request(json!({"op":"auto_evaluation","id":id,"body":[]})).is_err());
+        let csv = super::parse_request(json!({"op":"auto_standards","id":id,"body":{"action":"current"}})).unwrap();
+        assert!(csv.destination(9221).unwrap().0.path().ends_with("/auto/standards"));
+        assert!(super::parse_request(json!({"op":"auto_standards","id":id,"body":[]})).is_err());
+        let refs = super::parse_request(json!({"op":"auto_references","id":id,"body":{"action":"catalog"}})).unwrap();
+        assert!(refs.destination(9221).unwrap().0.path().ends_with("/auto/references"));
+        assert!(super::parse_request(json!({"op":"auto_references","id":id,"body":[]})).is_err());
         let request = super::parse_request(json!({"op":"auto_models","id":id})).unwrap();
         assert_eq!(request.destination(12345).unwrap().1, reqwest::Method::GET);
         assert!(super::parse_request(json!({"op":"auto_read","id":"../other","body":{}})).is_err());
@@ -1278,19 +1361,46 @@ mod tests {
     }
 
     #[test]
+    fn folder_plan_requires_exact_scope_and_signed_application() -> Result<(), ForwardError> {
+        let root = std::env::temp_dir().to_string_lossy().into_owned();
+        let plan = json!({"project_id":ID,"root":root,"cube_ids":[ID],"mode":"prefill",
+            "rules":[{"directory":"批次A/PP","label_id":ID,"same_class":true}]});
+        let send = |op: &str, body: Value| parse_request(json!({"op":op,"body":body}));
+        for (op, suffix, body) in [
+            ("folder_context","context",json!({"project_id":ID})),
+            ("folder_undo","undo",json!({"project_id":ID,"batch_id":"a".repeat(32)})),
+            ("import_tree_preview","preview",plan.clone()),
+        ] {
+            let (url, method, posted) = send(op, body.clone())?.destination(4321)?;
+            assert_eq!(url.path(), format!("/api/v1/labels/import-tree/{suffix}"));
+            assert_eq!(method, Method::POST);
+            assert_eq!(posted, Some(body));
+        }
+        assert!(send("import_tree_apply", plan.clone()).is_err());
+        for ids in [json!([]), json!([ID,ID]), json!(vec![ID;1001])] {
+            let mut changed = plan.clone();
+            changed["cube_ids"] = ids;
+            assert!(send("import_tree_preview", changed).is_err());
+        }
+        let mut bad = plan;
+        bad["rules"][0]["directory"] = json!("../escape");
+        assert!(send("import_tree_preview", bad).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn label_automation_uses_fixed_management_routes() -> Result<(), ForwardError> {
         let other = "00000000-0000-0000-0000-000000000002";
         let root = std::env::temp_dir().to_string_lossy().into_owned();
-        let candidate = json!({"directory":"PE","code":"PE","name":"聚乙烯","color_hex":"#112233",
-            "sample_count":1,"reuse":true,"needs_naming":false,"confirmed":false});
+        let token = format!("{}.{}", "a".repeat(32), "b".repeat(64));
         for (request, path, method, body) in [
             (json!({"op":"patch_label","label_id":ID,"body":{"name":"新名","shortcut_key":null}}), format!("/api/v1/labels/{ID}"), Method::PATCH, Some(json!({"name":"新名","shortcut_key":null}))),
             (json!({"op":"delete_label","label_id":ID}), format!("/api/v1/labels/{ID}"), Method::DELETE, Some(json!({"confirm":false}))),
             (json!({"op":"delete_label","label_id":ID,"confirm":true}), format!("/api/v1/labels/{ID}"), Method::DELETE, Some(json!({"confirm":true}))),
             (json!({"op":"delete_label","label_id":ID,"confirm":true,"only_unused":true}), format!("/api/v1/labels/{ID}"), Method::DELETE, Some(json!({"confirm":true,"only_unused":true}))),
             (json!({"op":"merge_labels","body":{"source_id":ID,"target_id":other}}), "/api/v1/labels/merge".into(), Method::POST, Some(json!({"source_id":ID,"target_id":other}))),
-            (json!({"op":"import_tree_preview","body":{"project_id":ID,"root":root,"depth":1}}), "/api/v1/labels/import-tree/preview".into(), Method::POST, Some(json!({"project_id":ID,"root":root,"depth":1}))),
-            (json!({"op":"import_tree_apply","body":{"project_id":ID,"root":root,"candidates":[candidate]}}), "/api/v1/labels/import-tree/apply".into(), Method::POST, Some(json!({"project_id":ID,"root":root,"candidates":[candidate]}))),
+            (json!({"op":"import_tree_preview","body":{"project_id":ID,"root":root,"depth":1,"cube_ids":[ID]}}), "/api/v1/labels/import-tree/preview".into(), Method::POST, Some(json!({"project_id":ID,"root":root,"depth":1,"cube_ids":[ID]}))),
+            (json!({"op":"import_tree_apply","body":{"project_id":ID,"root":root,"cube_ids":[ID],"preview_token":token}}), "/api/v1/labels/import-tree/apply".into(), Method::POST, Some(json!({"project_id":ID,"root":root,"cube_ids":[ID],"preview_token":token}))),
             (json!({"op":"assign_samples","body":{"project_id":ID,"cube_ids":[ID],"label_id":other,"source":"dialog"}}), "/api/v1/labels/assign-samples".into(), Method::POST, Some(json!({"project_id":ID,"cube_ids":[ID],"label_id":other,"source":"dialog"}))),
             (json!({"op":"sample_labels"}), "/api/v1/sample-labels".into(), Method::GET, None),
         ] {

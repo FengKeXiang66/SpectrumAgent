@@ -25,7 +25,7 @@ def confirmed_cube_ids(db):
         'JOIN dataset_registry r ON r.id=c.cube_id '
         'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
         'JOIN annotation_version v ON v.id=c.annotation_version_id '
-        'WHERE r.project_id=? AND v.labeled_pixels>0 ORDER BY r.rowid', (current_project(db),))]
+        'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current_project(db),))]
 
 
 @contextmanager
@@ -105,7 +105,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         with _sample_diagnostic(safe_name(names_by_id.get(cube))), lease, sessions._lock, connect_database(dialogue.database) as db:
             row = db.execute('SELECT v.snapshot_ref,c.draft_revision,d.revision FROM annotation_confirmation_state c '
                 'JOIN annotation_version v ON v.id=c.annotation_version_id '
-                'JOIN annotation_draft d ON d.cube_id=c.cube_id WHERE c.cube_id=?', (cube,)).fetchone()
+                'JOIN annotation_draft d ON d.cube_id=c.cube_id WHERE c.cube_id=? '
+                'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)', (cube,)).fetchone()
             if not row or row[1] != row[2]:
                 raise DataError('ANNOTATION_REQUIRED', '选中的图片有未保存的标注，请保存后重新建立训练方案。')
             base = sessions.paths.snapshots.resolve()

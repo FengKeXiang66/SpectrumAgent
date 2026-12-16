@@ -17,6 +17,8 @@ export default function LabelPanel({ labels, selectedId, disabled, allowSelectio
   const existing = labels.find(label => label.name.toLowerCase() === name.trim().toLowerCase());
   const similar = similarColors(suggested, labels);
   const [pending, setPending] = useState(false), [deleting, setDeleting] = useState<string | null>(null);
+  const [manage, setManage] = useState(false);
+  const [creating, setCreating] = useState(false);
   const locked = disabled || pending;
   const dialog = useRef<HTMLDialogElement>(null);
   const deletingLabel = labels.find(label => label.id === deleting);
@@ -30,25 +32,31 @@ export default function LabelPanel({ labels, selectedId, disabled, allowSelectio
     catch (failure) { setError(describeAnnotationError(failure)); }
     finally { setPending(false); }
   };
-  return <section className="annotation-card" aria-label="项目标签">
-    <h3>标签</h3>
+  return <section className="annotation-card aw-labels" aria-label="项目标签">
+    <div className="aw-label-title">
+      <h3>项目标签</h3>
+      {!!labels.length && <>
+        <button type="button" disabled={locked} onClick={() => setManage(!manage)}>{manage ? '完成管理' : '管理'}</button>
+        <button type="button" disabled={locked} onClick={() => setCreating(!creating)}>{creating ? '取消' : '＋ 添加'}</button>
+      </>}
+    </div>
     <div className="annotation-labels">
       {labels.map(label => <div key={label.id} className="annotation-label-row"><button type="button"
         className={selectedId === label.id ? 'annotation-label selected' : 'annotation-label'}
         disabled={pending || (disabled && !allowSelection)} aria-pressed={selectedId === label.id} onClick={() => onSelect(label.id)}>
         <i className="annotation-swatch" style={{ backgroundColor: label.color_hex }} />
         <span className="annotation-label-name">{label.name}</span>
-      </button><button type="button" className="annotation-label-delete" disabled={locked}
-        aria-label={`删除标签 ${label.name}`} onClick={() => { setDeleting(label.id); setError(''); }}>删除</button>
+      </button>{manage && <button type="button" className="annotation-label-delete" disabled={locked}
+        aria-label={`删除标签 ${label.name}`} onClick={() => { setDeleting(label.id); setError(''); }}>删除</button>}
       </div>)}
     </div>
-    {!labels.length && <p className="annotation-hint">先为当前项目添加标签，再选取图像区域。</p>}
-    <form className="annotation-add-label" aria-label="添加项目标签" onKeyDown={event => event.stopPropagation()}
+    {!labels.length && <p className="annotation-hint">添加一个类别，例如 PP 或 PE。</p>}
+    {(!labels.length || creating) && <form className="annotation-add-label" aria-label="添加项目标签" onKeyDown={event => event.stopPropagation()}
       onSubmit={async event => {
         event.preventDefault();
         if (locked || !name.trim()) return;
         setPending(true); setError('');
-        try { await onCreate(name.trim(), suggested); setName(''); setColor(''); }
+        try { await onCreate(name.trim(), suggested); setName(''); setColor(''); setCreating(false); }
         catch (failure) { setError(describeAnnotationError(failure)); }
         finally { setPending(false); }
       }}>
@@ -58,7 +66,7 @@ export default function LabelPanel({ labels, selectedId, disabled, allowSelectio
         disabled={locked || !!existing} onChange={event => setColor(event.target.value)} />
       <button type="submit" disabled={locked || !name.trim()}>{existing ? '选用已有标签' : '添加并选中'}</button>
       {!existing && !!similar.length && <small>颜色与“{similar[0].name}”相近，可换色以便区分。</small>}
-    </form>
+    </form>}
     {error && <p role="alert" className="annotation-error">{error}</p>}
     {deletingLabel && <dialog ref={dialog} className="annotation-label-confirm" aria-labelledby="delete-label-title"
       onKeyDown={event => event.stopPropagation()} onCancel={event => { if (pending) event.preventDefault(); else setDeleting(null); }}>

@@ -557,7 +557,7 @@ class DatasetIntake:
                 if state['imported_ids']:
                     remaining = len(state['imported_ids']) - len(state['ready_ids'])
                     next_step = (f'标签类别已就绪，尚有 {remaining} 个样品未保存区域标注。点击“开始数据标注”进入工作台，'
-                                 '在工作台内选择标注等级和工具，核对区域与类别后保存。' if remaining else
+                                 '点「开始自动标注」，核对区域与类别后确认保存。' if remaining else
                                  '本批样品已有可用区域标注，下一步可在对话中配置预处理与训练；也可调整区域。')
                 else:
                     next_step = '导入图片后即可使用这些标签进行标注。'
@@ -577,9 +577,9 @@ class DatasetIntake:
                 store.save_context(sid, context)
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
-                answer = finish(f'开始数据标注：本次范围为已导入的 {len(targets)} 个样品。'
-                    '请在工作台内选择标注等级和工具。'
-                    '创建标签本身不会产生区域标注，核对区域与类别后请保存。')
+                answer = finish(f'开始数据标注，本次范围为已导入的 {len(targets)} 个样品。'
+                    '工作台默认只处理当前图片。点「开始自动标注」生成区域，需要批量处理时先调整「处理范围」。'
+                    '创建标签本身不会产生区域标注，请核对区域与类别后确认保存。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return

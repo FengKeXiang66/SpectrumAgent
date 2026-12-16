@@ -346,7 +346,15 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
             </div>
-          </li>,entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='annotations.open'&&typeof entry.data.result_summary.cube_id==='string'&&
+          </li>,entry.event==='step'&&entry.data.status==='ok'&&
+            ((entry.data.tool==='workspace.save_annotation' && entry.data.result_summary.status==='review_required') ||
+             (entry.data.tool==='workspace.preprocess' && typeof entry.data.result_summary.review_cube_id==='string')) &&
+            <li key={`review:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
+              <p>请先核查标注并在工作台点击确认保存。</p>
+              <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation(
+                [String(entry.data.result_summary.review_cube_id ?? entry.data.result_summary.cube_id)],
+                entry.data.result_summary.annotation_method==='sam'?'sam':'automatic')}>返回核查</button>
+            </div></li>,entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='annotations.open'&&typeof entry.data.result_summary.cube_id==='string'&&
             <li key={`annotation-open:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble"><p>选择物体轮廓后，一键确认类别。</p>
               <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
             </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
@@ -388,7 +396,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
             <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><section aria-label="开始数据标注" className="batch-prepare-card">
-              <p>标注范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。进入工作台后选择标注等级和工具。</p>
+              <p>标注范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。进入后默认先自动标注当前图片，也可选择批量处理。</p>
               {choice.selected?<p>已选择{choice.selected==='per_image'?'逐张生成':'提前生成全部'}。</p>:!scope.cubeIds.length?
                 choice.active?<form className="annotation-range-choice" onSubmit={event=>{
                   event.preventDefault();

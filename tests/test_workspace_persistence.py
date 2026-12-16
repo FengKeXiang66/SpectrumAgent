@@ -132,7 +132,7 @@ def worker(phase, folder):
         member = CurrentWorkspace(sessions, app.state.preprocess_runner).state()['members'][0]
         # The second restart keeps an unsaved edit; its old processing result must
         # become unavailable until the new annotation has been processed.
-        assert member['status'] == ('ready' if phase == 'restore' else 'need_preprocess')
+        assert member['status'] == ('ready' if phase == 'restore' else 'need_annotation')
         assert app.state.agent_sessions.detail(refs['owner'])['canvas_focus']['cube_id'] == refs['cube']
         assert app.state.agent_sessions.list(kind='global')['sessions'][0]['id'] == refs['owner']
         from spectrumagent.agent.state import AgentStore

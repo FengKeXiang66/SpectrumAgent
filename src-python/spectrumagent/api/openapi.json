@@ -1817,6 +1817,45 @@
         }
       }
     },
+    "/api/v1/labels/import-tree/context": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Folder Context",
+        "operationId": "folder_context_api_v1_labels_import_tree_context_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/labels/import-tree/preview": {
       "post": {
         "tags": [
@@ -1840,11 +1879,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/ImportTreeCandidate"
-                  },
-                  "type": "array",
-                  "title": "Response Preview Tree Api V1 Labels Import Tree Preview Post"
+                  "$ref": "#/components/schemas/TreePreview"
                 }
               }
             }
@@ -1887,6 +1922,45 @@
                 "schema": {
                   "$ref": "#/components/schemas/AppliedTree"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/labels/import-tree/undo": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Undo Tree",
+        "operationId": "undo_tree_api_v1_labels_import_tree_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderUndo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -5213,6 +5287,159 @@
         }
       }
     },
+    "/api/v1/datasets/{identifier}/annotations/auto/evaluation": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Evaluation",
+        "operationId": "evaluation_api_v1_datasets__identifier__annotations_auto_evaluation_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/standards": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Standard Action",
+        "operationId": "standard_action_api_v1_datasets__identifier__annotations_auto_standards_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StandardRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/references": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Reference Action",
+        "operationId": "reference_action_api_v1_datasets__identifier__annotations_auto_references_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReferenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{identifier}/annotations/auto/models": {
       "get": {
         "tags": [
@@ -5534,6 +5761,167 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AutoPick"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/decide": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Decision",
+        "operationId": "decision_api_v1_datasets__identifier__annotations_auto_decide_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Decision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/summary": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Preview Save",
+        "operationId": "preview_save_api_v1_datasets__identifier__annotations_auto_summary_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Selection"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CancelSummary"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/auto/submit": {
+      "post": {
+        "tags": [
+          "annotation-auto"
+        ],
+        "summary": "Confirm Save",
+        "operationId": "confirm_save_api_v1_datasets__identifier__annotations_auto_submit_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Submit"
               }
             }
           }
@@ -12388,6 +12776,14 @@
       },
       "AppliedTree": {
         "properties": {
+          "batch_id": {
+            "type": "string",
+            "title": "Batch Id"
+          },
+          "authorized": {
+            "type": "integer",
+            "title": "Authorized"
+          },
           "created_labels": {
             "type": "integer",
             "title": "Created Labels"
@@ -12404,6 +12800,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "batch_id",
+          "authorized",
           "created_labels",
           "created_samples",
           "skipped"
@@ -12637,6 +13035,58 @@
       },
       "AutoPreview": {
         "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "axis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "x",
+                  "y"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Axis"
+          },
+          "position": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Position",
+            "default": 50
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "overlay",
+              "spectra",
+              "thumbnails"
+            ],
+            "title": "Mode",
+            "default": "overlay"
+          },
+          "candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Candidates"
+          },
           "job_ref": {
             "type": "string",
             "pattern": "^a-[a-f0-9]{32}$",
@@ -12702,9 +13152,76 @@
             "type": "string",
             "enum": [
               "accept",
-              "reject"
+              "reject",
+              "non_target",
+              "exclude",
+              "trim",
+              "later",
+              "split"
             ],
             "title": "Action"
+          },
+          "choice": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "recommendation",
+              "folder"
+            ],
+            "title": "Choice",
+            "default": "manual"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "folder_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Token"
+          },
+          "axis": {
+            "type": "string",
+            "enum": [
+              "x",
+              "y"
+            ],
+            "title": "Axis",
+            "default": "x"
+          },
+          "position": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Position",
+            "default": 50
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "label_id": {
             "anyOf": [
@@ -12730,6 +13247,18 @@
       },
       "AutoStart": {
         "properties": {
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
           "revision": {
             "type": "integer",
             "minimum": 0.0,
@@ -12772,6 +13301,11 @@
             ],
             "title": "Points Per Side",
             "default": 8
+          },
+          "resegment": {
+            "type": "boolean",
+            "title": "Resegment",
+            "default": false
           },
           "min_pixels": {
             "type": "integer",
@@ -13560,6 +14094,21 @@
           "epochs"
         ],
         "title": "CNN1DConfig"
+      },
+      "CancelSummary": {
+        "properties": {
+          "cancel_operation": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Cancel Operation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cancel_operation"
+        ],
+        "title": "CancelSummary"
       },
       "CatalogQuery": {
         "properties": {
@@ -14944,6 +15493,57 @@
         ],
         "title": "DatasetRecord"
       },
+      "Decision": {
+        "properties": {
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "job_ref": {
+            "type": "string",
+            "title": "Job Ref"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "adopt",
+              "checked",
+              "no_target",
+              "discard"
+            ],
+            "title": "Action"
+          },
+          "candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Candidates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_ref",
+          "revision",
+          "action"
+        ],
+        "title": "Decision"
+      },
       "DeleteConfirmation": {
         "properties": {
           "confirm_name": {
@@ -15541,6 +16141,78 @@
         "type": "object",
         "title": "EmptyTrainingAction"
       },
+      "EvaluationRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "catalog",
+              "preview",
+              "start",
+              "read",
+              "cancel",
+              "locate"
+            ],
+            "title": "Action"
+          },
+          "cubes": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Cubes"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run"
+          },
+          "index": {
+            "type": "integer",
+            "exclusiveMaximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Index",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "EvaluationRequest"
+      },
       "ExecuteOnce": {
         "properties": {
           "card_id": {
@@ -15945,6 +16617,187 @@
         ],
         "title": "FieldDiagnostic"
       },
+      "FolderCandidate": {
+        "properties": {
+          "directory": {
+            "type": "string",
+            "title": "Directory"
+          },
+          "sample_count": {
+            "type": "integer",
+            "title": "Sample Count"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cube Ids"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "color_hex": {
+            "type": "string",
+            "title": "Color Hex"
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
+          },
+          "reuse": {
+            "type": "boolean",
+            "title": "Reuse"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "conflict": {
+            "type": "string",
+            "title": "Conflict"
+          },
+          "metadata": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Metadata"
+          },
+          "other_labels": {
+            "type": "integer",
+            "title": "Other Labels"
+          },
+          "prefill_allowed": {
+            "type": "boolean",
+            "title": "Prefill Allowed"
+          },
+          "same_class": {
+            "type": "boolean",
+            "title": "Same Class"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "directory",
+          "sample_count",
+          "cube_ids",
+          "name",
+          "code",
+          "color_hex",
+          "label_id",
+          "reuse",
+          "reason",
+          "conflict",
+          "metadata",
+          "other_labels",
+          "prefill_allowed",
+          "same_class"
+        ],
+        "title": "FolderCandidate"
+      },
+      "FolderProject": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "title": "Project Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id"
+        ],
+        "title": "FolderProject"
+      },
+      "FolderRule": {
+        "properties": {
+          "directory": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "title": "Directory"
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": ".*\\S.*"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "exclude": {
+            "type": "boolean",
+            "title": "Exclude",
+            "default": false
+          },
+          "same_class": {
+            "type": "boolean",
+            "title": "Same Class",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "directory"
+        ],
+        "title": "FolderRule"
+      },
+      "FolderUndo": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "title": "Project Id"
+          },
+          "batch_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Batch Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "batch_id"
+        ],
+        "title": "FolderUndo"
+      },
       "GlobalScope": {
         "properties": {
           "kind": {
@@ -16236,21 +17089,51 @@
             "pattern": ".*\\S.*",
             "title": "Root"
           },
-          "depth": {
-            "type": "integer",
-            "maximum": 10.0,
-            "minimum": 1.0,
-            "title": "Depth",
-            "default": 1
-          },
-          "candidates": {
+          "cube_ids": {
             "items": {
-              "$ref": "#/components/schemas/ImportTreeCandidate"
+              "type": "string",
+              "minLength": 1,
+              "pattern": ".*\\S.*"
             },
             "type": "array",
             "maxItems": 1000,
             "minItems": 1,
-            "title": "Candidates"
+            "title": "Cube Ids"
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "image",
+              "prefill"
+            ],
+            "title": "Mode",
+            "default": "image"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/FolderRule"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Rules"
+          },
+          "preview_token": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}\\.[a-f0-9]{64}$",
+            "title": "Preview Token"
           }
         },
         "additionalProperties": false,
@@ -16258,65 +17141,10 @@
         "required": [
           "project_id",
           "root",
-          "candidates"
+          "cube_ids",
+          "preview_token"
         ],
         "title": "ImportTreeApply"
-      },
-      "ImportTreeCandidate": {
-        "properties": {
-          "directory": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": ".*\\S.*",
-            "title": "Directory"
-          },
-          "code": {
-            "type": "string",
-            "pattern": "^[A-Z0-9_]{1,16}$",
-            "title": "Code"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": ".*\\S.*",
-            "title": "Name"
-          },
-          "color_hex": {
-            "type": "string",
-            "pattern": "^#[0-9a-fA-F]{6}$",
-            "title": "Color Hex"
-          },
-          "sample_count": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Sample Count"
-          },
-          "reuse": {
-            "type": "boolean",
-            "title": "Reuse"
-          },
-          "needs_naming": {
-            "type": "boolean",
-            "title": "Needs Naming"
-          },
-          "confirmed": {
-            "type": "boolean",
-            "title": "Confirmed",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "directory",
-          "code",
-          "name",
-          "color_hex",
-          "sample_count",
-          "reuse",
-          "needs_naming"
-        ],
-        "title": "ImportTreeCandidate"
       },
       "ImportTreeScope": {
         "properties": {
@@ -16332,19 +17160,54 @@
             "pattern": ".*\\S.*",
             "title": "Root"
           },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": ".*\\S.*"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Cube Ids"
+          },
           "depth": {
-            "type": "integer",
-            "maximum": 10.0,
-            "minimum": 1.0,
-            "title": "Depth",
-            "default": 1
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "image",
+              "prefill"
+            ],
+            "title": "Mode",
+            "default": "image"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/FolderRule"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Rules"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "project_id",
-          "root"
+          "root",
+          "cube_ids"
         ],
         "title": "ImportTreeScope"
       },
@@ -17642,6 +18505,81 @@
         ],
         "title": "MergedLabels"
       },
+      "Metadata": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Source"
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Version"
+          },
+          "instrument": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Instrument"
+          },
+          "conditions": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Conditions"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "nm",
+              "um",
+              "μm",
+              "µm"
+            ],
+            "title": "Unit"
+          },
+          "quantity": {
+            "type": "string",
+            "enum": [
+              "reflectance",
+              "percent",
+              "absorbance",
+              "dn",
+              "unknown"
+            ],
+            "title": "Quantity"
+          },
+          "processing": {
+            "type": "string",
+            "enum": [
+              "none",
+              "processed",
+              "unknown"
+            ],
+            "title": "Processing"
+          },
+          "sampling": {
+            "type": "string",
+            "enum": [
+              "centers",
+              "dense"
+            ],
+            "title": "Sampling"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "version",
+          "instrument",
+          "conditions",
+          "unit",
+          "quantity",
+          "processing",
+          "sampling"
+        ],
+        "title": "Metadata"
+      },
       "ModelStage": {
         "properties": {
           "stage": {
@@ -17833,6 +18771,53 @@
           "action"
         ],
         "title": "PairingAction"
+      },
+      "Permission": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "default": 0
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Key"
+          },
+          "object_id": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Object Id",
+            "default": ""
+          },
+          "batch": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Batch",
+            "default": ""
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "reference",
+              "test",
+              "exclude"
+            ],
+            "title": "Purpose"
+          },
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "purpose",
+          "allowed"
+        ],
+        "title": "Permission"
       },
       "Pipeline": {
         "properties": {
@@ -18289,6 +19274,18 @@
                 "type": "null"
               }
             ]
+          },
+          "folder_batch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Batch"
           }
         },
         "additionalProperties": false,
@@ -18934,6 +19931,90 @@
           "pipeline"
         ],
         "title": "RecipeUpdate"
+      },
+      "ReferenceRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "catalog",
+              "configure",
+              "preview",
+              "freeze"
+            ],
+            "title": "Action"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Changes"
+          },
+          "selected": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Selected"
+          },
+          "targets": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9-]{36}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Targets"
+          },
+          "grouping": {
+            "type": "string",
+            "enum": [
+              "object",
+              "batch"
+            ],
+            "title": "Grouping",
+            "default": "object"
+          },
+          "remaining_only": {
+            "type": "boolean",
+            "title": "Remaining Only",
+            "default": false
+          },
+          "standard_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standard Id"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "ReferenceRequest"
       },
       "RegionRequest": {
         "properties": {
@@ -19896,6 +20977,118 @@
         ],
         "title": "SchemaRequest"
       },
+      "Scope": {
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/Target"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Targets"
+          },
+          "grouping": {
+            "type": "string",
+            "enum": [
+              "object",
+              "batch"
+            ],
+            "title": "Grouping",
+            "default": "object"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "validation",
+              "test"
+            ],
+            "title": "Purpose",
+            "default": "validation"
+          },
+          "selected": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Selected"
+          },
+          "standard_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standard Id"
+          },
+          "search": {
+            "$ref": "#/components/schemas/AutoStart"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "targets",
+          "search"
+        ],
+        "title": "Scope"
+      },
+      "Selection": {
+        "properties": {
+          "include_suggestions": {
+            "type": "boolean",
+            "title": "Include Suggestions",
+            "default": false
+          },
+          "batch_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Ref"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9-]{36}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Cube Ids"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube_ids"
+        ],
+        "title": "Selection"
+      },
       "SessionQuery": {
         "properties": {
           "session_id": {
@@ -20206,6 +21399,95 @@
         ],
         "title": "Standard"
       },
+      "StandardRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "current",
+              "inspect",
+              "preview",
+              "apply",
+              "revoke"
+            ],
+            "title": "Action"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Path",
+            "default": ""
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mapping": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Mapping"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "StandardRequest"
+      },
       "Step": {
         "properties": {
           "op": {
@@ -20455,6 +21737,32 @@
           "evaluation_target"
         ],
         "title": "StudySwitchTarget"
+      },
+      "Submit": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Operation"
+          },
+          "revisions": {
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "type": "object",
+            "maxProperties": 1000,
+            "minProperties": 1,
+            "title": "Revisions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation",
+          "revisions"
+        ],
+        "title": "Submit"
       },
       "SuperpixelGeometry": {
         "properties": {
@@ -20764,6 +22072,74 @@
         "type": "object",
         "title": "SuperpixelRequest"
       },
+      "Target": {
+        "properties": {
+          "cube": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+            "title": "Cube"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          },
+          "instances": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 512,
+            "title": "Instances"
+          },
+          "unknown": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 512,
+            "title": "Unknown"
+          },
+          "objects": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "type": "object",
+            "maxProperties": 512,
+            "title": "Objects"
+          },
+          "batches": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "type": "object",
+            "maxProperties": 512,
+            "title": "Batches"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 86400.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube",
+          "complete",
+          "instances"
+        ],
+        "title": "Target"
+      },
       "TargetCSV": {
         "properties": {
           "project_id": {
@@ -20973,6 +22349,61 @@
           "fitted_state_ref"
         ],
         "title": "TransformStep"
+      },
+      "TreePreview": {
+        "properties": {
+          "root": {
+            "type": "string",
+            "title": "Root"
+          },
+          "depth": {
+            "type": "integer",
+            "title": "Depth"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/FolderCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "skipped": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Skipped"
+          },
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "matched": {
+            "type": "integer",
+            "title": "Matched"
+          },
+          "preview_token": {
+            "type": "string",
+            "title": "Preview Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "root",
+          "depth",
+          "candidates",
+          "skipped",
+          "changes",
+          "matched",
+          "preview_token"
+        ],
+        "title": "TreePreview"
       },
       "TrimRequest": {
         "properties": {

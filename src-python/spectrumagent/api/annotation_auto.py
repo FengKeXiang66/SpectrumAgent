@@ -1,11 +1,29 @@
 """Fixed annotation-only L2 endpoints."""
 from uuid import UUID
 from fastapi import APIRouter
+from spectrumagent.annotation.evaluation import Evaluations, EvaluationRequest
+from spectrumagent.annotation import references, standards
+from spectrumagent.annotation.review import Decision, decide
+from spectrumagent.annotation.confirmation import Selection, CancelSummary, Submit, summary, submit
 from spectrumagent.annotation.automatic import AutoStart, AutoRead, AutoPreview, AutoReview, AutoPick
 
 
 def make_router(service):
     router = APIRouter(prefix='/api/v1/datasets/{identifier}/annotations/auto', tags=['annotation-auto'])
+
+    evaluations = Evaluations(service)
+
+    @router.post('/evaluation')
+    def evaluation(identifier: UUID, request: EvaluationRequest):
+        return evaluations.request(str(identifier), request)
+
+    @router.post('/standards')
+    def standard_action(identifier: UUID, request: standards.StandardRequest):
+        return standards.request(service, str(identifier), request)
+
+    @router.post('/references')
+    def reference_action(identifier: UUID, request: references.ReferenceRequest):
+        return references.request(service, str(identifier), request)
 
     @router.get('/models')
     def models(identifier: UUID):
@@ -37,5 +55,17 @@ def make_router(service):
     @router.post('/pick')
     def pick(identifier: UUID, request: AutoPick):
         return service.pick(identifier, request)
+
+    @router.post('/decide')
+    def decision(identifier: UUID, request: Decision):
+        return decide(service, str(identifier), request)
+
+    @router.post('/summary')
+    def preview_save(identifier: UUID, request: Selection | CancelSummary):
+        return summary(service, str(identifier), request)
+
+    @router.post('/submit')
+    def confirm_save(identifier: UUID, request: Submit):
+        return submit(service, str(identifier), request)
 
     return router

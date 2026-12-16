@@ -300,7 +300,9 @@ class DatasetRegistry:
             page_ids = [row[0] for row in rows]
             placeholders = ','.join('?' for _ in rows)
             annotation_states = {r[0] for r in db.execute(
-                f'SELECT DISTINCT cube_id FROM annotation_version WHERE cube_id IN ({placeholders})', page_ids)}
+                f'SELECT c.cube_id FROM annotation_confirmation_state c JOIN annotation_draft d '
+                f'ON c.cube_id=d.cube_id AND d.revision=c.draft_revision WHERE c.cube_id IN ({placeholders}) '
+                'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)', page_ids)}
             ready = set()
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='current_run_input'").fetchone():
                 ready = {row[0] for row in db.execute(f'''SELECT p.cube_id FROM preprocess_run p
@@ -309,7 +311,7 @@ class DatasetRegistry:
                     JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
                     JOIN preprocess_recipe_version v ON v.id=p.recipe_version_id
                     JOIN recipe_pipeline_hash h ON h.recipe_version_id=v.id
-                    WHERE p.cube_id IN ({placeholders}) AND p.status='succeeded' AND i.annotation_digest=c.document_sha256 AND i.recipe_digest=h.sha256
+                    WHERE p.cube_id IN ({placeholders}) AND p.status='succeeded' AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) AND i.annotation_digest=c.document_sha256 AND i.recipe_digest=h.sha256
                     AND v.version_no=(SELECT MAX(n.version_no) FROM preprocess_recipe_version n WHERE n.recipe_id=v.recipe_id)
                     AND p.id=(SELECT n.id FROM preprocess_run n WHERE n.cube_id=p.cube_id AND n.status='succeeded' ORDER BY n.created_at DESC,n.id DESC LIMIT 1)''', page_ids)}
         names = display_names(labels)

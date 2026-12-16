@@ -138,9 +138,67 @@ def migrate(db):
     for statement in DDL.split(";"):
         if statement.strip():
             db.execute(statement)
+    db.execute("""CREATE TABLE IF NOT EXISTS annotation_reference_proof(
+        cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL, source_hash TEXT NOT NULL, parts TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS annotation_reference_usage(
+        identity TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        cube_id TEXT NOT NULL, binary_hash TEXT NOT NULL, object_id TEXT NOT NULL,
+        batch TEXT NOT NULL, purpose TEXT NOT NULL, allowed INTEGER NOT NULL, revision INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS annotation_reference_identity(
+        identity TEXT PRIMARY KEY REFERENCES annotation_reference_usage(identity) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL, region_id TEXT NOT NULL, image TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS annotation_reference_audit(
+        project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        identity TEXT NOT NULL, previous TEXT NOT NULL, successor TEXT, changed_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS annotation_reference_round(
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        payload BLOB NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS annotation_standard_version(
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        previous TEXT, payload BLOB, created_at TEXT NOT NULL)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS standard_by_project
+        ON annotation_standard_version(project_id)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS folder_batch(
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        request_hash TEXT NOT NULL, root TEXT NOT NULL, depth INTEGER NOT NULL, mode TEXT NOT NULL,
+        created_at TEXT NOT NULL, receipt TEXT NOT NULL, undone TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS folder_item(
+        batch_id TEXT NOT NULL REFERENCES folder_batch(id) ON DELETE CASCADE,
+        cube_id TEXT NOT NULL, label_id TEXT NOT NULL, directory TEXT NOT NULL,
+        header TEXT NOT NULL, source_hash TEXT NOT NULL, same_class INTEGER NOT NULL,
+        inserted INTEGER NOT NULL, live INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY(batch_id,cube_id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS folder_by_image ON folder_item(cube_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS folder_by_label ON folder_item(label_id)")
+    db.execute('''CREATE TRIGGER IF NOT EXISTS folder_label_renamed
+        AFTER UPDATE OF name,code ON label WHEN NEW.name<>OLD.name OR NEW.code<>OLD.code BEGIN
+        UPDATE folder_item SET same_class=0 WHERE label_id=OLD.id;
+    END''')
+    db.execute('''CREATE TRIGGER IF NOT EXISTS folder_source_moved
+        AFTER UPDATE OF payload ON dataset_registry WHEN
+          json_extract(OLD.payload,'$.header_path') IS NOT json_extract(NEW.payload,'$.header_path') OR
+          json_extract(OLD.payload,'$.data_path') IS NOT json_extract(NEW.payload,'$.data_path') BEGIN
+        UPDATE folder_item SET same_class=0 WHERE cube_id=OLD.id;
+    END''')
+    # A delete/reinsert can reuse both the association key and the timestamp.
+    # Invalidate ownership on the actual write, including merges and raw SQL.
+    # SQLite REPLACE may suppress the delete trigger. A successful insert
+    # always starts a new identity, before apply() records its new owner.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS folder_link_insert
+        AFTER INSERT ON sample_label BEGIN
+        UPDATE folder_item SET live=0 WHERE cube_id=NEW.cube_id AND label_id=NEW.label_id;
+    END""")
+    for action in ('delete', 'update'):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS folder_link_{action}
+            AFTER {action} ON sample_label BEGIN
+            UPDATE folder_item SET live=0 WHERE cube_id=OLD.cube_id AND label_id=OLD.label_id;
+        END""")
     if 'deleted_at' not in {row[1] for row in db.execute('PRAGMA table_info(label)')}:
         # Deleted labels remain read-only metadata for already saved results.
         db.execute('ALTER TABLE label ADD COLUMN deleted_at TEXT')
+    db.execute('CREATE TABLE IF NOT EXISTS annotation_review_open ('
+               'cube_id TEXT PRIMARY KEY REFERENCES dataset_registry ON DELETE CASCADE)')
     db.execute('CREATE TABLE IF NOT EXISTS annotation_confirmation_state ('
                'cube_id TEXT PRIMARY KEY,annotation_version_id TEXT NOT NULL REFERENCES annotation_version(id) ON DELETE CASCADE,'
                'draft_revision INTEGER NOT NULL,document_sha256 TEXT NOT NULL)')

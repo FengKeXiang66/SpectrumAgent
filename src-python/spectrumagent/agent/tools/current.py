@@ -65,8 +65,13 @@ def register_current(registry, sessions, runner):
         return out
 
     def save(args):
-        row = sessions.save(args.cube_id)
-        return {'cube_id':args.cube_id,'annotation_id':row['id'],'status':'saved', 'export_ok':row['export']['ok']}
+        sessions.registry.get(args.cube_id)
+        from spectrumagent.annotation.review import latest
+        from backend.database import connect_database
+        with connect_database(sessions.database) as db:
+            method = 'automatic' if latest(db, args.cube_id) else 'sam'
+        return {'cube_id':args.cube_id, 'annotation_method':method, 'status':'review_required', 'next_tool':'annotations.open',
+                'detail':'请返回标注工作台核对范围并点击确认保存，助手不能代为保存。'}
 
     def edit_recipe(args):
         from .recipe_drafts import _owner, summary
@@ -91,7 +96,9 @@ def register_current(registry, sessions, runner):
                 out.update({f'item_{i}_cube_id':cube,f'item_{i}_run_id':row['id'],f'item_{i}_status':'succeeded'})
                 out['succeeded'] += 1
             except DataError as error:
-                out.update({f'item_{i}_cube_id':cube,f'item_{i}_status':'failed',f'item_{i}_error':error.code})
+                out.update({f'item_{i}_cube_id':cube,f'item_{i}_status':'failed',f'item_{i}_error':error.code,f'item_{i}_detail':error.as_dict()['detail']})
+                if error.code == 'ANNOTATION_REQUIRED':
+                    out.setdefault('review_cube_id', cube)
                 out['failed'] += 1
         out['status'] = 'succeeded' if not out['failed'] else 'partial' if out['succeeded'] else 'failed'
         return out
@@ -108,7 +115,7 @@ def register_current(registry, sessions, runner):
         return registry.modeling.training_summary(result['run_id'],result)
 
     registry.register('workspace.current',CurrentPage,'分页查询当前样品处理状态和可用配方；不需要版本或冻结训练集，truncated时按next_offset继续',state)
-    registry.register('workspace.save_annotation',CubeArguments,'保存当前标注并聚合，替换原保存结果',save)
+    registry.register('workspace.save_annotation',CubeArguments,'提示返回标注工作台核查，不能代为保存',save)
     registry.register('workspace.recipe_edit',EditCurrentRecipe,'按配方ID读取当前定义到共享编辑草稿；随后draft_update编辑、draft_save以同一recipe_id保存',edit_recipe)
-    registry.register('workspace.preprocess',ProcessCurrent,'用指定配方处理选中的样品，自动保存当前标注；每次最多32项',process)
+    registry.register('workspace.preprocess',ProcessCurrent,'用指定配方处理选中的样品，只使用已确认保存的标注；每次最多32项',process)
     registry.register('workspace.preflight',TrainCurrent,'仅应用户要求，对旧配方处理结果执行独立诊断；分类训练请使用统一实验方案',preflight)

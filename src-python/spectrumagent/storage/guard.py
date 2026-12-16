@@ -455,7 +455,7 @@ def rmtree(path):
     return shutil.rmtree(resolve_delete(path))
 
 
-def replace(source, destination):
+def replace(source, destination, *, exclusive=False):
     # Windows may briefly deny a freshly written snapshot's directory rename,
     # even after all its files are closed. Keep the move atomic: one short retry,
     # no copy/delete fallback, permission changes or garbage-collection workaround.
@@ -463,6 +463,15 @@ def replace(source, destination):
         source_path = resolve_delete(source)
         destination_path = resolve_write(destination, kind='RENAME_DESTINATION')
         try:
+            if exclusive:
+                # Windows rename fails atomically if the destination already exists.
+                if os.name != 'nt':
+                    if source_path.is_file():
+                        os.link(source_path, destination_path)
+                        return source_path.unlink()
+                    if destination_path.exists():
+                        raise FileExistsError(destination_path)
+                return os.rename(source_path, destination_path)
             return os.replace(source_path, destination_path)
         except OSError as error:
             if attempt or os.name != 'nt' or getattr(error, 'winerror', None) not in {5, 32, 33}:

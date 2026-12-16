@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import React from 'react';
-import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
-import {LEVELS, modeTools, modeToolName} from '../src/components/annotation/annotationLevels.ts';
+import React from 'react';
+import * as tools from '../src/components/annotation/annotationLevels.ts';
+import {modeTools, modeToolName} from '../src/components/annotation/annotationLevels.ts';
 
 const source=ts.createSourceFile('AnnotationWorkbench.tsx',readFileSync(new URL(
   '../src/components/annotation/AnnotationWorkbench.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
@@ -16,20 +16,25 @@ function initializer(name){
   }
   visit(source);assert.ok(found,`Missing production value: ${name}`);return found;
 }
-const actual=ts.transpileModule(['chooseMethod','chooseLevel','chooseTool'].map(name=>`const ${name}=${initializer(name)};`).join('\n'),{
+const actual=ts.transpileModule(['activate','chooseTool','toggleAdjustment'].map(name=>'const '+name+'='+initializer(name)+';').join('\n'),{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
-function workbench({mode='sam',busy=false,unfinished=null}={}){
+function workbench({mode='automatic',busy=false,unfinished=null}={}){
   return new Function('modeTools','mode','busy','unfinished',`
-    let tab=mode,level=mode==='manual'?'L0':'L1',availableTools=modeTools(mode),tool=modeTools(mode)[0];
-    const busyRef={current:busy},draft=unfinished,assistedMethod={current:mode==='manual'?'sam':mode},manualTool={current:'polygon'};
-    let prompt='point',reviewOpen=true,selectedKey='old-candidate',lastGestureRef='old-gesture';const errors=[],messages=[];
-    const setTab=value=>{tab=value;level=value==='manual'?'L0':value==='automatic'?'L2':'L1';availableTools=modeTools(value);};
+    let tab=mode, availableTools=modeTools(mode), tool=modeTools(mode)[0]??'diffuse';
+    const busyRef={current:busy},draft=unfinished;
+  let editingRegions=false,adjusting=mode!=='automatic',inReview=false;
+  const setEditingRegions=value=>{editingRegions=value;};
+    let prompt='point',reviewOpen=true,inspection='point',selectedKey='old-candidate',lastGestureRef='old-gesture';const errors=[];
+    const setTab=value=>{tab=value;availableTools=modeTools(value);};
+    const setInspection=value=>{inspection=value;};
     const setTool=value=>{tool=value;},setPrompt=value=>{prompt=value;},setReviewOpen=value=>{reviewOpen=value;};
     const setSelectedKey=value=>{selectedKey=value;},setLastGestureRef=value=>{lastGestureRef=value;};
-    const setError=value=>errors.push(value),setMessage=value=>messages.push(value),setDraft=()=>{};
+    const setError=value=>errors.push(value),setMessage=()=>{};
     ${actual}
-    return {chooseMethod,chooseLevel,chooseTool,errors,messages,
-      get state(){return {tab,tool,prompt,level,reviewOpen,selectedKey,lastGestureRef};}};
+    return {activate,chooseTool,errors,
+      toggle(ready){adjusting=tab!=='automatic'||editingRegions;inReview=ready;toggleAdjustment();},
+      get open(){return tab!=='automatic'||editingRegions;},
+      get state(){return {tab,tool,prompt,reviewOpen,inspection,selectedKey,lastGestureRef};}};
   `)(modeTools,mode,busy,unfinished);
 }
 
@@ -42,38 +47,56 @@ test('manual and assisted groups expose only compatible tools with accurate name
   assert.equal(modeToolName('prompt','brush'),'涂鸦提示');
 });
 
-test('switching levels returns to the chosen assisted method and remembered manual tool',()=>{
-  const ui=workbench({mode:'superpixels'});
-  ui.chooseLevel('L0');assert.equal(ui.state.tab,'manual');assert.equal(ui.state.tool,'polygon');
-  assert.equal(ui.state.selectedKey,null);assert.equal(ui.state.lastGestureRef,null);
-  assert.equal(ui.state.reviewOpen,false);
-  ui.chooseTool('brush');ui.chooseLevel('L1');
-  assert.equal(ui.state.tab,'superpixels');assert.equal(ui.state.tool,'click');
-  ui.chooseLevel('L0');assert.equal(ui.state.tool,'brush');
+test('workbench opens on automation and shows tools rather than levels',()=>{
+  const normal=source.text;
+  assert.match(normal,/initialMethod = 'automatic'/);
+  assert.doesNotMatch(normal,/AnnotationLevels|未开放|切换等级|半自动标注/);
+  assert.match(normal,/aria-label="画布工具"/);
+  assert.match(normal,/aria-label="下一张"/);
+  assert.match(normal,/返回核查/);
+  assert.match(normal,/\{adjusting && <>\s*<CanvasTools/);
+  assert.match(normal,/aria-expanded=\{adjusting\}/);
 });
 
-test('L2 uses independent automatic candidates and preserves L1 method selection',()=>{
-  const ui=workbench({mode:'superpixels'});
-  ui.chooseLevel('L2');assert.equal(ui.state.level,'L2');assert.equal(ui.state.tab,'automatic');
-  assert.deepEqual(modeTools('automatic'),[]);
-  const before=ui.state;
-  ui.chooseTool('polygon');ui.chooseTool('erase');assert.deepEqual(ui.state,before);
-  ui.chooseLevel('L1');assert.equal(ui.state.tab,'superpixels');
+test('review stays automatic until adjustment, including blank images and guarded exits',()=>{
+  const ui=workbench();
+  assert.equal(ui.open,false);
+  ui.toggle(true); assert.equal(ui.open,true); assert.equal(ui.state.tab,'automatic');
+  ui.toggle(true); assert.equal(ui.open,false);
+  ui.toggle(false); assert.equal(ui.open,true); assert.equal(ui.state.tool,'polygon');
+  ui.chooseTool('brush'); ui.toggle(false); assert.equal(ui.open,false);
+  assert.equal(ui.state.tab,'automatic');
+  const incomplete=workbench({mode:'manual',unfinished:{polygon:[[1,1],[3,3],[3,1]]}});
+  incomplete.toggle(false); assert.equal(incomplete.open,true);
+  assert.match(incomplete.errors.join(' '),/确认或清除/);
 });
 
-test('SAM tool and shortcuts cannot jump into an unrelated algorithm',()=>{
-  const ui=workbench();ui.chooseTool('diffuse');
-  assert.equal(ui.state.tab,'sam');assert.equal(ui.state.tool,'diffuse');
-  ui.chooseTool('click');assert.equal(ui.state.tab,'sam');assert.equal(ui.state.tool,'diffuse');
-  ui.chooseLevel('L0');ui.chooseTool('diffuse');
+test('direct switching leaves inspection and clears transient selections',()=>{
+  const ui=workbench();
+  ui.activate('manual','polygon');
   assert.equal(ui.state.tab,'manual');assert.equal(ui.state.tool,'polygon');
-  assert.equal(ui.messages.length,3); // Manual entry plus two unavailable-tool hints.
+  assert.equal(ui.state.selectedKey,null);assert.equal(ui.state.lastGestureRef,null);
+  assert.equal(ui.state.reviewOpen,false);assert.equal(ui.state.inspection,'edit');
+  ui.activate('superpixels');assert.equal(ui.state.tool,'click');
+  ui.activate('sam');assert.equal(ui.state.tool,'diffuse');
+  ui.activate('automatic');assert.equal(ui.state.tab,'automatic');
+  assert.deepEqual(modeTools('automatic'),[]);
 });
 
-test('busy writes and unfinished regions prevent level and method switches',()=>{
+test('shortcuts activate the matching tool directly and preserve prompt drawing',()=>{
+  const ui=workbench();
+  ui.chooseTool('polygon');assert.equal(ui.state.tab,'manual');
+  ui.chooseTool('click');assert.equal(ui.state.tab,'superpixels');
+  ui.chooseTool('brush');assert.equal(ui.state.tool,'brush');assert.equal(ui.state.tab,'manual');
+  ui.activate('prompt');assert.equal(ui.state.prompt,'box');
+  ui.chooseTool('brush');assert.equal(ui.state.prompt,'doodle');assert.equal(ui.state.tab,'prompt');
+  ui.activate('sam');ui.chooseTool('diffuse');assert.equal(ui.state.tab,'sam');
+});
+
+test('busy writes and unfinished regions block tool switches including shortcuts',()=>{
   for(const options of [{busy:true},{unfinished:{polygon:[[1,1],[1,3],[3,3]]}}]){
     const ui=workbench(options),before=ui.state;
-    ui.chooseLevel('L0');ui.chooseMethod('superpixels');
+    ui.activate('manual','polygon');ui.activate('superpixels');ui.chooseTool('erase');
     assert.deepEqual(ui.state,before);
     if(options.unfinished)assert.match(ui.errors.join(' '),/确认或清除未确认选区/);
   }
@@ -93,17 +116,22 @@ test('manual mode hides all pending algorithm candidates; SAM only sees its curr
   assert.equal(working.queue.length,3); // Switching groups never discards persisted candidates.
 });
 
-test('real level selector enables L0/L1/L2 and explicitly disables future levels',()=>{
-  const compiled=ts.transpileModule(readFileSync(new URL('../src/components/annotation/AnnotationLevels.tsx',import.meta.url),'utf8'),{
+test('adjustment toolbar provides editing and places specialist methods under more tools',()=>{
+  const compiled=ts.transpileModule(readFileSync(new URL('../src/components/annotation/CanvasTools.tsx',import.meta.url),'utf8'),{
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}}).outputText;
-  const exports={};new Function('React','require','exports',compiled)(React,()=>({LEVELS}),exports);
-  const selected=[];
-  const tree=exports.default({value:'L0',disabled:false,onChange:value=>selected.push(value)});
-  const buttons=tree.props.children;
-  assert.equal(buttons[0].props['aria-pressed'],true);
-  for(const button of buttons)button.props.onClick();
-  assert.deepEqual(selected,['L0','L1','L2']);
-  assert.equal(buttons.filter(button=>button.props.disabled).length,2);
-  const html=renderToStaticMarkup(tree);
-  assert.match(html,/标注等级/);assert.equal((html.match(/<small>未开放<\/small>/g)||[]).length,2);
+  const exports={};
+  new Function('React','require','exports',compiled)(React,name=>name.includes('annotationLevels')?tools:{Icon:'svg',Popup:'details'},exports);
+  const actions=[];
+  const render=(disabled,showRegions=true)=>React.Children.toArray(exports.default({showRegions,mode:'automatic',tool:'diffuse',bindings:{},
+    editing:true,disabled,activate:(...args)=>actions.push(args)}).props.children);
+  const controls=render(false), direct=controls.filter(c=>c.type==='button');
+  assert.equal(direct[0].props['aria-pressed'],true);
+  assert.equal(direct[0].props.children.at(-1),'改类别');
+  assert.deepEqual(render(false,false).filter(c=>c.type==='button').map(c=>c.props.children.at(-1)),['点选','多边形','手绘','橡皮']);
+  direct.forEach(c=>c.props.onClick());
+  assert.deepEqual(actions,[['automatic'],['sam'],['manual','polygon'],['manual','brush'],['manual','erase']]);
+  const more=controls.find(c=>c.type==='details');
+  assert.equal(more.props.title,'更多工具');
+  assert.deepEqual(more.props.children.map(c=>c.props.children),['超像素','光谱扩散','扩散提示']);
+  assert.ok(render(true).filter(c=>c.type==='button').every(c=>c.props.disabled));
 });

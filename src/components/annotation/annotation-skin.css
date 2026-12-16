@@ -59,58 +59,12 @@
 .annotation-workbench p { font-size: 12.2px; line-height: 1.7; }
 .annotation-workbench small,
 .annotation-workbench .annotation-hint { color: var(--ann-ink3); font-size: 11px; line-height: 1.65; }
-.annotation-workbench .annotation-heading { gap: 12px; margin-bottom: 12px; }
-.annotation-workbench .annotation-heading > div > button { margin-bottom: 10px; }
-
-/* Three-column grid matches prototype S05: 178 / flex / 236. */
-.annotation-workbench .annotation-columns { grid-template-columns: 178px minmax(0, 1fr) 236px; gap: 14px; align-items: start; }
-.annotation-workbench .annotation-center,
-.annotation-workbench .annotation-left,
 .annotation-workbench .annotation-right { min-width: 0; }
 .annotation-workbench .annotation-right { grid-column: auto; display: block; }
 
 /* ---- Cards ---- */
 /* Card surface comes from the shared ui-page layer; keep page rhythm only. */
 .annotation-workbench .annotation-card { margin: 0 0 14px; }
-.annotation-workbench .annotation-left .annotation-card { padding: 11px 12px; }
-.annotation-workbench .annotation-center > .annotation-card { padding: 12px; }
-
-/* ---- Selectable tool groups; future levels are explicitly unavailable. ---- */
-.annotation-workbench .annotation-levels {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  flex: 0 0 100%;
-  width: 100%;
-  gap: 10px;
-  padding: 0;
-}
-.annotation-workbench .annotation-levels button {
-  border: 1px solid var(--ann-brand-line);
-  border-radius: 10px;
-  min-width: 0;
-  min-height: 72px;
-  padding: 10px 14px;
-  background: #fff;
-  color: var(--ann-brand-d);
-  font-size: 16px;
-  white-space: nowrap;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: 4px;
-}
-.annotation-workbench .annotation-level-title { font-weight: 650; line-height: 1.4; }
-.annotation-workbench .annotation-level-title b { font-size: 19px; margin-right: 4px; }
-.annotation-workbench .annotation-levels button:hover:not(:disabled) { background: var(--ann-brand-soft); border-color: var(--ann-brand); }
-.annotation-workbench .annotation-levels button:focus-visible { outline: 3px solid var(--ann-brand); outline-offset: 3px; }
-.annotation-workbench .annotation-levels button:disabled { opacity: 1; background: var(--ann-panel2); color: var(--ann-ink3); border-color: var(--ann-line); cursor: not-allowed; }
-.annotation-workbench .annotation-levels button[aria-pressed="true"] { color: #fff; background: var(--ann-brand); border-color: var(--ann-brand); box-shadow: 0 2px 6px #0e6e8c26; }
-.annotation-workbench .annotation-levels button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ann-brand-d); }
-.annotation-workbench .annotation-levels small { color: inherit; font-size: 11px; line-height: 1.5; }
-.annotation-workbench .annotation-level-current { padding: 0 8px; border-radius: 10px; background: #ffffff26; }
-
-/* ---- Status badge: prototype callout (left accent) ---- */
 .annotation-workbench .annotation-auto { padding: 12px; margin: 12px 0; border: 1px solid var(--ann-brand-line); border-radius: 10px; background: var(--ann-panel2); }
 .annotation-workbench .annotation-auto-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 10px 0; }
 .annotation-workbench .annotation-auto label { display: inline-flex; flex-direction: column; gap: 4px; margin-right: 8px; max-width: 100%; }
@@ -119,19 +73,8 @@
 .annotation-workbench .annotation-auto-candidates button[aria-pressed="true"] { color: #fff; background: var(--ann-brand); border-color: var(--ann-brand); }
 .annotation-workbench .annotation-auto-review { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--ann-line); }
 .annotation-workbench .annotation-auto-review > button { margin: 5px; }
-.annotation-workbench .annotation-json-status { border-left-width: 5px; border-radius: 9px; padding: 11px 16px; }
-.annotation-workbench .annotation-json-status-label { font-size: 19px; }
-.annotation-workbench .annotation-json-status-detail { font-size: 11.2px; }
-.annotation-workbench .annotation-json-status-present { background: var(--ann-ok-bg); border-color: var(--ann-ok-line); border-left-color: var(--ann-ok); color: var(--ann-ok); }
-.annotation-workbench .annotation-json-status-absent { background: var(--ann-warn-bg); border-color: var(--ann-warn-line); border-left-color: var(--ann-warn); color: var(--ann-warn); }
-.annotation-workbench .annotation-json-status-pending,
-.annotation-workbench .annotation-json-status-unknown { background: var(--ann-panel3); border-color: var(--ann-line); border-left-color: var(--ann-ink3); color: var(--ann-ink2); }
-
 /* ---- Callouts: surfaces come from the shared ui-page layer ---- */
 .annotation-workbench .annotation-error { white-space: pre-wrap; }
-.annotation-workbench .annotation-status { gap: 8px; }
-.annotation-workbench .annotation-status p { margin-right: auto; }
-
 /* ---- Buttons & form controls (base from shared ui-page layer) ---- */
 .annotation-workbench button { white-space: nowrap; }
 .annotation-workbench .annotation-primary { color: #fff; background: var(--ann-brand); border-color: var(--ann-brand); font-weight: 600; }
@@ -207,9 +150,6 @@
 .annotation-workbench .annotation-shortcut-grid { gap: 8px 12px; }
 
 @media (max-width: 720px) {
-  .annotation-workbench .annotation-columns { grid-template-columns: minmax(0, 1fr); }
-  .annotation-workbench .annotation-levels { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .annotation-workbench .annotation-levels button { min-height: 64px; padding: 8px 10px; }
   .annotation-workbench .annotation-right { grid-column: auto; display: block; }
 }
 .annotation-workbench .annotation-preparation {

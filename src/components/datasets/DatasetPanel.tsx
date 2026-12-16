@@ -7,6 +7,7 @@ import { createThumbnailQueue } from './thumbnails.ts';
 import { DatasetDialog } from './RecycleView.ts';
 import { BatchDatasetDialog } from './RecycleView.ts';
 import BandCanvas from './BandCanvas';
+import FolderLabels from './FolderLabels';
 import RelinkDialog from './RelinkDialog';
 import './datasets.css';
 import './datasets-skin.css';
@@ -69,6 +70,8 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
   onAttachAnnotations?(record: CatalogRecord): void;
 }) {
   const [raw, setRaw] = useState(false);
+  const [folderScope,setFolderScope] = useState('');
+  const [materialRevision,refreshMaterials] = useState(0);
   const [relink, setRelink] = useState<CatalogRecord[]>([]);
   const [receipt, setReceipt] = useState('');
   const [materials, setMaterials] = useState<Record<string, Label[]>>({}), [materialError, setMaterialError] = useState('');
@@ -91,7 +94,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
     })
       .catch(failure => { if (!cancelled) setMaterialError(describeAnnotationError(failure)); });
     return () => { cancelled = true; };
-  }, [projectId, records]);
+  }, [projectId, records, materialRevision]);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const presentIds = useMemo(() => new Set(records.map(row => row.id)), [records]);
   useEffect(() => { setCheckedIds(ids => ids.filter(id => presentIds.has(id))); }, [presentIds]);
@@ -133,6 +136,10 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
   const hasFilter = Boolean(query.trim() || statusFilter || materialFilter);
   useEffect(() => setPage(current => Math.min(current, pageCount - 1)), [pageCount]);
 
+  const folderIds=selectedIds.length ? selectedIds : filtered.map(r=>r.id);
+  const scopeKey=JSON.stringify([projectId,query,statusFilter,materialFilter,selectedIds,folderIds]);
+  useEffect(()=>{if(disabled || folderScope && folderScope!==scopeKey)setFolderScope('');},[disabled,folderScope,scopeKey]);
+
   function resetSelectionForFilter() {
     setPage(0);
     setCheckedIds([]);
@@ -146,7 +153,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
         <button disabled={disabled} onClick={() => { void actions.current?.choose(raw); }}>选择数据目录</button>
         <label><input type="checkbox" checked={raw} disabled={disabled} onChange={event => setRaw(event.target.checked)} /> 原始 DN 模式（未除 scale factor）</label>
         <button disabled={disabled} onClick={onOpenTables}>导入或查看 CSV</button>
-        <button disabled={state.busy || phase === 'loading'} onClick={() => { setReceipt(''); onReload(); }}>重新扫描源文件</button>
+        <button disabled={state.busy || phase === 'loading'} onClick={() => { setReceipt('重新扫描不会自动赋类，可按文件夹赋类查看差异。'); onReload(); }}>重新扫描源文件</button>
       </div>
       <p>已有 ROI 标注时，先导入原图，再在对应行点击“接入已有标注”。</p>
       {receipt && <p role="status">{receipt}</p>}
@@ -183,6 +190,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
       </section>
       {materialError && <p role="alert">材料标签读取失败。{materialError}</p>}
       {records.length > 0 && <div className="dataset-toolbar dataset-selection">
+        <button type="button" disabled={disabled} onClick={()=>setFolderScope(scopeKey)}>按文件夹赋类</button>
         <span aria-live="polite">匹配 {filtered.length} 个 / 共 {records.length} 个</span>
         <button type="button" disabled={disabled || !pageIds.length} onClick={() => setCheckedIds(toggleSelectAll(selectedIds, pageIds))}>
           {allSelected ? '取消本页全选' : '全选本页'}
@@ -227,9 +235,12 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
       </table>{phase === 'ready' && !pageRows.length && <p>{records.length ? '没有匹配的数据集。' : '暂无数据集。可选择光谱文件或目录导入。'}</p>}</div>
       <p>删除为永久删除：数据库记录与程序产物一并清除，不可恢复；原始 ENVI 源文件保持不变。</p>
     </div>
+    {folderScope && folderScope===scopeKey && !disabled && <FolderLabels project={projectId} ids={folderIds}
+      scope={selectedIds.length?'跨页勾选':hasFilter?'当前筛选范围':'当前项目全部登记图片'}
+      close={()=>setFolderScope('')} changed={message=>{setReceipt(message);refreshMaterials(n=>n+1);}}/>}
     {!!relink.length && <RelinkDialog rows={relink} api={api} projectId={projectId} onClose={() => setRelink([])}
       onApplied={ids => {
-        setReceipt(`已重连 ${ids.length} 项，保留原有标注和结果关联。其余 ${relink.length - ids.length} 项未更改。`);
+        setReceipt(`已重连 ${ids.length} 项，保留原有标注和结果关联。其余 ${relink.length - ids.length} 项未更改。图片类别未自动变更，请按文件夹赋类预览差异。`);
         setCheckedIds(old => old.filter(id => !ids.includes(id)));
         setRelink([]);
         onReload();

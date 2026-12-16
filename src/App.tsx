@@ -60,7 +60,7 @@ export default function App() {
   const [navigation, setNavigation] = useState<WorkspaceEventData | null>(null);
   const [annotationBatch, setAnnotationBatch] = useState<BatchScope | null>(null);
   const [annotationTargets, setAnnotationTargets] = useState<string[] | null>(null);
-  const [annotationMethod, setAnnotationMethod] = useState<import('./components/annotation/annotationLevels.ts').AnnotationMode>('sam');
+  const [annotationMethod, setAnnotationMethod] = useState<import('./components/annotation/annotationLevels.ts').AnnotationMode>('automatic');
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
   const [previewCandidates, setPreviewCandidates] = useState<Record<string, string>>({});
@@ -320,6 +320,7 @@ export default function App() {
     setFocusDatasetSearch(next === 's10');
     if (next === 's10') { setScreen('s03'); return; }
     if (next === 's04' || next === 's05') { annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); }
+    if (next === 's05') setAnnotationMethod('automatic');
     if (next==='s08') setResultSelection(run?{kind:'legacy_model',id:run}:null);
     if (next === 's04' || next === 's05') {
       const id = record?.id ?? workspace.cube_id ?? selected?.id ?? records.find(row => row.available)?.id;
@@ -374,7 +375,7 @@ export default function App() {
         onNavigationGuardChange={blocked=>{annotationNavigationBlocked.current=blocked;}}
         onReturnToAssistant={completedCubeIds => {
           setScreen('s01');
-          if (!completedCubeIds?.length) return;
+          if (!completedCubeIds?.length || !datasetScopeCurrent()) return;
           const current = sessionRef.current;
           if (!current.canSend || current.state.pending) {
             current.dispatch({ type: 'failed', detail: '标注已保存，暂时无法打开预处理配置。' + (current.sendBlockedReason ?? '请先处理当前对话中待确认的事项。') });
@@ -432,4 +433,3 @@ export default function App() {
     </AppShell>
   </div>;
 }
-

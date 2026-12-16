@@ -4,6 +4,33 @@ export function fitViewport(width: number, height: number, lines: number, sample
   const scale = Math.min(width / samples, height / lines);
   return { scale, x: (width - samples * scale) / 2, y: (height - lines * scale) / 2 };
 }
+export type FocusBounds = [number, number, number, number];
+export type ViewLayout = {
+  width: number; height: number; lines: number; samples: number;
+  adjusting: boolean; overview: boolean; target?: string;
+};
+
+// A tool switch can change the toolbar or footer height. Retain the same
+// image coordinate at the centre without losing the user's own zoom or pan.
+export function layoutViewport(view: Viewport, previous: ViewLayout | null, next: ViewLayout, bounds?: FocusBounds | null): Viewport {
+  const { width, height, lines, samples } = next;
+  const fit = fitViewport(width, height, lines, samples);
+  const initial = !previous || previous.lines !== lines || previous.samples !== samples;
+  const resized = previous && (width !== previous.width || height !== previous.height);
+  if (!next.adjusting || next.overview) {
+    return initial || resized || previous.adjusting !== next.adjusting || previous.overview !== next.overview ? fit : view;
+  }
+  if (bounds && next.target && (initial || !previous.adjusting || previous.overview || next.target !== previous.target)) {
+    const [top, left, bottom, right] = bounds;
+    if (top >= 0 && left >= 0 && bottom <= lines && right <= samples && bottom > top && right > left) {
+      const scale = Math.max(fit.scale, Math.min(fit.scale * 5, width * .64 / (right-left), height * .64 / (bottom-top)));
+      return { scale, x: (width-(left+right)*scale)/2, y: (height-(top+bottom)*scale)/2 };
+    }
+  }
+  if (initial) return fit;
+  return resized ? { scale: view.scale, x: view.x+(width-previous.width)/2, y: view.y+(height-previous.height)/2 } : view;
+}
+
 export function imagePoint(x: number, y: number, view: Viewport, lines: number, samples: number): Pixel | null {
   const l = (y - view.y) / view.scale, s = (x - view.x) / view.scale;
   return l >= 0 && s >= 0 && l < lines && s < samples ? [Math.floor(l), Math.floor(s)] : null;

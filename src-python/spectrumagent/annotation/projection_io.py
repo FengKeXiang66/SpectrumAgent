@@ -58,7 +58,7 @@ def _filename(name):
     return stem + ".json"
 
 
-def write_projection(paths, cube_id, project_id, source_hdr, version_no, label_map, label_index, *, document=None):
+def write_projection(paths, cube_id, project_id, source_hdr, version_no, label_map, label_index, *, document=None, plan_only=False, audit=None):
     """Return JSON path and metadata; publish all three files only after validation."""
     cube_id = str(UUID(str(cube_id)))
     config_path = project_config_path(paths, project_id)
@@ -75,6 +75,8 @@ def write_projection(paths, cube_id, project_id, source_hdr, version_no, label_m
     folder = root / cube_id
     generated = now()
     meta.update(cube_id=cube_id, source_hdr=str(source), generated_at=generated)
+    if audit is not None:
+        meta['review_audit'] = audit
     confidence = []
     if document is not None:
         regions = document["regions"]
@@ -104,6 +106,8 @@ def write_projection(paths, cube_id, project_id, source_hdr, version_no, label_m
         if previous.get("cube_id") == cube_id and previous.get("filename") != filename:
             old_name = _filename(previous["filename"])
             obsolete = [folder / old_name, folder / (old_name[:-5] + ".meta.json")]
+        if plan_only:
+            return str(folder / filename), values, obsolete
         managed = [*values, *obsolete]
         previous_bytes = {path: path.read_bytes() if path.exists() else None for path in managed}
         temporary = {path: path.with_name(f".{path.name}.{uuid4().hex}.tmp") for path in managed}

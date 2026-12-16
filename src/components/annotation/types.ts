@@ -35,6 +35,8 @@ export type AnnotationRequest =
   | { op: 'patch_label'; label_id: string; body: LabelPatch }
   | { op: 'delete_label'; label_id: string; confirm: boolean; only_unused?: true }
   | { op: 'merge_labels'; body: MergeLabels }
+  | { op: 'folder_context'; body: {project_id:string} }
+  | { op: 'folder_undo'; body: {project_id:string; batch_id:string} }
   | { op: 'import_tree_preview'; body: ImportTreeScope }
   | { op: 'import_tree_apply'; body: ImportTreeApply }
   | { op: 'assign_samples'; body: AssignSamples }
@@ -42,12 +44,20 @@ export type AnnotationRequest =
 
 export type LabelPatch = { name?: string; color_hex?: string; shortcut_key?: number | null; tree_path?: string };
 export type MergeLabels = { source_id: string; target_id: string };
-export type ImportTreeScope = { project_id: string; root: string; depth?: number };
-export type ImportTreeCandidate = { directory: string; code: string; name: string; color_hex: string;
-  sample_count: number; reuse: boolean; needs_naming: boolean; confirmed: boolean };
-export type ImportTreeApply = ImportTreeScope & { candidates: ImportTreeCandidate[] };
+export type FolderRule = {directory:string; name?:string; label_id?:string; exclude?:boolean; same_class?:boolean};
+export type ImportTreeScope = { project_id:string; root:string; depth?:number; cube_ids:string[];
+  mode?:'image'|'prefill'; rules?:FolderRule[] };
+export type ImportTreeCandidate = {directory:string; code:string; name:string; color_hex:string; sample_count:number;
+  cube_ids:string[]; reuse:boolean; label_id:string|null; reason:string; conflict:string; metadata:string[];
+  other_labels:number; prefill_allowed:boolean; same_class:boolean};
+export type TreePreview = {root:string; depth:number; preview_token:string; matched:number;
+  candidates:ImportTreeCandidate[]; skipped:{cube_id:string; name:string; reason:string}[];
+  changes:{cube_id:string; before:string; after:string; previous_label:string; next_label:string; source_changed:boolean}[]};
+export type ImportTreeApply = ImportTreeScope & {preview_token:string};
+export type FolderContext = {project_name:string; roots:string[]; labels:Pick<Label,'id'|'name'|'code'>[];
+  batches:(AppliedTree & {created_at:string; root:string; mode:string; undone:boolean})[]};
 export type AssignSamples = { project_id: string; cube_ids: string[]; label_id: string; source: 'manual' | 'dialog' };
-export type AppliedTree = { created_labels: number; created_samples: number; skipped: number };
+export type AppliedTree = { batch_id:string; authorized:number; created_labels: number; created_samples: number; skipped: number };
 
 export type Png = { width: number; height: number; mime?: 'image/png'; png_base64: string };
 export type SegmentsMap = { png: string; shape: [number, number]; counts: number[] };
@@ -166,7 +176,9 @@ export type AnnotationApi = {
   patchLabel(labelId: string, body: LabelPatch): Promise<Label>;
   deleteLabel(labelId: string, onlyUnused?: boolean): Promise<{ deleted: string }>;
   mergeLabels(body: MergeLabels): Promise<{ target: Label; references: Record<string, number> }>;
-  importTreePreview(body: ImportTreeScope): Promise<ImportTreeCandidate[]>;
+  folderContext(project:string): Promise<FolderContext>;
+  folderUndo(project:string,batch:string): Promise<{removed:number; skipped:{cube_id:string;reason:string}[]}>;
+  importTreePreview(body: ImportTreeScope): Promise<TreePreview>;
   importTreeApply(body: ImportTreeApply): Promise<AppliedTree>;
   assignSamples(body: AssignSamples): Promise<{ assigned: number; skipped: number }>;
   sampleLabels(projectId?: string): Promise<Record<string, Label[]>>;

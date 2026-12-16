@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 
 from backend.database import connect_database
 from spectrumagent.annotation.labels import (LabelRequest, LabelStore, LabelPatch, ImportTreeScope,
-    ImportTreeCandidate, ImportTreeApply, AssignSamples, plastic_catalog)
+    FolderProject, FolderUndo, ImportTreeApply, AssignSamples, plastic_catalog)
 from spectrumagent.annotation.engines.superpixels import Parameters, SuperpixelEngine, segments_png
 from spectrumagent.annotation.engines.diffusion import DEFAULT_THRESHOLD, DEFAULT_QUEUE_MIN_SIMILARITY, DiffusionEngine
 from spectrumagent.annotation.session import AnnotationConflict, SessionStore
@@ -47,6 +47,7 @@ class LabelPaths(set):
 
 LABEL_PATHS = LabelPaths({"/api/v1/projects", "/api/v1/labels", "/api/v1/catalog/plastic",
     "/api/v1/labels/{label_id}", "/api/v1/labels/merge", "/api/v1/labels/import-tree/preview",
+    "/api/v1/labels/import-tree/context", "/api/v1/labels/import-tree/undo",
     "/api/v1/labels/import-tree/apply", "/api/v1/labels/assign-samples", "/api/v1/sample-labels"})
 
 
@@ -175,7 +176,36 @@ class MergedLabels(Input):
     references: dict[str, int]
 
 
+class FolderCandidate(Input):
+    directory: str
+    sample_count: int
+    cube_ids: list[str]
+    name: str
+    code: str
+    color_hex: str
+    label_id: str | None
+    reuse: bool
+    reason: str
+    conflict: str
+    metadata: list[str]
+    other_labels: int
+    prefill_allowed: bool
+    same_class: bool
+
+
+class TreePreview(Input):
+    root: str
+    depth: int
+    candidates: list[FolderCandidate]
+    skipped: list[dict]
+    changes: list[dict]
+    matched: int
+    preview_token: str
+
+
 class AppliedTree(Input):
+    batch_id: str
+    authorized: int
     created_labels: int
     created_samples: int
     skipped: int
@@ -331,7 +361,7 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
                 engine.resources.ensure(state.label_map.nbytes*3+len(state.document_json)*4+16384,cube=str(identifier))
             before = (state.document_json, state.label_map.copy())
             result = operation()
-            state.undo_stack.append(before)
+            state.remember_edit(before)
             sessions._state(identifier)
             return result
 
@@ -482,14 +512,23 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
     def merge_labels(request: MergeLabelsRequest):
         return store.merge(str(request.source_id), str(request.target_id))
 
-    @router.post("/labels/import-tree/preview", response_model=list[ImportTreeCandidate])
+    @router.post("/labels/import-tree/context")
+    def folder_context(request: FolderProject):
+        from spectrumagent.annotation.folders import context
+        return context(store, request.project_id)
+
+    @router.post("/labels/import-tree/preview", response_model=TreePreview)
     def preview_tree(request: ImportTreeScope):
-        return store.import_tree(request.root, request.depth, project_id=request.project_id)
+        return store.import_tree(request)
 
     @router.post("/labels/import-tree/apply", response_model=AppliedTree)
     def apply_tree(request: ImportTreeApply):
-        return store.apply_tree(request.candidates, project_id=request.project_id,
-                                root=request.root, depth=request.depth)
+        return store.apply_tree(request)
+
+    @router.post("/labels/import-tree/undo")
+    def undo_tree(request: FolderUndo):
+        from spectrumagent.annotation.folders import undo
+        return undo(store, request)
 
     @router.post("/labels/assign-samples", response_model=AssignedSamples)
     def assign_samples(request: AssignSamples):
@@ -544,6 +583,8 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
 
     @router.post("/datasets/{identifier}/annotations/save")
     def save(identifier: UUID, request: SaveRequest):
+        # Compatibility for manual/L1 clients only. SessionStore checks the persisted
+        # job and region provenance again inside the publication transaction.
         saved = sessions.save(identifier, note=request.note)
         return {key: value for key, value in saved.items() if key != "version_no"}
 

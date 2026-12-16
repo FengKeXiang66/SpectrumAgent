@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import {polygonClick, polygonStartHit} from '../src/components/annotation/canvas/polygon.ts';
-import {boxFromPoints, freehandGeometry, imagePoint, rectangle} from '../src/components/annotation/canvas/viewport.ts';
+import {boxFromPoints, freehandGeometry, imagePoint, rectangle, fitViewport, layoutViewport, zoomAt} from '../src/components/annotation/canvas/viewport.ts';
 import {blockAction, isBlockClick} from '../src/components/annotation/canvas/segments.ts';
 import {boxRegion, pointRegion} from '../src/components/annotation/display/display.ts';
 
@@ -45,10 +45,10 @@ const callbacks=pointerNames.map(name=>`const ${name}=${find(node=>ts.isJsxAttri
 const compiled=ts.transpileModule(callbacks,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 
 // Execute actual pointer handlers; this harness supplies state and DOM boundaries only.
-function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=false}={}){
-  return new Function('helpers','initialTool','inspection','samMode','candidatePick',`
+function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=false,view={scale:1,x:0,y:0}}={}){
+  return new Function('helpers','initialTool','inspection','samMode','candidatePick','viewport',`
     const {imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion}=helpers;
-    const tool=initialTool,viewport={scale:1,x:0,y:0},lines=100,samples=100,panHeld=false,prompt='point';
+    const tool=initialTool,lines=100,samples=100,panHeld=false,prompt='point';
     const polygonDrawing=tool==='polygon'&&inspection==='edit';let polygon=[],disabled=false,points=[],cursorUpdates=0;
     const events=[],drag={current:null},decoded=null;
     const props={inspection,samMode,candidatePick,blockClicksEnabled:false,brushPrompt:false,
@@ -65,7 +65,7 @@ function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=fa
       up:(x,y)=>onPointerUp(event(x,y)),cancel:onPointerCancel,
       click(x,y,button=0){onPointerDown(event(x,y,button));onPointerUp(event(x,y,button));},
       disable(){disabled=true;},get vertices(){return polygon;},get cursorUpdates(){return cursorUpdates;}};
-  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion},tool,inspection,samMode,candidatePick);
+  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion},tool,inspection,samMode,candidatePick,view);
 }
 
 test('L2 canvas clicks select generated regions; drags pan and spectrum stays read-only',()=>{
@@ -126,4 +126,48 @@ test('production drawing uses filled, fixed-screen-size vertex handles and a hig
     assert.equal(arcs.length,3);assert.equal(arcs[0][2],7);assert.equal(arcs[1][2],5);
     assert.deepEqual(fills,['#4ade80','#38bdf8','#38bdf8']);
   }
+});
+
+const normal={width:600,height:400,lines:100,samples:100,adjusting:false,overview:false};
+const active={...normal,adjusting:true,target:'A'};
+const bounds=[15,60,35,80];
+const fit=fitViewport(600,400,100,100);
+const focus=layoutViewport(fit,normal,active,bounds);
+
+test('only adjustment focuses an object, overview and exit restore fit',()=>{
+  assert.deepEqual(layoutViewport(view,null,normal,bounds),fit);
+  assert.ok(focus.scale>fit.scale);
+  assert.deepEqual(imagePoint(300,200,focus,100,100),[25,70]);
+  const other=layoutViewport(focus,active,{...active,target:'B'},[4,1,16,19]);
+  assert.deepEqual(imagePoint(300,200,other,100,100),[10,10]);
+  assert.deepEqual(layoutViewport(focus,active,normal),fit);
+  assert.deepEqual(layoutViewport(focus,active,{...active,overview:true}),fit);
+  assert.deepEqual(layoutViewport(fit,normal,{...active,target:undefined}),fit);
+});
+
+test('tool resize and refreshed previews preserve panned centre and zoom',()=>{
+  const shifted=zoomAt(focus,244,160,1.25);
+  const next={...active,width:518,height:332};
+  const smaller=layoutViewport(shifted,active,next);
+  assert.equal(smaller.scale,shifted.scale);
+  assert.deepEqual(imagePoint(259,166,smaller,100,100),imagePoint(300,200,shifted,100,100));
+  assert.deepEqual(layoutViewport(smaller,next,next,[...bounds]),smaller);
+  assert.deepEqual(layoutViewport(smaller,next,active,bounds),shifted);
+});
+
+test('point, polygon, brush and erase events map to source pixels under object zoom',()=>{
+  const view=zoomAt(focus,300,200,1.25);
+  const xy=([row,col])=>[view.x+(col+.5)*view.scale,view.y+(row+.5)*view.scale];
+  const points=[[20,64],[20,74],[30,74]];
+  const sam=canvas({tool:'diffuse',samMode:true,view});sam.click(...xy(points[0]));
+  assert.deepEqual(sam.events,[['seed',{point:points[0]},false,false]]);
+  const polygon=canvas({view});
+  for(const pt of [...points,points[0]])polygon.click(...xy(pt));
+  assert.deepEqual(polygon.events,[['geometry',{polygon:points}]]);
+  const brush=canvas({tool:'brush',view});
+  brush.down(...xy(points[0]));brush.move(...xy(points[1]));brush.move(...xy(points[2]));brush.up(...xy(points[2]));
+  assert.deepEqual(brush.events,polygon.events);
+  const eraser=canvas({tool:'erase',view});
+  eraser.down(...xy(points[0]));eraser.move(...xy(points[2]));eraser.up(...xy(points[2]));
+  assert.deepEqual(eraser.events,[['erase',{polygon:[[20,64],[20,75],[31,75],[31,64]]}]]);
 });

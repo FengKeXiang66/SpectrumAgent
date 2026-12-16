@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Icon, Popup } from '../WorkbenchControls.tsx';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Preview, SpectrumRegion } from '../../datasets/types.ts';
 import { applyLut, boxRegion, makeLut, pointRegion, type InspectionMode, type LutParameters } from '../display/display.ts';
 import type { Geometry, Label, Pixel, Png, ReviewPreview, Seed, SegmentsMap, Working } from '../types.ts';
 import type { Tool } from '../shortcuts.ts';
 import { candidateKey } from '../working.ts';
-import { boxFromPoints, fitViewport, freehandGeometry, imagePoint, rectangle, zoomAt, type Viewport } from './viewport.ts';
+import { boxFromPoints, fitViewport, freehandGeometry, imagePoint, rectangle, zoomAt, layoutViewport, type ViewLayout, type Viewport } from './viewport.ts';
 import { blockAction, blockBadge, decodeSegments, hitTest, isBlockClick, type DecodedSegments } from './segments.ts';
 import type { PendingBlockEdit } from '../block-edits.ts';
 import { polygonClick, polygonStartHit, POLYGON_VERTEX_RADIUS, type CanvasPosition } from './polygon.ts';
@@ -23,6 +24,7 @@ type Props = {
   samMode?: boolean;
   candidatePick?: boolean; onCandidatePick?(point: [number, number]): void;
   candidateOverlay?: ReviewPreview | null;
+  adjusting?: boolean; overview?: boolean; focusRef?: string; focusBounds?: ReviewPreview['focus_bounds'];
   blockClicksEnabled?: boolean; pendingClicks?: readonly PendingBlockEdit[];
   draft: Geometry | null;
   onSeed(seed: Seed, negative?: boolean, additive?: boolean): void; onGeometry(geometry: Geometry): void; onErase(geometry: Geometry): void;
@@ -34,7 +36,19 @@ export default function AnnotationCanvas(props: Props) {
   const host = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 1, height: 1 });
   const [viewport, setViewport] = useState<Viewport>({ scale: 1, x: 0, y: 0 });
-  const [visible, setVisible] = useState<Record<Layer, boolean>>({ base: true, superpixels: true, candidates: true, confirmed: true });
+  const layout = useRef<ViewLayout | null>(null);
+  const bounds = props.focusBounds ?? props.candidateOverlay?.focus_bounds;
+  useLayoutEffect(() => {
+    if (size.width <= 1 || size.height <= 1) return;
+    const previous = layout.current;
+    const adjusting = !!props.adjusting, overview = !!props.overview;
+    // While switching tools the automatic panel (and its overlay) may be unmounted.
+    const target = !adjusting || overview ? undefined : bounds && props.focusRef ? props.focusRef : previous?.target;
+    const next = { ...size, lines, samples, adjusting, overview, target };
+    layout.current = next;
+    setViewport(current => layoutViewport(current, previous, next, bounds));
+  }, [size, lines, samples, props.adjusting, props.overview, props.focusRef, bounds]);
+  const [visible, setVisible] = useState<Record<Layer, boolean>>({ base: true, superpixels: true, candidates: true, confirmed: false });
   const [frames, setFrames] = useState<Frame[]>([]), [error, setError] = useState('');
   const imageCache = useRef(new Map<string, HTMLImageElement>());
   const [points, setPoints] = useState<Pixel[]>([]);
@@ -119,7 +133,6 @@ export default function AnnotationCanvas(props: Props) {
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { setViewport(fitViewport(size.width, size.height, lines, samples)); }, [size, lines, samples]);
   useEffect(() => { setPolygon([]); setPoints([]); setCursorPosition(null); drag.current = null; }, [tool, props.inspection]);
 
   useEffect(() => {
@@ -244,10 +257,14 @@ export default function AnnotationCanvas(props: Props) {
   };
   return <div className="annotation-canvas-panel">
     <div className="annotation-layers" aria-label="画布图层">
+      <Popup title="图层" icon="layers" className="aw-layers">
       {([['base', '底图'], ['superpixels', '超像素轮廓/编号'], ['candidates', '候选高亮'], ['confirmed', '已确认/不确定/留白']] as const).map(([key, label]) =>
         <label key={key}><input type="checkbox" checked={visible[key]} onChange={event => setVisible({ ...visible, [key]: event.target.checked })} />{label}</label>)}
-      <button type="button" onClick={() => setViewport(fitViewport(size.width, size.height, lines, samples))}>适合窗口</button>
-      <span>缩放 {viewport.scale.toFixed(2)}×</span>
+      </Popup>
+      <button type="button" aria-label="缩小" onClick={() => setViewport(zoomAt(viewport, size.width/2, size.height/2, .8))}><Icon name="minus"/></button>
+      <span>{viewport.scale.toFixed(2)}×</span>
+      <button type="button" aria-label="放大" onClick={() => setViewport(zoomAt(viewport, size.width/2, size.height/2, 1.25))}><Icon name="plus"/></button>
+      <button type="button" title="适合窗口" aria-label="适合窗口" onClick={() => setViewport(fitViewport(size.width, size.height, lines, samples))}><Icon name="fit"/></button>
     </div>
     <div ref={host} className="annotation-canvas-host">
       <canvas ref={canvas} aria-label="标注画布：滚轮缩放，空格或中键平移" style={{ cursor: panHeld ? 'grab' : closingPolygon ? 'pointer' : 'crosshair' }}
@@ -334,11 +351,11 @@ export default function AnnotationCanvas(props: Props) {
       {!base && <p className="annotation-canvas-empty">正在读取底图…</p>}
     </div>
     <div className="annotation-canvas-foot">
-      <span>{pointer ? `像素 [行 ${pointer[0]}, 列 ${pointer[1]}]` : '光标移入图像以定位像素'}</span>
+      <span>{pointer ? `像素 [行 ${pointer[0]}, 列 ${pointer[1]}]` : '移入画布查看坐标'}</span>
       {hoverId !== null && props.segments && working && <span>{blockBadge(hoverId, props.segments.counts, working.blocks, props.labels)}</span>}
       <span>滚轮缩放 · 空格/中键平移</span>
       {props.inspection !== 'edit' && <span>{props.inspection === 'point' ? '单击只读光谱；不编辑标注' : '拖框读取左闭右开区域均值谱；不编辑标注'}</span>}
-      {polygonDrawing && <><span>{closingPolygon ? '点击起点，闭合多边形' : '多边形：逐点单击，至少三个顶点后点击黄色起点闭合'}</span><button disabled={!polygon.length} onClick={() => setPolygon([])}>取消绘制</button></>}
+      {polygonDrawing && <><span>{closingPolygon ? '点击起点，闭合多边形' : '逐点单击，点击黄色起点闭合'}</span><button disabled={!polygon.length} onClick={() => setPolygon([])}>取消绘制</button></>}
       {props.inspection === 'edit' && tool === 'erase' && <span>橡皮：拖框擦除；单击擦除一个像素</span>}
       {props.inspection === 'edit' && tool === 'click' && <span>点选：左键标注 · 右键擦除 · Shift+左键不确定 · 拖拽平移</span>}
       {props.inspection === 'edit' && tool === 'brush' && <span>{props.brushPrompt ? '画笔：涂鸦提示，仅生成候选；选标签后确认' : '画笔：手绘闭合轮廓选择区域，单击选一个像素；再确认标签'}</span>}
