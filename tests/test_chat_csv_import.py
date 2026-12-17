@@ -61,6 +61,7 @@ def action(card):
     '"{path}" 能否帮我导入做列映射',
     '"{path}" 最后一列是人工标注，导入后按样品分组划分',
     '导入 "{path}" 并做列映射',
+    '"{path}" 做回归，先按 5 nm 重采样，用 SNV 和 PLSR',
 ])
 def test_cold_quoted_csv_is_bound_before_first_model_call(csv_env,tmp_path,message):
     app,_,caller=csv_env
@@ -69,6 +70,8 @@ def test_cold_quoted_csv_is_bound_before_first_model_call(csv_env,tmp_path,messa
     model=ScriptedModel(probe,tool(DRAFT,{'source_ref':'S1'}))
     events=list(machine_for(app,caller.session_id,model).message(content=message.format(path=path)))
     messages,tools=model.requests[0]
+    assert any('不得跳过导入直接调用 experiments.draft_update' in m['content']
+               and '待用户确认导入后' in m['content'] for m in messages if m['role']=='system')
     assert next(m['content'] for m in messages if m['role']=='user')==message.format(path=path).replace(f'"{path}"','S1')
     assert {PROBE,DRAFT} <= {item['function']['name'] for item in tools}
     contexts=[json.loads(m['content']) for m in messages if m['role']=='system' and m['content'].startswith('{')]

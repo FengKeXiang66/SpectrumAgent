@@ -6,7 +6,7 @@ import { agent, type InferenceStatus, type InferenceResult } from './api';
 import type { GuideTaskUpdate } from './workflow-guide';
 
 const labels:Record<string,string>={queued:'等待执行',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
-const phases:Record<string,string>={checking:'核对输入与归档模型',preparing:'准备前景与输入预览',predicting:'预处理与分类预测',reporting:'保存结果与来源核验'};
+const phases:Record<string,string>={checking:'核对输入与归档模型',preparing:'准备前景与输入预览',predicting:'预处理与预测',reporting:'保存结果与来源核验'};
 const terminal=new Set(['succeeded','failed','cancelled','interrupted']);
 export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onView,onStatus}:{sessionId:string;modelId:string;runId:string;enabled:boolean;onView?:OpenInferenceView;onStatus?:GuideTaskUpdate}) {
   const [status,setStatus]=useState<InferenceStatus|null>(null),[result,setResult]=useState<InferenceResult|null>(null);
@@ -54,7 +54,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
     finally{setSaving(false);}
   }
   return <section className="experiment-task-card" aria-label="推理任务">
-    <h3>分类推理 · {status?labels[status.status]:'正在查询'}</h3>
+    <h3>{!result?'模型推理':result.task_type==='regression'?'回归推理':'分类推理'} · {status?labels[status.status]:'正在查询'}</h3>
     <p>模型 {modelId.slice(0,8)} · 任务 {runId.slice(0,8)} · 已用时 {Math.floor(status?.elapsed_seconds??0)} 秒</p>
     {status&&<p>{phases[status.phase]??status.phase}；{status.phase==='checking'?'已核对':'已完成'} {status.phase==='checking'?(status.checked_files??0):status.completed_files}/{status.total_files} 个文件。
       {status.total_rows>0&&`当前文件已处理 ${status.completed_rows}/${status.total_rows} ${status.kind==='envi'?'图像行':'条光谱'}。`}</p>}
@@ -73,13 +73,13 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
       <p>评价单位：{result.evaluation_unit==='center_pixel'?'中心像元':'光谱样本'}；模型校验值：{result.model_sha256}</p>
       <InferenceSummary result={result}/>
       <InferenceFileTable result={result} rows={result.files.slice(0,10)}
-        onSelect={onView&&result.kind==='envi'?row=>onView(result,row.file_index):undefined}/>
+        onSelect={onView?row=>onView(result,row.file_index):undefined}/>
       <div className="work-actions">
         {onView&&<button onClick={()=>onView(result)}>查看全部文件（{result.files.length}）</button>}
         {result.kind==='envi'&&<button disabled={!enabled||saving} onClick={()=>void openReport()}>打开对比报告（HTML）</button>}
       </div>
       <button disabled={!enabled||saving} onClick={()=>void exportResults()}>导出推理结果包</button>
-      <p>{result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
+      <p>{result.task_type==='regression'?'包含逐光谱预测值 CSV 与原始输出 NPZ。':result.kind!=='envi'?'包含逐光谱分类 CSV 与各类模型分数 NPZ。':'包含原分辨率分类 NPZ 和 PNG 预览。已生成的对比报告和配套图也会打包，解压后可双击 report.html 查看。'}</p>
     </>}
     {message&&<p role="status">{message}</p>}
     <p>停止对话不会取消推理。记录与结果跨重启保留；运行中退出后不自动续跑。</p>

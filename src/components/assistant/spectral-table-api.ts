@@ -37,7 +37,19 @@ export type SpectralViewData = {
   curves:{x_values:number[];x_label:string;downsampled:boolean;series:{
     id:string;label:string;kind:'class_mean'|'overall_mean'|'row';row_index?:number|null;group?:string|null;y_values:Measure[]}[]};
 };
+export type PredictionOrder = 'row'|'prediction_asc'|'prediction_desc';
+export type PredictionRequest = {
+  model_id:string;run_id:string;file_index:number;offset?:number;limit?:number;
+  search?:string;label_filter?:string;sort_by?:PredictionOrder;
+};
+export type PredictionView = {
+  task_type:'regression'|'classification';file_index:number;columns:string[];classes:string[];
+  total_rows:number;filtered_rows:number;offset:number;limit:number;sort_by:PredictionOrder;
+  rows:Record<string,string|number|null>[];
+};
 export const spectralTables = {
+  viewInferencePredictions:(body:PredictionRequest):Promise<PredictionView> =>
+    spectralTables.call('read',{mode:'inference_predictions',...body}),
   viewTable:(body:SpectralViewRequest & {table_id:string}):Promise<SpectralViewData> =>
     spectralTables.call('read',{mode:'viewer',...body}),
   viewFile:(body:FileViewRequest):Promise<SpectralViewData> =>

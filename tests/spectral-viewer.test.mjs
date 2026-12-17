@@ -43,3 +43,36 @@ test('spectral viewer in the project work panel',async t=>{
   const panel=await readFile('src/components/assistant/SpectralTablesPanel.tsx','utf8');
   assert.match(panel,/onViewTable\(selected.id,selected.name\).*在查看器中浏览/);
 });
+
+test('CSV and NPZ prediction details are selectable for both task types',async t=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {default:Viewer,PredictionRows}=await server.ssrLoadModule('/src/components/assistant/InferenceResultsView.tsx');
+  const files=[0,1].map(file_index=>({file_index,name:'file-'+file_index,total:3,classified:3,excluded:0,counts:{1:3}}));
+  for(const kind of ['csv','npz']){
+    for(const task_type of ['classification','regression']){
+      const result={run_id:'run',model_id:'model',task_type,kind,files,classes:task_type==='classification'?{1:'PE'}:{}};
+      const html=render(h(Viewer,{sessionId:'s',result,fileIndex:1}));
+      assert.match(html,/aria-pressed="true">file-1/);
+      assert.match(html,/逐条预测结果 · file-1/);
+      assert.match(html,/搜索样品编号、行号或类别/);
+      assert.match(html,/20.*50.*100/);
+      if(task_type==='regression'){
+        assert.match(html,/按原行顺序.*预测值从高到低.*预测值从低到高/);
+        assert.doesNotMatch(html,/筛选预测类别/);
+      }else{
+        assert.match(html,/筛选预测类别/);
+        assert.doesNotMatch(html,/预测值排序/);
+      }
+    }
+  }
+  const data={columns:['index','sample_id','prediction','response_1'],rows:[
+    {index:0,sample_id:'001',prediction:0.123456789,response_1:null}]};
+  const html=render(h(PredictionRows,{data}));
+  assert.match(html,/样品编号.*预测值.*模型分数 · 1/);
+  assert.match(html,/>001<.*>0.1234568<.*>—</);
+  const card=await readFile('src/components/assistant/InferenceTaskCard.tsx','utf8');
+  assert.match(card,/回归推理.*分类推理/);
+  assert.match(card,/包含逐光谱预测值 CSV 与原始输出 NPZ。/);
+  assert.match(card,/onSelect=\{onView\?row=>onView\(result,row.file_index\)/);
+});

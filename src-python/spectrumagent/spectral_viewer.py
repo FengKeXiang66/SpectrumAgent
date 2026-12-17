@@ -1,5 +1,6 @@
 """Read-only spectral views. Row indices are zero-based; displayed row numbers start at one."""
 from collections import Counter
+import csv
 import math
 from pathlib import Path
 import re
@@ -401,3 +402,88 @@ def view_file(service, req):
         return archive_view(path, req, source)
     except (OSError, ValueError, OverflowError, TypeError):
         fail('文件不可读或字段格式无效，请检查文件、编码与所选字段。')
+
+
+UUIDText = Annotated[str, Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')]
+PredictionOrder = Literal['row', 'prediction_asc', 'prediction_desc']
+
+
+class InferencePredictionsRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    mode: Literal['inference_predictions']
+    model_id: UUIDText
+    run_id: UUIDText
+    file_index: int = Field(ge=0)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+    search: str | None = None
+    label_filter: str | None = None
+    sort_by: PredictionOrder = 'row'
+
+
+class InferencePredictionsView(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    task_type: Literal['classification', 'regression']
+    file_index: int
+    columns: list[str]
+    total_rows: int
+    filtered_rows: int
+    offset: int
+    limit: int
+    sort_by: PredictionOrder
+    classes: list[str]
+    rows: list[dict[str, str | int | float | None]]
+
+
+def view_inference_predictions(inference_service, req):
+    result = inference_service.result(req.model_id, req.run_id)
+    if result['kind'] not in ('csv', 'npz') or not any(
+            f['file_index'] == req.file_index for f in result['files']):
+        fail('该文件没有逐条预测结果，请选择已完成的 CSV 或 NPZ 推理文件。', 'INFERENCE_NOT_FOUND')
+    # artifact checks the project, resolved archive path and the recorded SHA-256.
+    path = inference_service.artifact(req.model_id, req.run_id, f'{req.file_index}.csv')
+    try:
+        with path.open(encoding='utf-8-sig', newline='') as stream:
+            return prediction_page(csv.DictReader(stream), req)
+    except (OSError, csv.Error, ValueError, TypeError, KeyError):
+        fail('逐条预测文件无法读取或列格式不正确。', 'INFERENCE_ARTIFACT_CHANGED')
+
+
+def prediction_page(reader, req):
+    columns = reader.fieldnames or []
+    regression = 'prediction' in columns
+    if 'index' not in columns or (not regression and not {'class_id', 'class_name'} <= set(columns)):
+        fail('无法识别逐条预测文件的列。', 'INFERENCE_ARTIFACT_CHANGED')
+    numeric = [k for k in columns if k == 'prediction' or k.startswith('response_')]
+    searchable = [k for k in columns if k not in numeric and k != 'class_id']
+    sort = regression and req.sort_by != 'row'
+    query = (req.search or '').strip().casefold()
+    rows, classes = [], set()
+    total = matched = 0
+    for row in reader:
+        total += 1
+        if not regression:
+            classes.add(row['class_name'])
+            if req.label_filter is not None and row['class_name'] != req.label_filter:
+                continue
+        if query and not any(query in row[k].casefold() for k in searchable):
+            continue
+        matched += 1
+        # Keep just the requested page unless global numeric ordering is required.
+        if not sort and not req.offset < matched <= req.offset + req.limit:
+            continue
+        row['index'] = int(row['index'])
+        if not regression:
+            row['class_id'] = int(row['class_id'])
+        for key in numeric:
+            row[key] = clean(float(row[key])) if row[key] else None
+        rows.append(row)
+    if sort:
+        direction = -1 if req.sort_by == 'prediction_desc' else 1
+        rows.sort(key=lambda row: (row['prediction'] is None, direction * (row['prediction'] or 0)))
+        rows = rows[req.offset:req.offset + req.limit]
+    return InferencePredictionsView(
+        task_type='regression' if regression else 'classification', file_index=req.file_index,
+        columns=columns, total_rows=total, filtered_rows=matched, offset=req.offset, limit=req.limit,
+        sort_by=req.sort_by if sort else 'row', classes=sorted(classes), rows=rows,
+    ).model_dump(mode='json')

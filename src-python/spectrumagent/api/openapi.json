@@ -7329,6 +7329,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/TableViewerRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InferencePredictionsRequest"
                   }
                 ],
                 "title": "Body"
@@ -7346,6 +7349,9 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/SpectralView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InferencePredictionsView"
                     },
                     {
                       "additionalProperties": true,
@@ -18292,6 +18298,176 @@
           "table_id"
         ],
         "title": "InferenceFromCsvAction"
+      },
+      "InferencePredictionsRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "inference_predictions",
+            "title": "Mode"
+          },
+          "model_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Model Id"
+          },
+          "run_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Run Id"
+          },
+          "file_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "File Index"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          },
+          "label_filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Filter"
+          },
+          "sort_by": {
+            "type": "string",
+            "enum": [
+              "row",
+              "prediction_asc",
+              "prediction_desc"
+            ],
+            "title": "Sort By",
+            "default": "row"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "model_id",
+          "run_id",
+          "file_index"
+        ],
+        "title": "InferencePredictionsRequest"
+      },
+      "InferencePredictionsView": {
+        "properties": {
+          "task_type": {
+            "type": "string",
+            "enum": [
+              "classification",
+              "regression"
+            ],
+            "title": "Task Type"
+          },
+          "file_index": {
+            "type": "integer",
+            "title": "File Index"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Columns"
+          },
+          "total_rows": {
+            "type": "integer",
+            "title": "Total Rows"
+          },
+          "filtered_rows": {
+            "type": "integer",
+            "title": "Filtered Rows"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "sort_by": {
+            "type": "string",
+            "enum": [
+              "row",
+              "prediction_asc",
+              "prediction_desc"
+            ],
+            "title": "Sort By"
+          },
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Classes"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_type",
+          "file_index",
+          "columns",
+          "total_rows",
+          "filtered_rows",
+          "offset",
+          "limit",
+          "sort_by",
+          "classes",
+          "rows"
+        ],
+        "title": "InferencePredictionsView"
       },
       "InferenceProbe": {
         "properties": {

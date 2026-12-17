@@ -4,7 +4,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from spectrumagent.experiments.schema import Step
 from spectrumagent.agent.ui_actions import CsvImportUpdateAction
 from spectrumagent.spectral_tables import SpectralTables
-from spectrumagent.spectral_viewer import FileViewerRequest, TableViewerRequest, SpectralView, view_file, view_table
+from spectrumagent.spectral_viewer import (
+    FileViewerRequest, TableViewerRequest, SpectralView, view_file, view_table,
+    InferencePredictionsRequest, InferencePredictionsView, view_inference_predictions,
+)
 from spectrumagent.data import DataError
 from spectrumagent.csv_store.models import Prepare, Commit, TaskQuery, Download, DatasetQuery
 from spectrumagent.tasks import Caller
@@ -146,8 +149,11 @@ def make_router(paths,service=None):
     def resume(body:TaskQuery,request:Request):
         worker,caller=intake(request,body.session_id)
         return worker.resume(caller,body.operation_ref)
-    @router.post('/read', responses={200: {'model': SpectralView | dict}})
-    def read(body:DatasetQuery | TableViewerRequest):
+    @router.post('/read', responses={200: {'model': SpectralView | InferencePredictionsView | dict}})
+    def read(body:DatasetQuery | TableViewerRequest | InferencePredictionsRequest, request:Request):
+        if isinstance(body, InferencePredictionsRequest):
+            inference = request.app.state.agent_tools.experiment_dialogue.inference.service
+            return view_inference_predictions(inference, body)
         if isinstance(body, TableViewerRequest):
             return view_table(service, body)
         record=service.csv_store.record(body.table_id)

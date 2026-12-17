@@ -67,18 +67,23 @@ test('project switch clears old results immediately and rejects a delayed prior-
  const pending=[];
  const hooks={useState(initial){const i=at++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;dirty=true;}];},
   useEffect(fn,deps){const i=at++,previous=slots[i];if(!previous||deps.some((d,j)=>!Object.is(d,previous.deps[j])))effects.push(()=>{previous?.cleanup?.();slots[i]={deps,cleanup:fn()};});}};
- const hook=compile('../src/components/project-results/useProjectResults.ts',name=>name==='react'?hooks:name.endsWith('/api')||name==='./api'?{projectResults:{list:project=>new Promise(resolve=>pending.push({project,resolve}))}}:
+ const poll=compile('../src/components/project-results/poll.ts',assert.fail);
+ const hook=compile('../src/components/project-results/useProjectResults.ts',name=>name==='./poll'?poll:name==='react'?hooks:name.endsWith('/api')||name==='./api'?{projectResults:{list:project=>new Promise(resolve=>pending.push({project,resolve}))}}:
   {requestError:e=>String(e)}).default;
  // Use deterministic timers; tests explicitly trigger refresh through project changes.
+ const originalDocument=Object.getOwnPropertyDescriptor(global,'document');
  const realSet=global.setTimeout,realClear=global.clearTimeout;
  global.setTimeout=()=>0;global.clearTimeout=()=>{};
  async function flush(){for(let n=0;n<10;n++){if(dirty){dirty=false;at=0;state=hook(props.project,true,1,{limit:5});while(effects.length)effects.shift()();}await new Promise(r=>setImmediate(r));if(!dirty)return;}throw Error('Hook did not settle');}
  try{
+  global.document={hidden:false,addEventListener(){},removeEventListener(){}};
   await flush();assert.equal(pending[0].project,'project-a');
   props={project:'project-b'};dirty=true;await flush();assert.equal(state.data,null);assert.equal(state.loading,true);
   pending[0].resolve(page);await flush();assert.equal(state.data,null);
   pending[1].resolve({...page,project_id:'project-b',items:[],total:0});await flush();assert.equal(state.data.project_id,'project-b');assert.deepEqual(state.data.items,[]);
   props={project:'project-c'};dirty=true;await flush();pending[2].resolve(page);await flush();
   assert.equal(state.data,null);assert.ok(state.error);
- }finally{for(const slot of slots)slot?.cleanup?.();global.setTimeout=realSet;global.clearTimeout=realClear;}
+ }finally{for(const slot of slots)slot?.cleanup?.();global.setTimeout=realSet;global.clearTimeout=realClear;
+  if(originalDocument)Object.defineProperty(global,'document',originalDocument);else delete global.document;
+ }
 });

@@ -125,3 +125,93 @@ def test_source_mapping(saved):
     identifier = service.commit(caller,review['operation_ref'],review['review_token'])['dataset']['id']
     view = view_table(SpectralTables(app.state.experiments.paths), TableViewerRequest(mode='viewer', table_id=identifier))
     assert view['table']['rows'][0]['meta']['source_id'] == app.state.dataset_registry.display_names()[cube]
+
+
+@pytest.mark.parametrize('task', ['regression', 'classification'])
+def test_inference_predictions(csv_env, tmp_path, task):
+    from test_experiments import config_for
+    from test_experiment_inference import wait
+    from spectrumagent.experiments.schema import ExperimentConfig
+    from spectrumagent.experiments.inference import InferenceConfig
+    from spectrumagent.spectral_viewer import InferencePredictionsRequest, view_inference_predictions
+
+    app, _, caller = csv_env
+    config = config_for(tmp_path)
+    if task == 'regression':
+        config.update(task_type=task, classes={}, additional_metrics=[],
+                      model=dict(kind='plsr', n_components=2, scale=False, max_iter=1000))
+        for role in ('train', 'test'):
+            path = config[role]['paths'][0]
+            with np.load(path) as data:
+                X = data['X']
+            np.savez(path, X=X, y=X[:, 1], wavelengths_nm=config['wavelengths_nm'])
+    model = app.state.experiments.run(ExperimentConfig.model_validate(config))['experiment_id']
+    service = app.state.agent_tools.experiment_dialogue.inference.service
+    csv_path = tmp_path/'predict.csv'
+    cols = [f'b{i}' for i in range(9)]
+    with np.load(tmp_path/'train.npz') as train:
+        rows = [f'r{i},Item-{i},'+','.join(map(str, row)) for i, row in enumerate(train['X'])]
+    csv_path.write_text('row_id,sample_id,'+','.join(cols)+'\n'+'\n'.join(rows), encoding='utf8')
+    cfg = InferenceConfig(model_id=model, input=dict(kind='csv', paths=[str(csv_path)],
+                          spectral_columns=cols, wavelengths_nm=config['wavelengths_nm']))
+    run = service.submit(caller.session_id, cfg, service.inspect(cfg))['inference_run_id']
+    assert wait(service, model, run)['status'] == 'succeeded'
+    args = dict(mode='inference_predictions', model_id=model, run_id=run, file_index=0)
+    with TestClient(app) as client:
+        client.headers['Authorization'] = 'Bearer '+app.state.testing_identity.token
+
+        def read(**patch):
+            response = client.post(ROOT+'read', json={**args, **patch})
+            assert response.status_code == 200, response.text
+            data = response.json()
+            json.dumps(data, allow_nan=False)
+            return data
+
+        page = read()
+        assert page['task_type'] == task and page['total_rows'] == 36
+        assert [r['index'] for r in read(offset=4, limit=3)['rows']] == [4, 5, 6]
+        assert read(search='iTeM-35')['rows'][0]['row_id'] == 'r35'
+        if task == 'regression':
+            values = [r['prediction'] for r in page['rows']]
+            for order in ('prediction_asc', 'prediction_desc'):
+                subset = read(sort_by=order, offset=2, limit=5)
+                assert [r['prediction'] for r in subset['rows']] == sorted(values, reverse=order.endswith('desc'))[2:7]
+        else:
+            assert 'response_1' in page['columns'] and page['classes'] == ['A', 'B']
+            assert read(label_filter='A')['rows'] == [r for r in page['rows'] if r['class_name']=='A']
+        for patch in [dict(run_id='../bad'), dict(file_index=-1), dict(limit=101), dict(offset='0')]:
+            assert client.post(ROOT+'read', json={**args, **patch}).status_code == 400
+    req = InferencePredictionsRequest(**args)
+    # NPZ inference also publishes a per-file CSV, without CSV-specific identifiers.
+    npz_config = InferenceConfig(model_id=model, input=dict(kind='npz', paths=[str(tmp_path/'train.npz')],
+                                 spectra_key='X', wavelengths_key='wavelengths_nm', input_stage='spectra',
+                                 neighborhood=1, evaluation_unit='spectrum'))
+    npz_run = service.submit(caller.session_id, npz_config, service.inspect(npz_config))['inference_run_id']
+    assert wait(service, model, npz_run)['status'] == 'succeeded'
+    result = view_inference_predictions(service, req.model_copy(update={'run_id': npz_run}))
+    assert result['task_type'] == task and 'sample_id' not in result['columns']
+    field = 'prediction' if task == 'regression' else 'class_id'
+    np.testing.assert_allclose([r[field] for r in result['rows']], [r[field] for r in page['rows']])
+    other = projects.Projects(app.state.experiments.paths.database).create('另一项目')['id']
+    with projects.bind(other), pytest.raises(DataError):
+        view_inference_predictions(service, req)
+    with projects.bind(caller.project_id):
+        with pytest.raises(DataError):
+            view_inference_predictions(service, req.model_copy(update={'file_index': 999}))
+        path = service.folder(model, run)/'0.csv'
+        path.write_text('tampered')
+        with pytest.raises(DataError, match='校验失败'):
+            view_inference_predictions(service, req)
+
+
+def test_prediction_nonfinite_last():
+    import csv
+    from uuid import uuid4
+    from spectrumagent.spectral_viewer import InferencePredictionsRequest, prediction_page
+
+    for order in ('prediction_asc', 'prediction_desc'):
+        request = InferencePredictionsRequest(mode='inference_predictions', model_id=str(uuid4()),
+                    run_id=str(uuid4()), file_index=0, sort_by=order)
+        view = prediction_page(csv.DictReader(['index,prediction','0,nan','1,Inf','2,4']), request)
+        assert [r['prediction'] for r in view['rows']] == [4, None, None]
+        json.dumps(view, allow_nan=False)

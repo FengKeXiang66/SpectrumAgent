@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { agent, type InferenceResult } from './api';
+import {spectralTables,type PredictionOrder,type PredictionView} from './spectral-table-api';
+import {requestError} from './sse';
 import {projectResults} from '../project-results/api';
 
 type Row = InferenceResult['files'][number];
@@ -58,7 +60,8 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
 
 export function InferenceFileTable({result,rows,onSelect,selected}:{result:InferenceResult;rows:Row[];
   onSelect?:(row:Row)=>void;selected?:number}) {
-  if(result.task_type==='regression')return <ul>{rows.map(row=><li key={row.file_index}>{path(row)} · {row.total} 条预测</li>)}</ul>;
+  if(result.task_type==='regression')return <ul>{rows.map(row=><li key={row.file_index}>
+    {onSelect?<button type="button" onClick={()=>onSelect(row)} aria-pressed={selected===row.file_index}>{path(row)}</button>:path(row)} · {row.total} 条预测</li>)}</ul>;
   const ids = labels(result);
   return <div className="experiment-table"><table><caption>按文件统计的分类数量</caption>
     <thead><tr><th>文件</th><th>多数票</th><th>总数</th><th>已分类</th><th>未分类</th>{ids.map(id=><th key={id}>{result.classes[id]}</th>)}</tr></thead>
@@ -131,12 +134,85 @@ export default function InferenceViewer({sessionId,result,fileIndex,projectId}:{
       </select>}
     </div>
     {rows.length>0?<InferenceFileTable result={result} rows={rows.slice(page*20,page*20+20)}
-      selected={row?.file_index} onSelect={result.kind==='envi'?item=>setSelected(item.file_index):undefined}/>:<p>没有符合条件的文件。</p>}
+      selected={row?.file_index} onSelect={item=>setSelected(item.file_index)}/>:<p>没有符合条件的文件。</p>}
     <div className="work-actions">
       <button disabled={page===0} onClick={()=>{setPage(page-1);setSelected(undefined);}}>上一页</button>
       <span>{rows.length?('第 '+(page+1)+' / '+Math.ceil(rows.length/20)+' 页 · '+rows.length+' 个文件'):'0 个文件'}</span>
       <button disabled={(page+1)*20>=rows.length} onClick={()=>{setPage(page+1);setSelected(undefined);}}>下一页</button>
     </div>
+    {result.kind!=='envi'&&row&&<PredictionTable key={result.run_id+':'+row.file_index} result={result} row={row}/>}
     {result.kind==='envi'&&row&&<FileImages key={row.file_index} sessionId={sessionId} result={result} row={row} projectId={projectId}/>}
+  </section>;
+}
+
+const predictionColumns:Record<string,string>={
+  row_id:'行标识',sample_id:'样品编号',source_id:'来源编号',index:'原行号（从 0 开始）',
+  class_id:'类别编号',class_name:'预测类别',prediction:'预测值',
+};
+
+export function PredictionRows({data}:{data:PredictionView}){
+  if(!data.rows.length)return <p>没有符合条件的预测记录。</p>;
+  return <div className="spectral-preview"><table>
+    <thead><tr>{data.columns.map(key=><th key={key} title={key}>
+      {predictionColumns[key]??key.replace(/^response_/,'模型分数 · ')}</th>)}</tr></thead>
+    <tbody>{data.rows.map(row=><tr key={row.index}>{data.columns.map(key=>{
+      const value=row[key];
+      return <td key={key} title={value==null?undefined:String(value)}>
+        {typeof value==='number'&&(key==='prediction'||key.startsWith('response_'))
+          ?Number(value.toPrecision(7)):value??'—'}
+      </td>;
+    })}</tr>)}</tbody>
+  </table></div>;
+}
+
+function PredictionTable({result,row}:{result:InferenceResult;row:Row}){
+  const [offset,setOffset]=useState(0);
+  const [limit,setLimit]=useState(50);
+  const [input,setInput]=useState('');
+  const [search,setSearch]=useState('');
+  const [label,setLabel]=useState('');
+  const [sort,setSort]=useState<PredictionOrder>('row');
+  const [data,setData]=useState<PredictionView>();
+  const [error,setError]=useState('');
+  const token=useRef(0);
+  const {model_id,run_id}=result;
+  const {file_index}=row;
+  useEffect(()=>{
+    const id=++token.current;
+    setData(undefined);
+    setError('');
+    void spectralTables.viewInferencePredictions({model_id,run_id,file_index,offset,limit,
+      search:search||undefined,label_filter:label||undefined,sort_by:sort})
+      .then(page=>{if(id===token.current)setData(page);})
+      .catch(reason=>{if(id===token.current)setError(requestError(reason));});
+    return ()=>{token.current++;};
+  },[model_id,run_id,file_index,offset,limit,search,label,sort]);
+  const regression=data?data.task_type==='regression':result.task_type==='regression';
+  const classes=data?.classes??Object.values(result.classes);
+  return <section className="spectral-viewer" aria-label="逐条预测结果">
+    <h3>逐条预测结果 · {path(row)}</h3>
+    <form className="sv-tools" onSubmit={e=>{e.preventDefault();setOffset(0);setSearch(input.trim());}}>
+      <input type="search" placeholder="搜索样品编号、行号或类别" aria-label="搜索样品编号、行号或类别"
+        value={input} onChange={e=>setInput(e.target.value)}/>
+      <button type="submit">搜索</button>
+      {regression?<select aria-label="预测值排序" value={sort}
+        onChange={e=>{setOffset(0);setSort(e.target.value as PredictionOrder);}}>
+        <option value="row">按原行顺序</option>
+        <option value="prediction_desc">预测值从高到低</option>
+        <option value="prediction_asc">预测值从低到高</option>
+      </select>:<select aria-label="筛选预测类别" value={label} onChange={e=>{setOffset(0);setLabel(e.target.value);}}>
+        <option value="">全部预测类别</option>{classes.map(name=><option key={name}>{name}</option>)}
+      </select>}
+      <label>每页 <select value={limit} onChange={e=>{setOffset(0);setLimit(Number(e.target.value));}}>
+        {[20,50,100].map(size=><option key={size}>{size}</option>)}</select> 条</label>
+    </form>
+    {error?<p role="alert">{error}</p>:data?<><p>命中 {data.filtered_rows} 条，共 {data.total_rows} 条</p>
+      <PredictionRows data={data}/>
+      <div className="sv-tools">
+        <button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-limit))}>上一页</button>
+        <span>第 {data.filtered_rows?offset+1:0}–{offset+data.rows.length} 条</span>
+        <button disabled={offset+limit>=data.filtered_rows} onClick={()=>setOffset(offset+limit)}>下一页</button>
+      </div>
+    </>:<p role="status">正在读取逐条预测…</p>}
   </section>;
 }
