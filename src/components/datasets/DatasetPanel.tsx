@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { describeError, type CatalogRecord, type DatasetTransport, type Preview } from './types';
 import { createDatasetActions, emptyActions } from './actions.ts';
 import { toggleSelectAll } from './selection.ts';
-import { filterDatasets, type DatasetStatus } from './filters.ts';
+import { datasetSearchText, filterDatasets, type DatasetStatus } from './filters.ts';
 import { createThumbnailQueue } from './thumbnails.ts';
 import { DatasetDialog } from './RecycleView.ts';
 import { BatchDatasetDialog } from './RecycleView.ts';
@@ -12,6 +12,8 @@ import RelinkDialog from './RelinkDialog';
 import './datasets.css';
 import './datasets-skin.css';
 import { annotations } from '../annotation/api.ts';
+import FolderNameReview from '../annotation/FolderNameReview.tsx';
+import { orderedLabels } from '../annotation/working.ts';
 import { describeAnnotationError, type Label } from '../annotation/types.ts';
 
 const PAGE_SIZE = 20;
@@ -72,6 +74,19 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
   const [raw, setRaw] = useState(false);
   const [folderScope,setFolderScope] = useState('');
   const [materialRevision,refreshMaterials] = useState(0);
+  const [palette, setPalette] = useState<Label[]>();
+  const [paletteError, setPaletteError] = useState('');
+  const paletteRequest = useRef(0);
+  useEffect(() => {
+    if (!records.length || phase !== 'ready') return;
+    const ticket = ++paletteRequest.current;
+    void annotations.labels(projectId).then(tree => {
+      if (ticket === paletteRequest.current) { setPalette(orderedLabels(tree)); setPaletteError(''); }
+    }).catch(failure => {
+      if (ticket === paletteRequest.current) setPaletteError(describeAnnotationError(failure));
+    });
+    return () => { paletteRequest.current++; };
+  }, [projectId, phase, materialRevision, records.length]);
   const [relink, setRelink] = useState<CatalogRecord[]>([]);
   const [receipt, setReceipt] = useState('');
   const [materials, setMaterials] = useState<Record<string, Label[]>>({}), [materialError, setMaterialError] = useState('');
@@ -122,22 +137,27 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
     }
     return [...options.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   }, [records, materials]);
-  const filtered = useMemo(() => filterDatasets(records, materials, query, statusFilter, materialFilter),
-    [records, materials, query, statusFilter, materialFilter]);
+  const searching = Boolean(query.trim());
+  const searchText = useMemo(() => searching ? records.map(row => datasetSearchText(row, materials)) : undefined,
+    [searching, records, materials]);
+  const filtered = useMemo(() => filterDatasets(records, materials, query, statusFilter, materialFilter, searchText),
+    [records, materials, query, statusFilter, materialFilter, searchText]);
   const filteredIds = useMemo(() => new Set(filtered.map(row => row.id)), [filtered]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const pageRows = filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
   const pageIds = pageRows.map(row => row.id);
-  const selectedIds = checkedIds.filter(id => filteredIds.has(id));
-  const selected = new Set(selectedIds);
-  const missing = filtered.filter(row => !row.available && (!selected.size || selected.has(row.id)));
+  const selectedIds = useMemo(() => checkedIds.filter(id => filteredIds.has(id)), [checkedIds, filteredIds]);
+  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const missing = useMemo(() => filtered.filter(row => !row.available && (!selected.size || selected.has(row.id))),
+    [filtered, selected]);
   const allSelected = pageIds.length > 0 && pageIds.every(id => selected.has(id));
   const hasFilter = Boolean(query.trim() || statusFilter || materialFilter);
   useEffect(() => setPage(current => Math.min(current, pageCount - 1)), [pageCount]);
 
-  const folderIds=selectedIds.length ? selectedIds : filtered.map(r=>r.id);
-  const scopeKey=JSON.stringify([projectId,query,statusFilter,materialFilter,selectedIds,folderIds]);
+  const folderIds = useMemo(() => selectedIds.length ? selectedIds : [...filteredIds], [selectedIds, filteredIds]);
+  const scopeKey = useMemo(() => JSON.stringify([projectId, query, statusFilter, materialFilter, !!selectedIds.length, folderIds]),
+    [projectId, query, statusFilter, materialFilter, selectedIds.length, folderIds]);
   useEffect(()=>{if(disabled || folderScope && folderScope!==scopeKey)setFolderScope('');},[disabled,folderScope,scopeKey]);
 
   function resetSelectionForFilter() {
@@ -156,6 +176,14 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
         <button disabled={state.busy || phase === 'loading'} onClick={() => { setReceipt('重新扫描不会自动赋类，可按文件夹赋类查看差异。'); onReload(); }}>重新扫描源文件</button>
       </div>
       <p>已有 ROI 标注时，先导入原图，再在对应行点击“接入已有标注”。</p>
+      {!!records.length && palette && <FolderNameReview records={records} labels={palette} disabled={disabled}
+        confirm={async names => {
+          await annotations.ensureLabels(projectId, names);
+          const ticket = ++paletteRequest.current;
+          const tree = await annotations.labels(projectId);
+          if (ticket === paletteRequest.current) { setPalette(orderedLabels(tree)); setPaletteError(''); }
+        }}/>}
+      {paletteError && <p role="alert">项目标签读取失败。{paletteError}</p>}
       {receipt && <p role="status">{receipt}</p>}
       <p role="status">{state.message}</p>
       {phase === 'loading' && <p role="status">正在读取已登记数据集…</p>}

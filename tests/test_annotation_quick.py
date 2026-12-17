@@ -36,6 +36,7 @@ def test_quick_folder_reuse_before_review_and_skip_edits(auto, tmp_path):
     candidate = s.read(ids[0])['candidates'][0]
     result = scan(s, ids)
     assert result['quick_status'] == dict(zip(ids, ['pending','new','new']))
+    assert result['folder_directories'] == dict(zip(ids, ['pe', 'pet', 'pp']))
     plan = result['folder_scope']
     assert plan['rules'][-1]['label_id'] == pp['id']
     assert plan['rules'][1]['name'] == 'PET'
@@ -48,6 +49,13 @@ def test_quick_folder_reuse_before_review_and_skip_edits(auto, tmp_path):
     assert completed['items'][0]['auto_job_ref'] == first['auto_job_ref']
     assert s.read(ids[0])['candidates'][0]['candidate_ref'] == candidate['candidate_ref']
     assert all(s.read(k)['candidates'][0]['folder']['token'] for k in ids)
+    from spectrumagent.annotation.automatic import AutoPreview
+    for cube, name in zip(ids, ['PE', 'PET', 'PP']):
+        preview = s.preview(cube, AutoPreview(job_ref=s.read(cube)['job_ref']))
+        assert preview['legend'][0]['name'] == name
+        assert preview['legend'][0]['color'].startswith('#')
+        assert preview['legend'][0]['count'] == len(s.read(cube)['candidates']) == 2
+        assert preview['unassigned'] == 0
     assert not scan(s, ids)['remaining']
     assert scan(s, ids)['folder_scope']['cube_ids'] == ids
     accept(s, ids[0], s.read(ids[0])['candidates'][0]['folder'])
@@ -151,3 +159,20 @@ def test_three_confirmed_examples_and_eight_pending_targets(auto, tmp_path):
     assert batch['ready_count'] == 8 and all(r['reused_contours'] for r in batch['items'])
     assert all(s.read(k)['candidates'][0]['folder']['token'] for k in targets)
     assert files(s) == before
+
+
+def test_search_progress_contains_real_points_and_transient_masks():
+    from base64 import b64decode
+    from io import BytesIO
+    import numpy as np
+    from PIL import Image
+    from spectrumagent.annotation.automatic import SearchPreview
+    frame = SearchPreview((100, 120))
+    mask = np.zeros((100,120), bool)
+    mask[60:78, 70:98] = True
+    before = frame.update([(12, 15)], [])
+    after = frame.update([(44, 45)], [mask])
+    first, last = [np.asarray(Image.open(BytesIO(b64decode(v)))) for v in (before, after)]
+    assert first[15, 12, 3] and not first[60, 70, 3]
+    assert last[45, 44, 3] and last[60, 70, 3] and not last[60, 69, 3]
+    assert np.array_equal(mask, frame.found)

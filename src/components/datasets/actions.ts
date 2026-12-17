@@ -1,4 +1,4 @@
-import { describeError, type CatalogRecord, type DatasetRecord, type DatasetTransport, type DeletePreview } from './types.ts';
+import { describeError, type CatalogRecord, type ImportedId, type DatasetTransport, type DeletePreview } from './types.ts';
 import type { BatchDeletePreview } from './types.ts';
 
 export type DatasetDialog = { kind: 'delete'; record: CatalogRecord; preview: DeletePreview };
@@ -9,7 +9,7 @@ export type ActionState = { busy: boolean; dialog: DatasetDialog | null; batchDi
 export const emptyActions = (): ActionState => ({ busy: false, dialog: null, batchDialog: null, message: '可以选择光谱文件或目录。项目保存数据引用，源文件保持只读。', error: '', done: 0, total: 0, failedImports: null });
 
 export function createDatasetActions(api: DatasetTransport, callbacks: {
-  imported(batch: DatasetRecord[]): Promise<void>; deleted(ids: string[]): Promise<void>;
+  imported(batch: ImportedId[]): Promise<void>; deleted(ids: string[]): Promise<void>;
 }, changed: (state: ActionState) => void, projectId?: string) {
   let state = emptyActions(), live = true, decision: ((confirmed: boolean) => void) | null = null;
   const update = (patch: Partial<ActionState>) => { if (live) { state = { ...state, ...patch }; changed(state); } };
@@ -22,14 +22,16 @@ export function createDatasetActions(api: DatasetTransport, callbacks: {
   const finish = () => update({ busy: false, dialog: null });
   async function importPaths(paths: string[], raw: boolean) {
     const unique = [...new Set(paths)];
-    const records = new Map<string, DatasetRecord>();
+    const records = new Map<string, ImportedId>();
     const failures: FailedImport[] = [];
     update({ total: unique.length, failedImports: null });
     for (const [index, path] of unique.entries()) {
       if (!live) break;
       update({ message: `正在登记第 ${index + 1} 项，共 ${unique.length} 项…` });
       try {
-        const result = await api.importDirectory(path, raw, undefined, projectId);
+        const result = projectId && api.importReceipt
+          ? await api.importReceipt(path, raw, projectId)
+          : await api.importDirectory(path, raw, undefined, projectId);
         for (const row of result.datasets) {
           const addedInBatch = records.get(row.id)?.existing === false;
           records.set(row.id, addedInBatch ? { ...row, existing: false } : row);

@@ -1,5 +1,6 @@
 """Project references. A selection is frozen only by explicit user action."""
 from hashlib import sha256
+from collections import Counter
 import json
 from typing import Annotated, Literal
 
@@ -42,6 +43,9 @@ class ReferenceRequest(Input):
     targets: list[Annotated[str, Field(pattern=r'^[a-f0-9-]{36}$')]] = Field(default_factory=list, max_length=1000)
     grouping: Literal['object', 'batch'] = 'object'
     remaining_only: StrictBool = False
+    # Omitted by legacy and standard-library clients, which retain strict validation.
+    edge_mode: Literal['spectral', 'sam'] | None = None
+    angle_limit: float | None = Field(default=None, strict=True, gt=0, le=90)
     standard_id: Token | None = None
     preview: Token | None = None
 
@@ -115,30 +119,118 @@ def valid_pixels(ds, values):
             & (mean > 1e-5) & (mean < .99999))
 
 
+def _invalid_causes(raw, keep):
+    bad = ~keep
+    if not bad.any():
+        return {}
+    finite = np.isfinite(raw).all(axis=-1)
+    with np.errstate(invalid='ignore'):
+        mx = raw.max(axis=-1); mn = raw.min(axis=-1); mean = raw.mean(axis=-1)
+    sat = bad & finite & ((mx > 1.000001) | ((mn >= 0) & (mean >= .99999)))
+    dark = bad & finite & ~sat & (mn >= 0) & (mean <= 1e-5)
+    neg = bad & finite & ~sat & ~dark & (mn < 0)
+    other = bad & finite & ~sat & ~dark & ~neg
+    parts = [(int(dark.sum()), '过暗'), (int(sat.sum()), '饱和或超范围'),
+             (int(neg.sum()), '负值'), (int((bad & ~finite).sum()), '非有限值'),
+             (int(other.sum()), '无效值声明或异常')]
+    return {name: count for count, name in parts if count}
+
+
+# Budgets in float64 elements, not limits on the region being annotated.
+_CACHE_VALUES = 6_000_000
+_BLOCK_VALUES = 1_000_000
+
+
+class _RegionSpectra:
+    """Read row-major pixel coordinates lazily, including on the strict voting pass."""
+    def __init__(self, ds, coords, check):
+        self.ds, self.coords, self.check = ds, coords, check
+
+    def __len__(self):
+        return len(self.coords)
+
+    def __getitem__(self, rows):
+        return self.read(self.coords[rows], 0, self.ds.shape[2])
+
+    def read(self, coords, first, end):
+        values = np.empty((len(coords), end-first), float)
+        partial = end-first < self.ds.shape[2] and hasattr(self.ds, 'read_subimage')
+        bands = range(first, end) if partial else None
+        # Coordinates come from row-major masks. Group adjacent rows without
+        # sorting the points again on every pass through the bands.
+        if not len(coords):
+            return values
+        ends = np.flatnonzero(coords[1:, 0] != coords[:-1, 0]) + 1
+        start = 0
+        for stop in (*ends, len(coords)):
+            self.check()
+            y = int(coords[start, 0])
+            positions = slice(start, stop)
+            start = stop
+            x = coords[positions, 1]
+            left, right = int(x.min()), int(x.max())+1
+            if partial:
+                block = self.ds.read_subimage([y], range(left, right), bands)
+            else:
+                block = self.ds.read_region(y, y+1, left, right)[:, :, first:end]
+            values[positions] = block[0, x-left]
+        return values
+
+
 def pixels(ds, coords, check, result=None):
-    # Bound peak memory even on a single high-band-count object.
-    if len(coords)*ds.shape[2] > 4_000_000:
-        fail('区域光谱过大，请拆分后再试')
-    values = np.empty((len(coords), ds.shape[2]), float)
-    for y, start, size in zip(*np.unique(coords[:, 0], return_index=True, return_counts=True)):
-        check()
-        positions = slice(start, start+size)
-        x = coords[positions, 1]
-        values[positions] = ds.read_region(int(y), int(y)+1, int(x.min()), int(x.max())+1)[0, x-x.min()]
-    values = values[valid_pixels(ds, values)]
+    bands = ds.shape[2]
+    step = max(1, _BLOCK_VALUES // bands)
+    source = _RegionSpectra(ds, coords, check)
+    cache = np.empty((len(coords), bands), float) if len(coords)*bands <= _CACHE_VALUES else None
+    keep = np.empty(len(coords), bool)
+    reasons = Counter()
+    valid = 0
+    for offset in range(0, len(coords), step):
+        block = source[offset:offset+step]
+        good = valid_pixels(ds, block)
+        keep[offset:offset+step] = good
+        count = int(good.sum())
+        if count != len(block):
+            reasons.update(_invalid_causes(block, good))
+        if cache is not None:
+            cache[valid:valid+count] = block if count == len(block) else block[good]
+        valid += count
+        del block
     if result is not None:
-        result.update(valid_pixels=len(values), valid_fraction=len(values)/max(len(coords),1))
-    if len(values) < 4 or len(values) < .8*len(coords):
-        fail('有效光谱不足 4 像素或低于 80%，请检查过暗、饱和与异常值')
-    center = np.median(values, axis=0)
+        result.update(valid_pixels=valid, valid_fraction=valid/max(len(coords),1))
+    if valid < 4 or valid < .8*len(coords):
+        causes = '、'.join(f'{name} {count}' for name, count in reasons.items())
+        fail(f'有效光谱不足 4 像素或低于 80%：区域共 {len(coords)} 像素，有效 {valid} 像素'
+             f'（{100*valid/max(len(coords),1):.0f}%）'
+             + (f'；无效原因：{causes}' if causes else '')
+             + '。请收缩或重画该区域，避开暗背景、过曝和坏像素；若作为参考样本，请先取消勾选该区域')
+    values = cache[:valid] if cache is not None else _RegionSpectra(ds, coords[keep], check)
+    # Each band sees every valid pixel. Combining medians of spatial chunks
+    # would change both the reference and the angle of a candidate.
+    width = max(1, _BLOCK_VALUES // valid)
+    center = np.empty(bands, float)
+    for first in range(0, bands, width):
+        check()
+        end = min(first+width, bands)
+        slab = (values[:, first:end].copy() if cache is not None else
+                values.read(values.coords, first, end))
+        center[first:end] = np.median(slab, axis=0, overwrite_input=True)
+        del slab
     norm = np.linalg.norm(center)
     if norm <= 1e-8:
         fail('区域中位光谱为零')
     # Chord distance between unit spectra ignores multiplicative illumination.
     # At least 80% must be compact, even when the majority is identical.
-    residual = np.linalg.norm(unit(values) - center/norm, axis=1)
+    residual = np.empty(valid, float)
+    for offset in range(0, valid, step):
+        check()
+        delta = unit(values[offset:offset+step])
+        delta -= center/norm
+        residual[offset:offset+step] = np.linalg.norm(delta, axis=1)
+        del delta
     rank = int(np.ceil(.8 * len(values))) - 1
-    spread = float(np.partition(residual, rank)[rank])
+    residual.partition(rank)
+    spread = float(residual[rank])
     return values, dict(curve=center.tolist(), valid=len(values), pixels=len(coords),
                         spread=spread, method='region_median')
 
@@ -195,7 +287,7 @@ def replace_usage(db, project, old, successor):
                (old['key'], project))
 
 
-def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False):
+def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, refine_edges=False):
     operation, source, parts = proof
     snap = snapshots.capture(service.sessions, cube)
     doc = snap.document
@@ -244,6 +336,9 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
                 reason = '人工核查来源无法核实'
             elif choice not in ('manual_l2','reclassified'):
                 reason = '直接采纳的目录或模型建议不参与学习'
+        elif source_kind == 'model' and not provenance.get('method') and provenance.get('candidate_ref'):
+            # SAM 智能选物：模型只给轮廓，类别由人工点选，按人工来源对待。
+            choice = 'sam_manual'
         elif source_kind not in ('manual','algorithm'):
             reason = '无法核实人工来源'
         if group.original < 4:
@@ -256,8 +351,14 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
                    batch=grouping.get('batch',''), purpose=meta.get('purpose','exclude'),
                    allowed=meta.get('allowed',False), revision=meta.get('revision',0))
         if extract and key in extract and not reason:
-            _, stats = pixels(ds, np.asarray(group.pixels), lambda: None)
-            if stats['spread'] > .25:
+            try:
+                _, stats = pixels(ds, np.asarray(group.pixels), lambda: None)
+            except DataError as exc:
+                owner = f"{definition['name']} · {ds.name}"
+                if grouping.get('object_id'):
+                    owner += f"（实物 {grouping['object_id']}）"
+                raise DataError(exc.code, f'{owner}：{exc.payload.detail}') from None
+            if stats['spread'] > .25 and not refine_edges:
                 fail(ds.name+' 的参考区域光谱离散过大，请核实是否混合')
             row.update(stats)
         result.append(row)
@@ -269,7 +370,7 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
     return result, spec
 
 
-def catalog(service, db, project, selected=None):
+def catalog(service, db, project, selected=None, *, refine_edges=False):
     usage = permissions(db, project)
     labels = {key:(code, name, bg) for key,code,name,bg in db.execute(
         'SELECT id,code,name,is_background FROM label WHERE project_id=? AND deleted_at IS NULL',(project,))}
@@ -287,7 +388,8 @@ def catalog(service, db, project, selected=None):
                 fail('未确认保存、有未保存修改或核查尚未完成')
             if not op:
                 fail('旧记录缺少确认时的源文件凭据')
-            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected)
+            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected,
+                                   refine_edges=refine_edges)
             rows.extend(groups)
             axes[cube] = spec
         except (DataError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
@@ -392,6 +494,13 @@ def quick_state(service, db, cube):
     if (job.get('history') or job.get('image_review') or job.get('covered_count')
             or any(c['status'] != 'pending' or c.get('parent_ref') for c in job['candidates'])):
         return 'review'
+    # A failed first search can leave a review-open marker without any work
+    # to review. Keep it eligible for a fresh search with the selected samples.
+    if (job['status'] == 'failed' and not job['candidates'] and job.get('retry_digest')
+            and not job.get('prior_open') and not job.get('restore_ref')
+            and job['request'].get('reference_id')
+            and (job.get('error') or {}).get('code') == 'CACHE_MEMORY_BUDGET'):
+        return 'new'
     if (not job['candidates'] and job['status'] in ('ready','failed','interrupted','canceled')
             and not job.get('model') and not job['request'].get('reference_id')):
         return 'retry'
@@ -439,8 +548,23 @@ def plan(service, db, project, req, rows, axes):
                              state=target_state(db,cube))
     if len(examples)*len(spec['wavelengths']) > 1_000_000:
         fail('本轮参考谱数据过大，请减少选入的区域')
+    params = calibrate(examples, req.grouping)
+    if req.angle_limit is not None:
+        if not req.edge_mode or req.standard_id:
+            fail('光谱角上限仅适用于人工标注样本')
+        # Bind the user's decision rule to the preview and the frozen round.
+        # Existing rounds keep their original calibrated decision boundaries.
+        params.update(rule='nearest_angle', max_angle=req.angle_limit, min_gap=None, reason='')
+    elif req.edge_mode:
+        # A noisy reference can guide a boundary, but must never authorize
+        # prefill, batch adoption or automatic learning of its own predictions.
+        noisy = sum(r['spread'] > .25 for r in examples)
+        if params['reason'] or noisy:
+            params['reason'] = ('样本类别距离重叠或缺少独立对照' if params['reason'] else
+                                f'{noisy} 个参考区域内部差异较大') + '，仅供逐区核对，不自动填类'
     return dict(project=project, examples=examples, axis=spec, targets=targets,
-                params=calibrate(examples,req.grouping),
+                params=params, **({'refinement': 'slic-ring-v1' if req.edge_mode == 'spectral' else 'sam'}
+                                  if req.edge_mode else {}),
                 **({'remaining_only': True} if req.remaining_only else {}))
 
 
@@ -466,11 +590,14 @@ def request(service, cube, req):
                 r = usage.get(k)
                 if not r or not r['allowed'] or r['purpose']!='reference' or reserved(usage,r,req.grouping):
                     fail('样例未授权或与独立测试数据重叠')
-            rows, skipped, axes = catalog(service, db, project, req.selected)
+            if req.edge_mode and req.standard_id:
+                fail('外部标准库请使用标准光谱核对流程')
+            rows, skipped, axes = catalog(service, db, project, req.selected, refine_edges=bool(req.edge_mode))
             if skipped:
-                fail(skipped[0]['reason'])
+                reasons = list(dict.fromkeys(r['reason'] for r in skipped))
+                fail(reasons[0] + (f'；另有 {len(skipped)-1} 张图片的参考区域不可用' if len(skipped) > 1 else ''))
             data = plan(service,db,project,req,rows,axes)
-            if req.remaining_only and data['params']['reason']:
+            if req.remaining_only and data['params']['reason'] and not req.edge_mode:
                 fail('样本之间的光谱区分不够明确，请调整参考样本或改用手动指定类别')
             extra = {}
             if req.standard_id:
@@ -562,7 +689,8 @@ def request(service, cube, req):
             result['quick_status'] = status
             if req.action == 'catalog':
                 from .folders import quick_scope
-                result['folder_scope'] = quick_scope(db, project, status)
+                result['folder_directories'] = {}
+                result['folder_scope'] = quick_scope(db, project, status, result['folder_directories'])
         return result
 
 
@@ -610,20 +738,15 @@ def check_start(db, cube, data, token, retry_of):
     fail('目标范围或核查状态变化，请重新核对')
 
 
-def verify(service, db, cube, token, *, starting=False, retry_of=None):
+def verify(service, db, cube, token, *, starting=False, retry_of=None, preview_cache=None):
     try:
-        return _verify(service, db, cube, token, starting=starting, retry_of=retry_of)
+        return verify_inputs(service, db, cube, load(db, token), starting=starting,
+                             token=token, retry_of=retry_of, preview_cache=preview_cache)
     except (OSError, KeyError, ValueError, TypeError) as exc:
         raise DataError('REFERENCE_INVALID', STALE) from exc
 
 
-def _verify(service, db, cube, token, *, starting=False, retry_of=None):
-    """Recheck every dependency, including in the final review transaction."""
-    data = load(db,token)
-    return verify_inputs(service, db, cube, data, starting=starting, token=token, retry_of=retry_of)
-
-
-def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_of=None):
+def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_of=None, preview_cache=None):
     """Verify already loaded inputs, including ephemeral evaluation references."""
     if 'external' in data:
         from . import standards
@@ -677,8 +800,12 @@ def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_
                 or (json.loads(proof[7] or '{}').get('saved') or {}).get('id')!=proof[3]):
             fail()
         directory = snapshots.safe_path(service.paths.snapshots, proof[4])
-        if (digest({'annotation/'+p:file_digest(directory/p) for p in snapshots.PARTS})!=proof[2]
-                or service.sam.superpixels.source_identity(member,full=True)[0]!=proof[1]):
+        if digest({'annotation/'+p:file_digest(directory/p) for p in snapshots.PARTS})!=proof[2]:
+            fail()
+        engine = service.sam.superpixels
+        identity = (engine.source_identity(member, full=True) if preview_cache is None else
+                    engine.source_identity(member, preview_cache=preview_cache))
+        if identity[0] != proof[1]:
             fail()
         ds,_ = service.registry.readable(member)
         if digest(axis(ds))!=digest(data['axis']):
@@ -709,12 +836,22 @@ def match(data, ds, mask, check):
     nearest = list(classes.values())[:2]
     result.update(valid_pixels=len(values), valid_fraction=len(values)/stats['pixels'])
     evidence.update(nearest=nearest, spread=stats['spread'])
+    params = data['params']
+    if params.get('rule') == 'nearest_angle' and nearest:
+        first = nearest[0]
+        if len(nearest) > 1:
+            evidence['gap'] = nearest[1]['angle'] - first['angle']
+        if first['angle'] > params['max_angle']:
+            return dict(result, reason='最小光谱角超过上限，保留空白')
+        if evidence.get('gap', 1) <= 1e-8:
+            return dict(result, risk='conflict', reason='多个类别的最小光谱角相同，请手动选择')
+        return dict(result, label_id=first['label_id'], risk='normal',
+                    reason='按区域中位光谱的最小夹角预填，确认保存前可修改')
     if len(nearest)<2:
         return dict(result, reason='仅有一个类别可比，需补充异类实物')
     first, second = nearest
     gap = second['angle']-first['angle']
     evidence.update(gap=gap)
-    params = data['params']
     if params['reason']:
         return dict(result,reason=params['reason'])
     if stats['spread'] <= .25:

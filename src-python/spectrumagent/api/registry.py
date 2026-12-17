@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import RLock
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -23,8 +24,10 @@ from spectrumagent.data import DataError, SpectrumDataSet
 from spectrumagent.data.readers import BinaryReader, FallbackEnviReader, open_envi
 from spectrumagent.data.readers.header import EXTENSIONS, classic, key_name, read_text
 from spectrumagent.data.readers.binary import json_object
-from .schemas import DatasetRecord, ImportResponse, ImportSummary
+from .schemas import DatasetRecord, ImportReceipt, ImportResponse, ImportSummary
 from .relink import source_signature
+
+_DATASET = TypeAdapter(SpectrumDataSet)
 
 
 def safe_name(value):
@@ -41,17 +44,20 @@ def display_names(rows):
     counts = Counter(name for _, name, _ in rows)
     # Reserve unique base names so a generated suffix cannot steal one.
     used = {name for _, name, _ in rows if counts[name] == 1}
+    next_suffix = {}
     result = {}
     for identifier, name, raw in rows:
         if counts[name] == 1:
             result[identifier] = name
             continue
         mode = "原始 DN" if raw else "反射率"
-        label = f"{name}（{mode}）"
-        index = 2
+        key = (name, mode)
+        index = next_suffix.get(key, 1)
+        label = f"{name}（{mode}）" if index == 1 else f"{name}（{mode} #{index}）"
         while label in used:
-            label = f"{name}（{mode} #{index}）"
             index += 1
+            label = f"{name}（{mode} #{index}）"
+        next_suffix[key] = index + 1
         result[identifier] = label
         used.add(label)
     return result
@@ -126,6 +132,7 @@ class DatasetRegistry:
             migrate_agent(db)
             migrate_modeling(db)
             migrate_dataset_versions(db)
+            db.execute("CREATE INDEX IF NOT EXISTS dataset_catalog_by_project ON dataset_registry(project_id)")
             db.execute("""CREATE TABLE IF NOT EXISTS dataset_source_signature (
                 cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
                 signature TEXT NOT NULL)""")
@@ -133,7 +140,8 @@ class DatasetRegistry:
         from spectrumagent.storage.recycle import RecycleStore
         self.recycle = RecycleStore(self, AppPaths(self.storage_guard.root))
 
-    def import_path(self, value: str, *, raw=False, data_path=None, confirm_new=False):
+    def import_path(self, value: str, *, raw=False, data_path=None, confirm_new=False,
+                    result: Literal['full', 'batch', 'receipt'] = 'full'):
         with connect_database(self.database) as db:
             projects.require_project(db, projects.current(db))
         self.recycle.coordinator.check()
@@ -154,6 +162,10 @@ class DatasetRegistry:
                 if names[path.stem] > 1:
                     name = path.relative_to(root).as_posix() if root.is_dir() else f"{path.parent.name}/{path.name}"
                     ds = replace(ds, name=name)
+                # The two metadata-only paths must not hold a Spectral file
+                # handle and mapping for every entry until the batch is freed.
+                if result != 'full':
+                    ds = replace(ds)
                 prepared.append((os.path.normcase(str(path.resolve())), ds))
             except DataError as error:
                 errors.append({"path": str(path), **error.as_dict()})
@@ -166,7 +178,7 @@ class DatasetRegistry:
         with self.lock:
             planned = self._import_preflight(prepared, raw, confirm_new)
             signatures = {key: source_signature(dataset) for key, dataset in prepared if not planned[key]}
-            return self._import_batch(prepared, raw, confirm_new, planned, signatures)
+            return self._import_batch(prepared, raw, confirm_new, planned, signatures, result)
 
     @staticmethod
     def _import_conflict(code, detail):
@@ -214,7 +226,7 @@ class DatasetRegistry:
             raise self._import_conflict(code, '导入约束冲突，整批未登记；请重新查看活跃数据集并决策') from error
         return identifier
 
-    def _import_batch(self, prepared, raw, confirm_new, planned, signatures):
+    def _import_batch(self, prepared, raw, confirm_new, planned, signatures, result):
         records = []
         with connect_database(self.database, timeout=10) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -222,7 +234,7 @@ class DatasetRegistry:
             for key, dataset in prepared:
                 row = decisions[key]
                 if row:
-                    stored = TypeAdapter(SpectrumDataSet).validate_json(row[1])
+                    stored = _DATASET.validate_json(row[1])
                     if stored.name != dataset.name:
                         stored = replace(stored, name=dataset.name)
                         db.execute("UPDATE dataset_registry SET payload=? WHERE id=?", (json.dumps(stored.as_dict(), ensure_ascii=False), row[0]))
@@ -233,35 +245,68 @@ class DatasetRegistry:
                     identifier = self._insert_dataset(db, key, dataset, raw)
                     db.execute('INSERT INTO dataset_source_signature VALUES (?,?)', (identifier, signatures[key]))
                     records.append((identifier, dataset, False))
-            rows = db.execute("SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
-            names = display_names((identifier, json.loads(payload).get("name"), mode)
-                                  for identifier, payload, mode in rows)
+            # Desktop imports refresh the paginated catalog once after the last
+            # file. No need to validate/serialize every prior cube for each file.
+            if result == 'receipt':
+                return ImportReceipt(datasets=[{'id': identifier, 'existing': existing}
+                                               for identifier, _, existing in records])
+            if result == 'batch':
+                names = display_names(self._labels(db))
+            else:
+                rows = db.execute("SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
+                names = display_names((identifier, json.loads(payload).get("name"), mode)
+                                      for identifier, payload, mode in rows)
             records = [DatasetRecord(id=identifier, dataset=dataset, existing=existing,
                                      display_name=names[identifier])
                        for identifier, dataset, existing in records]
+            if result == 'batch':
+                return records
             batch_records = {str(record.id): record for record in records}
             all_records = [batch_records.get(identifier) or DatasetRecord(id=identifier,
-                                         dataset=TypeAdapter(SpectrumDataSet).validate_json(payload),
+                                         dataset=_DATASET.validate_json(payload),
                                          existing=True, display_name=names[identifier])
                            for identifier, payload, _ in rows]
         existing = sum(r.existing for r in records)
         return ImportResponse(datasets=records, all_datasets=all_records,
                               summary=ImportSummary(total=len(records), imported=len(records)-existing, existing=existing))
 
-    @projects.checked("cube")
     def get(self, identifier):
-        self.recycle.coordinator.check(str(identifier))
+        cube = str(identifier)
         with connect_database(self.database) as db:
-            row = db.execute("SELECT payload,raw FROM dataset_registry WHERE id=?", (str(identifier),)).fetchone()
+            # Verify ownership and fetch metadata in the same read snapshot.
+            db.execute('BEGIN')
+            projects.require(db, 'cube', cube)
+            self.recycle.coordinator.check(cube)
+            row = db.execute("SELECT payload,raw FROM dataset_registry WHERE id=?", (cube,)).fetchone()
         if row is None:
             raise DataError("DATASET_NOT_FOUND", "数据集不存在", id=str(identifier))
-        return TypeAdapter(SpectrumDataSet).validate_json(row[0]), bool(row[1])
+        return _DATASET.validate_json(row[0]), bool(row[1])
+
+    @staticmethod
+    def _labels(db):
+        return db.execute("SELECT id,json_extract(payload,'$.name'),raw FROM dataset_registry WHERE project_id=? ORDER BY rowid",
+                          (projects.current(db),)).fetchall()
 
     def display_names(self):
         with connect_database(self.database) as db:
-            rows = db.execute("SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
-        return display_names((identifier, json.loads(payload).get("name"), raw)
-                             for identifier, payload, raw in rows)
+            rows = self._labels(db)
+        return display_names(rows)
+
+    def open_record(self, identifier):
+        """Read one consistent ledger snapshot, then verify only the selected source."""
+        cube = str(identifier)
+        with connect_database(self.database) as db:
+            db.execute('BEGIN')
+            projects.require(db, 'cube', cube)
+            self.recycle.coordinator.check(cube)
+            row = db.execute("SELECT payload,raw FROM dataset_registry WHERE project_id=? AND id=?",
+                             (projects.current(db), cube)).fetchone()
+            if row is None:
+                raise DataError("DATASET_NOT_FOUND", "数据集不存在", id=cube)
+            labels = self._labels(db)
+        dataset = _DATASET.validate_json(row[0])
+        self._read_stored(dataset, bool(row[1]))
+        return DatasetRecord(id=identifier, dataset=dataset, existing=True, display_name=display_names(labels)[cube])
 
     def record(self, identifier):
         dataset, _ = self.get(identifier)
@@ -294,7 +339,7 @@ class DatasetRegistry:
         self.recycle.coordinator.check()
         with connect_database(self.database) as db:
             db.execute('BEGIN')  # Names, count and page share one WAL read snapshot.
-            labels = db.execute("SELECT id,json_extract(payload,'$.name'),raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
+            labels = self._labels(db)
             rows = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid LIMIT ? OFFSET ?',
                               (projects.current(db), limit, offset)).fetchall()
             page_ids = [row[0] for row in rows]
@@ -317,7 +362,7 @@ class DatasetRegistry:
         names = display_names(labels)
         records = []
         for identifier, payload, raw in rows:
-            dataset = TypeAdapter(SpectrumDataSet).validate_json(payload)
+            dataset = _DATASET.validate_json(payload)
             try:
                 self._read_stored(dataset, bool(raw))
                 available = True

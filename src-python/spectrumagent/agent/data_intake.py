@@ -320,7 +320,7 @@ class DatasetIntake:
         for header in headers:
             check()
             try:
-                record = self.registry.import_path(str(header)).datasets[0]
+                record = self.registry.import_path(str(header), result='batch')[0]
             except (DataError, OSError, ValueError) as error:
                 detail = error.payload.detail if isinstance(error, DataError) else str(error)
                 if isinstance(error, DataError) and error.code == 'IMPORT_BATCH_INVALID':
@@ -614,7 +614,7 @@ class DatasetIntake:
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
                 answer = finish(f'开始数据标注，本次范围为已导入的 {len(targets)} 个样品。'
-                    '工作台默认只处理当前图片。点「开始自动标注」生成区域，需要批量处理时先调整「处理范围」。'
+                    '多图默认优先选择剩余未标注图片。核对「处理范围」和「类别来源」后，点「开始自动标注」。'
                     '创建标签本身不会产生区域标注，请核对区域与类别后确认保存。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}

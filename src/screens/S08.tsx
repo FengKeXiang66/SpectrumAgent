@@ -5,7 +5,7 @@ import RegressionCharts from '../components/modeling/RegressionCharts';
 import ClassificationResults from '../components/modeling/ClassificationResults';
 import '../components/modeling/modeling.css';
 
-export default function S08({ runId, onOpen, onBackToList, onClose, backLabel='返回建模屏' }: {
+export default function S08({ runId, onOpen, onBackToList, onClose, backLabel='收起运行详情' }: {
   runId: string | null; onOpen(id: string): void; onBackToList(): void; onClose(): void; backLabel?:string;
 }) {
   const [runs, setRuns] = useState<RunRow[]>([]);
@@ -64,7 +64,7 @@ export default function S08({ runId, onOpen, onBackToList, onClose, backLabel='�
         <thead><tr><th>运行 ID</th><th>任务</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>{runs.map(row => <tr key={row.id}><td>{row.id}</td><td>{row.task}{row.task === 'regression' && <p>{regressionProtocolLabel(row.training_protocol)}</p>}</td><td>{row.status}</td>
           <td><button onClick={() => onOpen(row.id)}>查看结果 {row.id}</button></td></tr>)}</tbody>
-      </table> : <><p>暂无回归运行记录。请先在建模屏完成训练。</p><p>暂无分类运行记录。请先在建模屏完成训练。</p></>)}
+      </table> : <p>暂无训练记录。可在“智能助手”中配置并启动训练。</p>)}
     </section> : <>
       {runError && <pre role="alert">{runError}</pre>}
       {result?.task === 'classification' && <ClassificationResults result={result} />}

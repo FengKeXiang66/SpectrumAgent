@@ -114,22 +114,23 @@ def aggregate_spectra(registry, cube_id, label_map, *, block_size=32, segments=N
 
 
 def map_statistics(label_map, label_ids, candidates=(), segments=None):
-    counts = {str(i): int(np.count_nonzero(label_map == i)) for i in range(len(label_ids))}
-    labeled = int(np.count_nonzero(label_map >= 0))
-    uncertain = int(np.count_nonzero(label_map == -2))
-    blank = int(np.count_nonzero(label_map == -1))
-    pending = np.zeros(label_map.shape, dtype=bool)
+    # Dense class indices start at zero, with two negative sentinel values.
+    bins = np.bincount(np.add(label_map.ravel(), 2, dtype=np.intp), minlength=len(label_ids) + 2)
+    counts = {str(i): int(bins[i+2]) for i in range(len(label_ids))}
+    uncertain, blank = int(bins[0]), int(bins[1])
+    labeled = int(label_map.size) - uncertain - blank
+    pending = 0
     if segments is not None:
-        for candidate in candidates:
-            if candidate.get("method") != "sam":
-                pending |= np.isin(segments, candidate["superpixels"])
+        selected = [index for c in candidates if c.get("method") != "sam" for index in c["superpixels"]]
+        if selected:
+            pending = int(np.count_nonzero(np.isin(segments, selected)))
     largest = max(range(len(label_ids)), key=lambda i: counts[str(i)], default=None)
     return {"n_pixels": int(label_map.size), "labeled_pixels": labeled,
             "uncertain_pixels": uncertain, "blank_pixels": blank,
             "labeled_percent": 100 * labeled / label_map.size,
             "uncertain_percent": 100 * uncertain / label_map.size,
             "blank_percent": 100 * blank / label_map.size,
-            "label_counts": counts, "pending_pixels": int(pending.sum()),
+            "label_counts": counts, "pending_pixels": pending,
             "dominant_label_id": label_ids[largest] if labeled else None}
 
 
@@ -150,6 +151,7 @@ class WorkingState:
     segmentation_ref: str | None = None
     segmentation_notice: str | None = None
     review_active: bool = False
+    palette: tuple = ()
 
     def remember_edit(self, before):
         if not self.review_active:
@@ -183,30 +185,37 @@ class SessionStore:
 
     def _state(self, cube_id):
         from spectrumagent import projects
+        cube_id = str(cube_id)
+        dataset, _ = self.registry.get(cube_id)
+        if self.resources is not None:
+            self.resources.ensure(int(np.prod(dataset.shape[:2]))*12+32768,cube=cube_id)
         with connect_database(self.database) as db:
+            db.execute('BEGIN')
             projects.require(db, 'cube', cube_id)
+            labels = tuple(self.drafts._labels(db, cube_id))
+            stored = db.execute("SELECT revision,document_json FROM annotation_draft WHERE cube_id=?",
+                                (cube_id,)).fetchone()
             review_active = bool(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='annotation_auto_job'").fetchone()
                 and db.execute('SELECT 1 FROM annotation_auto_job WHERE cube_id=? LIMIT 1',
                                (str(cube_id),)).fetchone())
-        cube_id = str(cube_id)
-        if self.resources is not None:
-            dataset, _ = self.registry.get(cube_id)
-            self.resources.ensure(int(np.prod(dataset.shape[:2]))*12+32768,cube=cube_id)
-        ids = self._label_ids(cube_id)
+        ids = tuple(row[0] for row in labels)
         state = self._states.get(cube_id)
         needs_raster = state is None or state.label_map is None
+        # Compare the actual persisted text AND ordered palette each time.
+        # A revision alone cannot detect a rename or an out-of-band replacement.
+        if (not needs_raster and state.palette == labels and state.label_ids == ids
+                and stored and stored == (state.revision, state.document_json)
+                and os.environ.get('SPECTRUMAGENT_RASTER_CACHE') != '0'):
+            state.review_active = review_active
+            return state
         if state is None:
             dataset, _ = self.registry.readable(cube_id, raw=False)
             state = WorkingState(np.full(dataset.shape[:2], -1, dtype=np.int32), ids)
-        elif state.label_map is None:
-            dataset, _ = self.registry.get(cube_id)
-            # Reconstructed below from the authoritative, unchanged draft.
-            state.label_map = np.empty(dataset.shape[:2], dtype=np.int32)
         if state.label_ids != ids:
             if self.resources is not None:
                 from .segmentation_resources import unique_bytes
-                self.resources.ensure(unique_bytes(state.undo_stack)*2+state.label_map.nbytes*3+32768,cube=cube_id)
+                self.resources.ensure(unique_bytes(state.undo_stack)*2+int(np.prod(dataset.shape[:2]))*12+32768,cube=cube_id)
             # New labels can change indices. Preserve pixel identity by label ID,
             # including undo maps; saved versions are never touched.
             positions = {label_id: i for i, label_id in enumerate(ids)}
@@ -220,7 +229,6 @@ class SessionStore:
                     result[old == i] = positions[label_id]
                 return result
             # Prepare both halves before writing; CAS failures change neither.
-            labels = self.drafts.labels(cube_id)
             undo = deque(maxlen=UNDO_DEPTH)
             for doc, old in state.undo_stack:
                 try:
@@ -232,9 +240,8 @@ class SessionStore:
                     # A permanent deletion cannot be reversed by annotation undo.
         else:
             undo = state.undo_stack
-        row = self.drafts.get(cube_id)
-        document = row["document"] if row else self.drafts.empty(cube_id)
-        labels = self.drafts.labels(cube_id)
+        row = {"revision": stored[0], "document": json.loads(stored[1])} if stored else None
+        document = row["document"] if row else self.drafts.empty(cube_id, labels=labels)
         old_ids = state.label_ids if row and state.revision == row["revision"] and state.document_json else None
         normalized = remap_document(document, labels, old_ids)
         if normalized != document or state.label_ids != ids:
@@ -254,8 +261,9 @@ class SessionStore:
         # The draft is still read and checked on every access. Reuse only the
         # exact projection of that document, never an independently edited map.
         if needs_raster or state.document_json != encoded or state.label_ids != ids or os.environ.get('SPECTRUMAGENT_RASTER_CACHE')=='0':
-            state.label_map = rasterize(normalized, state.label_map.shape)
+            state.label_map = rasterize(normalized, dataset.shape[:2])
         state.document_json = encoded
+        state.palette = labels
         state.revision = row["revision"] if row else 0
         state.undo_stack = undo
         state.review_active = review_active
@@ -267,11 +275,12 @@ class SessionStore:
     def working(self, cube_id):
         return self._working_snapshot(cube_id)
 
-    def _working_snapshot(self, cube_id):
-        """Attached-state projection; caller already owns the ordered lease."""
+    def _working_snapshot(self, cube_id, *, state=None, copy_map=True):
+        """Only the locked API renderer may borrow the map for immediate use."""
         with self._lock:
-            state = self._state(cube_id)
-            return {"label_map": state.label_map.copy(),
+            if state is None:
+                state = self._state(cube_id)
+            return {"label_map": state.label_map.copy() if copy_map else state.label_map,
                     "label_index": {str(i): label_id for i, label_id in enumerate(state.label_ids)},
                     "params": dict(state.params) if state.params is not None else None,
                     "statistics": map_statistics(state.label_map, state.label_ids, state.candidates, state.segments)}
@@ -571,7 +580,8 @@ class SessionStore:
         # Region pointers are audit summaries. Pixel counts remain map-derived.
         # Audit pixel counts belong to the saved label map, even when external
         # ROI's auxiliary legacy means are explicitly unavailable.
-        present = [int(i) for i in np.unique(state.label_map) if i >= 0]
+        pixel_counts = np.bincount(np.add(state.label_map.ravel(), 2, dtype=np.intp))[2:]
+        present = np.flatnonzero(pixel_counts).tolist()
         geometries = {i: [] for i in present}
         sources = {i: {} for i in present}
         from .raster import polygon_mask, decode_rle
@@ -594,7 +604,7 @@ class SessionStore:
                     **({'folder':info['folder']} if info.get('folder') else {}))
         annotation_rows, spectrum_rows = [], []
         for i in present:
-            count = int(np.count_nonzero(state.label_map == i))
+            count = int(pixel_counts[i])
             annotation_rows.append((str(uuid4()), cube_id, version_id, "sample", state.label_ids[i],
                                     json.dumps({"region_ids": geometries[i][::-1], **({"origins":sources[i]} if l2 else {})}), count,
                                     "transfer" if any(v['source']=='folder' and v['pixels'] for v in sources[i].values()) else

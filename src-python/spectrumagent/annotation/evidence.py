@@ -12,7 +12,7 @@ from .raster import decode_rle
 
 
 def _thumb(rgb, mask):
-    y, x = np.nonzero(mask)
+    y, x = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
     pad = max(2, int(max(np.ptp(x), np.ptp(y)) * .16))
     crop = np.s_[max(0,y.min()-pad):y.max()+1+pad, max(0,x.min()-pad):x.max()+1+pad]
     values = rgb[crop].copy()
@@ -34,16 +34,18 @@ def _curves(dataset, mask, project_reference=False):
     counts = [0,0]
     for row in range(0, mask.shape[0], 8):
         part = slice(row,min(row+8,mask.shape[0]))
-        if not (mask[part].any() or surround[part].any()):
+        columns = np.flatnonzero(mask[part].any(axis=0) | surround[part].any(axis=0))
+        if not columns.size:
             continue
-        block = dataset.read_region(part.start,part.stop,0,mask.shape[1])
+        span = slice(int(columns[0]), int(columns[-1]) + 1)
+        block = dataset.read_region(part.start, part.stop, span.start, span.stop)
         if project_reference:
             from .references import valid_pixels
             valid = valid_pixels(dataset, block)
         else:
             valid = np.isfinite(block).all(axis=2)
         for i, area in enumerate((mask, surround)):
-            values = block[area[part] & valid]
+            values = block[area[part, span] & valid]
             counts[i] += len(values)
             sums[i] += values[:,indices].sum(axis=0, dtype=float)
     means = [(sums[i]/n).tolist() if n else None for i,n in enumerate(counts)]

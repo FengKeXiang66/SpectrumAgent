@@ -169,7 +169,7 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         targets = selected['annotation_target_cube_ids']
         assert targets == context['last_imported_cube_ids']
         assert '开始数据标注' in selected['content'] and '开始自动标注' in selected['content']
-        assert '默认只处理当前图片' in selected['content'] and '标注等级' not in selected['content']
+        assert '剩余未标注图片' in selected['content'] and '类别来源' in selected['content'] and '标注等级' not in selected['content']
         assert '逐张' not in selected['content'] and '提前生成全部超像素' not in selected['content']
         assert not selected.get('annotation_task_id')
         assert not application.state.agent_sessions.annotation_tasks.receipts

@@ -234,7 +234,21 @@ class SegmentationResources:
                 error=DataError('SEGMENTATION_STALE','类别工作态需先核查，读取分割不会修订草稿');error.status_code=409;raise error
 
     def _read(self,cube,*,allow_resync=False):
-        started=perf_counter();identity,signature=self.engine.source_identity(cube)
+        started=perf_counter()
+        # There is no content digest to compare without a durable pointer.
+        # Still validate current metadata and file readability. Any attachment
+        # (including an in-memory hit) keeps both original identity checks.
+        if (os.environ.get('SPECTRUMAGENT_SOURCE_HASH_POLICY') != 'strict'
+                and cube not in self.engine.cache and self.store.active(cube) is None):
+            dataset,_=self.engine.registry.readable(cube,raw=False)
+            try:
+                with open(dataset.data_path, 'rb') as stream:
+                    if not stream.read(1):
+                        raise DataError('SOURCE_CHANGED','分割检查期间源文件变为空文件')
+            except OSError as error:
+                raise DataError('SOURCE_CHANGED','分割检查期间源文件不可读') from error
+            return None,'missing',int((perf_counter()-started)*1000)
+        identity,signature=self.engine.source_identity(cube)
         info=self.store.inspect(cube,content_hash=identity)
         if info is None:return None,'missing',int((perf_counter()-started)*1000)
         registered,_=self.engine.registry.get(cube)

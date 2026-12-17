@@ -4,25 +4,25 @@ import { automatic, type ReferenceCatalog, type ReferencePlan, type ReferenceRow
 import { describeAnnotationError, type Label } from './types.ts';
 
 type Props = { id:string; labels:Label[]; targets:{id:string;name:string}[]; standard?:string; archive?:string; locked:boolean;
-  close():void; start(token:string,ids:string[]):void };
+  refineEdges?:boolean; angleLimit?:number; close():void; start(token:string,ids:string[]):void };
 const source:Record<string,string> = {manual:'人工绘制',manual_l2:'候选手选',algorithm:'辅助选区',reclassified:'人工改类',
-  batch:'批量采纳',folder:'目录采纳',recommendation:'采纳建议'};
+  sam_manual:'SAM 选区人工赋类', batch:'批量采纳',folder:'目录采纳',recommendation:'采纳建议'};
 const toggle=(ids:string[],key:string)=>ids.includes(key)?ids.filter(v=>v!==key):[...ids,key];
 
-export default function ReferenceDialog({id,labels,targets,standard,archive,locked,close,start}:Props) {
+export default function ReferenceDialog({id,labels,targets,standard,archive,locked,close,start,refineEdges=true,angleLimit}:Props) {
   const dialog=useRef<HTMLDialogElement>(null), alive=useRef(false);
   const [rows,setRows]=useState<ReferenceRow[]>([]), [excluded,setExcluded]=useState<ReferenceCatalog['skipped']>([]);
   const [dirty,setDirty]=useState<string[]>([]), [selected,setSelected]=useState<string[]>([]);
   const [history,setHistory]=useState<TestDeclaration[]>([]);
   const [release,setRelease]=useState('');
   const omitted=useRef(new Set<string>());
-  const [scope,setScope]=useState<string[]>(targets.some(t=>t.id===id)?[id]:[]);
+  const [scope,setScope]=useState<string[]>(targets.map(t=>t.id));
   const [grouping,setGrouping]=useState<'object'|'batch'>('object'), [plan,setPlan]=useState<ReferencePlan>();
   const [busy,setBusy]=useState(true), [error,setError]=useState('');
   const available=(r:ReferenceRow)=>!r.reason && !r.reserved && r.allowed && r.purpose==='reference';
   function show(catalog:ReferenceCatalog) {
     setHistory(catalog.history??[]);setRelease('');
-    setRows(catalog.rows);setExcluded(catalog.skipped);setDirty([]);setPlan(undefined);
+    setRows(catalog.rows);setExcluded(catalog.skipped.filter(row=>!targets.some(t=>t.id===row.cube_id)));setDirty([]);setPlan(undefined);
     setSelected(catalog.rows.filter(r=>available(r)&&!omitted.current.has(r.key)).map(r=>r.key));
   }
   useEffect(()=>{
@@ -52,7 +52,8 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
         const v=await automatic.references(id,{action,changes,grouping});
         if(alive.current)show(v);
       }else{
-        const v=await automatic.references(id,{action,...(standard?{standard_id:standard}:{}),selected,targets:scope,grouping,preview:plan?.preview});
+        const v=await automatic.references(id,{action,...(standard?{standard_id:standard}:
+          {edge_mode:refineEdges?'spectral' as const:'sam' as const,...(angleLimit?{angle_limit:angleLimit}:{})}),selected,targets:scope,grouping,preview:plan?.preview});
         if(!alive.current)return;
         if(action==='preview'){
           setPlan(v);
@@ -66,7 +67,7 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
   const chosen=rows.filter(r=>selected.includes(r.key));
   const overlap=chosen.some(r=>scope.includes(r.cube_id));
   return <dialog ref={dialog} className="reference-dialog" aria-label="项目参考谱" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
-    <header><div><h2>{standard?'本机样品核对 · 外部标准库 '+standard.slice(0,10):'项目参考谱'}</h2>每轮最多 256 条参考，每类可先选 3–5 件代表性实物。同一件的多张照片请使用相同编号。</div>
+    <header><div><h2>{standard?'本机样品核对 · 外部标准库 '+standard.slice(0,10):'项目参考谱'}</h2>同一件实物的多张照片请使用相同编号。待处理图片无需提前标注。</div>
       <button disabled={busy} onClick={close}>返回标注</button></header>
     <main>
       <div className="reference-totals">{labels.filter(l=>!l.is_background).map(l=>{
@@ -74,7 +75,8 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
         const count=(field:'object_group'|'cube_id'|'batch_group')=>new Set(items.map(r=>r[field]).filter(Boolean)).size;
         return <div key={l.id}><strong>{l.name}</strong> · {items.filter(available).length} 已授权 / {items.length} 可用区域
           <div>{items.some(r=>dirty.includes(r.key))?'保存后更新分组统计':items.length?
-            count('cube_id')+' 图 · '+count('object_group')+' 件已知实物 · '+count('batch_group')+' 已知批次':'缺少已保存示例'}
+            count('cube_id')+' 图 · '+count('object_group')+' 件已知实物 · '+count('batch_group')+' 已知批次':
+            rows.some(r=>r.label_id===l.id)?'已有标注，请查看下方不可用原因':'缺少已保存示例'}
           {items.some(r=>!r.object_id.trim())&&' · 有实物编号未知'}</div></div>;
       })}</div>
       <fieldset disabled={busy||locked}>
@@ -116,10 +118,12 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
       <div className="reference-targets">{targets.map(t=><label key={t.id}><input type="checkbox" checked={scope.includes(t.id)}
         onChange={()=>{setScope(toggle(scope,t.id));setPlan(undefined);}}/>{t.name}</label>)}</div>
       {overlap&&<p className="annotation-warning">参考图片和待核查图片重复，请取消一侧的勾选。</p>}
-      <p>已有轮廓将复用，只更新未核查建议。无候选任务时按当前设置进行 SAM 物体分割。{archive?'同时核对归档模型 '+archive:'未选择归档模型。'}</p>
+      <p>复用已有 SAM 候选或生成新候选。{!standard && refineEdges && '用局部超像素的平均光谱修整未核查边缘。'}保留已核查区域。{archive && '同时核对归档模型 '+archive}</p>
+      {selected.length>256 && <p role="alert">每次最多选 256 个参考区域，请取消部分勾选。</p>}
       {plan&&<section className="reference-preview">
         <strong>本轮 {plan.examples.length} 条参考 → {targets.filter(t=>scope.includes(t.id)).map(t=>t.name).join('、')}</strong>
-        <p>{plan.params.reason || '留组核对 '+plan.params.comparisons+' 条 · 光谱角上限 '+plan.params.max_angle?.toFixed(3)+'° · 最小类别差 '+plan.params.min_gap?.toFixed(3)+'°'}</p>
+        <p>{plan.params.rule==='nearest_angle' ? '取最接近类别，超过 '+plan.params.max_angle+'° 留空' :
+          plan.params.reason || '留组核对 '+plan.params.comparisons+' 条 · 光谱角上限 '+plan.params.max_angle?.toFixed(3)+'° · 最小类别差 '+plan.params.min_gap?.toFixed(3)+'°'}</p>
         <small>按留组最近同类和异类距离估计，样本较少时可能不稳定，不代表识别正确率。</small>
         {plan.external&&<>
           <h3>光谱角匹配 · {plan.external.source.metadata.source} · {plan.external.source.metadata.version}</h3>

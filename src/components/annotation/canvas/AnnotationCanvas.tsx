@@ -6,7 +6,7 @@ import type { Geometry, Label, Pixel, Png, ReviewPreview, Seed, SegmentsMap, Wor
 import type { Tool } from '../shortcuts.ts';
 import { candidateKey } from '../working.ts';
 import { boxFromPoints, fitViewport, freehandGeometry, imagePoint, rectangle, zoomAt, layoutViewport, type ViewLayout, type Viewport } from './viewport.ts';
-import { blockAction, blockBadge, decodeSegments, hitTest, isBlockClick, type DecodedSegments } from './segments.ts';
+import { blockAction, blockBadge, decodeSegments, hitTest, isBlockClick, overlayBounds, type DecodedSegments } from './segments.ts';
 import type { PendingBlockEdit } from '../block-edits.ts';
 import { polygonClick, polygonStartHit, POLYGON_VERTEX_RADIUS, type CanvasPosition } from './polygon.ts';
 import { drawReviewFocus } from './reviewFocus.ts';
@@ -30,6 +30,30 @@ type Props = {
   onSeed(seed: Seed, negative?: boolean, additive?: boolean): void; onGeometry(geometry: Geometry): void; onErase(geometry: Geometry): void;
   onBlockClick(id: number, uncertain: boolean): void; onBlockErase(id: number): void;
 };
+
+function blockOverlay(map: DecodedSegments, colors: Map<number, number[]>, hatch: boolean) {
+  const bounds = overlayBounds(map, colors.keys());
+  if (!bounds) return null;
+  const { x, y, width, height } = bounds;
+  const image = document.createElement('canvas');
+  image.width = width; image.height = height;
+  const context = image.getContext('2d');
+  if (!context) return null;
+  const pixels = context.createImageData(width, height);
+  for (let row = 0; row < height; row++) {
+    const start = (y + row) * map.shape[1] + x;
+    for (let col = 0; col < width; col++) {
+      const color = colors.get(map.ids[start + col]);
+      if (!color) continue;
+      const i = (row * width + col) * 4;
+      pixels.data[i] = color[0]; pixels.data[i + 1] = color[1]; pixels.data[i + 2] = color[2];
+      // Keep hatching aligned to absolute image pixels when the bounds change.
+      pixels.data[i + 3] = hatch ? ((y + row + x + col) % 8 < 3 ? 190 : 65) : 110;
+    }
+  }
+  context.putImageData(pixels, 0, 0);
+  return { image, x, y };
+}
 
 export default function AnnotationCanvas(props: Props) {
   const { shape: [lines, samples], base, segmentation, working, selectedKey, tool, prompt, disabled, panHeld } = props;
@@ -91,37 +115,18 @@ export default function AnnotationCanvas(props: Props) {
     ? hitTest(decoded, pointer[0], pointer[1]) : null;
   const hoverFrame = useMemo(() => {
     if (hoverId === null || !decoded) return null;
-    const scratch = document.createElement('canvas'); scratch.width = samples; scratch.height = lines;
-    const context = scratch.getContext('2d');
-    if (!context) return null;
-    const pixels = context.createImageData(samples, lines);
-    for (let i = 0; i < decoded.ids.length; i++) if (decoded.ids[i] === hoverId) {
-      pixels.data[4 * i] = 255; pixels.data[4 * i + 1] = 220; pixels.data[4 * i + 3] = 110;
-    }
-    context.putImageData(pixels, 0, 0);
-    return scratch;
-  }, [decoded, hoverId, lines, samples]);
+    return blockOverlay(decoded, new Map([[hoverId, [255, 220, 0]]]), false);
+  }, [decoded, hoverId]);
   const pendingFrame = useMemo(() => {
     if (!decoded || !props.pendingClicks?.length) return null;
-    const scratch = document.createElement('canvas'); scratch.width = samples; scratch.height = lines;
-    const context = scratch.getContext('2d');
-    if (!context) return null;
-    const pixels = context.createImageData(samples, lines);
     const colors = new Map(props.labels.map(label => [label.id, label.color_hex]));
     const edits = new Map(props.pendingClicks.map(edit => {
       const color = edit.action === 'confirm' ? colors.get(edit.labelId!) ?? '#38bdf8'
         : edit.action === 'erase' ? '#f87171' : '#facc15';
       return [edit.blockId, [1, 3, 5].map(at => Number.parseInt(color.slice(at, at + 2), 16))];
     }));
-    for (let i = 0; i < decoded.ids.length; i++) {
-      const color = edits.get(decoded.ids[i]);
-      if (!color) continue;
-      pixels.data[4 * i] = color[0]; pixels.data[4 * i + 1] = color[1]; pixels.data[4 * i + 2] = color[2];
-      pixels.data[4 * i + 3] = (Math.floor(i / samples) + i % samples) % 8 < 3 ? 190 : 65;
-    }
-    context.putImageData(pixels, 0, 0);
-    return scratch;
-  }, [decoded, props.pendingClicks, props.labels, lines, samples]);
+    return blockOverlay(decoded, edits, true);
+  }, [decoded, props.pendingClicks, props.labels]);
 
   useEffect(() => {
     const node = host.current;
@@ -188,11 +193,13 @@ export default function AnnotationCanvas(props: Props) {
     const node = canvas.current;
     if (!node) return;
     const ratio = window.devicePixelRatio || 1;
-    node.width = Math.round(size.width * ratio); node.height = Math.round(size.height * ratio);
+    const width = Math.round(size.width * ratio), height = Math.round(size.height * ratio);
+    if (node.width !== width) node.width = width;
+    if (node.height !== height) node.height = height;
     const ctx = node.getContext('2d');
     if (!ctx) { setError('Canvas 2D 不可用。'); return; }
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, size.width, size.height);
+    ctx.clearRect(0, 0, width / ratio, height / ratio);
     ctx.save(); ctx.translate(viewport.x, viewport.y); ctx.scale(viewport.scale, viewport.scale);
     ctx.beginPath(); ctx.rect(0, 0, samples, lines); ctx.clip(); ctx.imageSmoothingEnabled = false;
     for (const frame of frames) {
@@ -207,8 +214,8 @@ export default function AnnotationCanvas(props: Props) {
     ctx.globalAlpha = 1;
     // This separate hatched layer acknowledges queued intentions immediately.
     // Confirmed pixels and statistics always come from the backend PNG/snapshot.
-    if (hoverFrame) ctx.drawImage(hoverFrame, 0, 0);
-    if (pendingFrame) ctx.drawImage(pendingFrame, 0, 0);
+    if (hoverFrame) ctx.drawImage(hoverFrame.image, hoverFrame.x, hoverFrame.y);
+    if (pendingFrame) ctx.drawImage(pendingFrame.image, pendingFrame.x, pendingFrame.y);
     const stroke = [...(props.draft && 'polygon' in props.draft ? props.draft.polygon : []), ...points];
     if (stroke.length) {
       ctx.beginPath(); ctx.moveTo(stroke[0][1] + .5, stroke[0][0] + .5);

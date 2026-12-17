@@ -1,12 +1,13 @@
 """Bridge saved pixel annotations to the shared experiment/Study pipeline."""
 from copy import deepcopy
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from io import BytesIO
 import json
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import numpy as np
-from scipy.ndimage import label as components
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
@@ -86,6 +87,11 @@ def restore_selection(dialogue, record):
     return rows
 
 
+def _label_map(snapshot):
+    with BytesIO(snapshot) as stream, np.load(stream, allow_pickle=False) as archive:
+        return archive['label_map']
+
+
 def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
@@ -113,12 +119,15 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             folder = (base / row[0]).resolve()
             if not folder.is_relative_to(base):
                 raise DataError('INVALID_SNAPSHOT_REF', '标注快照位置非法。')
-            with np.load(folder/'label_map.npz', allow_pickle=False) as archive:
-                raster = archive['label_map'].copy()
+            # Pin the exact saved bytes under the lease. Holding every decoded
+            # raster and its image reader would scale with all selected pixels.
+            snapshot = (folder/'label_map.npz').read_bytes()
+            raster = _label_map(snapshot)
             mapping = json.loads((folder/'label_index.json').read_text('utf-8'))
             labels = {r[0]: (r[1], bool(r[2]), r[3]) for r in db.execute('SELECT id,name,is_background,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL', (projects.current(db),))}
             declared.update({key: labels[key][0] for key in mapping.values() if key in labels and not labels[key][1]})
-            for index in np.unique(raster[raster >= 0]):
+            indices = np.unique(raster[raster >= 0])
+            for index in indices:
                 identifier = mapping[str(int(index))]
                 if identifier not in labels:
                     raise DataError('LABEL_MAPPING_INVALID', '已保存标注引用的类别不存在，请核对后重新保存。')
@@ -126,30 +135,36 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             dataset, _ = registry.readable(cube, raw=True)
             if raster.shape != dataset.shape[:2]:
                 raise DataError('INVALID_LABEL_MAP', '已保存标注尺寸与原图不一致。')
-            captured.append((cube, dataset, raster, mapping))
-    used = {mapping[str(int(index))] for _, _, raster, mapping in captured for index in np.unique(raster[raster >= 0])
-            if not catalog[mapping[str(int(index))]][1]}
+            # Runtime reader bindings aren't dataclass fields. Retain metadata
+            # only and release the source file before opening the next image.
+            captured.append((cube, replace(dataset), snapshot, mapping, indices))
+            del raster, dataset
+    used = {key for key, (_, background, _) in catalog.items() if not background}
     names = [catalog[key][0] for key in sorted(used)]
     if len(names) < 2 or len(set(names)) != len(names):
         raise DataError('INSUFFICIENT_CLASSES', '训练至少需要两个名称互异且有已保存前景像素的类别；仅创建标签不算标注。')
     class_numbers = {key: i for i, key in enumerate(sorted(used), 1)}
-    sources, members, summaries = {}, [], []
+    from scipy.ndimage import label as components
+
+    sources, source_refs, members, summaries = {}, {}, [], []
     def reference(path):
         text = str(Path(path).resolve())
-        ref = next((key for key, value in sources.items() if value == text), None)
+        ref = source_refs.get(text)
         if ref is None:
             ref = 'S'+str(len(sources)+1)
             sources[ref] = text
+            source_refs[text] = ref
         return ref
     root = dialogue.service.paths.exports/'workspace-training'/str(uuid4())
     guard.mkdir(root, parents=True)
     axes, units = [], set()
-    for cube, dataset, raster, mapping in captured:
+    for cube, dataset, snapshot, mapping, indices in captured:
         check()
+        raster = _label_map(snapshot)
         regions = np.zeros(raster.shape, np.int32)
         truth = np.zeros(raster.shape, np.int64)
         offset, counts = 0, {}
-        for old in np.unique(raster[raster >= 0]):
+        for old in indices:
             identifier = mapping[str(int(old))]
             if identifier not in class_numbers:
                 continue
@@ -163,8 +178,9 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             continue
         roi = root/(cube+'.npz')
         save_arrays(roi, region_map=regions, label_map=truth)
-        member = dict(header_ref=reference(dataset.header_path), data_ref=reference(dataset.data_path),
-                      roi_ref=reference(roi), sample_id=reference(dataset.header_path))
+        header = reference(dataset.header_path)
+        member = dict(header_ref=header, data_ref=reference(dataset.data_path),
+                      roi_ref=reference(roi), sample_id=header)
         members.append(member)
         summaries.append(dict(number=len(members), cube_id=cube, name=dataset.name, counts=counts,
                               roi_ref=member['roi_ref'], roi_sha256=sha256(roi)))

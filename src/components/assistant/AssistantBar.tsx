@@ -447,6 +447,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               {csvView && <CsvImportCard key={session.active?.id + ":" + csvView.index} card={csvView.card} sessionId={session.active?.id}
                 canAct={actionsEnabled && csvView.index === latestCsvBySource.get(csvView.card.source_ref)} send={sendAction}/>}
               {entry.event === 'done' && entry.data.data_intake && <DataIntakeCard key={entry.data.data_intake.id} card={entry.data.data_intake}
+                records={session.catalogPhase === 'ready' ? records : undefined}
                 projectId={session.active?.project_id === session.projectId ? session.projectId : undefined}
                 projectName={session.active?.project_id === session.projectId ? currentProjectName(session) : undefined}
                 active={index === latestIntake} enabled={enabled && !state.busy && !session.loading}
@@ -504,7 +505,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
             <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><section aria-label="开始数据标注" className="batch-prepare-card">
-              <p>标注范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。进入后默认先自动标注当前图片，也可选择批量处理。</p>
+              <p>标注范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。在工作台核对处理范围和类别来源，再开始自动标注。</p>
               {choice.selected?<p>已选择{choice.selected==='per_image'?'逐张生成':'提前生成全部'}。</p>:!scope.cubeIds.length?
                 choice.active?<form className="annotation-range-choice" onSubmit={event=>{
                   event.preventDefault();

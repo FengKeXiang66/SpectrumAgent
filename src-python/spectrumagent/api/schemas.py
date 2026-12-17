@@ -37,6 +37,15 @@ class ImportResponse(Envelope):
     all_datasets: list[DatasetRecord]
 
 
+class ImportedId(Envelope):
+    id: UUID
+    existing: bool
+
+
+class ImportReceipt(Envelope):
+    datasets: list[ImportedId]
+
+
 class RegionRequest(Envelope):
     l0: Annotated[int, Field(strict=True, ge=0)] = 0
     l1: Annotated[int, Field(strict=True, gt=0)] = 32

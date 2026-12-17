@@ -38,7 +38,7 @@ def test_casefold_calibration_and_empty_groups(grouping):
 
 
 @pytest.mark.parametrize('field', ['object_id', 'batch'])
-def test_preview_and_old_token_recheck(standards, field, workspace):
+def test_preview_and_old_token_recheck(standards, field, workspace, monkeypatch):
     s, app, _, t, keys, pp, pe, path, manage, args = standards
     publish(s, t, pp, pe)
     version = install(manage, args)
@@ -57,6 +57,10 @@ def test_preview_and_old_token_recheck(standards, field, workspace):
     configure(s, t, rows)
     before = snapshot(s)
     new = create_app(workspace, EngineIdentity()).state.automatic_annotation
+    # Restart constructs a new service. Reapply the same synthetic model and
+    # two masks as the auto fixture so only the grouping changes across boots.
+    monkeypatch.setattr(new.sam, 'weight_hash', s.sam.weight_hash)
+    monkeypatch.setattr(new, '_masks', lambda *args: masks())
     send = evaluation(new, t)
     with pytest.raises(DataError):
         send('start', scope=scope, token=preview['token'])

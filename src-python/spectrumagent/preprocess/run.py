@@ -88,6 +88,8 @@ class BoundedInput:
 
     def lines(self):
         labeled = bool(np.any(self.label_map >= 0))
+        convert = self.operators.prepare({"steps": [{"op": "reflectance", "version": 1,
+            "params": {"hdr": self.hdr, "branch": self.branch, "guard": self.guard}}]})
         for l0 in range(0, self.shape[0], self.block_size):
             dataset, _ = self.registry.readable(self.cube_id, raw=True)
             block = dataset.read_region(l0, min(l0+self.block_size, self.shape[0]), 0, self.shape[1])
@@ -97,32 +99,43 @@ class BoundedInput:
                 if not selected.any():
                     continue
                 # B01 is reapplied to raw DN for every pass, never to reflectance.
-                converted = self.operators.run(line[selected], {"steps": [{"op": "reflectance", "version": 1,
-                    "params": {"hdr": self.hdr, "branch": self.branch, "guard": self.guard}}]})
+                if selected.all():
+                    converted = convert(line)
+                    labels = indices.copy()
+                else:
+                    converted = convert(line[selected])
+                    labels = indices[selected]
                 if self.collect_before:
-                    for index in np.unique(indices[selected]):
-                        pixels = converted.spectra[indices[selected] == index]
-                        state = self.before.setdefault(int(index), {"count": 0, "sum": np.zeros(pixels.shape[1])})
+                    unique = np.unique(labels)
+                    for index in unique:
+                        pixels = converted.spectra if len(unique) == 1 else converted.spectra[labels == index]
+                        if int(index) not in self.before:
+                            self.before[int(index)] = {"count": 0, "sum": np.zeros(pixels.shape[1])}
+                        state = self.before[int(index)]
                         state["count"] += len(pixels)
                         state["sum"] += pixels.sum(axis=0)
-                yield converted.spectra, indices[selected], converted.steps[0]
+                yield converted.spectra, labels, converted.steps[0]
             del block, dataset, line
 
 
 def fit_standard(factory, params):
     total = squares = low = high = None
+    standard = params["method"] == "standard"
     count = 0
     for block in factory():
-        if total is None:
-            total, squares = np.zeros(block.shape[1]), np.zeros(block.shape[1])
+        if low is None:
+            if standard:
+                total, squares = np.zeros(block.shape[1]), np.zeros(block.shape[1])
             low, high = np.full(block.shape[1], np.inf), np.full(block.shape[1], -np.inf)
-        total += block.sum(axis=0)
-        squares += (block*block).sum(axis=0)
-        low, high = np.minimum(low, block.min(axis=0)), np.maximum(high, block.max(axis=0))
+        if standard:
+            total += block.sum(axis=0)
+            squares += (block*block).sum(axis=0)
+        np.minimum(low, block.min(axis=0), out=low)
+        np.maximum(high, block.max(axis=0), out=high)
         count += len(block)
     if not count:
         raise invalid("spectra", "没有可拟合像素")
-    if params["method"] == "standard":
+    if standard:
         offset = total/count
         scale = np.sqrt(np.maximum(squares/count-offset*offset, 0.))
         scale[low == high] = 0.  # Exact constant bands must obey zero_std, not cancellation noise.
@@ -223,20 +236,22 @@ class RunEngine:
         source.annotation_snapshot = annotation_snapshot
         return dataset, source, pipeline, label_index, hashes, fingerprint
 
-    def _step(self, x, axis, step, fitted):
+    def _prepare_step(self, step, fitted):
         registry = self.operators
         if fitted is not None:
             registry = OperatorRegistry()
             entry = self.operators.resolve(step.op, step.version)
             apply, meta = fitted
             registry.register(step.op, step.version, entry.model, lambda data, params: (apply(data), meta))
-        return registry.run(x, {"steps": [step.model_dump()]}, wavelengths=axis)
+        return registry.prepare({"steps": [step.model_dump()]})
 
     def _stream(self, source, steps, fits, wavelengths):
+        # Preserve logical line boundaries, fitted transforms and step metadata.
+        plan = [self._prepare_step(step, fits.get(i)) for i, step in enumerate(steps)]
         for x, indices, b01 in source.lines():
             axis, records = wavelengths, []
-            for position, step in enumerate(steps):
-                result = self._step(x, axis, step, fits.get(position))
+            for apply in plan:
+                result = apply(x, wavelengths=axis)
                 x, axis = result.spectra, result.wavelengths
                 records.extend(result.steps)
             yield x, indices, axis, records, b01

@@ -1,0 +1,183 @@
+"""Read-only S05 projections. Never materialize a working session or a save ticket."""
+import base64
+from collections import Counter
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+from typing import Annotated
+
+import numpy as np
+from PIL import Image
+from pydantic import Field
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.data import DataError
+from . import folders
+from .automatic import UNRESOLVED
+from .draft import Input
+from .engines.sam import unpacked
+from .preparation import ACTIVE, UUIDText
+from .raster import polygon_mask, rle_window
+
+
+class OverviewRead(Input):
+    cube_ids: Annotated[list[UUIDText], Field(min_length=1, max_length=200)]
+
+
+def _status(job, revision, saved, dirty):
+    if job:
+        if job['status'] in ACTIVE:
+            return 'processing', 0
+        if job['status'] in ('failed', 'interrupted') or job.get('needs_refresh'):
+            return 'failed', 0
+        if job['status'] == 'ready':
+            if saved and job.get('saved_revision') == revision:
+                return 'saved', 0
+            review = job.get('image_review') or {}
+            if review.get('revision') == revision and review.get('status') == 'no_target':
+                return 'empty', 0
+            pending = sum(c['status'] in UNRESOLVED for c in job['candidates'])
+            if pending:
+                return 'pending', pending
+            if review.get('revision') == revision and review.get('status') == 'checked':
+                return 'checked', 0
+            if job['candidates'] or job.get('covered_count') or dirty:
+                return 'pending', 0  # Whole-image review still required.
+            return 'empty', 0
+    return ('checked' if dirty else 'saved' if saved else 'new'), 0
+
+
+def _rows(db, ids):
+    # A directory name alone never establishes the true class. Keep the latest
+    # rule even when undone so a superseded mapping cannot become active again.
+    project = projects.current(db)
+    rows = db.execute("""
+        SELECT d.id, json_extract(d.payload,'$.header_path'), a.revision,
+               v.id, c.draft_revision, c.document_sha256, j.ref, j.status, j.payload,
+               i.header, i.live, i.same_class, b.mode, b.undone, l.name, l.color_hex,
+               i.batch_id, i.label_id,
+               (SELECT count(*) FROM sample_label s WHERE s.project_id=d.project_id AND s.cube_id=d.id),
+               EXISTS(SELECT 1 FROM sample_label s WHERE s.project_id=d.project_id
+                      AND s.cube_id=d.id AND s.label_id=i.label_id)
+        FROM dataset_registry d
+        LEFT JOIN annotation_draft a ON a.cube_id=d.id
+        LEFT JOIN annotation_version v ON v.rowid=(SELECT rowid FROM annotation_version
+            WHERE cube_id=d.id ORDER BY version_no DESC LIMIT 1)
+        LEFT JOIN annotation_confirmation_state c ON c.cube_id=d.id AND c.annotation_version_id=v.id
+        LEFT JOIN annotation_auto_job j ON j.rowid=(SELECT max(rowid) FROM annotation_auto_job WHERE cube_id=d.id)
+        LEFT JOIN folder_item i ON i.rowid=(SELECT max(rowid) FROM folder_item WHERE cube_id=d.id)
+        LEFT JOIN folder_batch b ON b.id=i.batch_id AND b.project_id=d.project_id
+        LEFT JOIN label l ON l.id=i.label_id AND l.project_id=d.project_id
+            AND l.deleted_at IS NULL AND l.is_background=0
+        WHERE d.project_id=? AND d.id IN (SELECT value FROM json_each(?))
+        """, (project, json.dumps(ids)))
+    for (cube, header, revision, version, confirmed, digest, ref, status, payload,
+         mapped, live, same, mode, undone, name, color, batch, label, attached, matches) in rows:
+        revision = revision or 0
+        saved = bool(version and (not revision or confirmed == revision))
+        dirty = revision > 0 and not saved
+        job = unpacked(payload) | dict(status=status, job_ref=ref) if ref else None
+        state, pending = _status(job, revision, saved, dirty)
+        linked = (name and mode and live and not undone and header == mapped and matches)
+        mixed = (attached > 1 or any(folders.kind(part) == '混合目录' for part in Path(header).parent.parts)
+                 or (mode == 'prefill' and not same))
+        folder = dict(id=label, name=name, color=color) if linked and not mixed else None
+        # Refreshes can replace recommendations without changing the job ref.
+        stamp = sha256(payload or b'')
+        stamp.update(json.dumps([digest, version, batch, label, folder, status, ref, header]).encode())
+        summary = dict(cube_id=cube, revision=revision, job_ref=ref, status=state, pending=pending,
+                       dirty=dirty, folder=folder, mixed=bool(mixed),
+                       overlay=bool(revision or version or pending), stamp=stamp.hexdigest(),
+                       error=(job.get('needs_refresh') or (job.get('error') or {}).get('detail')) if job else None)
+        yield summary, job
+
+
+def overview(service, identifier, request):
+    with connect_database(service.paths.database) as db:
+        projects.require(db, 'cube', str(identifier))
+        items = [summary for summary, _ in _rows(db, request.cube_ids)]
+        if len(items) != len(set(request.cube_ids)):
+            raise projects.denied()
+        return dict(items=items)
+
+
+def _document(db, paths, cube):
+    row = db.execute('SELECT document_json FROM annotation_draft WHERE cube_id=? AND revision>0',
+                     (cube,)).fetchone()
+    if row:
+        return json.loads(row[0])
+    saved = db.execute('SELECT snapshot_ref FROM annotation_version WHERE cube_id=? ORDER BY version_no DESC LIMIT 1',
+                       (cube,)).fetchone()
+    if saved:
+        path = (paths.snapshots / saved[0] / 'annotation.json').resolve()
+        if not path.is_relative_to((paths.snapshots / cube).resolve()):
+            raise DataError('INVALID_SNAPSHOT_REF', '标注快照目录与图片不一致')
+        return json.loads(path.read_text('utf-8'))
+    return dict(regions=[], classes=[])
+
+
+def thumbnail(service, identifier):
+    cube = str(identifier)
+    auto = service.automatic
+    with auto.registry.recycle.coordinator.job(), auto.lock:
+        with connect_database(service.paths.database) as db:
+            db.execute('BEGIN')
+            projects.require(db, 'cube', cube)
+            row, job = next(_rows(db, [cube]))
+            document = _document(db, service.paths, cube)
+            labels = {key: (name, color) for key, name, color in db.execute(
+                'SELECT id,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL',
+                (projects.current(db),))}
+        shape = auto.registry.get(cube)[0].shape[:2]
+        # Read the live suggestions under the same lock as the candidate masks.
+        view = auto._describe(cube, job) if row['pending'] else None
+    if view and (view['current_revision'] != row['revision']
+                 or auto.sam.superpixels.source_identity(cube)[0] != job['baseline']):
+        raise DataError('AUTO_CHANGED', '候选或源文件已变化，请重新核对')
+    return _render(shape, document, row, job, view, labels)
+
+
+def _render(shape, document, row, job, view, labels):
+    counts = Counter()
+    neutral = ('未分配', '#94a3b8')
+    rgba = np.zeros((*shape, 4), dtype=np.uint8)
+
+    def paint(window, mask, entry):
+        if mask.any():
+            counts[entry] += 1
+            rgba[window][mask] = (*bytes.fromhex(entry[1].lstrip('#')), 158)
+
+    # Reverse paint order matches confirmation._counts, including erased and
+    # fully covered regions. Only allocate raster buffers for visible cards.
+    remaining = np.ones(shape, dtype=bool)
+    for region in reversed(document['regions']):
+        geometry = region['geometry']
+        if geometry['type'] == 'polygon':
+            window, mask = np.s_[:, :], polygon_mask(shape, geometry['points'])
+        else:
+            window, mask = rle_window(geometry['rows'], shape)
+        mask &= remaining[window]
+        if region['op'] == 'add':
+            label = document['classes'][region['class_index']]
+            paint(window, mask, (label['name'], label['color']))
+        elif region['op'] == 'uncertain':
+            paint(window, mask, ('不确定', '#94a3b8'))
+        remaining[window][mask] = False
+    pending = 0
+    if view:
+        displayed = {c['candidate_ref']: c for c in view['candidates']}
+        for candidate in job['candidates']:
+            item = displayed[candidate['candidate_ref']]
+            if item['status'] in UNRESOLVED and not item.get('angle_skipped'):
+                pending += 1
+                window, mask = rle_window(candidate['rows'], shape)
+                paint(window, mask, labels.get(item.get('draft_label_id'), neutral))
+    image = Image.fromarray(rgba)
+    image.thumbnail((384, 384), Image.Resampling.BOX)
+    stream = BytesIO()
+    image.save(stream, format='PNG')
+    return dict(stamp=row['stamp'], revision=row['revision'], pending=pending,
+                png_base64=base64.b64encode(stream.getvalue()).decode(),
+                legend=[dict(name=name, color=color, count=n) for (name, color), n in counts.items()])

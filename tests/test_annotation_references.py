@@ -511,3 +511,15 @@ def test_remaining_authorization_only_applies_to_new_examples(auto, tmp_path):
         call(s, cube, 'configure', changes=[dict(change, revision=excluded['revision'])], remaining_only=True)
     assert not call(s, cube, remaining_only=True)['rows'][0]['unregistered']
     assert files(s) == before
+
+
+def test_sam_confirmed_region_is_manual_origin(auto, tmp_path):
+    s, _, _, _, pp, _ = auto
+    cube, _ = create(s, tmp_path, 'sam')
+    mask = np.zeros((12, 18), bool)
+    mask[2:8, 3:9] = True
+    s.sessions.edit(cube, mask, action='confirm', label_id=pp['id'], source='model',
+                    provenance={'candidate_ref': 'c-test', 'score': .9, 'model_name': 'sam2.1'})
+    assert 'saved' in submit(s, cube, ticket(s, cube))['results'][0]
+    row = call(s, cube)['rows'][0]
+    assert row['reason'] == '' and row['origin'] == 'sam_manual', row

@@ -1,4 +1,4 @@
-import { describeError, type CatalogRecord, type DatasetRecord, type DatasetTransport } from './types.ts';
+import { describeError, type CatalogRecord, type DatasetRecord, type DatasetTransport, type ImportedId } from './types.ts';
 
 export type CatalogState = { records: CatalogRecord[]; phase: 'idle' | 'loading' | 'ready' | 'error'; error: string };
 export const emptyCatalog = (): CatalogState => ({ records: [], phase: 'idle', error: '' });
@@ -10,11 +10,12 @@ export function catalogRecord(record: DatasetRecord): CatalogRecord {
     raw: data.metadata.value_mode === 'raw_dn', source_path: data.header_path, available: true };
 }
 
-export async function readCatalog(api: Pick<DatasetTransport, 'catalog'>): Promise<CatalogRecord[]> {
+export async function readCatalog(api: Pick<DatasetTransport, 'catalog'>, current = () => true): Promise<CatalogRecord[]> {
   const rows = new Map<string, CatalogRecord>();
   let offset = 0;
   for (;;) {
-    const page = await api.catalog(100, offset);
+    const page = await api.catalog(200, offset);
+    if (!current()) return [];
     if (page.offset !== offset || page.limit < 1 || page.total < 0
         || (!page.datasets.length && offset < page.total)) throw new Error('数据目录分页不完整，请重新加载。');
     for (const row of page.datasets) rows.set(row.id, row);
@@ -33,10 +34,10 @@ export function createCatalogController(api: Pick<DatasetTransport, 'catalog'>, 
     if (engine === null) return;
     publish({ ...state, phase: 'loading', error: '' });
     try {
-      const all = await readCatalog(api);
+      const all = await readCatalog(api, () => engine === generation && request === ticket);
       if (engine !== generation || request !== ticket) return;
-      const visible = new Set([...state.records.map(row => row.id), ...additions]);
-      publish({ records: mode === 'replace' ? all : all.filter(row => visible.has(row.id)), phase: 'ready', error: '' });
+      const visible = mode === 'names' ? new Set([...state.records.map(row => row.id), ...additions]) : null;
+      publish({ records: visible ? all.filter(row => visible.has(row.id)) : all, phase: 'ready', error: '' });
     } catch (failure) {
       if (engine === generation && request === ticket) publish({ ...state, phase: 'error', error: describeError(failure) });
     }
@@ -55,12 +56,17 @@ export function createCatalogController(api: Pick<DatasetTransport, 'catalog'>, 
       if (records.some((row, index) => row !== state.records[index])) publish({ ...state, records });
     },
     refreshNames: (additions: string[] = []) => refresh('names', additions),
-    async imported(batch: DatasetRecord[]) {
-      ticket++;
-      const merged = new Map(state.records.map(row => [row.id, row]));
-      for (const row of batch) merged.set(row.id, catalogRecord(row));
-      publish({ records: [...merged.values()], phase: 'loading', error: '' });
-      await refresh('names');
+    imported: (batch: ImportedId[]) => refresh('names', batch.map(row => row.id)),
+    opened(detail: DatasetRecord) {
+      if (state.phase !== 'ready') return;
+      const index = state.records.findIndex(row => row.id === detail.id);
+      if (index < 0) return;
+      const previous = state.records[index];
+      if (previous.available && previous.display_name === detail.display_name
+          && previous.source_path === detail.dataset.header_path) return;
+      const records = state.records.slice();
+      records[index] = { ...previous, ...catalogRecord(detail) };
+      publish({ ...state, records });
     },
     remove(ids: string[]) {
       const removed = new Set(ids);

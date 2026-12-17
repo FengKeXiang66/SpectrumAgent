@@ -27,7 +27,21 @@ def label(job, candidate, folder):
     return None
 
 
-def project(db, service, cube, state, timestamp):
+def skip_distant(job, candidate):
+    """Only an untouched project-sample prediction can be left blank on save."""
+    rec = candidate['recommendation']
+    evidence = rec.get('reference') or {}
+    params = evidence.get('params', {})
+    return (candidate['status'] == 'pending' and not job.get('model')
+            and not job.get('needs_refresh') and not job.get('reference_issue')
+            and not job.get('statistics', {}).get('at_limit')
+            and not candidate.get('overlap') and not rec.get('label_id')
+            and params.get('rule') == 'nearest_angle' and bool(evidence.get('nearest'))
+            and evidence['nearest'][0]['angle'] > params['max_angle']
+            and matches_source(job, candidate))
+
+
+def project(db, service, cube, state, timestamp, *, preview_cache=None):
     """Construct a private copy. Bind its inputs, including the actual persisted draft."""
     from .confirmation import inspect, digest
     original = latest(db, cube)
@@ -46,7 +60,7 @@ def project(db, service, cube, state, timestamp):
     token = job['request'].get('reference_id')
     pending = [c for c in job['candidates'] if c['status'] in UNRESOLVED]
     if pending and token:
-        references.verify(service, db, cube, token)
+        references.verify(service, db, cube, token, preview_cache=preview_cache)
         verify_joint(service.archive, db, job)
     if pending and job.get('model') and not token:
         model = service.archive.model_metadata(job['request']['model_id'])
@@ -58,6 +72,9 @@ def project(db, service, cube, state, timestamp):
     for c in pending:
         guard_suggestion(job, c)
         proposal = folders.suggestion(job, c, info, occupied)
+        if not proposal and skip_distant(job, c):
+            c.update(status='rejected', reviewed_at=timestamp, reason='光谱角超过上限，未标注')
+            continue
         key = label(job, c, proposal)
         if not key or key not in state.label_ids or (token and references.foreground(
                 db, cube, document['classes'], state.label_map, key)):

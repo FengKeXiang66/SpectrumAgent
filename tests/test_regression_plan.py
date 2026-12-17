@@ -33,6 +33,7 @@ def prepared(application, tmp_path):
     for cube in cubes:
         application.state.segmentation_resources.prepare(cube, Parameters(n_segments=4, pca_components=3))
         sessions.edit(cube, np.ones((8, 8), bool), action='confirm', label_id=label)
+        sessions.save(cube)
         runs.append(CurrentWorkspace(sessions, runner).process(cube, recipe['id'])['id'])
     response = client.post('/api/v1/labels', json={'project_id': project, 'schema': {
         'name': '含量', 'tree_path': '含量', 'field_type': 'continuous', 'unit': '%', 'config': {}}})

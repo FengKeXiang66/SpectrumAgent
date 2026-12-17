@@ -402,7 +402,8 @@ def run_checks(executable, output, runtime):
         np.savez(source/(role+'.npz'),X=X,y=y,wavelengths_nm=waves,**groups)
         rows[role]=(X,y)
     header=source/'tiny.hdr'
-    envi.save_image(str(header),rng.uniform(.1,.8,(8,8,len(waves))).astype(np.float32),
+    image = rng.uniform(.1,.8,(8,8,len(waves))).astype(np.float32)
+    envi.save_image(str(header),image,
                     metadata={'wavelength': waves.tolist(), 'wavelength units': 'Nanometers'}, ext='.img')
     started=time.perf_counter()
     with (output/'engine.log').open('w',encoding='utf-8') as log:
@@ -475,6 +476,19 @@ def run_checks(executable, output, runtime):
         imported = request(import_path, {'path': str(header), 'project_id': project['id']})
         checks['project_scoped_import'] = 'passed'
         cube=imported['datasets'][0]['id']
+        receipt = request(import_path + '/receipt', {'path': str(header), 'project_id': project['id']})
+        assert receipt == {'datasets': [{'id': cube, 'existing': True}]}
+        opened = request(f'/api/v1/datasets/{cube}/open')
+        assert opened == dict(imported['datasets'][0], existing=True)
+        mean = request(f'/api/v1/datasets/{cube}/spectra/mean', {'l0': 1, 'l1': 8, 's0': 2, 's1': 7})
+        assert mean['count'] == 35 and not mean['nan_bands']
+        np.testing.assert_array_equal(mean['mean'], image[1:8, 2:7].mean(axis=(0, 1), dtype=np.float64))
+        checks['compact_import_open_mean'] = 'passed'
+        reviewed = request('/api/v1/labels', dict(project_id=project['id'], names=['PP', 'PE', 'pp']))
+        assert [row['name'] for row in reviewed] == ['PP', 'PE']
+        again = request('/api/v1/labels', dict(project_id=project['id'], names=['pe']))
+        assert again[0]['existing'] and again[0]['id'] == reviewed[1]['id']
+        checks['reviewed_project_labels'] = 'passed'
         if executable is None:
             verify_relink(request, project['id'], local_project['id'], header, cube)
             checks['source_relink'] = 'passed'

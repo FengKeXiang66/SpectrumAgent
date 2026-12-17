@@ -25,8 +25,17 @@ export function workspaceDisplay(current: WorkspaceDisplay, next: WorkspaceDispl
 }
 
 export function datasetChoices(entries: ChatEntry[], records: DatasetReference[]): DatasetChoice[] {
-  const listing = [...entries].reverse().find(entry => entry.event === 'step' && entry.data.tool === 'datasets.list' && entry.data.status === 'ok');
+  let listing: ChatEntry | undefined;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.event === 'step' && entry.data.tool === 'datasets.list' && entry.data.status === 'ok') {
+      listing = entry;
+      break;
+    }
+  }
   if (!listing || listing.event !== 'step') return [];
+  const names = new Map<string, string>();
+  for (const record of records) if (!names.has(record.id)) names.set(record.id, displayName(record));
   const summary = listing.data.result_summary;
   const indexed = Object.keys(summary).flatMap(key => {
     const match = /^dataset_(\d+)_id$/.exec(key);
@@ -34,11 +43,11 @@ export function datasetChoices(entries: ChatEntry[], records: DatasetReference[]
     return match && typeof id === 'string' && uuid.test(id) ? [{ id, index: Number(match[1]) }] : [];
   }).sort((left, right) => left.index - right.index);
   if (indexed.length) return indexed.map(({ id, index }) => ({ id, index,
-    label: records.filter(record => record.id === id).map(displayName)[0]
+    label: names.get(id)
       || (typeof summary[`dataset_${index}_name`] === 'string' ? String(summary[`dataset_${index}_name`]) : `数据集 ${index}`) }));
   const ids = typeof summary.dataset_ids === 'string' ? summary.dataset_ids.split(',').map(value => value.trim()).filter(value => uuid.test(value)) : [];
   return [...new Set(ids)].map((id, index) => ({ id, index: index + 1,
-    label: records.filter(record => record.id === id).map(displayName)[0] || `数据集 ${index + 1}` }));
+    label: names.get(id) || `数据集 ${index + 1}` }));
 }
 
 export function readableText(text: string, choices: DatasetChoice[], records: DatasetReference[]): string {

@@ -68,6 +68,55 @@ def test_import_does_not_create_or_assign_labels(workspace, tmp_path, entry):
             assert db.execute('SELECT count(*) FROM sample_label').fetchone()[0] == 0
 
 
+def test_reviewed_project_names_reuse_scope_and_no_pixel_writes(workspace, tmp_path):
+    from spectral.io import envi
+
+    identity = EngineIdentity()
+    app = create_app(workspace, identity)
+    with TestClient(app, headers={'Authorization': 'Bearer ' + identity.token}) as client:
+        project = client.get('/api/v1/projects').json()[0]['id']
+        url = '/api/v1/labels'
+        folder = tmp_path / 'PP'
+        folder.mkdir()
+        for i in range(2):
+            envi.save_image(str(folder / f'image{i}.hdr'), np.ones((8, 8, 4), np.float32), ext='.dat')
+        cubes = client.post('/api/v1/datasets/import/receipt', json={'path': str(folder)}).json()['datasets']
+        assert len(cubes) == 2
+        sessions = app.state.annotation_sessions
+        assert not sessions.working(cubes[0]['id'])['label_index']
+
+        def confirm(names, scope=project):
+            return client.post(url, json={'project_id': scope, 'names': names})
+
+        assert confirm(['PP', 'PE'], 'different-project').status_code == 404
+        assert confirm(['PP', 'bad\x01name']).status_code >= 400
+        assert confirm(['X'] * 101).status_code >= 400
+        assert not any(s['labels'] for s in client.get(url, params={'project_id': project}).json())
+        result = confirm([' PP ', 'pp', 'PE'])
+        assert result.status_code == 201, result.text
+        rows = result.json()
+        assert [r['name'] for r in rows] == ['PP', 'PE']
+        repeated = confirm(['pe', 'PP', '新增']).json()
+        assert [r['existing'] for r in repeated] == [True, True, False]
+        assert repeated[0]['id'] == rows[1]['id']
+        assert repeated[1]['id'] == rows[0]['id']
+        with connect_database(workspace.database) as db:
+            assert db.execute('SELECT count(*) FROM sample_label').fetchone()[0] == 0
+            assert db.execute('SELECT count(*) FROM annotation_version').fetchone()[0] == 0
+        for cube in cubes:
+            identifier = cube['id']
+            assert np.all(sessions.working(identifier)['label_map'] == -1)
+            result = client.post(f'/api/v1/datasets/{identifier}/annotations/regions', json={
+                'action': 'confirm', 'label_id': rows[0]['id'],
+                'geometry': {'polygon': [[1, 1], [1, 5], [5, 5], [5, 1]]}})
+            assert result.status_code == 200, result.text
+            state = sessions.working(identifier)
+            assert state['label_index'][str(state['label_map'][3, 3])] == rows[0]['id']
+            assert state['label_map'][0, 0] == -1
+    create_app(workspace, EngineIdentity())
+    assert [r['name'] for s in LabelStore(workspace.database).tree(project) for r in s['labels']] == ['PP', 'PE', '新增']
+
+
 def test_labels_are_managed_without_import_and_deletion_survives_restart(workspace):
     identity = EngineIdentity()
     app = create_app(workspace, identity)

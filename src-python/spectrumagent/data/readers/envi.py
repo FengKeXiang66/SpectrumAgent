@@ -1,3 +1,5 @@
+from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
 from spectral.io import envi
@@ -7,12 +9,30 @@ from ..model import MemmapAccess, SpectrumDataSet
 from .header import classic, key_name, normalize, read_text, resolve_data, validate_size
 
 
+@lru_cache(maxsize=128)
+def _standard_header(text):
+    return normalize(classic(text), require_interleave=True)
+
+
+def _parse_header(text):
+    # Only share parsing of identical, bounded header text. Paths, file
+    # handles, spectral readers and size checks belong to the current open.
+    if len(text) > 16384:
+        return normalize(classic(text), require_interleave=True)
+    header = _standard_header(text)
+    # classic produces only strings and flat lists of strings.
+    metadata = {key: list(value) if isinstance(value, list) else value
+                for key, value in header.metadata.items()}
+    return replace(header, wavelengths=list(header.wavelengths),
+                   fwhm=None if header.fwhm is None else list(header.fwhm), metadata=metadata)
+
+
 class EnviReader:
     def open(self, header_path, data_path=None, *, raw=False) -> SpectrumDataSet:
         path = Path(header_path).resolve()
         if path.suffix.lower() != ".hdr":
             raise DataError("HEADER_INVALID", "EnviReader输入必须是.hdr")
-        header = normalize(classic(read_text(path)), require_interleave=True)
+        header = _parse_header(read_text(path))
         data = resolve_data(path, header, data_path)
         validate_size(data, header)  # Before spectral can create any mapping/read.
         # SpectralLibrary.open performs np.fromfile; it is not a lazy raster reader.

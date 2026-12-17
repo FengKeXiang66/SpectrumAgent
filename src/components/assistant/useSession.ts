@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
 import { agent, type BatchCard, type BatchScope, type BatchResult, type TaskCard, type MessageBody, type RuntimeInfo, type WorkspaceContext, type SessionDetail, type SessionSummary, type HistoryEvent, type CreateSessionInput, type Project } from './api.ts';
 import { initialChat, reduceChat, requestError, validateWorkspaceEvent, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
@@ -305,9 +305,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     clearSession(); rememberSession(null);
     projectRef.current=id ?? ''; setProjectId(id ?? '');
     setSessionRows([]); setSessionsCursor(null);
-    await onCatalogChanged?.(true);
-    const rows=await refreshSessions();
-    if(rows?.[0]) await openSession(rows[0].id);
+    const ticket=epoch.current;
+    const [rows]=await Promise.all([refreshSessions(), onCatalogChanged?.(true)]);
+    if(currentTicket(ticket) && projectRef.current===(id ?? '') && rows?.[0]) await openSession(rows[0].id);
   };
   const changeProject = async (id:string):Promise<boolean> => {
     if (id===projectRef.current) return true;
@@ -568,8 +568,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     } catch(error){if(currentTicket(ticket)){setStopping(false);setStopError('停止请求未确认：'+requestError(error)+'。可再次停止或核对会话状态。');}}
     finally{if(currentTicket(ticket))stopInFlight.current=false;}
   };
-  const choices = datasetChoices(state.entries, records);
-  const selected = records.find(record => record.id === workspace.cube_id);
+  const choices = useMemo(() => datasetChoices(state.entries, records), [state.entries, records]);
+  const recordIndex = useMemo(() => new Map(records.map(record => [record.id, record])), [records]);
+  const selected = workspace.cube_id ? recordIndex.get(workspace.cube_id) : undefined;
   const selectedChoice = choices.find(choice => choice.id === workspace.cube_id);
   const isBatchActive = (card: BatchCard) => callbacks.current.enabled
     && card.epoch === epoch.current && card.generation === callbacks.current.generation
@@ -747,7 +748,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       }
       if (annotationEntry?.event === 'done' && currentTicket(requestEpoch)) {
         const targets = annotationEntry.data.annotation_target_cube_ids!;
-        if (targets.some(cube => !records.some(record => record.id === cube))) {
+        if (targets.some(cube => !recordIndex.has(cube))) {
           setSyncError('本次标注范围的数据列表尚未读全，请刷新数据列表后重试。');
         } else {
           try {
@@ -819,12 +820,13 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const openTask=(card:TaskCard,result:BatchResult)=>{
     if(!taskActive(card)||inFlight.current||state.busy)return;
     const targetCubeIds=card.targetCubeIds??result.members.map(m=>m.cubeId);
-    if(result.readyMembers.some(m=>!targetCubeIds.includes(m.cubeId)))return;
+    const targets = new Set(targetCubeIds);
+    if(result.readyMembers.some(m=>!targets.has(m.cubeId)))return;
     onDataChanged?.(result.readyMembers.map(m=>m.cubeId));
     callbacks.current.onBatchOpen?.({result,epoch:epoch.current,generation,targetCubeIds,onDemand:true,authorizationId:card.authorizationId??result.authorizationId});
   };
   const openAnnotation = async (cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic' = 'automatic') => {
-    if (!enabled || inFlight.current || state.busy || !cubeIds.length || cubeIds.some(cube => !records.some(r => r.id === cube))) return;
+    if (!enabled || inFlight.current || state.busy || !cubeIds.length || cubeIds.some(cube => !recordIndex.has(cube))) return;
     const ticket = epoch.current;
     try {
       const id = await ensureSession();

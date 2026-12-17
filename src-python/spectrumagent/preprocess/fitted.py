@@ -99,7 +99,8 @@ def transform(calibration, pipeline, block):
                 if zero.any() and params["zero_std"] == "error":
                     raise mismatch()
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    result = (result - offset) / scale
+                    result = result - offset
+                    np.divide(result, scale, out=result)
                 if zero.any():
                     result[:, zero] = 0.0 if params["zero_std"] == "zeros" else np.nan
             elif step.op in ("pca", "mnf", "ica"):
@@ -108,7 +109,17 @@ def transform(calibration, pipeline, block):
                         or loadings.shape[0] != result.shape[1] or loadings.shape[1] == 0
                         or not np.isfinite(mean).all() or not np.isfinite(loadings).all()):
                     raise mismatch()
-                result = np.concatenate([linear_transform(row[None, :], mean, loadings) for row in result])
+                # Keep the one-row BLAS calls, but do not retain a list of
+                # one array per pixel alongside the final feature matrix.
+                projected = np.empty((len(result), loadings.shape[1]), dtype=np.float64)
+                for index, row in enumerate(result):
+                    projected[index] = linear_transform(row[None, :], mean, loadings)[0]
+                result = projected
+                del projected, row
+            elif step.op == "crop" or (step.op == "resample" and params["method"] == "linear"):
+                # Crop selects identical columns. Linear resampling already
+                # invokes np.interp once per row with the same source axis.
+                result, _ = entry.impl(result, deepcopy(params))
             else:
                 # These entries operate per spectrum; fixed row calls make the
                 # numerical result independent of the outer IO block size.

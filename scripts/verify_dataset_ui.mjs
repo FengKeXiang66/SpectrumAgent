@@ -7,8 +7,7 @@ import { toggleSelectAll } from '../src/components/datasets/selection.ts';
 import { createThumbnailQueue } from '../src/components/datasets/thumbnails.ts';
 import { pendingImages } from '../src/components/annotation/pending.ts';
 import { annotationBadge } from '../src/components/annotation/annotationStatus.ts';
-import { classificationPlan, regressionCheck } from '../src/components/modeling/checks.ts';
-import { createBatchMonitor } from '../src/components/modeling/localBatch.ts';
+import { NAV, SCREEN_TITLE } from '../src/shell/screens.ts';
 import { createCatalogController } from '../src/components/datasets/catalog.ts';
 import { trainingMonitor } from '../src/components/modeling/training.ts';
 
@@ -33,42 +32,13 @@ test('switching projects stops the old training monitor before its next request'
   assert.equal(monitor.snapshot().job, null);
 });
 
-test('local batch stops between files and drops receipts after a project switch', async () => {
-  const monitor = createBatchMonitor('预处理');
-  const items = ['a','b','c'].map(id => ({ id, name: id }));
-  const calls = [];
-  await monitor.start(items, async id => {
-    calls.push(id);
-    if (id === 'a') throw new Error('invalid bands');
-    monitor.stop();
-    return 'run-b';
-  });
-  assert.deepEqual(calls, ['a','b']);
-  assert.equal(monitor.snapshot().results[0].error, 'invalid bands');
-  assert.equal(monitor.snapshot().results[1].run, 'run-b');
-  assert.equal(monitor.snapshot().running, false);
-  await monitor.start(items, async () => { monitor.reset(); return 'stale'; });
-  assert.deepEqual(monitor.snapshot().results, []);
-  assert.equal(monitor.snapshot().total, 0);
-});
-
-test('classification keeps source references aligned and requires complete physical groups', () => {
-  const rows = ['a','b','c','d'].map(cube_id => ({ cube_id, run_id: cube_id+'-run', annotation_id: cube_id+'-roi' }));
-  const plan = groups => classificationPlan(rows, 3, groups, true, 'nested_group_cv');
-  assert.match(plan({a:'1'}), /实物样品编号/);
-  assert.match(plan({a:'1',b:'1',c:'2',d:'2'}), /折数/);
-  const ready = plan({a:'1',b:' 1 ',c:'2',d:'3'});
-  assert.deepEqual(ready.sample_groups, {a:'1',b:'1',c:'2',d:'3'});
-  assert.deepEqual(ready.preprocess_run_ids, ['a-run','b-run','c-run','d-run']);
-  assert.equal(classificationPlan(rows, 3, {}, false, 'nested_group_cv').sample_groups, undefined);
-});
-
-test('regression mirrors KS rounding and foldwise component bounds', () => {
-  assert.match(regressionCheck(3, .25, 'loo', 5, ''), /至少/);
-  assert.equal(regressionCheck(7, .5, 'kfold', 4, '2'), '');
-  assert.match(regressionCheck(9, .5, 'kfold', 5, ''), /4 个样品/);
-  assert.match(regressionCheck(7, .5, 'kfold', 4, '3'), /LV/);
-  assert.equal(regressionCheck(4, .25, 'loo', 0, '1'), '');
+test('training starts in the assistant and the sidebar keeps results and the experiment ledger', () => {
+  const items = NAV.flatMap(group => group.items);
+  assert.ok(items.some(item => item.screen === 's01' && item.label === '智能助手'));
+  assert.ok(items.some(item => item.screen === 's09' && item.label === '实验台账'));
+  assert.deepEqual(NAV.find(group => group.group === '分析流程').items.map(item => item.label), ['数据', '标注', '结果']);
+  assert.ok(!items.some(item => item.screen === 's07' || item.label === '建模'));
+  assert.ok(!('s07' in SCREEN_TITLE));
 });
 
 test('pending navigation wraps, skips saved images and never loops to the current image', () => {

@@ -34,6 +34,8 @@ def assert_current_content(dataset, labels, index, row):
     expected = input_fingerprint(row['cube_id'], hashes, row['annotation']['id']+':'+annotation_identity(labels,index), count)
     if expected != row['run']['input_fingerprint']:
         raise ModelingError('TRAINING_REFERENCE_CHANGED', '当前源数据或标注已变化，请重新预处理')
+    return {key: hashes[Path(path).relative_to(root).as_posix()]
+            for key, path in (("header", dataset.header_path), ("data", dataset.data_path))}
 
 
 def _inputs(registry, *, cube_ids, annotation_version_ids, preprocess_run_ids, target, task="classification", target_schema_id=None,
@@ -203,20 +205,22 @@ def build_sample_training_set(registry, paths, *, preprocess_run_ids, target_sch
             if bg_indices:
                 mask &= ~np.isin(labels[first:last], bg_indices)
             if apply_preprocessing:
-                total += block[mask].sum(axis=0, dtype=np.float64)
+                pixels = block.reshape(-1, shape[2]) if mask.all() else block[mask]
+                total += pixels.sum(axis=0, dtype=np.float64)
+                del pixels
             else:
                 # Match deployed sample predictions, independent of IO blocks.
                 for line, selected in zip(block, mask):
-                    total += line[selected].sum(axis=0, dtype=np.float64)
+                    total += (line if selected.all() else line[selected]).sum(axis=0, dtype=np.float64)
             count += int(mask.sum())
         if count == 0:
             raise ModelingError("NO_FOREGROUND_PIXELS", "版本中没有可用的已标前景像素", cube_id=cube)
         means.append(total/count)
-        assert_current_content(dataset, labels, index, row)
+        source_hashes = assert_current_content(dataset, labels, index, row)
         cubes.append({"cube_id": cube, "n_pixels_used": count, "annotation_version_id": row["annotation"]["id"],
                       "input_fingerprint": row["run"]["input_fingerprint"], "pipeline": row["pipeline"],
                       "recipe_version_id": row['run']['recipe_version_id'],
-                      "source_hashes": {"header": file_sha256(Path(dataset.header_path)), "data": file_sha256(Path(dataset.data_path))}})
+                      "source_hashes": source_hashes})
     if len({pipeline_identity(row["pipeline"])[0] for row in rows}) != 1:
         raise ModelingError("RECIPE_MISMATCH", "整样谱建模须采用相同配方步骤和参数")
     raw = np.stack(means)

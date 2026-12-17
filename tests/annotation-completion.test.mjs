@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { pendingImages } from '../src/components/annotation/pending.ts';
+import { recordsInOrder } from '../src/components/datasets/selection.ts';
 
 const source=ts.createSourceFile('workbench.tsx',readFileSync(new URL('../src/components/annotation/AnnotationWorkbench.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function find(file,predicate){let found;function visit(n){if(!found&&predicate(n))found=n;else if(!found)ts.forEachChild(n,visit);}visit(file);assert.ok(found);return found;}
@@ -14,6 +15,7 @@ const app=ts.createSourceFile('App.tsx',readFileSync(new URL('../src/App.tsx',im
 const returnCallback=find(app,n=>ts.isJsxAttribute(n)&&n.name.getText(app)==='onReturnToAssistant').initializer.expression.getText(app);
 const production=ts.transpileModule(`
   const navigationRecords=${initializer('navigationRecords')};
+  const imageOptions=${initializer('imageOptions')};
   const position=${initializer('position')};
   const pending=${initializer('pending')};
   const isLastImage=${initializer('isLastImage')};
@@ -28,7 +30,8 @@ const production=ts.transpileModule(`
 `,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React}}).outputText;
 
 function workbench(options={}){
-  return new Function('React','options','pendingImages',`
+  return new Function('React','options','pendingImages','recordsInOrder',`
+    const useMemo=compute=>compute();
     let intent=null;
     const setIntent=value=>{intent=value},setReviewEpoch=()=>{},datasetScopeCurrent=()=>true;
     const onSaved=options.onSaved;
@@ -70,7 +73,7 @@ function workbench(options={}){
       }catch(error){errors.push(error);}
     };
     return {confirm,cancelSave,finishAnnotation,saveAndNavigate,onReturnToAssistant,renderNavigation,events,errors,requests,failures,release:()=>release?.(),get screen(){return screen;}};
-  `)(React,options,pendingImages);
+  `)(React,options,pendingImages,recordsInOrder);
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 

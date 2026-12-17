@@ -144,14 +144,18 @@ class DraftStore:
     def labels(self, cube_id):
         self.registry.get(cube_id)
         with connect_database(self.database) as db:
-            return db.execute("SELECT l.id,l.code,l.name,l.color_hex FROM label l JOIN dataset_registry d "
-                              "ON d.project_id=l.project_id WHERE d.id=? AND l.deleted_at IS NULL ORDER BY l.sort_order ASC,l.code ASC",
-                              (str(cube_id),)).fetchall()
+            return self._labels(db, cube_id)
 
-    def empty(self, cube_id):
+    @staticmethod
+    def _labels(db, cube_id):
+        return db.execute("SELECT l.id,l.code,l.name,l.color_hex FROM label l JOIN dataset_registry d "
+                          "ON d.project_id=l.project_id WHERE d.id=? AND l.deleted_at IS NULL ORDER BY l.sort_order ASC,l.code ASC",
+                          (str(cube_id),)).fetchall()
+
+    def empty(self, cube_id, *, labels=None):
         return {"schema_version": 1, "cube_id": str(cube_id), "classes": [
             {"index": i, "code": row[1], "name": row[2], "color": row[3]}
-            for i, row in enumerate(self.labels(cube_id))], "regions": [], "raster_rule_version": 1}
+            for i, row in enumerate(self.labels(cube_id) if labels is None else labels)], "regions": [], "raster_rule_version": 1}
 
     def get(self, cube_id):
         self.registry.get(cube_id)

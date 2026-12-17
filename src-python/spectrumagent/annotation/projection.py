@@ -89,6 +89,36 @@ def _rasterize(points, shape):
     return np.asarray(image, dtype=bool)
 
 
+def _exact_parts(mask, row, col):
+    """Split only the export geometry when opening holes disconnects a component.
+
+    Row bands partition the original pixels without cutting out a bridge.
+    Validate each polygon independently so no part can fill a hole or lose
+    a detached piece. Bisecting a band always terminates at a single run.
+    """
+    pending = [(0, mask.shape[0])]
+    while pending:
+        top, bottom = pending.pop()
+        parts = []
+        for slices, part in _components(mask[top:bottom]):
+            try:
+                points = _outline(part)
+            except ProjectionError:
+                break
+            if not np.array_equal(_rasterize(points, part.shape), part):
+                break
+            y = row + top + slices[0].start
+            x = col + slices[1].start
+            parts.append([[u + x, v + y] for u, v in points])
+        else:
+            yield from parts
+            continue
+        if bottom - top <= 1:
+            raise ProjectionError("分段轮廓无法精确还原原始标注")
+        mid = (top + bottom) // 2
+        pending.extend(((mid, bottom), (top, mid)))
+
+
 def project(label_map, label_index, *, rule_version):
     """Return minimal JSON text and metadata; the class code is the label name."""
     if rule_version != 1 or label_map.ndim != 2 or not np.issubdtype(label_map.dtype, np.integer):
@@ -115,7 +145,12 @@ def project(label_map, label_index, *, rule_version):
             opened, holes, boxes, bridge_pixels, valid = _open_holes(original)
             limit = max(2, math.ceil(.002 * area)) + bridge_pixels
             if not valid:
-                raise _diagnostic(code, box, area, bridge_pixels, limit, "孔洞开槽后仍非单连通或区域已消失")
+                group = len(shapes) + 1
+                for points in _exact_parts(original, row, col):
+                    shapes.append(((row, col, area), {"label": code, "points": points,
+                                   "group_id": group, "shape_type": "polygon", "flags": {}}))
+                margins.append(limit - bridge_pixels)
+                continue
             try:
                 local = _outline(opened)
                 restored = _rasterize(local, original.shape)

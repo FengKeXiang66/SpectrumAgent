@@ -1,19 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { acceptSnapshot, type ExitReason, type Snapshot } from './status';
 import './ui/tokens.css';
 import './ui/components.css';
-import DatasetPanel from './components/datasets/DatasetPanel';
+import './screen-styles';
 import { datasets } from './components/datasets/api';
 import Composer from './components/assistant/Composer';
 import useSession from './components/assistant/useSession';
-import S01 from './screens/S01';
-import S04 from './screens/S04';
-import ProjectResults from './screens/ProjectResults';
 import S02 from './screens/S02';
-import S09 from './screens/S09';
-import S11 from './screens/S11';
 import TrainingTaskDock from './components/modeling/TrainingTaskDock';
 import useProjectResults from './components/project-results/useProjectResults';
 import useProjectsOverview from './components/project-results/useProjectsOverview';
@@ -21,15 +16,22 @@ import type {ResultRef} from './components/project-results/api';
 import type { CatalogRecord, DatasetRecord, DatasetReference } from './components/datasets/types';
 import { describeError } from './components/datasets/types';
 import { createCatalogController, emptyCatalog } from './components/datasets/catalog';
-import AnnotationWorkbench from './components/annotation/AnnotationWorkbench';
-import ProjectLabels from './components/annotation/ProjectLabels';
+import { recordsInOrder } from './components/datasets/selection.ts';
 import { preprocessingPrompt } from './components/assistant/preprocessing-navigation';
-import ModelPanel from './components/modeling/ModelPanel';
 import AppShell from './shell/AppShell';
 import { SCREEN_TITLE, type Screen } from './shell/screens';
 import type { WorkspaceContext, BatchScope } from './components/assistant/api';
 import { selectWorkspace, workspaceDisplay, type WorkspaceDisplay } from './components/assistant/presentation';
 import type { WorkspaceEventData } from './components/assistant/sse';
+
+const DatasetPanel = lazy(() => import('./components/datasets/DatasetPanel'));
+const S01 = lazy(() => import('./screens/S01'));
+const S04 = lazy(() => import('./screens/S04'));
+const S09 = lazy(() => import('./screens/S09'));
+const S11 = lazy(() => import('./screens/S11'));
+const ProjectResults = lazy(() => import('./screens/ProjectResults'));
+const AnnotationWorkbench = lazy(() => import('./components/annotation/AnnotationWorkbench'));
+const AnnotationOverview = lazy(() => import('./components/annotation/AnnotationOverview'));
 
 const reasons: Record<string, string> = {
   SpawnFailed: '无法启动引擎，请检查程序文件是否完整。',
@@ -57,9 +59,27 @@ export default function App() {
   const [catalog, setCatalog] = useState(emptyCatalog);
   const [catalogController] = useState(() => createCatalogController(datasets, next => { setRecords(next.records); setCatalog(next); }));
   const [refreshVersions, setRefreshVersions] = useState<Record<string, number>>({});
+  const [overviewVersions, setOverviewVersions] = useState<Record<string, number>>({});
+  const overviewChanges = useMemo(() => {
+    const result = {...refreshVersions};
+    for (const [id, version] of Object.entries(overviewVersions)) result[id] = (result[id] ?? 0) + version;
+    return result;
+  }, [refreshVersions, overviewVersions]);
   const [navigation, setNavigation] = useState<WorkspaceEventData | null>(null);
   const [annotationBatch, setAnnotationBatch] = useState<BatchScope | null>(null);
   const [annotationTargets, setAnnotationTargets] = useState<string[] | null>(null);
+  const batch = useMemo(() => annotationBatch ? {
+    datasetVersionId: annotationBatch.result.datasetVersionId,
+    memberCount: annotationBatch.targetCubeIds?.length ?? annotationBatch.result.memberCount,
+    readyCubeIds: annotationBatch.result.readyMembers.map(item => item.cubeId),
+    onDemand: annotationBatch.onDemand,
+  } : undefined, [annotationBatch]);
+  const annotationRecords = useMemo(() => {
+    if (batch) return recordsInOrder(availableRecords, annotationBatch?.targetCubeIds ?? batch.readyCubeIds);
+    if (!annotationTargets) return availableRecords;
+    const targets = new Set(annotationTargets);
+    return availableRecords.filter(row => targets.has(row.id));
+  }, [availableRecords, annotationBatch, batch, annotationTargets]);
   const [annotationMethod, setAnnotationMethod] = useState<import('./components/annotation/annotationLevels.ts').AnnotationMode>('automatic');
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
@@ -78,6 +98,7 @@ export default function App() {
   const [opening, setOpening] = useState(false);
   const openingTicket = useRef(0);
   const annotationNavigationBlocked=useRef(false);
+  const returnToOverview = useRef<(() => void) | null>(null);
   const localDisplay = useRef<WorkspaceDisplay>({});
   const changeWorkspace = useCallback((next: WorkspaceContext) => {
     localDisplay.current = workspaceDisplay(localDisplay.current, next, catalogController.snapshot().records);
@@ -99,7 +120,7 @@ export default function App() {
     },
     onWorkspaceNavigate: selection => {
       if(annotationNavigationBlocked.current){setNavigationError('请先完成当前标注提交，或确认、清除未提交的区域后再导航。');return;}
-      annotationBatchRef.current = null; setAnnotationBatch(null); setNavigation(selection);
+      annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); setNavigation(selection);
     },
     onBatchReset: () => { annotationBatchRef.current = null; setAnnotationBatch(null); },
     onAnnotationOpen: (cubeIds, method) => {
@@ -154,16 +175,20 @@ export default function App() {
       workbenchOpening.current = false;
     }
   };
-  const enterWorkbenchProject=async(id:string)=>{
+  const enterWorkbenchProject=async(id:string, destination: 's02' | 's05' = 's02')=>{
     if(workbenchOpening.current||annotationNavigationBlocked.current)return;
-    if(id===sessionRef.current.projectId){setWorkbenchProject(id);setScreen('s02');return;}
+    if(id===sessionRef.current.projectId){setWorkbenchProject(id);setScreen(destination);return;}
     if(sessionRef.current.sessionControlsDisabled)return;
     const ticket=++workbenchTicket.current,generation=statusRef.current.generation_id;
     workbenchOpening.current=true;setOpeningProject(id);setNavigationError('');
     try{
       const accepted=await sessionRef.current.changeProject(id);
       if(accepted&&ticket===workbenchTicket.current&&generation===statusRef.current.generation_id){
-        setWorkbenchProject(id);setScreen('s02');
+        setWorkbenchProject(id);setScreen(destination);
+        if (destination === 's05') {
+          setSelected(null); setAnnotationTargets(null); setAnnotationMethod('automatic');
+          annotationBatchRef.current = null; setAnnotationBatch(null);
+        }
       }
     }finally{workbenchOpening.current=false;setOpeningProject(null);}
   };
@@ -200,22 +225,33 @@ export default function App() {
       && sessionRef.current.isCurrentEpoch(acceptedEpoch) && (selectionEpoch<=acceptedEpoch);
     setOpening(true); setNavigationError(''); setSelected(null);
     try {
-      await catalogController.refreshNames([id]);
+      // An assistant can reference a newly registered cube before the next
+      // catalog refresh. Normal image navigation verifies just the target.
+      if (!catalogController.snapshot().records.some(row => row.id === id)) {
+        await catalogController.refreshNames([id]);
+      }
       if (!current()) return;
       const latest = catalogController.snapshot();
       if (latest.phase !== 'ready') throw new Error(latest.error || '无法核验数据目录，请重试。');
-      const row = latest.records.find(record => record.id === id);
-      if (!row?.available) throw new Error('源文件不可用，已停止打开工作台；请检查源文件后重新加载。');
-      const detail = await datasets.get(id);
+      if (!latest.records.some(row => row.id === id)) throw new Error('数据集已不在当前项目中，请重新加载。');
+      const detail = await datasets.open(id);
       if (!current()) return;
+      if (catalogController.snapshot() !== latest) throw new Error('目录已更新，请重新选择数据集。');
       if (detail.id !== id) throw new Error('读取的数据与选择不一致，请重试。');
-      changeWorkspace({ cube_id: id }); setSelected({ ...detail, display_name: row.display_name }); setScreen(nextScreen);
-    } catch (failure) { if (current()) { setNavigationError(describeError(failure)); setScreen('s03'); } }
+      catalogController.opened(detail);
+      changeWorkspace({ cube_id: id }); setSelected(detail); setScreen(nextScreen);
+    } catch (failure) {
+      if (current()) {
+        setNavigationError(describeError(failure)); setScreen(nextScreen === 's05' ? 's05' : 's03');
+        if (failure && typeof failure === 'object' && 'error' in failure &&
+            (failure.error === 'SOURCE_CHANGED' || failure.error === 'DATASET_NOT_FOUND')) void catalogController.load();
+      }
+    }
     finally { if (current()) setOpening(false); }
   }, [catalogController, changeWorkspace]);
   useEffect(() => {
     setShellError('');
-    setWorkspace({}); setRecords([]); setRefreshVersions({}); setNavigation(null); setWorkspaceName(''); setPreviewCandidates({});
+    setWorkspace({}); setRecords([]); setRefreshVersions({}); setOverviewVersions({}); setNavigation(null); setWorkspaceName(''); setPreviewCandidates({});
     localDisplay.current = {};
     annotationBatchRef.current = null; setAnnotationBatch(null);
     setScreen('s02'); setFocusDatasetSearch(false); setSelected(null); setNavigationError(''); setResultSelection(null);
@@ -312,6 +348,10 @@ export default function App() {
   const openScreen = (next: Screen, record?: DatasetReference, run?: string, tab: 'guide' | 'tables' = 'guide') => {
     if (!navigationCurrent()) return;
     if(annotationNavigationBlocked.current){setNavigationError('请等待标注提交完成，并确认或清除未提交的区域后再切换。');return;}
+    if (screen === 's05' && next === 's05' && !record && selected && returnToOverview.current) {
+      returnToOverview.current();
+      return;
+    }
     openingTicket.current++; setOpening(false);
     workbenchTicket.current++;
     if(next==='s02')setWorkbenchProject(null);
@@ -320,14 +360,17 @@ export default function App() {
     setFocusDatasetSearch(next === 's10');
     if (next === 's10') { setScreen('s03'); return; }
     if (next === 's04' || next === 's05') { annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); }
-    if (next === 's05') setAnnotationMethod('automatic');
+    if (next === 's05') {
+      setAnnotationMethod('automatic');
+      if (!record) { setSelected(null); setScreen('s05'); return; }
+    }
     if (next==='s08') setResultSelection(run?{kind:'legacy_model',id:run}:null);
     if (next === 's04' || next === 's05') {
       const id = record?.id ?? workspace.cube_id ?? selected?.id ?? records.find(row => row.available)?.id;
       if (id) { void openDataset(id, next); return; }
       setSelected(null);
     }
-    if (session.state.busy && ['s04','s05','s07'].includes(next)) return;
+    if (session.state.busy && (next === 's04' || next === 's05')) return;
     setScreen(next);
   };
   const renderScreen = () => {
@@ -362,14 +405,42 @@ export default function App() {
       </>;
       case 's04': return selected ? <S04 key={selected.id} record={selected} api={datasets} onClose={() => setScreen('s03')} />
         : <section aria-label="S04 数据查看器"><p>请先在数据屏选择数据集。</p><button onClick={() => setScreen('s03')}>返回数据屏</button></section>;
-      case 's05': return selected ? <AnnotationWorkbench key={selected.id} record={selected}
+      case 's05': return <>
+        <AnnotationOverview key={session.projectId} projectId={session.projectId} projects={session.projects}
+          detail={selected?.id} records={batch || annotationTargets ? annotationRecords : records}
+          datasets={datasets} versions={overviewChanges}
+          catalogError={catalog.error || session.projectError} onReload={()=>void catalogController.load()}
+          restricted={!!batch || !!annotationTargets} onGuard={blocked=>{annotationNavigationBlocked.current=blocked;}}
+          disabled={opening || session.loading || session.state.busy || openingProject!==null || catalog.phase!=='ready'}
+          switchDisabled={opening || session.sessionControlsDisabled || openingProject!==null}
+          onProject={id=>{void enterWorkbenchProject(id,'s05');}} onData={()=>openScreen('s03')}
+          onOpen={id=>{
+            if (!navigationCurrent() || annotationNavigationBlocked.current) return;
+            if (!batch && !annotationTargets) setAnnotationMethod('automatic');
+            void openDataset(id,'s05');
+          }}/>
+        {selected && <AnnotationWorkbench key={selected.id} record={selected}
+        overviewAction={returnToOverview}
+        onFolderChange={()=>{
+          if (!datasetScopeCurrent()) return;
+          setOverviewVersions(old=>{
+            const next = {...old};
+            for (const row of annotationRecords) next[row.id] = (next[row.id] ?? 0) + 1;
+            return next;
+          });
+        }}
+        onOverview={()=>{
+          if (annotationNavigationBlocked.current) return;
+          openingTicket.current++; setOpening(false); setNavigation(null); setNavigationError(''); setSelected(null);
+        }}
         initialMethod={annotationMethod}
         onSaved={id => {
-          if (datasetScopeCurrent()) catalogController.updateWorkflow(new Map([[id, 'need_preprocess']]));
+          if (datasetScopeCurrent()) {
+            catalogController.updateWorkflow(new Map([[id, 'need_preprocess']]));
+            setOverviewVersions(old=>({...old,[id]:(old[id] ?? 0)+1}));
+          }
         }}
-        records={annotationBatch ? (annotationBatch.targetCubeIds??annotationBatch.result.readyMembers.map(item=>item.cubeId)).flatMap(id => records.filter(row => row.id === id && row.available)) : records.filter(row => row.available && (!annotationTargets || annotationTargets.includes(row.id)))} datasets={datasets}
-        batch={annotationBatch ? { datasetVersionId: annotationBatch.result.datasetVersionId, memberCount: annotationBatch.targetCubeIds?.length??annotationBatch.result.memberCount,
-          readyCubeIds: annotationBatch.result.readyMembers.map(item => item.cubeId), onDemand:annotationBatch.onDemand } : undefined}
+        records={annotationRecords} projectRecords={availableRecords} datasets={datasets} batch={batch}
         prepareOnDemand={annotationBatch?.onDemand ? id=>session.prepareCube(id,annotationBatch.authorizationId) : undefined}
         onCanvasFocus={(id,focused)=>session.focusCanvas(id,focused)}
         onNavigationGuardChange={blocked=>{annotationNavigationBlocked.current=blocked;}}
@@ -392,14 +463,8 @@ export default function App() {
           }
           if (method) setAnnotationMethod(method);
           void openDataset(next.id, 's05');
-        }} />
-        : <ProjectLabels key={session.projectId} onOpenData={() => setScreen('s03')} />;
-      case 's07': return catalog.phase === 'ready' ? <ModelPanel key={session.projectId} records={availableRecords}
-        onWorkflow={members => {
-          if (datasetScopeCurrent()) catalogController.updateWorkflow(new Map(members.map(row => [row.cube_id, row.status])));
-        }}
-        onConfigureClassification={() => { openScreen('s01'); void session.request({ content: '使用当前已标注数据新建训练方案' }); }} onOpenResults={run => openScreen('s08', undefined, run)} />
-        : <p role="status">请先返回数据屏加载数据目录。</p>;
+        }} />}
+      </>;
       case 's08': return <ProjectResults key={session.projectId??'none'} projectId={session.projectId} projectName={projectName} generation={status.generation_id}
         initialResult={resultSelection} onSource={id=>{void openResultSource(id);}} onAssistant={()=>openScreen('s01')}/>;
       case 's02': return <S02 records={records} catalogPhase={catalog.phase} catalogError={catalog.error} results={dashboard} projectName={projectName} projectId={session.projectId}
@@ -429,7 +494,7 @@ export default function App() {
     </>} assistant={screen === 's01' ? null : <Composer session={session} screen={screen} inputRef={composerInput} onExpand={() => openScreen('s01')} />}>
       {(navigationError || shellError) && <pre role="alert">{navigationError || shellError}</pre>}
       {opening && <p role="status">正在核验源文件并读取数据详情…</p>}
-      {renderScreen()}
+      <Suspense fallback={<p role="status">正在加载{SCREEN_TITLE[screen]}…</p>}>{renderScreen()}</Suspense>
     </AppShell>
   </div>;
 }

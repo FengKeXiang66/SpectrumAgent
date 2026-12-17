@@ -29,14 +29,14 @@ type StandardRequest = {revision?:string|null} & (
 type StandardSource = {id:string;sha256:string;metadata:StandardMeta;alignment:string;algorithm:string};
 type StandardReport = { source:StandardSource; plot:StandardPlot; reason:string; counts:{name:string;objects:number}[];
   checks:{key:string; closest:string; label:string; angle:number; gap:number|null; passed:boolean}[] };
-type ReferenceParams = {grouping:'object'|'batch'; comparisons:number; max_angle:number|null; min_gap:number|null; reason:string};
+type ReferenceParams = {rule?:'nearest_angle'; grouping:'object'|'batch'; comparisons:number; max_angle:number|null; min_gap:number|null; reason:string};
 export type ReferencePlan = {external?:StandardReport;preview:string; examples:ReferenceRow[]; params:ReferenceParams};
 export type TestDeclaration = Pick<ReferenceRow,'key'|'revision'|'image'|'region_id'|'object_id'|'batch'>;
 export type QuickState = 'new'|'pending'|'retry'|'saved'|'draft'|'review'|'busy'|'protected'|'unavailable';
-export type ReferenceCatalog = {quick_status?:Record<string,QuickState>;folder_scope?:import('./types.ts').ImportTreeScope|null;remaining?:string[];history?:TestDeclaration[]; rows:ReferenceRow[]; skipped:{cube_id:string;image:string;reason:string}[]};
+export type ReferenceCatalog = {folder_directories?:Record<string,string>;quick_status?:Record<string,QuickState>;folder_scope?:import('./types.ts').ImportTreeScope|null;remaining?:string[];history?:TestDeclaration[]; rows:ReferenceRow[]; skipped:{cube_id:string;image:string;reason:string}[]};
 type ReferenceChange = Pick<ReferenceRow,'key'|'purpose'|'allowed'|'object_id'|'batch'|'revision'>;
 export type ReferenceRequest = {action:'catalog'|'configure';remaining_only?:boolean;targets?:string[];changes?:ReferenceChange[];grouping?:'object'|'batch'}
-  | {action:'preview'|'freeze';remaining_only?:boolean;standard_id?:string;selected:string[];targets:string[];grouping:'object'|'batch';preview?:string};
+  | {action:'preview'|'freeze';remaining_only?:boolean;edge_mode?:'spectral'|'sam';angle_limit?:number;standard_id?:string;selected:string[];targets:string[];grouping:'object'|'batch';preview?:string};
 type ReferenceMatch = {params:ReferenceParams; count:number; supported?:number; spread?:number; gap?:number;
   nearest:{label_id:string;name:string;angle:number;object_id:string;image:string;region_id:string;batch:string}[]};
 export type Curves = { median?:number[]; reference_id?:string; references?:{name:string;values:number[]}[]; candidate_ref:string; axis:number[]; unit:string; counts:number[];
@@ -45,9 +45,9 @@ export type SearchStats = {density:number;raw:number;small:number;large:number;s
   duplicate:number;covered:number;overlap:number;at_limit:boolean;unprocessed:number};
 export type FolderHint = {directory:string; name:string; label_id:string; batch_id:string;
   reason:string; token?:string; conflict?:boolean};
-export type AutoCandidate = { focus_bounds?: [number, number, number, number]; draft_label_id?: string | null; folder?:FolderHint; folder_decision?:FolderHint; candidate_ref: string; reviewed_label_id?: string; status: 'pending' | 'accepted' | 'rejected' | 'trim' | 'later' | 'non_target' | 'exclude' | 'split'; pixel_count: number;
+export type AutoCandidate = { angle_skipped?:boolean; focus_bounds?: [number, number, number, number]; draft_label_id?: string | null; folder?:FolderHint; folder_decision?:FolderHint; candidate_ref: string; reviewed_label_id?: string; status: 'pending' | 'accepted' | 'rejected' | 'trim' | 'later' | 'non_target' | 'exclude' | 'split'; pixel_count: number;
   batch_allowed?:boolean; risk?:Risk; stability_score?:number|null; foreground?:string; contour_quality?:string;
-  area_fraction?:number; border_fraction?:number; parent_ref?:string;
+  area_fraction?:number; border_fraction?:number; parent_ref?:string; spectral_removed?:number;
   predicted_iou?: number | null; recommendation: { standard?:StandardSource; project?:{label_id:string|null;reason:string;reference:ReferenceMatch}; reference?:ReferenceMatch; archive?:{label_id:string|null;reason:string;agreement?:number}; label_id: string | null; reason: string; agreement?: number;
     valid_pixels?: number; valid_fraction?: number; ranking?: {class_id:string; label_id:string; votes:number;score:number}[];
     score_gap?:number; outlier_fraction?:number; score_definition?: string } };

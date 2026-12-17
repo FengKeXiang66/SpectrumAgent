@@ -63,7 +63,13 @@ class SimpleLabelRequest(Input):
     color_hex: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
 
 
-LabelRequest = CatalogRequest | CustomRequest | SchemaRequest | SimpleLabelRequest
+class ProjectLabelNames(Input):
+    """Explicitly reviewed names only. Never assign a sample or a region."""
+    project_id: Nonempty
+    names: Annotated[list[Nonempty], Field(min_length=1, max_length=100)]
+
+
+LabelRequest = CatalogRequest | CustomRequest | SchemaRequest | SimpleLabelRequest | ProjectLabelNames
 
 
 class LabelPatch(Input):
@@ -221,6 +227,8 @@ class LabelStore:
             return schemas
 
     def add(self, request: LabelRequest):
+        if isinstance(request, ProjectLabelNames):
+            return self.ensure_names(request.project_id, request.names)
         with self.lock, connect_database(self.database, timeout=10) as db:
             # Serialize max+1 and uniqueness checks with writes, including batches.
             db.execute("BEGIN IMMEDIATE")

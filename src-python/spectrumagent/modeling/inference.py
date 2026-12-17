@@ -207,25 +207,38 @@ class InferenceRuns:
             applicability = np.lib.format.open_memmap(storage.resolve_write(folder / "applicability.npy", kind="ARTIFACT_WRITE"), mode="w+", dtype=np.float64, shape=shape[:2])
             arrays.append(applicability)
             total, count = np.zeros(shape[2]), int(np.count_nonzero(state == 2))
+            lower, upper = np.asarray(cal["feature_min"]), np.asarray(cal["feature_max"])
+            whole_image = count == state.size
+            ood = 0
             for first, last, block in row_blocks(ReadableRows(self.registry, cube_id, shape), block_rows):
                 x = finite(block.reshape(-1, shape[2]))
                 features = apply_with_calibration(cal, pipeline, x)
                 prediction[first:last] = predict(features, cal["model"]).reshape(last-first, shape[1])
-                applicability[first:last] = np.mean((features < cal["feature_min"]) | (features > cal["feature_max"]), axis=1).reshape(last-first, shape[1])
+                outside = (features < lower) | (features > upper)
+                applicability[first:last] = np.mean(outside, axis=1).reshape(last-first, shape[1])
+                del outside, features, x
                 # Accumulate in fixed image-row order, independent of IO blocks.
-                for row, mask in zip(block, state[first:last] == 2):
-                    total += row[mask].sum(axis=0, dtype=np.float64)
-            values = np.asarray(prediction[state == 2])
+                if whole_image:
+                    ood += int(np.count_nonzero(applicability[first:last] > 0))
+                    for row in block:
+                        total += row.sum(axis=0, dtype=np.float64)
+                else:
+                    foreground = state[first:last] == 2
+                    ood += int(np.count_nonzero(foreground & (applicability[first:last] > 0)))
+                    for row, mask in zip(block, foreground):
+                        total += row[mask].sum(axis=0, dtype=np.float64)
+                del row, block
+            values = np.asarray(prediction).reshape(-1) if whole_image else np.asarray(prediction[state == 2])
             if source_hashes != {'header': file_sha256(dataset.header_path), 'data': file_sha256(dataset.data_path)}:
                 raise ModelingError('SOURCE_CHANGED', '预测数据在读取过程中变化，本次结果未保存为成功')
             low, high = app["y_min"], app["y_max"]
             below, above = int(np.count_nonzero(values < low)), int(np.count_nonzero(values > high))
-            ood = int(np.count_nonzero(applicability[state == 2] > 0))
+            pixel_mean = float(values.mean())
             stats = {
-                "n_pixels": shape[0]*shape[1], "n_foreground": count, "mean": float(values.mean()),
+                "n_pixels": shape[0]*shape[1], "n_foreground": count, "mean": pixel_mean,
                 "std": float(values.std()), "min": float(values.min()), "max": float(values.max()),
                 "quantiles": dict(zip(("p05", "p25", "p50", "p75", "p95"), np.percentile(values, [5, 25, 50, 75, 95]).tolist())),
-                "pixel_mean": float(values.mean()),
+                "pixel_mean": pixel_mean,
                 "sample_prediction": float(predict(apply_with_calibration(cal, pipeline, (total/count)[None, :]), cal["model"])[0]),
                 "out_of_domain_count": ood, "out_of_domain_fraction": ood/count,
                 "out_of_range_count": below+above, "below_range_count": below, "above_range_count": above,
@@ -239,9 +252,12 @@ class InferenceRuns:
                 'model_calibration_sha256': hashlib.sha256(encode(cal).encode()).hexdigest(),
                 'training_protocol': app.get('training_protocol', 'sample_pls_full_fit_legacy'),
             }
+            del values
             rgb = concentration_colors(prediction, low, high)
             rgb[state == 0], rgb[state == 1] = [225, 225, 225], [85, 85, 85]
-            domain = np.where((applicability > 0)[..., None], [215, 48, 39], [35, 139, 69]).astype(np.uint8)
+            domain = np.empty((*shape[:2], 3), dtype=np.uint8)
+            domain[:] = [35, 139, 69]
+            domain[applicability > 0] = [215, 48, 39]
             domain[state == 0], domain[state == 1] = [225, 225, 225], [85, 85, 85]
             (storage.resolve_write(folder / "map.json", kind="WRITE_TEXT")).write_text(encode({
                 "width": shape[1], "height": shape[0], "mime": "image/png", "png_base64": png_rgb(rgb),

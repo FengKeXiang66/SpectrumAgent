@@ -98,10 +98,12 @@ class Preparation:
             result = self._public(job)
         # Search-point detail belongs to the same progress area, never a second bar.
         if job and job['status'] in ACTIVE and job.get('current_auto_ref'):
-            # Progress only needs counters. Never rescan the reference sources
-            # or build review overlays on the polling path.
+            # Only read the worker's latest frame. Do not re-run segmentation or classification.
             child = self.automatic._load(job['current_cube_id'], job['current_auto_ref'])
             result['detail'] = {'phase': child.get('phase'), 'completed': child.get('completed'), 'total': child.get('total')}
+            frame = self.automatic.search_previews.get(job['current_auto_ref'])
+            if frame and child['status'] == 'running' and frame[0] == child['completed']:
+                result['detail']['search_png'] = frame[1]
         return result
 
     def start(self, cube, request):

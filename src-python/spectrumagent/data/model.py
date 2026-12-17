@@ -28,8 +28,42 @@ class MemmapAccess:
             self._array = self.factory()
         return self._array
 
-    def read(self, rows, columns, bands):
-        return self.asarray()[np.ix_(rows, columns, bands)]
+    @staticmethod
+    def _slice(indices):
+        """Basic slicing covers rectangles, single bands and preview strides."""
+        if isinstance(indices, range):
+            return slice(indices.start, indices.stop if indices.stop >= 0 else None, indices.step)
+        if len(indices) == 1:
+            return slice(indices[0], indices[0] + 1)
+        step = indices[1] - indices[0]
+        if step == 0 or any(value != indices[0] + i * step for i, value in enumerate(indices)):
+            return None
+        stop = indices[-1] + 1 if step > 0 else indices[-1] - 1
+        return slice(indices[0], stop if stop >= 0 else None, step)
+
+    def read(self, rows, columns, bands, *, scale=None):
+        source = self.asarray()
+        region = tuple(self._slice(axis) for axis in (rows, columns, bands))
+        regular = None not in region
+        if regular:
+            values = source[region]
+        elif region[0] is not None and region[1] is not None and scale is not None:
+            # Irregular RGB wavelengths: slice the spatial axes first. NumPy
+            # only gathers the requested planes, including duplicate indices.
+            values = source[region[0], region[1], bands]
+        else:
+            values = source[np.ix_(rows, columns, bands)]
+        if scale is not None:
+            return _reflectance(values, scale)
+        # Never hand out a view that keeps a source file mapped or writable.
+        return np.array(values, order="C", copy=True) if regular else values
+
+
+def _reflectance(values, scale):
+    if np.iscomplexobj(values):
+        raise DataError("UNSUPPORTED_DTYPE", "复数不能静默丢弃虚部转为float64；请用raw模式读取")
+    # Convert and scale into one independent C-order buffer, even for BSQ/BIL.
+    return np.divide(values, scale, dtype=np.float64, order="C", subok=False)
 
 
 @dataclass(config=ConfigDict(extra="forbid", allow_inf_nan=False), frozen=True)
@@ -73,6 +107,12 @@ class SpectrumDataSet:
         return self
 
     def _indices(self, values, axis: int):
+        # A range is monotone and contains only built-in integers. Keep it
+        # compact for mapped reads, while preserving the list reader protocol.
+        if isinstance(values, range) and isinstance(getattr(self, "_access", None), MemmapAccess):
+            if values and 0 <= values[0] < self.shape[axis] and 0 <= values[-1] < self.shape[axis]:
+                return values
+            raise DataError("INVALID_INDEX", "索引越界或类型非法", axis=axis)
         result = list(values)
         if not result or any(type(i) is not int or not 0 <= i < self.shape[axis] for i in result):
             raise DataError("INVALID_INDEX", "索引越界或类型非法", axis=axis)
@@ -84,12 +124,11 @@ class SpectrumDataSet:
         if access is None:
             raise DataError("DATA_NOT_BOUND", "数据集未绑定读取器")
         try:
-            result = access.read(rows, columns, bands)
             if getattr(self, "_raw", False):
-                return result
-            if np.iscomplexobj(result):
-                raise DataError("UNSUPPORTED_DTYPE", "复数不能静默丢弃虚部转为float64；请用raw模式读取")
-            return np.asarray(result, dtype=np.float64) / self._scale
+                return access.read(rows, columns, bands)
+            if isinstance(access, MemmapAccess):
+                return access.read(rows, columns, bands, scale=self._scale)
+            return _reflectance(access.read(rows, columns, bands), self._scale)
         except DataError:
             raise
         except (OSError, ValueError, IndexError, EOFError) as exc:
@@ -136,8 +175,11 @@ class SpectrumDataSet:
             raise DataError("READ_FAILED", "映射数据失败", reason=type(exc).__name__) from exc
 
     def as_dict(self):
-        return TypeAdapter(SpectrumDataSet).dump_python(self, mode="json")
+        return _DATASET_ADAPTER.dump_python(self, mode="json")
 
     @classmethod
     def json_schema(cls):
-        return TypeAdapter(cls).json_schema()
+        return (_DATASET_ADAPTER if cls is SpectrumDataSet else TypeAdapter(cls)).json_schema()
+
+
+_DATASET_ADAPTER = TypeAdapter(SpectrumDataSet)
