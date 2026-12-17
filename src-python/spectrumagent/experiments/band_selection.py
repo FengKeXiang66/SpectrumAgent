@@ -4,7 +4,26 @@ import numpy as np
 from spectrumagent.data import DataError
 
 
-def select_bands(X, step, y, default_components):
+def _explicit(X, step, wavelengths_nm):
+    axis = np.asarray(wavelengths_nm, dtype=np.float64)
+    if axis.shape != (X.shape[1],) or not axis.size or not np.isfinite(axis).all():
+        raise DataError("EXPERIMENT_DEGENERATE", "固定波段选择需要物理波长轴，不能放在 PCA 之后")
+    tol = 1.0 if step.tolerance_nm is None else float(step.tolerance_nm)
+    indices = set()
+    for w in step.wavelengths_nm:
+        idx = int(np.argmin(np.abs(axis - w)))
+        if abs(axis[idx] - w) > tol + 1e-9:
+            raise DataError("EXPERIMENT_AXIS_MISMATCH",
+                            f"目标波长 {w} nm，最近通道 {axis[idx]} nm，超出容差 {tol:g} nm")
+        if idx in indices:
+            raise DataError("EXPERIMENT_DEGENERATE", "多个指定波长映射到同一原始波段，请去重或缩小容差")
+        indices.add(idx)
+    return np.asarray(sorted(indices), dtype=np.int64)
+
+
+def select_bands(X, step, y, default_components, *, wavelengths_nm=None):
+    if step.method == "explicit":
+        return _explicit(X, step, wavelengths_nm)
     if step.top_k is not None and step.top_k > X.shape[1]:
         raise DataError("EXPERIMENT_DEGENERATE", "波段选择 top_k 超过当前输入波段数")
     if step.method == "spa":

@@ -185,13 +185,26 @@ class Continuum(InputModel):
 
 class BandSelect(InputModel):
     op: Literal["band_select"]
-    method: Literal["vip", "spa"]
+    method: Literal["vip", "spa", "explicit"]
+    wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=2, max_length=256)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    tolerance_nm: Annotated[FiniteFloat, Field(ge=0)] | None = Field(default=None, exclude_if=lambda value: value is None)
     top_k: Annotated[int, Field(ge=2)] | None = None
     threshold: Annotated[FiniteFloat, Field(gt=0)] | None = None
     n_components: Annotated[int, Field(ge=1)] | None = None
 
     @model_validator(mode="after")
     def valid_selection(self):
+        if self.method == "explicit":
+            if any(value is not None for value in (self.top_k, self.threshold, self.n_components)):
+                raise ValueError("固定波段选择不能同时指定 top_k、threshold 或 n_components")
+            if not self.wavelengths_nm or min(self.wavelengths_nm) <= 0:
+                raise ValueError("固定波段选择需要至少两个正波长（nm）")
+            if np.any(np.diff(sorted(self.wavelengths_nm)) <= 1e-9):
+                raise ValueError("固定波段选择不能有重复波长")
+            return self
+        if self.wavelengths_nm is not None or self.tolerance_nm is not None:
+            raise ValueError("仅固定波段选择支持指定波长列表和容差")
         if self.method == "spa":
             if self.top_k is None or self.threshold is not None or self.n_components is not None:
                 raise ValueError("SPA 需要 top_k，仅 VIP 支持 threshold 和 n_components")
@@ -490,6 +503,8 @@ class ExperimentConfig(InputModel):
             if step.op == "band_select":
                 if band_limit is None:
                     raise ValueError("波段选择须在 PCA 前执行，输入必须对应物理波长")
+                if step.method == "explicit":
+                    band_limit = len(step.wavelengths_nm)
                 if step.top_k is not None:
                     if step.top_k > band_limit:
                         raise ValueError("波段选择 top_k 不得超过输入波段数")

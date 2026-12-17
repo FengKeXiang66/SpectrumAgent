@@ -421,6 +421,9 @@ class SingleLoop:
                 '用户说沿用原数据起止波长时，使用已核验的 wavelength_range_nm 与 wavelength_count，不猜单位，不外推。'
                 '有 focused_experiment_id 且没有草稿时，这些操作会以该归档为起点，保留原归档。'
                 '用户明确用新数据新建实验时，draft_update 传 reset=true。')
+            prompt += ('\n指定固定波长或复用实验关键波段、数据体检差异波段时，使用 preprocessing 步骤'
+                       '{"op":"band_select","method":"explicit","wavelengths_nm":[...],"tolerance_nm":1}，'
+                       '只用用户提供或工具核验的真实波长，不得编造。容差未指定时可省略，默认 1 nm。')
             prompts.extend([prompt, '外部本机 CSV 尚未导入为项目光谱表时，即使同句提出回归或分类、波段重采样、预处理或模型参数，也必须先调用 experiments.csv_probe 和 experiments.csv_import_draft 生成 CSV 导入审阅卡，不得跳过导入直接调用 experiments.draft_update 创建空训练方案。待用户确认导入后，再继续配置划分、重采样、预处理和训练参数。', _json(context)])
         if 'results' in kits and 'experiments.history_select' in self.names:
             prompts.append(RESULTS_PROMPT)

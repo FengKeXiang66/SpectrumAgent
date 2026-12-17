@@ -5,6 +5,7 @@ import { agent, type ExperimentResult } from './api';
 import { InferenceHistory } from './InferenceTaskCard';
 import type { OpenInferenceView } from './InferenceResultsView';
 import SampleEvaluationCard from './SampleEvaluationCard';
+import { BandReuse } from './BandReuse';
 import {projectResults} from '../project-results/api';
 
 const number=(value:number|null|undefined)=>value==null?'未定义':value.toFixed(6);
@@ -16,7 +17,7 @@ const scoreNotes:Record<string,string>={
 };
 const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
-type ResultProps = Reference & {sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
+type ResultProps = Reference & {onUseBands?:(prompt:string)=>void;sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
 function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps & {name:string}) {
   const [image,setImage]=useState(''),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
@@ -40,7 +41,7 @@ export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}
         <td key={k}>{metrics[role][k]?.toFixed(4)??'—'}</td>)}</tr>)}</tbody></table></div>;
 }
 
-function WavelengthImportance({result,...reference}:ResultProps & {result:ExperimentResult}) {
+export function WavelengthImportance({result,onUseBands,...reference}:ResultProps & {result:ExperimentResult}) {
   const importance = result.wavelength_importance;
   if (!importance) return null;
   const vip=importance.method==='plsda_vip';
@@ -51,18 +52,23 @@ function WavelengthImportance({result,...reference}:ResultProps & {result:Experi
     svm_linear_weight:['线性 SVM 波段权重','权重范数'],
   };
   const [title,metric]=labels[importance.method]??['关键波段贡献','分数'];
+  const rows = importance.top_wavelengths;
+  const ranking = (start:number,end:number) => <div className="experiment-table"><table>
+      <caption>{metric} {start ? `排名第 16–${end}` : `排名前 ${end}`} 的波段</caption>
+      <thead><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr></thead>
+      <tbody>{rows.slice(start,end).map(row=><tr key={row.rank}>
+        <th scope="row">{row.rank}</th><td>{row.wavelength_nm}</td><td>{number(vip?row.vip:row.score)}</td>
+      </tr>)}</tbody>
+    </table></div>;
   return <section aria-label="关键波段贡献">
     <h4>{title}</h4>
     {vip&&importance.above_one_count!=null&&
       <p>VIP ≥ 1.0 的波段 {importance.above_one_count} / {importance.band_count}。图中系数使用 PLS 拟合尺度。</p>}
     {result.has_importance_plot&&<Plot {...reference} name="wavelength_importance.png"/>}
-    <div className="experiment-table"><table>
-      <caption>{metric} 排名前 15 的波段</caption>
-      <thead><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr></thead>
-      <tbody>{importance.top_wavelengths.map(row=><tr key={row.rank}>
-        <th scope="row">{row.rank}</th><td>{row.wavelength_nm}</td><td>{number(vip?row.vip:row.score)}</td>
-      </tr>)}</tbody>
-    </table></div>
+    {ranking(0,Math.min(15,rows.length))}
+    {rows.length>15&&<details><summary>展开其余排名（共 {rows.length} 个）</summary>{ranking(15,rows.length)}</details>}
+    {onUseBands&&<BandReuse waves={rows.map(row=>row.wavelength_nm)} label="关键波段"
+      frozen={importance.selected_wavelengths_nm} onUseBands={onUseBands}/>}
     {!!importance.selected_wavelengths_nm?.length&&<details><summary>冻结入选波段（nm）</summary>
       <p>{importance.selected_wavelengths_nm.join('、')}</p>
     </details>}
@@ -83,7 +89,7 @@ export function sampleEvaluationRevisions(entries: readonly ChatEntry[]) {
   return revisions;
 }
 
-export default function ExperimentResults({sessionId,taskId,experimentId,enabled,projectId,initialResult,openSampleForm,onInfer,onAction,onInferenceView}:ResultProps) {
+export default function ExperimentResults({sessionId,taskId,experimentId,enabled,projectId,initialResult,openSampleForm,onUseBands,onInfer,onAction,onInferenceView}:ResultProps) {
   const [result,setResult]=useState<ExperimentResult|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [role,setRole]=useState<'train'|'test'>('test'),[stage,setStage]=useState<'input'|'processed'>('input');
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
@@ -178,7 +184,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <Plot sessionId={sessionId} {...reference} name={`${role}_${stage}.png`} enabled={enabled}/>
     <p>图例编号：{Object.entries(result.classes).map(([id,name])=>`${id}=${name}`).join('，')}</p>
     </>}
-    <WavelengthImportance sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
+    <WavelengthImportance onUseBands={onUseBands} sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
     {!projectId&&<><button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>
     <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
     <p>导出包包含报告、指标、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p></>}

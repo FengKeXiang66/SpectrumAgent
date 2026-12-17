@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {agent,type DataProfile,type DataProfileComparisonMetric,type DataProfileDistance,type DataProfileMetric,type DataProfilePlotName} from './api';
+import { BandReuse } from './BandReuse';
 import {requestError} from './sse';
 
 const metricLabels = {sam_deg:'光谱角 SAM (°)',cosine:'余弦距离',euclidean:'欧氏距离'} as const;
@@ -10,7 +11,7 @@ const views = {compare:'前后对比',raw:'原始输入',processed:'预处理后
 type ProfileView = keyof typeof views;
 const sources = {project_csv:'项目 CSV',workspace_annotations:'已保存 ENVI 标注',active_draft:'当前草稿训练侧'} as const;
 const number = (value:number|null) => value === null ? '—' : Number(value.toPrecision(5)).toLocaleString('zh-CN',{maximumSignificantDigits:5});
-type Props = {sessionId:string;profileId:string;enabled:boolean};
+type Props = {onUseBands?:(prompt:string)=>void;sessionId:string;profileId:string;enabled:boolean};
 
 export function ProfileMetricButtons({metric,select,available,direction='sam_deg'}:{
   metric:DataProfileMetric;select:(value:DataProfileMetric)=>void;available:DataProfileMetric[];direction?:DataProfileMetric;
@@ -63,13 +64,17 @@ function PairComparison({stat}:{stat:DataProfileComparisonMetric}) {
   </section>;
 }
 
-export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onView}:{profile:DataProfile;metric:DataProfileMetric;
+export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onView,onUseBands}:{onUseBands?:(prompt:string)=>void;profile:DataProfile;metric:DataProfileMetric;
   onSelectMetric?:(value:DataProfileMetric)=>void;view?:ProfileView;onView?:(value:ProfileView)=>void}) {
   const comparison=profile.preprocessing_comparison;
   const processed=comparison?.available && view==='processed';
   const stage=processed ? comparison.processed : profile;
   const range=processed ? comparison.output_wavelength_range_nm : profile.wavelength_range_nm;
   const {quality}=stage;
+  const bands = stage.top_bands;
+  const ranking = (start:number,end:number) => <ol start={start+1} className="profile-bands">
+    {bands.slice(start,end).map(row=><li key={row.band}>
+      {range ? number(row.position)+' nm' : '特征 '+row.band} · F {number(row.score)}</li>)}</ol>;
   const [direction,setDirection]=useState<DataProfileMetric>('sam_deg');
   const comparing=comparison?.available && view==='compare';
   const available = metrics.filter(key => comparing ? !!comparison.metrics[key] : !!stage.distances[key]);
@@ -124,8 +129,10 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
     </section>}
     {stage.band_note&&<p>{stage.band_note}</p>}
     {!!stage.top_bands.length&&<section><h4>{processed&&!range?'Top 差异分量':'Top 差异波段'}</h4>
-      <ol className="profile-bands">{stage.top_bands.map(row=><li key={row.band}>
-        {range ? number(row.position)+' nm' : '特征 '+row.band} · F {number(row.score)}</li>)}</ol>
+      {ranking(0,15)}
+      {bands.length>15&&<details><summary>展开其余排名（共 {bands.length} 个）</summary>{ranking(15,bands.length)}</details>}
+      {range&&!processed&&onUseBands&&bands.length>=2&&<BandReuse waves={bands.map(row=>row.position)}
+        label="差异波段" onUseBands={onUseBands}/>}
       {stage.high_score_ranges.some(row=>row.first_band!==row.last_band)&&<p>相邻高分区间 · {
         stage.high_score_ranges.filter(row=>row.first_band!==row.last_band)
           .map(row=>number(row.start)+'–'+number(row.stop)+(range?' nm':'')).join('、')}</p>}
@@ -154,7 +161,7 @@ function ProfilePlot({sessionId,profileId,enabled,name}:Props & {name:DataProfil
   </figure>;
 }
 
-export default function DataProfileCard({sessionId,profileId,enabled}:Props) {
+export default function DataProfileCard({onUseBands,sessionId,profileId,enabled}:Props) {
   const [profile,setProfile] = useState<DataProfile>();
   const [error,setError] = useState('');
   const [retry,setRetry] = useState(0);
@@ -173,7 +180,7 @@ export default function DataProfileCard({sessionId,profileId,enabled}:Props) {
     {error&&<p role="alert">{error} <button type="button" disabled={!enabled} onClick={()=>setRetry(retry+1)}>重试</button></p>}
     {!profile&&!error&&<p role="status">{enabled?'正在读取体检结果…':'等待本机引擎恢复。'}</p>}
     {profile&&<>
-      <ProfileDetails profile={profile} metric={metric} onSelectMetric={setMetric} view={view} onView={setView}/>
+      <ProfileDetails onUseBands={onUseBands} profile={profile} metric={metric} onSelectMetric={setMetric} view={view} onView={setView}/>
       {profile.plots.filter(name=>!profile.preprocessing_comparison?.available || view==='compare' ||
         name.startsWith('processed_')===(view==='processed')).map(name=>
         <ProfilePlot key={name} name={name} sessionId={sessionId} profileId={profileId} enabled={enabled}/>)}

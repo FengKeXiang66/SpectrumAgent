@@ -296,3 +296,28 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
     });
   } finally { await server.close(); }
 });
+
+test('key bands reuse exact ranked wavelengths, with an independent frozen list', async () => {
+  const vite = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  try {
+    const {explicitBandsPrompt} = await vite.ssrLoadModule('/src/components/assistant/BandReuse.tsx');
+    const {WavelengthImportance} = await vite.ssrLoadModule('/src/components/assistant/ExperimentResults.tsx');
+    const waves = [1317.589125, 1201.000001];
+    const prompt = explicitBandsPrompt(waves, '关键波段');
+    assert.match(prompt, /关键波段/);
+    assert.deepEqual(JSON.parse(prompt.match(/\{.*\}/)[0]), {
+      op:'band_select',method:'explicit',wavelengths_nm:waves,tolerance_nm:1,
+    });
+    const show = count => renderToStaticMarkup(createElement(WavelengthImportance, {
+      result:{wavelength_importance:{method:'plsda_vip',selected_wavelengths_nm:waves,
+        top_wavelengths:Array.from({length:count},(_,i)=>({rank:i+1,wavelength_nm:1100+i,vip:1}))}},
+      onUseBands(){},
+    }));
+    const html=show(32);
+    assert.match(html,/VIP 排名前 15 的波段.*展开其余排名（共 32 个）.*取前 .*min="2" max="32".*value="8".*用前 8 个关键波段建方案.*用冻结入选波段建方案/s);
+    assert.equal(html.split('展开其余排名')[0].match(/scope="row"/g).length,15);
+    assert.match(show(3),/排名前 3 的波段.*max="3".*用前 3 个关键波段建方案/s);
+    assert.doesNotMatch(show(3),/展开其余排名/);
+    assert.doesNotMatch(show(1),/个关键波段建方案/);
+  } finally {await vite.close();}
+});

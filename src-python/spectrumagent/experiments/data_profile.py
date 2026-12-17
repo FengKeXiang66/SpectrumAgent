@@ -183,7 +183,7 @@ def band_scores(groups, positions):
     # Compare variances in squared spectral units. Suppress floating-point residue of constant bands.
     floor = (np.maximum(1.0, np.max(np.abs(means), axis=0)) * EPSILON)**2
     scores = np.divide(between, within, out=np.zeros_like(between), where=within > floor)
-    order = np.argsort(-scores, kind='stable')[:10]
+    order = np.argsort(-scores, kind='stable')[:32]
     top = [dict(band=int(i)+1, position=float(positions[i]), score=float(scores[i])) for i in order if scores[i] > 0]
     ranges = []
     for band in sorted(row['band'] for row in top):

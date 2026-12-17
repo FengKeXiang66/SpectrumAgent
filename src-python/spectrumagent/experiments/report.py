@@ -155,7 +155,7 @@ def wavelength_importance(estimator, wavelengths_nm, classes):
     if values.shape != (len(wavelengths_nm),) or not np.isfinite(values).all():
         return None
     wavelengths = np.asarray(wavelengths_nm, dtype=np.float64)
-    winners = np.argsort(-values, kind="stable")[:15]
+    winners = np.argsort(-values, kind="stable")[:32]
     return {"method": method, "title": IMPORTANCE_LABELS[method][0], "band_count": len(wavelengths),
             "wavelengths_nm": wavelengths.tolist(), key: values.tolist(), **extras,
             "top_wavelengths": [{"rank": rank, "wavelength_nm": float(wavelengths[index]), key: float(values[index])}
@@ -317,6 +317,10 @@ def html_report(result):
         for stage in ("input", "processed"):
             body.append(f'<img src="{role}_{stage}.png" alt="{role} {stage} class means">')
     importance = result.get("wavelength_importance")
+    for step in config.get("preprocessing", []):
+        if step["op"] == "band_select" and step.get("method") == "explicit":
+            from .inference_presentation import explicit_text
+            body.append(f'<p>{escape(explicit_text(step))}</p>')
     if importance:
         method = importance["method"]
         _, metric, title = IMPORTANCE_LABELS[method]
@@ -332,12 +336,12 @@ def html_report(result):
         else:
             body.append('<p>分数为线性 SVM 各类别对判别系数在每个波段的 L2 范数。</p>')
         body.extend([f'<img src="wavelength_importance.png" alt="{title}">',
-                     f'<table><caption>{metric} 排名前 15 的波段</caption><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr>'])
+                     f'<table><caption>{metric} 排名前 {len(importance["top_wavelengths"])} 的波段</caption><tr><th>排名</th><th>波长（nm）</th><th>{metric}</th></tr>'])
         for row in importance["top_wavelengths"]:
             body.append(f'<tr><td>{row["rank"]}</td><td>{row["wavelength_nm"]:g}</td><td>{row[key]:.6f}</td></tr>')
         body.append('</table>')
         if importance.get("selected_wavelengths_nm"):
-            selected = '、'.join(f'{value:g}' for value in importance["selected_wavelengths_nm"])
+            selected = '、'.join(str(value) for value in importance["selected_wavelengths_nm"])
             body.append(f'<details><summary>冻结入选波段（nm）</summary><p>{selected}</p></details>')
     elif result['config']['model'].get('kind') == 'cnn1d':
         from .cnn1d import NO_LINEAR_WEIGHTS

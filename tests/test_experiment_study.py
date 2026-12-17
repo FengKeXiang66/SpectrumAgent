@@ -358,7 +358,7 @@ def test_study_fits_msc_for_each_training_fold_with_explicit_operators(tmp_path,
     assert result["best"] == result["candidates"][0]["id"]
 
 
-@pytest.mark.parametrize("method", ["vip", "spa"])
+@pytest.mark.parametrize("method", ["vip", "spa", "explicit"])
 def test_study_band_selection_freezes_each_training_fold_without_validation(tmp_path, monkeypatch, method):
     from spectrumagent.experiments import band_selection
 
@@ -370,13 +370,16 @@ def test_study_band_selection_freezes_each_training_fold_without_validation(tmp_
     origins = [{"sample_id": f"object-{index // 4}"} for index in range(len(labels))]
     data = inputs.Samples(X, labels, origins, {}, "spectrum")
     opts = study.options("折数 3，潜变量 1-2", config.wavelengths_nm, [])
-    opts["preparations"] = [{"name": method, "steps": [{"op": "band_select", "method": method, "top_k": 4}]}]
+    params = dict(wavelengths_nm=[1135, 1100, 1125, 1110]) if method == "explicit" else dict(top_k=4)
+    opts["preparations"] = [{"name": method, "steps": [dict(op="band_select", method=method, **params)]}]
     _, folds, _, _ = study.make_folds(data, "npz_group", opts, config)
 
     actual = []
     real_select = band_selection.select_bands
-    def observed(fold_X, step, fold_y, default_components):
-        indices = real_select(fold_X, step, fold_y, default_components)
+    def observed(fold_X, step, fold_y, default_components, *, wavelengths_nm):
+        indices = real_select(fold_X, step, fold_y, default_components, wavelengths_nm=wavelengths_nm)
+        if method == "explicit":
+            np.testing.assert_array_equal(indices, [0, 2, 5, 7])
         actual.append((fold_X.copy(), fold_y.copy(), default_components, indices))
         return indices
 

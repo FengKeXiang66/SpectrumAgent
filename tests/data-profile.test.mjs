@@ -77,6 +77,17 @@ test('profile renders matrices, switches selected metric, and gracefully handles
       if (view==='compare') assert.match(html,/disabled="" aria-pressed="false">余弦距离.*成对可分性对照/s);
       else assert.match(html,/aria-pressed="true">余弦距离.*类间中心距离/s);
     }
+    const ranked=Array.from({length:32},(_,i)=>({band:i+1,position:1100+i,score:50-i}));
+    const reuse=(view,range)=>renderToStaticMarkup(createElement(ProfileDetails,{
+      profile:{...profile,top_bands:ranked,wavelength_range_nm:range,preprocessing_comparison:{
+        ...comparison,output_wavelength_range_nm:range,processed:{...profile,top_bands:ranked}}},
+      view,metric:'sam_deg',onUseBands(){}}));
+    const raw=reuse('raw',[1100,1131]);
+    assert.match(raw,/展开其余排名（共 32 个）.*取前 .*min="2" max="32".*用前 8 个差异波段建方案/s);
+    assert.equal(raw.split('展开其余排名')[0].match(/ · F /g).length,15);
+    assert.doesNotMatch(reuse('raw',null),/差异波段建方案/);
+    assert.doesNotMatch(reuse('processed',null),/差异波段建方案/);
+    assert.doesNotMatch(reuse('processed',[1100,1131]),/差异波段建方案/);
     const degraded=show('compare',{available:false,pipeline_label:'SNV',reason:'零方差光谱'});
     assert.match(degraded,/draft-unapplied.*SNV.*零方差光谱.*类间中心距离/s);
     assert.doesNotMatch(degraded,/体检视角|成对可分性对照/);

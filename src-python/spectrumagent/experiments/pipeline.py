@@ -83,7 +83,7 @@ class SpectralPipeline:
             if step.op == "band_select":
                 from .band_selection import select_bands
 
-                fitted = select_bands(X, step, y, default_components)
+                fitted = select_bands(X, step, y, default_components, wavelengths_nm=current_axis)
                 if current_axis is not None:
                     current_axis = current_axis[fitted]
             elif step.op == "pca":

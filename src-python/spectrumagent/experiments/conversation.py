@@ -13,7 +13,7 @@ from spectrumagent.data import DataError
 from .confirmation import command as confirmation_command
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint
-from .inference_presentation import band_aggregate_text
+from .inference_presentation import band_aggregate_text, explicit_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
 
@@ -317,6 +317,9 @@ def describe(document, *, wavelengths_nm=None):
                 bounds = (f'{step[key]:g} nm' if step.get(key) is not None else '沿用输入轴端点'
                           for key in ('start_nm', 'stop_nm'))
                 lines.append('  聚合范围：' + ' 至 '.join(bounds))
+            continue
+        if step['op'] == 'band_select' and step.get('method') == 'explicit':
+            lines.append(f"预处理第{index}步：" + explicit_text(step))
             continue
         parameters = '，'.join(key + '=' + str(value) for key, value in step.items() if key != 'op')
         lines.append(f"预处理第{index}步：" + operations[step['op']] + ('，' + parameters if parameters else ''))
@@ -1223,7 +1226,7 @@ class ExperimentDialogue:
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
             details = [line.partition('：')[2] for line in preprocessing]
-            summary.append('预处理：' + ' → '.join(text if text.startswith('波段聚合') else text.split('，', 1)[0]
+            summary.append('预处理：' + ' → '.join(text.partition('：')[0] if text.startswith(('波段聚合', '固定波段')) else text.split('，', 1)[0]
                                                 for text in details))
         model = next((line for line in plan_lines if line.startswith(('PLSR：','SVR：','RFR：','PLS-DA：', 'SVM：', '随机森林：', '1D-CNN：'))), '')
         if model:

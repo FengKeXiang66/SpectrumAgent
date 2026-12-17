@@ -14144,9 +14144,38 @@
             "type": "string",
             "enum": [
               "vip",
-              "spa"
+              "spa",
+              "explicit"
             ],
             "title": "Method"
+          },
+          "wavelengths_nm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 256,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelengths Nm"
+          },
+          "tolerance_nm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tolerance Nm"
           },
           "top_k": {
             "anyOf": [

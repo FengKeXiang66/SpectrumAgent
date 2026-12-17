@@ -18,6 +18,13 @@ def band_aggregate_text(step, count=None):
     return f'波段聚合（{basis}，{reducer}{output}）'
 
 
+def explicit_text(step):
+    waves = step.get('wavelengths_nm') or []
+    tol = step.get('tolerance_nm')
+    values = '、'.join(map(str, waves)) + ' nm' if waves else '待补波长列表'
+    return f'固定波段（{len(waves)} 个波段，容差 {number(1 if tol is None else tol)} nm）：{values}'
+
+
 def pipeline(steps):
     names = {'l2':'L2 归一化','center':'中心化','standard_scale':'标准化','snv':'SNV',
              'absorbance':'吸光度变换','msc':'MSC 散射校正','continuum':'连续统去除'}
@@ -27,6 +34,8 @@ def pipeline(steps):
         op = step['op']
         if op == 'savgol':
             parts.append(f"{derivatives[step['derivative']]} (W{step['window']}, {step['polyorder']}阶, Δ{number(step['delta_nm'])} nm)")
+        elif op == 'band_select' and step.get('method') == 'explicit':
+            parts.append(explicit_text(step))
         elif op == 'band_select':
             settings = [f'{key}={step[key]}' for key in ('top_k','threshold','n_components') if step.get(key) is not None]
             parts.append('特征波段选择 (' + ', '.join([step['method'].upper(), *settings]) + ')')

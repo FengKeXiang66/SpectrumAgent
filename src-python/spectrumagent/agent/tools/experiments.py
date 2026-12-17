@@ -168,7 +168,9 @@ class GridAxis(ToolInput):
 
 class BandSelectDraft(ToolInput):
     op: Literal['band_select']
-    method: Literal['vip', 'spa'] | None = None
+    method: Literal['vip', 'spa', 'explicit'] | None = None
+    wavelengths_nm: list[FiniteFloat] | None = None
+    tolerance_nm: Annotated[FiniteFloat, Field(ge=0)] | None = None
     top_k: Annotated[int, Field(ge=2)] | None = None
     threshold: Annotated[FiniteFloat, Field(gt=0)] | None = None
     n_components: Annotated[int, Field(ge=1)] | None = None

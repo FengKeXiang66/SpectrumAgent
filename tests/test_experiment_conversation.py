@@ -83,6 +83,13 @@ def test_band_selection_draft_can_save_incomplete_step(application, tmp_path, in
     assert edit(dict(method='vip', threshold=1., n_components=1))['can_run']
     assert edit(dict(method='spa', top_k=2))['can_run']
     assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='spa', top_k=2)]
+    assert edit(dict(method='vip', top_k=2, threshold=1., n_components=1))['can_run']
+    fixed = dict(method='explicit', wavelengths_nm=body['wavelengths_nm'][:2], tolerance_nm=0.)
+    assert edit(fixed)['can_run']
+    assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', **fixed)]
+    view = dialogue.view(sid)
+    assert '固定波段（2 个波段，容差 0 nm）' in dialogue.draft_presentation(sid, view)['draft_summary']
+    assert '1100.0、1105.0 nm' in view['plan']
     assert edit(dict(method='vip', threshold=1.))['can_run']
     assert dialogue._read(sid)['document']['preprocessing'] == [dict(op='band_select', method='vip', threshold=1.)]
 

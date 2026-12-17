@@ -135,9 +135,9 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
 const pairingSections = {pairs:'配对明细', unused:'未配对原图', issues:'配对异常'} as const;
 
 type AssistantBarProps={session:AssistantSession;onHistory:()=>void;onViewer:(target:ViewerTarget)=>void;
-  composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
+  onUseBands?:(prompt:string)=>void;composerRef?: RefObject<HTMLTextAreaElement | null>;onTaskStatus?: GuideTaskUpdate;
   sampling?:SamplingState;active?:boolean;onOpenExtraction?:()=>void};
-export default function AssistantBar({session,onHistory,onViewer,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
+export default function AssistantBar({session,onHistory,onViewer,onUseBands,composerRef,onTaskStatus,sampling,onOpenExtraction,active=true}:AssistantBarProps) {
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
@@ -471,12 +471,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.data_profile_presentation'&&
               typeof entry.data.result_summary.profile_id==='string'&&session.active&&
               <li key={'profile:'+entry.data.result_summary.profile_id} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <DataProfileCard sessionId={session.active.id} profileId={entry.data.result_summary.profile_id} enabled={enabled}/>
+                <DataProfileCard onUseBands={onUseBands} sessionId={session.active.id} profileId={entry.data.result_summary.profile_id} enabled={enabled}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.experiment_task_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.experiment_task_id===entry.data.result_summary.experiment_task_id)&&
               <li key={`experiment:${entry.data.result_summary.experiment_task_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference} onStatus={onTaskStatus}/>
+                <ExperimentTaskCard taskId={entry.data.result_summary.experiment_task_id} sessionId={session.active.id} enabled={enabled} onInfer={prepareInference} onUseBands={onUseBands} onAction={sendAction} onHistory={onHistory} onInferenceView={showInference} onStatus={onTaskStatus}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.result_summary.status==='succeeded'&&
               typeof entry.data.result_summary.archived_experiment_id==='string'&&session.active&&
@@ -484,7 +484,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 !state.entries.slice(0,index).some(previous=>previous.event==='step'&&previous.data.status==='ok'&&
                   previous.data.result_summary.archived_experiment_id===entry.data.result_summary.archived_experiment_id))&&
               <li key={`archived-experiment:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} onInfer={prepareInference} onAction={sendAction} onInferenceView={showInference}/>
+                <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} onInfer={prepareInference} onUseBands={onUseBands} onAction={sendAction} onInferenceView={showInference}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
               !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.study_id===entry.data.result_summary.study_id)&&

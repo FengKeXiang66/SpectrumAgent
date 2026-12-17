@@ -105,7 +105,7 @@ def identity(op, version, params=None, *, adapter='preprocess.image_run'):
             raise KeyError('derivative')
         canonical = 'savgol_smooth' if derivative == 0 else 'savgol_derivative'
     elif adapter in EXPERIMENT_ADAPTERS and op == 'band_select':
-        canonical = {'vip': 'vip_select', 'spa': 'spa_select'}[params.get('method')]
+        canonical = {'vip': 'vip_select', 'spa': 'spa_select', 'explicit': 'explicit_select'}[params.get('method')]
     return dict(canonical_id='spectral.' + canonical, adapter=adapter + '.' + op,
                 implementation_version=str(version))
 
@@ -116,7 +116,7 @@ def _variants(adapter, op):
     if adapter in EXPERIMENT_ADAPTERS and op == 'savgol':
         return [dict(derivative=d) for d in (0, 1, 2)]
     if adapter in EXPERIMENT_ADAPTERS and op == 'band_select':
-        return [dict(method=m) for m in ('vip', 'spa')]
+        return [dict(method=m) for m in (('vip', 'spa', 'explicit') if adapter == 'experiments.pipeline' else ('vip', 'spa'))]
     return [{}]
 
 
@@ -208,6 +208,8 @@ def _semantics(adapter, op, variant):
         detail += '；run 分块使用 sum/squares 计算 sqrt(max(E[x²]-E[x]²,0)) 并对精确常数列置零；不替换为纯矩阵 std 算法'
     if adapter.startswith('spectral_tables.') and op == 'savgol':
         detail = 'scipy savgol_filter，显式 delta_nm；表格入口仅核对原表波长等间隔和 isclose(delta_nm,首间隔)，未实施实验方案的逐步轴/顺序校验；PCA 后不会自动恢复物理波长意义'
+    if adapter == 'experiments.pipeline' and op == 'band_select':
+        detail += '；explicit：固定选择 2–256 个物理波长，按最近通道匹配，默认容差 1 nm，禁止重复映射'
     if adapter == 'spectral_tables.modeling' and op == 'band_select':
         detail += '；表格建模未限制 PCA 前顺序，当前选择的是输入矩阵列，组件列不具物理波长含义'
     if op == 'standardize' and variant.get('method') is None:
