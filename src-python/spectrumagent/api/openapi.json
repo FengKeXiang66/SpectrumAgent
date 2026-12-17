@@ -6906,7 +6906,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Inspect"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Inspect"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileViewerRequest"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },
@@ -6917,7 +6925,18 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SpectralView"
+                    },
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  ],
+                  "title": "Response 200 Inspect Api V1 Agent Spectral Tables Inspect Post"
+                }
               }
             }
           },
@@ -7304,7 +7323,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DatasetQuery"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DatasetQuery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TableViewerRequest"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },
@@ -7315,7 +7342,18 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SpectralView"
+                    },
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  ],
+                  "title": "Response 200 Read Api V1 Agent Spectral Tables Read Post"
+                }
               }
             }
           },
@@ -13261,6 +13299,44 @@
         ],
         "title": "ArchiveAction"
       },
+      "ArchiveField": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "shape": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Shape"
+          },
+          "dtype": {
+            "type": "string",
+            "title": "Dtype"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "shape",
+          "dtype",
+          "note"
+        ],
+        "title": "ArchiveField"
+      },
       "ArchiveInput": {
         "properties": {
           "kind": {
@@ -15927,6 +16003,71 @@
         ],
         "title": "CsvTrainingAction"
       },
+      "CurveSeries": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "class_mean",
+              "overall_mean",
+              "row"
+            ],
+            "title": "Kind"
+          },
+          "row_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Index"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "y_values": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Y Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "y_values"
+        ],
+        "title": "CurveSeries"
+      },
       "CustomRequest": {
         "properties": {
           "project_id": {
@@ -17248,6 +17389,143 @@
           "message"
         ],
         "title": "FieldDiagnostic"
+      },
+      "FileViewerRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "viewer",
+            "title": "Mode"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          },
+          "band_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Band Offset",
+            "default": 0
+          },
+          "band_limit": {
+            "type": "integer",
+            "maximum": 40.0,
+            "minimum": 1.0,
+            "title": "Band Limit",
+            "default": 15
+          },
+          "label_filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Filter"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf-8-sig",
+              "gb18030"
+            ],
+            "title": "Encoding",
+            "default": "utf-8-sig"
+          },
+          "matrix_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Key"
+          },
+          "wavelength_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Key"
+          },
+          "label_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Key"
+          },
+          "sample_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "path"
+        ],
+        "title": "FileViewerRequest"
       },
       "FolderCandidate": {
         "properties": {
@@ -18680,6 +18958,24 @@
         "type": "object",
         "title": "LLMSettings"
       },
+      "LabelCount": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "count"
+        ],
+        "title": "LabelCount"
+      },
       "LabelPatch": {
         "properties": {
           "name": {
@@ -19259,6 +19555,24 @@
           "references"
         ],
         "title": "MergedLabels"
+      },
+      "MetaColumn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "MetaColumn"
       },
       "Metadata": {
         "properties": {
@@ -22242,6 +22556,62 @@
         ],
         "title": "Scope"
       },
+      "SelectedKeys": {
+        "properties": {
+          "matrix_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Key"
+          },
+          "wavelength_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Key"
+          },
+          "label_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Key"
+          },
+          "sample_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "matrix_key",
+          "wavelength_key",
+          "label_key",
+          "sample_key"
+        ],
+        "title": "SelectedKeys"
+      },
       "Selection": {
         "properties": {
           "include_suggestions": {
@@ -22440,6 +22810,49 @@
           "source_sha256"
         ],
         "title": "Source"
+      },
+      "SpectralView": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ViewSource"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ArchiveField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectedKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ViewStats"
+          },
+          "table": {
+            "$ref": "#/components/schemas/ViewPage"
+          },
+          "curves": {
+            "$ref": "#/components/schemas/ViewCurves"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "fields",
+          "selected",
+          "stats",
+          "table",
+          "curves"
+        ],
+        "title": "SpectralView"
       },
       "SpectrumDataSet": {
         "properties": {
@@ -23329,6 +23742,90 @@
         "type": "object",
         "title": "SuperpixelRequest"
       },
+      "TableViewerRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "viewer",
+            "title": "Mode"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          },
+          "band_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Band Offset",
+            "default": 0
+          },
+          "band_limit": {
+            "type": "integer",
+            "maximum": 40.0,
+            "minimum": 1.0,
+            "title": "Band Limit",
+            "default": 15
+          },
+          "label_filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Filter"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search"
+          },
+          "row_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Indices"
+          },
+          "table_id": {
+            "type": "string",
+            "title": "Table Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "table_id"
+        ],
+        "title": "TableViewerRequest"
+      },
       "Target": {
         "properties": {
           "cube": {
@@ -23421,6 +23918,98 @@
           "csv_text"
         ],
         "title": "TargetCSV"
+      },
+      "TargetSummary": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "none",
+              "categorical",
+              "numeric"
+            ],
+            "title": "Kind"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
+          },
+          "missing_count": {
+            "type": "integer",
+            "title": "Missing Count"
+          },
+          "counts": {
+            "items": {
+              "$ref": "#/components/schemas/LabelCount"
+            },
+            "type": "array",
+            "title": "Counts",
+            "default": []
+          },
+          "total_classes": {
+            "type": "integer",
+            "title": "Total Classes",
+            "default": 0
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "std": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Std"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "column",
+          "missing_count"
+        ],
+        "title": "TargetSummary"
       },
       "TargetValue": {
         "properties": {
@@ -23971,6 +24560,438 @@
           "detail"
         ],
         "title": "VerifyResult"
+      },
+      "ViewCurves": {
+        "properties": {
+          "x_values": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "X Values"
+          },
+          "x_label": {
+            "type": "string",
+            "title": "X Label"
+          },
+          "downsampled": {
+            "type": "boolean",
+            "title": "Downsampled"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/CurveSeries"
+            },
+            "type": "array",
+            "title": "Series"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x_values",
+          "x_label",
+          "downsampled",
+          "series"
+        ],
+        "title": "ViewCurves"
+      },
+      "ViewPage": {
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "total_rows": {
+            "type": "integer",
+            "title": "Total Rows"
+          },
+          "filtered_rows": {
+            "type": "integer",
+            "title": "Filtered Rows"
+          },
+          "band_offset": {
+            "type": "integer",
+            "title": "Band Offset"
+          },
+          "band_limit": {
+            "type": "integer",
+            "title": "Band Limit"
+          },
+          "total_bands": {
+            "type": "integer",
+            "title": "Total Bands"
+          },
+          "meta_columns": {
+            "items": {
+              "$ref": "#/components/schemas/MetaColumn"
+            },
+            "type": "array",
+            "title": "Meta Columns"
+          },
+          "band_headers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Band Headers"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ViewRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "offset",
+          "limit",
+          "total_rows",
+          "filtered_rows",
+          "band_offset",
+          "band_limit",
+          "total_bands",
+          "meta_columns",
+          "band_headers",
+          "rows"
+        ],
+        "title": "ViewPage"
+      },
+      "ViewRow": {
+        "properties": {
+          "row_index": {
+            "type": "integer",
+            "title": "Row Index"
+          },
+          "meta": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Meta"
+          },
+          "values": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "row_index",
+          "meta",
+          "values"
+        ],
+        "title": "ViewRow"
+      },
+      "ViewSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project_table",
+              "local_file"
+            ],
+            "title": "Kind"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv_v3",
+              "legacy_readonly",
+              "csv",
+              "npz",
+              "mat_v5",
+              "mat_v73"
+            ],
+            "title": "Format"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "table_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Id"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "storage_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Kind"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encoding"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "format",
+          "name"
+        ],
+        "title": "ViewSource"
+      },
+      "ViewStats": {
+        "properties": {
+          "n_rows": {
+            "type": "integer",
+            "title": "N Rows"
+          },
+          "n_bands": {
+            "type": "integer",
+            "title": "N Bands"
+          },
+          "dtype": {
+            "type": "string",
+            "title": "Dtype"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "p5": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P5"
+          },
+          "p50": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50"
+          },
+          "p95": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95"
+          },
+          "nan_count": {
+            "type": "integer",
+            "title": "Nan Count"
+          },
+          "inf_count": {
+            "type": "integer",
+            "title": "Inf Count"
+          },
+          "zero_count": {
+            "type": "integer",
+            "title": "Zero Count"
+          },
+          "zero_ratio": {
+            "type": "number",
+            "title": "Zero Ratio"
+          },
+          "saturated_count": {
+            "type": "integer",
+            "title": "Saturated Count"
+          },
+          "wavelength_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Min"
+          },
+          "wavelength_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength Max"
+          },
+          "uniform_step": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uniform Step"
+          },
+          "min_step": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Step"
+          },
+          "max_step": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Step"
+          },
+          "wavelength_unit_note": {
+            "type": "string",
+            "title": "Wavelength Unit Note"
+          },
+          "target_summary": {
+            "$ref": "#/components/schemas/TargetSummary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n_rows",
+          "n_bands",
+          "dtype",
+          "min",
+          "max",
+          "mean",
+          "p5",
+          "p50",
+          "p95",
+          "nan_count",
+          "inf_count",
+          "zero_count",
+          "zero_ratio",
+          "saturated_count",
+          "wavelength_min",
+          "wavelength_max",
+          "uniform_step",
+          "min_step",
+          "max_step",
+          "wavelength_unit_note",
+          "target_summary"
+        ],
+        "title": "ViewStats"
       },
       "WavelengthAdopt": {
         "properties": {

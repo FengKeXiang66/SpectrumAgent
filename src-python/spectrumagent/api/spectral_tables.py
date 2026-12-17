@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from spectrumagent.experiments.schema import Step
 from spectrumagent.agent.ui_actions import CsvImportUpdateAction
 from spectrumagent.spectral_tables import SpectralTables
+from spectrumagent.spectral_viewer import FileViewerRequest, TableViewerRequest, SpectralView, view_file, view_table
 from spectrumagent.data import DataError
 from spectrumagent.csv_store.models import Prepare, Commit, TaskQuery, Download, DatasetQuery
 from spectrumagent.tasks import Caller
@@ -81,8 +82,9 @@ def make_router(paths,service=None):
     service=service or SpectralTables(paths)
     router=APIRouter(prefix='/api/v1/agent/spectral-tables',tags=['spectral-tables'])
     router.add_api_route('',service.list,methods=['GET'])
-    @router.post('/inspect')
-    def inspect(body:Inspect): return service.inspect(body)
+    @router.post('/inspect', responses={200: {'model': SpectralView | dict}})
+    def inspect(body:Inspect | FileViewerRequest):
+        return view_file(service, body) if isinstance(body, FileViewerRequest) else service.inspect(body)
     def intake(request,session_id):
         caller=Caller(project_id=projects.session_project(paths.database,session_id),session_id=session_id,
                       principal='authenticated-desktop-user',channel='native-csv')
@@ -144,8 +146,10 @@ def make_router(paths,service=None):
     def resume(body:TaskQuery,request:Request):
         worker,caller=intake(request,body.session_id)
         return worker.resume(caller,body.operation_ref)
-    @router.post('/read')
-    def read(body:DatasetQuery):
+    @router.post('/read', responses={200: {'model': SpectralView | dict}})
+    def read(body:DatasetQuery | TableViewerRequest):
+        if isinstance(body, TableViewerRequest):
+            return view_table(service, body)
         record=service.csv_store.record(body.table_id)
         if record.get('storage_kind')!='csv_v3':
             legacy=service.inspect_legacy(body.table_id)

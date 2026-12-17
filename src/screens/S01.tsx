@@ -22,7 +22,7 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
   const [tab,setTab] = useState<WorkTab>(initialTab);
   const [collapsed,setCollapsed] = useState(false);
   const sidebarResize = useSidebarResize(collapsed);
-  const [viewer,setViewer] = useState<{owner:string|undefined;target:ViewerTarget}|null>(null);
+  const [viewer,setViewer] = useState<{owner:string|undefined;project:typeof session.projectId;target:ViewerTarget}|null>(null);
   const sessionId = session.active?.id;
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [taskStatuses,setTaskStatuses] = useState<{owner?:string; tasks:GuideTaskStatuses}>({tasks:{}});
@@ -40,10 +40,12 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
         ? previous : {owner, tasks: {...tasks, [id]: {status, experimentId: archive}}};
     });
   }, []);
+  const projectView=viewer?.project===session.projectId&&(viewer?.target.kind==='local_file'||viewer?.target.kind==='spectral_table');
+  useEffect(()=>{setViewer(prev=>prev?.project===session.projectId?prev:null);},[session.projectId]);
   const previousSession = useRef(sessionId);
   useEffect(()=>{
     if (previousSession.current && previousSession.current!==sessionId) {
-      setViewer(null);setTab('guide');setCollapsed(false);
+      if(!projectView){setViewer(null);setTab('guide');setCollapsed(false);}
     }
     previousSession.current=sessionId;
   },[sessionId]);
@@ -58,7 +60,7 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     return session.sendAction(action);
   };
   function openViewer(target:ViewerTarget) {
-    setViewer({owner:sessionId,target});
+    setViewer({owner:sessionId,project:session.projectId,target});
     openTab('viewer');
   }
   function fillComposer(prompt: string) {
@@ -87,13 +89,15 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
       </div>
       {tab!=='guide'&&<div className="work-panel assistant-main-view">
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
-          session={session} onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
+          session={session} onViewTable={(tableId,name)=>openViewer({kind:'spectral_table',tableId,name})}
+          onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
         {tab==='history'&&(sessionId?<ExperimentHistory key={sessionId} sessionId={sessionId} enabled={enabled}
           onInfer={modelId=>fillComposer('使用模型 '+modelId+' 进行推理，数据目录为')}
           onAction={sendFromTab}
           onInferenceView={(result,fileIndex)=>openViewer({kind:'inference',result,fileIndex})}/>
           :<p role="status">{session.loading?'正在打开历史实验…':'会话尚未就绪。'}</p>)}
-        {tab==='viewer'&&<WorkViewer key={sessionId} target={viewer?.owner===sessionId?viewer?.target??null:null}
+        {tab==='viewer'&&<WorkViewer key={projectView?session.projectId:sessionId}
+          target={viewer?.project===session.projectId&&(projectView||viewer?.owner===sessionId)?viewer?.target??null:null}
           sessionId={sessionId} onOpen={openViewer} enabled={enabled&&!state.busy&&!state.pending}
           send={sendFromTab}/>}
         {tab==='context'&&<>

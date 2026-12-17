@@ -2,12 +2,15 @@ import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent, type PairingPage, type PairingRole, type PairingSection, type StudyResult, type InferenceResult } from './api';
 import StudyLeaderboard from './StudyLeaderboard';
+import SpectralDataViewer, {OpenSpectralFile} from './SpectralDataViewer';
 import InferenceViewer from './InferenceResultsView';
 
 type AxisRange = {files:number;axes:number;start:number;stop:number;max_step:number};
 export type WavelengthDetails = {sides:Record<PairingRole,AxisRange>;overlap_start:number;overlap_stop:number;max_step:number;
   problem?:string;start?:number;stop?:number;step?:number;bands?:number;window?:number;tolerance?:number};
 export type ViewerTarget = {kind:'wavelength';details:WavelengthDetails}
+  | {kind:'spectral_table';tableId:string;name?:string}
+  | {kind:'local_file';path?:string}
   | {kind:'pairing';previewId?:string;section:PairingSection}
   | {kind:'study';result:StudyResult}
   | {kind:'inference';result:InferenceResult;fileIndex?:number};
@@ -145,9 +148,12 @@ export default function WorkViewer({target,sessionId,onOpen,enabled,send}:{targe
   onOpen:(target:ViewerTarget)=>void;enabled:boolean;send:SendAction}) {
   if(target?.kind==='study')return <StudyLeaderboard key={target.result.study_id} result={target.result} enabled={enabled} send={send}/>;
   if(target?.kind==='wavelength')return <WavelengthView data={target.details}/>;
+  if(target?.kind==='spectral_table'||target?.kind==='local_file')return <SpectralDataViewer
+    key={target.kind==='local_file'?target.path:target.tableId} target={target} onOpen={onOpen}/>;
+  if(!target)return <div className="work-actions"><OpenSpectralFile onOpen={onOpen}/>
+    {sessionId&&<button onClick={()=>onOpen({kind:'pairing',section:'pairs'})}>查看最近配对预览</button>}</div>;
   if(!sessionId)return <p>打开会话后可查看其中的结果。</p>;
   if(target?.kind==='inference')return <InferenceViewer key={target.result.run_id+':'+target.fileIndex}
     result={target.result} sessionId={sessionId} fileIndex={target.fileIndex}/>;
-  if(!target)return <button onClick={()=>onOpen({kind:'pairing',section:'pairs'})}>查看最近配对预览</button>;
   return <PairingView key={[sessionId,target.previewId,target.section].join(':')} target={target} sessionId={sessionId} onLatest={onOpen}/>;
 }

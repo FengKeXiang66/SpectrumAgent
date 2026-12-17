@@ -407,3 +407,20 @@
 .sample-fields label { display: grid; gap: 5px; color: #455d6d; font-size: 13px; }
 .sample-fields input, .sample-fields select { min-width: 0; padding: 7px; border: 1px solid #c8d5de; border-radius: 6px; font: inherit; background: white; }
 .sampling-card progress { width: 80px; accent-color: #1377a1; }
+
+.spectral-viewer { min-width: 0; max-width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.spectral-viewer .sv-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+.spectral-viewer :is(select, input, button) { min-width: 0; max-width: 100%; }
+.spectral-viewer .sv-tools label { max-width: 100%; }
+.spectral-viewer .sv-tools button[aria-pressed="true"] { background: #e4f1fd; color: #134d87; border-color: #84afd7; }
+.sv-chip { background: #e8f1f7; color: #254961; border-radius: 12px; padding: 3px 9px; }
+.sv-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 8px; }
+.sv-metrics > div, .sv-chart { border: 1px solid #dae4ed; border-radius: 9px; padding: 10px; background: white; color: #4b6377; }
+.sv-metrics strong { display: block; color: #123550; font-size: 15px; margin: 5px 0; }
+.sv-chart { margin-top: 12px; padding: 2px 12px; }
+.sv-chart svg { display: block; width: 100%; cursor: crosshair; fill: #465f77; }
+.spectral-viewer .spectral-preview { max-height: 48vh; }
+.spectral-viewer .spectral-preview th { position: sticky; top: 0; background: #eff4f8; z-index: 1; }
+.spectral-viewer .spectral-preview tr > :first-child { position: sticky; left: 0; background: #eff4f8; }
+.spectral-viewer .spectral-preview th:first-child { z-index: 2; }
+.spectral-viewer .sv-selected { background: #e5f3ff; }

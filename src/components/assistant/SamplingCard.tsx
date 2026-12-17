@@ -123,7 +123,8 @@ export async function saveSamplingTable(name:string,tableId:string,filename:stri
   return csv?'已保存通用 CSV。':'已保存标准 NPZ。';
 }
 
-export default function SamplingCard({card,disabled,act,send,onHide,actError}:{actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
+export default function SamplingCard({card,disabled,act,send,onHide,actError,onViewer}:{
+  onViewer?:(target:import('./WorkViewer').ViewerTarget)=>void;actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const [s,setSpec]=useState(card.spec),[ordinary,setOrdinary]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState('');
   const mode=samplingMode(s.method);
@@ -186,6 +187,7 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError}:{a
       <p>{card.wavelengths?card.wavelengths.join('–')+' nm':'未声明物理波长'} · {Object.entries(card.counts??{}).map(([name,n])=>name+' '+n).join(' · ')}</p>
       {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
       <div className="work-actions">
+        {card.status==='succeeded'&&onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看提取数据</button>}
         <button onClick={()=>void download('readable.csv')}>下载通用 CSV（波长表头）</button>
         <button onClick={()=>void download('data.npz')}>下载标准 NPZ</button>
         <button disabled={disabled} onClick={()=>void send({kind:'csv_start_training',table_id})}>用此表新建训练方案</button>

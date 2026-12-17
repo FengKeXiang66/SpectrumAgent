@@ -58,7 +58,7 @@ export function csvImportBody(preview:CsvPreview,path:string,encoding:string,nam
       unit:null,scale:null,offset:null,declaration_source:'user',warnings:[]},missing_tokens:['']}};
 }
 
-export default function SpectralTablesPanel({session,onSampling,onConversation}:{session:AssistantSession;onSampling?():void;onConversation?():void}) {
+export default function SpectralTablesPanel({session,onSampling,onConversation,onViewTable}:{session:AssistantSession;onViewTable?:(id:string,name:string)=>void;onSampling?():void;onConversation?():void}) {
   const [tables,setTables]=useState<SpectralTable[]>([]);
   const [path,setPath]=useState(''),[encoding,setEncoding]=useState('utf-8-sig'),[preview,setPreview]=useState<CsvPreview|null>(null);
   const [name,setName]=useState(''),[columns,setColumns]=useState<string[]>([]),[target,setTarget]=useState(''),[sample,setSample]=useState('');
@@ -147,6 +147,7 @@ export default function SpectralTablesPanel({session,onSampling,onConversation}:
       <label>本项目光谱表<select value={tableId} onChange={e=>{setTableId(e.target.value);}}>{tables.map(item=><option key={item.id} value={item.id}>{item.name} · {item.n_samples} × {item.n_bands} · {stages[item.stage]} · {item.id.slice(0,8)}</option>)}</select></label>
       {selected&&<p>数据阶段：{stages[selected.stage]}；{selected.has_target?'已包含标签／目标值':'无标签／目标值，按声明保留'}。{selected.sample_grouped?'元数据声明按样品分组，计算时仍须核验。':'观测行不自动视为独立实物样品。'}</p>}
       {selected&&<><p>{selected.storage_kind==='legacy_readonly'?'历史 NPZ 只读；旧 sample_ids 不自动成为确认的物理样品身份。':'选中此表后，可在对话中配置分类训练或推理。'}</p>
+        {onViewTable&&<button type="button" onClick={()=>onViewTable(selected.id,selected.name)}>在查看器中浏览</button>}
         <button type="button" onClick={()=>void perform(async()=>{const filename=selected.storage_kind==='legacy_readonly'?'data.npz':'data.csv';await downloadCurrent(selected.id,filename);})}>下载原数据</button>
         {selected.storage_kind==='csv_v3'&&<button type="button" onClick={()=>void perform(
           ()=>downloadCurrent(selected.id,'readable.csv',`${selected.name}-wavelengths.csv`))}>下载通用 CSV（波长表头）</button>}

@@ -246,7 +246,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const sendAction:SendAction=session.sendAction;
   const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
     <div ref={setSamplingTarget}>
-      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
+      <SamplingCard onViewer={onViewer} key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending} send={sendAction}/>
     </div>
   </li>;
