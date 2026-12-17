@@ -33,9 +33,11 @@ function samplingStorage(id:string, field:'hidden'|'anchor', value?:string|null)
 export function useSampling(session:AssistantSession){
   const [current,setCurrent]=useState<{id:string;card:Card;hidden:boolean;buttonAfter?:string}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [actError,setActError]=useState('');
   const version=useRef(0);
   const id=session.activeSessionId;
   const card=current?.id===id?current?.card:undefined;
+  useEffect(()=>setActError(''),[session.selectionEpoch,card?.review_token]);
   const status=session.active?.workflow_state?.sampling;
   useEffect(()=>{version.current++;setBusy(false);setError('');setCurrent(null);},[session.selectionEpoch]);
   useEffect(()=>{
@@ -70,7 +72,7 @@ export function useSampling(session:AssistantSession){
     if(busy||!session.canSend||session.state.pending)return;
     const epoch=session.currentEpoch();
     version.current++;
-    setBusy(true);setError('');
+    setBusy(true);setError('');setActError('');
     try{
       const sid=await session.ensureSession();
       if(!session.isCurrentEpoch(epoch))return;
@@ -83,7 +85,7 @@ export function useSampling(session:AssistantSession){
         setCurrent({id:sid,card:next,hidden:false,buttonAfter});
         await session.refreshSession();
       }
-    }catch(e){if(session.isCurrentEpoch(epoch))setError(requestError(e));}
+    }catch(e){if(session.isCurrentEpoch(epoch))setActError(requestError(e));}
     finally{if(session.isCurrentEpoch(epoch))setBusy(false);}
   }
   function hide(){
@@ -91,7 +93,7 @@ export function useSampling(session:AssistantSession){
     samplingStorage(current.id,'hidden',current.card.review_token);
     setCurrent({...current,hidden:true});
   }
-  return {card,busy,error,act,hide,hidden:!!current?.hidden,buttonAfter:current?.buttonAfter};
+  return {card,busy,error,actError,act,hide,hidden:!!current?.hidden,buttonAfter:current?.buttonAfter};
 }
 export type SamplingState=ReturnType<typeof useSampling>;
 
@@ -111,8 +113,19 @@ function title(s:Spec){
   if(s.method==='region_cluster')return '每区域 '+s.n_clusters+' 簇 · '+(s.metric==='cosine'?'余弦':'欧氏')+' · '+(s.representative==='mean'?'均值':'中位数');
   return methods[s.method];
 }
-export default function SamplingCard({card,disabled,act,send,onHide}:{onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
+export async function saveSamplingTable(name:string,tableId:string,filename:string,
+  choose=save,write=spectralTables.download){
+  const csv=filename==='readable.csv';
+  const defaultPath=name.trim()?name+(csv?'-wavelengths.csv':'.npz'):filename;
+  const destination=await choose({defaultPath});
+  if(!destination)return '';
+  await write(tableId,filename,destination);
+  return csv?'已保存通用 CSV。':'已保存标准 NPZ。';
+}
+
+export default function SamplingCard({card,disabled,act,send,onHide,actError}:{actError?:string;onHide:()=>void;card:Card;disabled:boolean;act:SamplingState['act'];send:SendAction}){
   const [s,setSpec]=useState(card.spec),[ordinary,setOrdinary]=useState(false),[error,setError]=useState('');
+  const [saved,setSaved]=useState('');
   const mode=samplingMode(s.method);
   const dirty=JSON.stringify(s)!==JSON.stringify(card.spec);
   const update=(change:Partial<Spec>)=>setSpec({...s,...change});
@@ -125,8 +138,8 @@ export default function SamplingCard({card,disabled,act,send,onHide}:{onHide:()=
   async function download(filename:string){
     try{
       setError('');
-      const destination=await save({defaultPath:filename});
-      if(destination&&table_id)await spectralTables.download(table_id,filename,destination);
+      setSaved('');
+      if(table_id)setSaved(await saveSamplingTable(card.spec.name,table_id,filename));
     }catch(e){setError(requestError(e));}
   }
   return <section className="draft-review sampling-card" aria-label="光谱采样方案">
@@ -157,8 +170,8 @@ export default function SamplingCard({card,disabled,act,send,onHide}:{onHide:()=
             <option value="mean">均值</option><option value="median">中位数</option></select></label></>}
         {(s.method==='patch_mean'||mode===2)&&field('seed','随机种子（≥ 0 整数）',0)}
       </div>
-      {['patch_mean','region_cluster','eroded_mean'].includes(s.method)&&<label><input type="checkbox" checked={s.finite_spectrum}
-        onChange={e=>update({finite_spectrum:e.target.checked})}/>过滤非有限光谱{s.method==='patch_mean'?'（整块剔除）':''}</label>}
+      {['patch_mean','region_cluster','eroded_mean'].includes(s.method)&&<label title="过滤含 NaN 或 ±Inf 的无效像元或谱线，避免影响均值或聚类结果"><input type="checkbox" checked={s.finite_spectrum}
+        onChange={e=>update({finite_spectrum:e.target.checked})}/>跳过异常值光谱（NaN / 无穷大{s.method==='patch_mean'?'，块内含异常则整块跳过':''}）</label>}
       <p>{title(s)} · 仅采集最终有效标注区域，按原图分组。</p>
       {dirty?<><button className="draft-primary" disabled={!validSpec(s)} onClick={()=>void act({kind:'sampling_update',spec:s,review_token})}>应用修改并核对</button>
         {!validSpec(s)&&<p role="alert">请检查表名和整数范围，块边长须为 ≥ 3 的奇数。</p>}</>:<>
@@ -179,6 +192,8 @@ export default function SamplingCard({card,disabled,act,send,onHide}:{onHide:()=
         <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
       </div>
     </>}
+    {actError&&<p role="alert">{actError}</p>}
+    {saved&&<p role="status">{saved}</p>}
     {error&&<p role="alert">{error}</p>}
   </section>;
 }

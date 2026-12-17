@@ -412,6 +412,7 @@ class StudySelection(InputModel):
 
 
 class ExperimentConfig(InputModel):
+    resample_method: Literal['linear', 'spline'] | None = None
     schema_version: Literal[1] = 1
     name: Annotated[str, Field(min_length=1, max_length=200)]
     train: DatasetInput

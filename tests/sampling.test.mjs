@@ -9,7 +9,7 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());
   const root='/src/components/assistant/';
-  const {default:Card,samplingMode,validSpec}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const {default:Card,samplingMode,validSpec,saveSamplingTable}=await server.ssrLoadModule(root+'SamplingCard.tsx');
   const spec={name:'光谱',step:1,patch_size:3,seed:42,max_per_class:null,max_per_region:null,
     finite_spectrum:false,radius:1,minimum_retained_pixels:1,n_clusters:2,metric:'cosine',representative:'mean'};
   function view(method,more={}){
@@ -25,6 +25,17 @@ test('sampling modes, explicit confirmation and published table actions',async t
     assert.equal(html.includes('聚类距离'),mode===2);
   }
   assert.match(view('patch_mean'),/每区域上限（条）.*每类上限（条）.*随机种子（≥ 0 整数）/);
+  assert.ok(view('patch_mean').includes('跳过异常值光谱（NaN / 无穷大，块内含异常则整块跳过）'));
+  assert.ok(view('region_cluster').includes('跳过异常值光谱（NaN / 无穷大）'));
+  for(const [file,path,message] of [['readable.csv','光谱-wavelengths.csv','已保存通用 CSV。'],['data.npz','光谱.npz','已保存标准 NPZ。']]){
+    let written;
+    const choose=async ({defaultPath})=>defaultPath;
+    assert.equal(await saveSamplingTable('光谱','id',file,choose,async (...args)=>{written=args}),message);
+    assert.deepEqual(written,['id',file,path]);
+    assert.equal(await saveSamplingTable('','id',file,async opts=>{assert.equal(opts.defaultPath,file);return null},assert.fail),'');
+  }
+  const cardSource=await readFile('src/components/assistant/SamplingCard.tsx','utf8');
+  assert.doesNotMatch(cardSource.slice(cardSource.indexOf('const read=async'),cardSource.indexOf('async function act(')),/setActError/);
   for(const status of ['review','failed','succeeded','running']){
     const html=view('stride',{status,shape:[1,2]});
     assert.equal(html.includes('>隐藏</button>'),status!=='running');
@@ -41,6 +52,7 @@ test('sampling modes, explicit confirmation and published table actions',async t
   ];
   const card={status:'review',review_token:'secret',spec:{...spec,method:'stride'},images:2,regions:4,classes:['PE']};
   const chat=patch=>render(h(Bar,{session:{...base,projectId:'test',state:{...base.state,entries}},sampling:{card,...patch}}));
+  assert.match(chat({actError:'腐蚀后保留像元不足'}),/role="alert">腐蚀后保留像元不足/);
   const anchored=chat({});
   assert.match(anchored,/核对采样.*data-event="sampling".*继续训练/s);
   assert.equal(anchored.split('data-event="sampling"').length,2);

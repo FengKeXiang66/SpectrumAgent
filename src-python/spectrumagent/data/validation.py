@@ -172,6 +172,11 @@ def safe_error(error):
                             'RUN_NOT_FOUND':'该预处理运行不存在；请从preprocess.runs读取真实批次回执，不猜测或使用占位运行引用',
                             'SOURCE_CHANGED':'输入内容已改变，请重新核对确认范围'}[error.code]
         return result
+    if error.code == 'TOOL_KIT_NOT_ENABLED':
+        kit = error.payload.context.get('kit')
+        if kit in ('experiment','results','inference','annotation','admin','preprocess_recipe','regression'):
+            return {**result, 'detail': f'工具套件尚未开启，请先调用 tools.enable_kit，kit={kit}'}
+        return {**result, 'detail': '请先启用所需工具套件'}
     if error.code not in PARAMETER_ERRORS:
         return result
     result['detail'] = '参数不合法，请按字段说明修正；后续操作未执行'
@@ -201,7 +206,15 @@ def parameter_answer(error):
     if 'latest_revision' in summary:
         reasons.append('最新 revision ' + str(summary['latest_revision']))
         reasons.extend(v for k,v in summary.items() if k.startswith('difference_'))
-    return summary.get('detail', '请修正参数') + ('。' + '；'.join(reasons) if reasons else '')
+    if error.code == 'TOOL_ARGS_INVALID' and not reasons:
+        if error.payload.detail in {
+            '局部预处理修改请使用 preprocessing_edit 或 preprocessing_edits，保留其他步骤。',
+            '工具参数只接受本机引用，请使用本轮已绑定的 S 或 I 编号。',
+            '模型不得提供服务端操作身份或授权上下文',
+        }:
+            return error.payload.detail.rstrip('。')
+        return '工具参数不符合声明，请核对必填字段、类型和取值范围，仅使用已绑定的本机引用'
+    return summary.get('detail', '请核对工具所需的输入和当前方案状态') + ('。' + '；'.join(reasons) if reasons else '')
 
 
 def public_error(error):

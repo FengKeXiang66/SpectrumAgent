@@ -230,7 +230,7 @@ def test_invalid_classifier_study_shows_only_the_safe_parameter_error(applicatio
     invalid = tool('experiments.study_prepare', {'model_kinds': ['rf'], 'rf_n_estimators': [1001]})
     model = ScriptedModel(invalid, invalid)
     events = list(machine_for(application, owner, model).message(content='模型候选 RF，树数 1001'))
-    assert events[-1][0] == 'error' and events[-1][1]['code'] == 'TOOL_ARGS_INVALID'
+    assert events[-1][0] == 'clarify' and 'rf_n_estimators' in events[-1][1]['question']
     correction = model.requests[1][0][-1]['content']
     assert 'rf_n_estimators' in correction and '不得大于' in correction
     assert 'ValidationError' not in str(events) and base.study.latest(owner) is None

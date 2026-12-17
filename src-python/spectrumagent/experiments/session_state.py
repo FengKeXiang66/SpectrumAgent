@@ -147,7 +147,7 @@ def _intake(db, sid, project_id):
     ready = db.execute("""SELECT count(*) FROM annotation_confirmation_state c
         JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
         JOIN annotation_version v ON v.id=c.annotation_version_id JOIN dataset_registry r ON r.id=c.cube_id
-        WHERE v.labeled_pixels>0 AND r.project_id=? AND c.cube_id IN (SELECT value FROM json_each(?))""",
+        WHERE v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) AND r.project_id=? AND c.cube_id IN (SELECT value FROM json_each(?))""",
         (project_id, json.dumps(ids))).fetchone()[0] if ids else 0
     missing = missing_labels(db, project_id, state['pairs']) if state['stage'] in ('review', 'imported') else []
     return Intake(intake_id=state['id'], stage=state['stage'], imported_count=len(ids), ready_count=ready,

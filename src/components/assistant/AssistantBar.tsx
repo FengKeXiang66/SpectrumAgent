@@ -246,7 +246,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const sendAction:SendAction=session.sendAction;
   const samplingItem=sampling?.card&&!sampling.hidden&&<li key="sampling" data-event="sampling">
     <div ref={setSamplingTarget}>
-      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act} onHide={sampling.hide}
+      <SamplingCard key={sampling.card.review_token} card={sampling.card} act={sampling.act} actError={sampling.actError} onHide={sampling.hide}
         disabled={sampling.busy||!session.canSend||!!state.pending} send={sendAction}/>
     </div>
   </li>;
@@ -566,6 +566,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       </>;
     })()}
     {sampling?.busy&&<p role="status">正在核对采样方案…</p>}
+    {(!sampling?.card||sampling.hidden)&&sampling?.actError&&<p role="alert">{sampling.actError}</p>}
     {sampling?.error&&<p role="alert">{sampling.error}</p>}
     <RequestStatus session={session}/>
     {state.error && <p role="alert" className="agent-error">{state.error}</p>}

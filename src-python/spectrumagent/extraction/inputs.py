@@ -43,6 +43,8 @@ def frozen(sessions,selections,expected=None):
                 stack.enter_context(readonly_pin(path))
             from backend.database import connect_database
             with connect_database(sessions.database) as db:
+                if db.execute('SELECT 1 FROM annotation_review_open WHERE cube_id=?',(cube,)).fetchone():
+                    fail('标注尚待人工核查，请确认保存后重新采样','ANNOTATION_REQUIRED')
                 row=db.execute('SELECT snapshot_ref FROM annotation_version WHERE id=? AND cube_id=?',(version,cube)).fetchone()
             if row is None:fail('指定标注版本不存在；不能自动使用最新版本','VERSION_NOT_FOUND')
             folder=safe_path(sessions.paths.snapshots,row[0])

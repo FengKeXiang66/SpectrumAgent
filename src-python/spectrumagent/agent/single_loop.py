@@ -326,7 +326,11 @@ class SingleLoop:
         self.kits = set()
         draft = self.dialogue._read(self.owner)
         infer = self.inference.read(self.owner)
-        if 'experiments.draft_get' in self.names and ((draft and draft['active']) or self.study):
+        # Archive inspection binds sources before a draft exists. Completed CSV
+        # imports and submitted drafts must still release their tool kit.
+        inspecting = draft and not draft['document'] and any(
+            not path.lower().endswith('.csv') for path in draft['sources'].values())
+        if 'experiments.draft_get' in self.names and ((draft and draft['active']) or inspecting or self.study):
             self.kits.add('experiment')
         elif 'experiments.sampling_draft' in self.names:
             sampling = self.dialogue.sampling

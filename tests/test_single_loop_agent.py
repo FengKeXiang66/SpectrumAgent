@@ -492,6 +492,8 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     requests = []
     calls = [(enable_wire, {'kit': 'results'}), (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}), (enable_wire, {'kit': 'results'}),
+             (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
+             (enable_wire, {'kit': 'results'}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id[:8]}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id})]
 
@@ -516,8 +518,12 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     assert any(call['function']['name'] == wire for message in requests[2]['messages']
                for call in message.get('tool_calls', []))
     assert {'sa_datasets__describe', 'sa_workspace__current'} <= names(requests[4]['tools'])
-    assert any('仅重试一次' in (message.get('content') or '') for message in requests[5]['messages'])
-    assert len(requests) == 6
+    assert any('仅重试一次' in (message.get('content') or '') for message in requests[3]['messages'])
+    assert len(requests) == 5
+    assert 'VIP' in events[-1][1]['content']
+    events = send(single_app, sid, '再解释一下波段权重', model)
+    assert any('仅重试一次' in (message.get('content') or '') for message in requests[7]['messages'])
+    assert len(requests) == 8
     answer = events[-1][1]['content']
     assert experiment_id[:8] in answer and '潜变量 2' in answer
     assert f"{importance['above_one_count']} / {importance['band_count']}" in answer
@@ -896,3 +902,25 @@ def test_results_corrects_only_own_task_id_once(single_app, tmp_path):
         with pytest.raises(DataError) as error:
             other_machine.tools.preflight_group([dict(name='experiments.explain_result',arguments=args)])
         assert error.value.status_code == 404 and error.value.code == 'RESOURCE_NOT_FOUND'
+
+
+def test_archive_source_keeps_kit_for_short_answer(single_app, tmp_path):
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    cfg, _ = patch_for(tmp_path)
+    model = Model(enable('experiment'), tool('experiments.input_inspect', {'source_ref':'S1'}), say('请确认单位'))
+    events = send(single_app, sid, '检查光谱文件 "' + cfg['train']['paths'][0] + '"', model)
+    assert any(k == 'step' and v['tool'] == 'experiments.input_inspect' and v['status'] == 'ok' for k,v in events)
+    assert not base._read(sid)['document'] and not base._read(sid)['active']
+    model = Model(say('收到'))
+    send(single_app, sid, '分类，nm，20%，是', model)
+    assert 'experiments.input_inspect' in names(model.requests[0][1])
+
+
+def test_kit_retry_only_once(single_app):
+    sid = owner(single_app)
+    call = tool('experiments.history_list', {})
+    model = Model(call, tool('experiments.history_list', {}))
+    events = send(single_app, sid, '请帮忙看看', model)
+    assert len(model.requests) == 2
+    assert events[-1][0] == 'clarify' and '套件' in events[-1][1]['question']

@@ -283,7 +283,7 @@ class InferenceService:
             files, excluded = list(csv_entries), []
         else:
             files, excluded = filtered_files(spec, check)
-        manifest, images = {}, {}
+        manifest, images, applied = {}, {}, []
         for index,path in enumerate(files,1):
             if check:
                 check()
@@ -294,7 +294,8 @@ class InferenceService:
                 sidecar = path.with_name('metadata.json')
                 if sidecar.is_file():
                     record_source(sidecar, manifest, check)
-                csv_inference.values(self.experiments.paths, path, csv_entries[path], spec, metadata['wavelengths_nm'], check)
+                csv_inference.values(self.experiments.paths, path, csv_entries[path], spec, metadata['wavelengths_nm'], check,
+                                     method=metadata.get('resample_method'), applied=applied)
             else:
                 dataset, _ = envi_mapping(path, spec, metadata['wavelengths_nm'])
                 binary = Path(dataset.data_path).resolve()
@@ -319,6 +320,7 @@ class InferenceService:
             storage.for_database(self.experiments.paths.database).add_sources(list(dict.fromkeys(sources)))
         return {'sources': manifest, 'images':images, 'model_sha256': metadata['sha256'], 'files': [str(p) for p in files],
                 'excluded_files':excluded,
+                **({'input_resampling': applied} if any(applied) else {}),
                 'config_sha256':hashlib.sha256(config.model_dump_json().encode()).hexdigest()}
 
     def submit(self, owner, config, reviewed, *, claim=None):
@@ -463,7 +465,8 @@ class InferenceService:
                             from . import csv_inference
                             table_id = config.input.table_ids[index] if config.input.table_ids else None
                             X, records, identifiers, _, name = csv_inference.values(
-                                self.experiments.paths, path, table_id, config.input, model.config.wavelengths_nm, check)
+                                self.experiments.paths, path, table_id, config.input, model.config.wavelengths_nm, check,
+                                method=getattr(model.config, 'resample_method', None))
                         else:
                             X = npz_values(path, config.input, model.config.wavelengths_nm, check)
                         responses = []
@@ -535,6 +538,11 @@ class InferenceService:
                 result.update(task_type='regression',note='无真值标签，不计算 R²/RMSE；输出为连续回归估计',
                     distribution=dict(n=len(y),min=float(y.min()),max=float(y.max()),mean=float(y.mean()),std=float(y.std()),
                                       **dict(zip(['p5','median','p95'],np.percentile(y,[5,50,95]).tolist()))))
+            if config.input.kind == 'csv':
+                methods = current.get('input_resampling', [None]*len(rows))
+                for row, method in zip(rows, methods):
+                    row['input_resampling'] = method
+                result['note'] += '。输入重采样：' + inference_report.resampling_label(methods)
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
                                    for path in folder.iterdir() if path.is_file() and path.name not in {'status.json', 'result.json'}}
             for info in images.values():

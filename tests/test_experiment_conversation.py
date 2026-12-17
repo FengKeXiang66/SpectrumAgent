@@ -404,7 +404,7 @@ def test_preprocessing_edit_retries_once_preserves_steps_and_shows_diff(tmp_path
     assert 'preprocessing_edit.step.savgol.window' in correction_message
     model = ScriptedModel(edit('7',2), edit('9',2))
     result = list(machine_for(application,owner,model).message(content='把 SG 窗口改成 7'))
-    assert result[-1][0] == 'error' and result[-1][1]['code'] == 'TOOL_ARGS_INVALID'
+    assert result[-1][0] == 'clarify' and 'window' in result[-1][1]['question']
     assert len(model.requests) == 2 and draft._read(owner)['revision'] == 2
     draft.update(owner, DraftUpdate(expected_revision=2, preprocessing_edit={'action':'remove','index':2}))
     assert [item['op'] for item in draft._read(owner)['document']['preprocessing']] == ['savgol','center']
@@ -429,6 +429,9 @@ def test_tool_invalid_arguments_keep_schema_paths_without_echoing_unknown_fields
     assert {'axis.grid.step_nm','axis.grid.field','train.roi_images.quality.min_std',
             'model.n_components','preprocessing.0.savgol.derivative'} <= locations
     assert 'workstation_private_key' not in str(summary) and 'private_value' not in str(summary)
+    from spectrumagent.data.validation import parameter_answer
+    answer = parameter_answer(validation_error('TOOL_ARGS_INVALID',invalid.value))
+    assert 'axis.grid.step_nm' in answer and 'private_value' not in answer and 'workstation_private_key' not in answer
 
 
 def test_retraining_finished_draft_uses_new_focused_archive(application,tmp_path):
@@ -507,9 +510,10 @@ def test_composite_edit_can_replace_two_steps_with_one_absorbance(application, t
     update = dict(expected_revision=2, preprocessing=[dict(op='snv')])
     model = ScriptedModel(tool('experiments.draft_update', update), tool('experiments.draft_update', update))
     events = list(machine_for(application,owner,model).message(content='把第1步的 clip 改为 true'))
-    assert events[-1][0]=='error'
-    assert '保留其他步骤。已保存' in events[-1][1]['detail']
-    assert '。。' not in events[-1][1]['detail'] and '。，' not in events[-1][1]['detail']
+    assert events[-1][0]=='clarify' and len(model.requests)==2
+    assert '保留其他步骤。此前完成项已保留' in events[-1][1]['question']
+    assert '。。' not in events[-1][1]['question'] and '。，' not in events[-1][1]['question']
+    assert base._read(owner)['document'] == document
 
 
 def test_classifier_switch_and_partial_edits_do_not_mix_parameter_blocks(application,tmp_path):

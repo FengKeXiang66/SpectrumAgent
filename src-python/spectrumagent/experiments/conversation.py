@@ -749,7 +749,11 @@ class ExperimentDialogue:
         document = deepcopy(record['document'])
         document.pop('resume_pending_revision', None)
         document.pop('split_preview', None)
-        if document.pop('csv_selection', None):
+        if csv_selection := document.pop('csv_selection', None):
+            for rule in reversed(csv_selection.get('axis_operations', [])):
+                if rule['kind'] == 'resample':
+                    document['resample_method'] = rule['method']
+                    break
             from .csv_training import verify_snapshot
             try:
                 verify_snapshot(document, record['sources'], training_only=training_only)

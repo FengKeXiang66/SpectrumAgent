@@ -163,7 +163,7 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     assert [rule['kind'] for rule in rules] == ['resample','crop'] and rules[0]['method']==interpolator
     assert not grid_hint(expected)
     view = base.update(owner,DraftUpdate(expected_revision=record['revision'],
-        preprocessing=[dict(op='savgol',window=5,polyorder=2,derivative=1)]))
+        preprocessing=[dict(op='snv'),dict(op='savgol',window=5,polyorder=2,derivative=2)]))
     assert view['can_run'] and view['auto_delta_nm'] == 5.
     preview = base.study.prepare_structured(owner,str(uuid4()),dict(folds=2,profiles=['sg1'],normalizations=['none'],
         components_min=1,components_max=1,include_current_preprocessing=True),structured=True)[1]
@@ -176,6 +176,31 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     task = base.tasks.submit_action(owner,str(uuid4()),revision=base._read(owner)['revision'],review_token=token)
     state = wait_task(base.tasks,owner,task['task_id'])
     assert state['status']=='succeeded',state
+
+    import joblib
+    from spectrumagent.experiments.csv_inference import _aligned
+    from spectrumagent.preprocess.operators.resample import resample
+    mid = state['experiment_id']
+    model = joblib.load(base.service.artifact(mid,'model.joblib'))
+    assert model.config.resample_method == interpolator
+    unlabelled = publish(csv_env,tmp_path,kind='none',seed=36,axis=axis)
+    X = base.data_profiles.csv_store.read(unlabelled,cache=False).X
+    with pytest.raises(DataError):
+        _aligned(X, axis, expected)
+    with pytest.raises(DataError, match='外推'):
+        _aligned(X, axis, expected+100, interpolator)
+    base.inference.prepare_csv(owner,unlabelled)
+    view = base.inference.presented(owner,str(uuid4()))
+    assert view['can_run'] and interpolator in str(view['presentation']['groups']), view
+    req = base.inference.config(owner)
+    assert req.model_id == mid
+    inf = base.inference.service
+    run = inf.submit(owner,req,inf.inspect(req))['inference_run_id']
+    assert wait(inf,mid,run)['status']=='succeeded'
+    assert interpolator in inf.result(mid,run)['note']
+    manual,_ = resample(X,dict(source=axis,target=expected,method=interpolator))
+    with np.load(inf.folder(mid,run)/'0.npz') as result:
+        np.testing.assert_array_equal(result['prediction'],model.predict(manual,expected))
 
 
 def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_path,monkeypatch):

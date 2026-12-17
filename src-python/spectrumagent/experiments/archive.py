@@ -88,6 +88,7 @@ class ExperimentArchive:
                 'name': config['name'], 'stage': 'experiment', 'task_type':config.get('task_type','classification'), 'target_name':config.get('target_name'),'target_unit':config.get('target_unit'), 'format': f'explicit_{kind}_joblib_v1',
                 'score_definition': record.get('score_definition', SCORE_DEFINITIONS[kind]),
                 'sha256': record['model_sha256'], 'classes': config['classes'],
+                'resample_method': config.get('resample_method'),
                 'wavelengths_nm': config['wavelengths_nm'], 'preprocessing': config['preprocessing'],
                 'parameters': config['model'], 'input_stage': config['train'].get('input_stage', 'roi_images'),
                 'neighborhood': config['train']['neighborhood'],

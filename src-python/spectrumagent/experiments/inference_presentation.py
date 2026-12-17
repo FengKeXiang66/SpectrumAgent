@@ -39,6 +39,13 @@ def pipeline(steps):
     return ' → '.join(parts) or '无额外预处理'
 
 
+def show_resampling(view, reviewed):
+    from .inference_report import resampling_label
+    value = resampling_label(reviewed.get('input_resampling', [None]))
+    view['plan'] += f'\n输入重采样：{value}'
+    view['presentation']['groups'].append({'title':'输入波长对齐','fields':[{'label':'输入重采样','value':value}]})
+
+
 def display_groups(document, model, waiting=False):
     spec = document.get('input', {})
     groups = {}

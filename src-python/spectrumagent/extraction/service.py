@@ -139,8 +139,16 @@ class ExtractionService(CsvIntake):
                 if active:
                     done=db.execute('''SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference
                         JOIN business_operation o ON o.operation_id=i.operation_id WHERE u.draft_id=? AND o.status IN ('succeeded','failed')''',(active.scope.draft_id,)).fetchone()
+                    if not done and body.standalone and active.provider_id.startswith(PROVIDER):
+                        old = db.execute('''SELECT s.document_json FROM csv_user_operation u
+                            JOIN csv_intake_source s ON s.id=u.source_id
+                            WHERE u.draft_id=? AND u.authorized_sha256 IS NULL''',
+                            (active.scope.draft_id,)).fetchone()
+                        if old and json_value(old[0].encode()).get('standalone') is True:
+                            done = self._release_unsubmitted(db, caller, active.scope.draft_id)
                     if not done:fail('会话已有草稿或未决任务，请继续或明确取消','DRAFT_ACTIVE_EXISTS')
-                    db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=?',(caller.project_id,caller.session_id))
+                    db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?',
+                               (caller.project_id,caller.session_id,active.scope.draft_id))
                 scope=Scope(project_id=caller.project_id,session_id=caller.session_id,draft_id=str(uuid4()))
                 document=evaluate(Draft(scope=scope,provider_id=PROVIDER+body.method,field_version=2,operation=identity(body.method),
                     inputs=[InputRef(reference_id=identifier,kind='saved-annotation-source',content_sha256=digest(binding))]),self.drafts.registry)
@@ -150,6 +158,26 @@ class ExtractionService(CsvIntake):
                 db.execute('INSERT INTO csv_user_operation(reference,project_id,session_id,source_id,draft_id,request_sha256) VALUES(?,?,?,?,?,?)',
                     (reference,caller.project_id,caller.session_id,identifier,scope.draft_id,request_sha))
                 db.execute('INSERT INTO csv_intake_request VALUES(?,?,?,?,?)',(caller.project_id,caller.session_id,body.client_request_id,reference,request_sha))
+        try:
+            return self._finish_prepare(caller, body, document, identifier, reference, request_sha)
+        except Exception:
+            if not prior:
+                with connect_database(self.database,timeout=30) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._release_unsubmitted(db, caller, scope.draft_id)
+            raise
+
+    @staticmethod
+    def _release_unsubmitted(db, caller, draft_id):
+        return db.execute('''DELETE FROM configuration_draft_active
+            WHERE project_id=? AND session_id=? AND draft_id=?
+            AND NOT EXISTS (SELECT 1 FROM business_operation WHERE owner_session_id=?
+                            AND status NOT IN ('succeeded','failed'))
+            AND NOT EXISTS (SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i
+                            ON i.execution_ref=u.reference WHERE u.draft_id=?)''',
+            (caller.project_id,caller.session_id,draft_id,caller.session_id,draft_id)).rowcount
+
+    def _finish_prepare(self, caller, body, document, identifier, reference, request_sha):
         # Recover an interrupted initial parameter save, preserving accepted answers.
         defaults=dict(source_ids=[s.cube_id for s in body.inputs],name=body.name,target_unit=None,
             precision='float64' if body.method in ('region_mean','region_median','eroded_mean','patch_mean','region_cluster') else 'preserve',
@@ -172,7 +200,8 @@ class ExtractionService(CsvIntake):
         with connect_database(self.database) as db:
             self.protocol._scope(db,caller)
             rows=db.execute('''SELECT d.id,a.id,a.created_at FROM dataset_registry d
-                LEFT JOIN annotation_version a ON a.cube_id=d.id WHERE d.project_id=? ORDER BY d.rowid''',(caller.project_id,)).fetchall()
+                LEFT JOIN annotation_version a ON a.cube_id=d.id WHERE d.project_id=?
+                AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=d.id) ORDER BY d.rowid''',(caller.project_id,)).fetchall()
         names=self.sessions.registry.display_names()
         return dict(inputs=[dict(cube_id=c,display_name=names[c],annotation_version_id=v,saved_at=t) for c,v,t in rows])
 

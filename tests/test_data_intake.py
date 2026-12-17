@@ -451,3 +451,36 @@ def test_review_registration_retry_and_explicit_label_button(application, tmp_pa
     reply = list(machine_for(application, fresh, ScriptedModel()).message(
         content=f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"'))[-1][1]
     assert reply['data_intake']['missing_labels'] == []
+
+
+def test_pending_annotation_excluded_from_sampling_and_counts(application, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.experiments.session_state import _intake
+    images, annotations = source(tmp_path)
+    sid, send = session(application)
+    send('创建标签：pe、pet')
+    send(f'导入带标注的数据，原图 "{images}"')
+    reply, _ = send(f'标注位置为 "{annotations}"')
+    send(f'使用已配对标注 {reply["data_intake"]["id"]}')
+    intake = application.state.agent_tools.data_intake
+    state = intake.read(sid)
+    cube = state['imported_ids'][0]
+    service = application.state.extraction
+    caller = service.sampling.caller(sid)
+    from spectrumagent.extraction.sampling import Open, Confirm
+    from spectrumagent.data import DataError
+    card = service.sampling.action(caller, Open(kind='sampling_open'))
+    for pending, expected in [(True, 1), (False, 2)]:
+        with connect_database(service.database) as db:
+            if pending:
+                db.execute('INSERT INTO annotation_review_open(cube_id) VALUES (?)', (cube,))
+            else:
+                db.execute('DELETE FROM annotation_review_open WHERE cube_id=?', (cube,))
+            assert _intake(db, sid, caller.project_id).ready_count == expected
+        intake.refresh_annotations(state)
+        assert len(state['ready_ids']) == expected
+        assert {row['cube_id'] for row in service.inputs(caller)['inputs']} == set(state['ready_ids'])
+        if pending:
+            with pytest.raises(DataError, match='人工核查'):
+                service.sampling.action(caller, Confirm(kind='sampling_confirm',
+                    review_token=card['review_token'], ordinary_without_complete_batches=True))

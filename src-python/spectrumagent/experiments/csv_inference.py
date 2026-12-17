@@ -75,7 +75,21 @@ def align_indices(axis, target):
     return nearest
 
 
-def values(paths, path, table_id, spec, target, check=None):
+def alignment(axis, target, method=None):
+    axis = np.asarray(axis, dtype=float)
+    if len(axis) < 2 or not np.isfinite(axis).all() or np.any(np.diff(axis) <= 0):
+        raise DataError('INFERENCE_AXIS_MISMATCH', 'CSV 波长须有限且严格递增，不可重复。')
+    try:
+        return align_indices(axis, target)
+    except DataError:
+        if method not in ('linear', 'spline'):
+            raise
+        if axis[0] > target[0]+1e-9 or axis[-1] < target[-1]-1e-9:
+            raise DataError('INFERENCE_AXIS_MISMATCH', 'CSV 波长范围未覆盖模型目标波长，禁止外推。') from None
+        return None
+
+
+def values(paths, path, table_id, spec, target, check=None, *, method=None, applied=None):
     sidecar, name = None, path.name
     if table_id:
         data = CsvStore(paths).read(table_id, cache=False)
@@ -87,20 +101,29 @@ def values(paths, path, table_id, spec, target, check=None):
         X = np.asarray(table.X, dtype=doc.matrix.storage_dtype)
     else:
         X, axis, rows, identifiers, _, name = _external(path, spec, check)
-        return _aligned(X, axis, target), rows, identifiers, sidecar, name
+        return _aligned(X, axis, target, method, applied), rows, identifiers, sidecar, name
     if doc.fitting.scope != 'none' or doc.processing.state != 'known':
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 已经过拟合或处理历史未知，请提供与归档模型入口一致的光谱。')
     axis = wavelengths(doc.axis, 'INFERENCE_AXIS_MISMATCH')
     identifiers = tuple(name for name in ID_COLUMNS if any(row.get(name) is not None for row in table.row_info))
-    return _aligned(X, axis, target), table.row_info, identifiers, sidecar, name
+    return _aligned(X, axis, target, method, applied), table.row_info, identifiers, sidecar, name
 
 
-def _aligned(X, axis, target):
+def _aligned(X, axis, target, method=None, applied=None):
     if X.ndim != 2 or not len(X) or X.shape[1] != len(axis) or not np.isfinite(X).all():
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 必须包含非空、有限且与波长列一一对应的光谱矩阵。')
     if X.dtype.kind in 'iu' and any(int(float(value)) != int(value) for value in X.flat):
         raise DataError('INFERENCE_INPUT_INVALID', 'CSV 含无法精确转换为模型输入的整数特征。')
-    return X[:, align_indices(axis, target)]
+    columns = alignment(axis, target, method)
+    if applied is not None:
+        applied.append(method if columns is None else None)
+    if columns is not None:
+        return X[:, columns]
+    from spectrumagent.preprocess.operators.resample import resample
+    result, _ = resample(X, dict(source=axis, target=np.clip(target, axis[0], axis[-1]), method=method))
+    if not np.isfinite(result).all():
+        raise DataError('INFERENCE_AXIS_MISMATCH', 'CSV 重采样结果包含无效光谱。')
+    return result
 
 
 def describe(path):

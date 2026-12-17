@@ -478,7 +478,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if error:
                     raise error
-        correction, correction_used = None, False
+        correction, correction_used, write_attempted = None, False, bool(turn_id)
         retried_revisions = set()
         explanation = ''
         while True:
@@ -556,7 +556,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             kit = next(iter(sorted(tool_kits(call.name))), None)
                             if call.name in available_names and kit and kit != 'core':
                                 raise DataError("TOOL_KIT_NOT_ENABLED",
-                                                f"请先调用 tools.enable_kit，kit={kit}，再在后续调用使用该工具")
+                                                f"请先调用 tools.enable_kit，kit={kit}，再在后续调用使用该工具", kit=kit)
                             raise DataError("TOOL_NOT_FOUND", "工具未在当前会话中提供")
                         arguments = machine.tools.validate(call.name, call.arguments_json).model_dump(
                             mode="json", exclude_unset=call.name == 'modeling.regression_plan_update'
@@ -578,16 +578,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if hasattr(machine.tools, 'preflight_group'):
                     if any(error.code=='SESSION_SCOPE_MISMATCH' for _,_,error,_ in rejected):
                         raise DataError('SESSION_SCOPE_MISMATCH','本组包含范围外操作，整组未执行')
-                    if not any(error.code in PARAMETER_ERRORS for _,_,error,_ in rejected):
+                    if not any(error.code in PARAMETER_ERRORS or error.code == 'TOOL_KIT_NOT_ENABLED' for _,_,error,_ in rejected):
                         machine.tools.preflight_group(calls)
                 if single and any(name.startswith('experiments.') and error.code == 'TOOL_NOT_FOUND'
                                   for name, _, error, _ in rejected):
                     raise DataError('EXPERIMENT_TOOL_PROTOCOL', '该实验工具不可用，请使用已展开的工具。')
                 retryable_parameter = next((error for name, _, error, _ in rejected
-                                      if single and (error.code == 'TOOL_ARGS_INVALID' and name in unified.READS | unified.WRITES
+                                      if single and (error.code in ('TOOL_ARGS_INVALID','TOOL_KIT_NOT_ENABLED')
                                           or error.code == 'STUDY_PREPARE_INVALID' and name in unified.WRITES)), None)
                 if retryable_parameter:
-                    calls = []
+                    calls = [c for c in calls if c['name'] == ENABLE_KIT and
+                             all(err.code == 'TOOL_KIT_NOT_ENABLED' for _,_,err,_ in rejected)]
                 needs_plan = not OPEN_ACCESS and len([call for call in calls if call["name"] not in READ_TOOLS]) >= 2 and not _authorized(state)
                 if needs_plan and hasattr(machine.tools, 'authorizes_modeling_plan'):
                     needs_plan = not machine.tools.authorizes_modeling_plan(content, calls)
@@ -600,20 +601,22 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     reasoning_by_round[row["id"]] = reply.reasoning_content
                 for name, arguments, error, elapsed in rejected:
                     summary = safe_error(error)
-                    if error.code == 'TOOL_KIT_NOT_ENABLED':
-                        # This message was assembled above from the closed kit names.
-                        summary['detail'] = error.payload.detail
                     yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
-                if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
-                    if correction_used:
-                        detail = retryable_parameter.payload.detail.rstrip('。')
-                        raise DataError(retryable_parameter.code, detail + '。已保存的草稿保持不变。',
-                                        **retryable_parameter.payload.context) from retryable_parameter
+                if retryable_parameter and retryable_parameter.code in ('TOOL_ARGS_INVALID', 'TOOL_KIT_NOT_ENABLED'):
+                    if correction_used or write_attempted or any(
+                            err.code not in ('TOOL_ARGS_INVALID', 'TOOL_KIT_NOT_ENABLED')
+                            or err.payload.detail == '模型不得提供服务端操作身份或授权上下文'
+                            for _, _, err, _ in rejected):
+                        yield from parameter_reply(retryable_parameter)
+                        return
                     correction_used = True
-                    detail = parameter_answer(retryable_parameter) if retryable_parameter.payload.context.get('fields') else retryable_parameter.payload.detail
-                    correction = '上一组工具参数未通过校验，未执行。仅重试一次，请按字段修正：' + detail
-                    calls = None
-                    continue
+                    detail = parameter_answer(retryable_parameter)
+                    if retryable_parameter.payload.detail.startswith('请勿将 experiment_task_id 当作实验编号。'):
+                        detail = retryable_parameter.payload.detail
+                    correction = '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail
+                    if not calls:
+                        calls = None
+                        continue
                 if retryable_parameter and retryable_parameter.code == 'STUDY_PREPARE_INVALID':
                     yield from study_rejected(retryable_parameter.payload.detail)
                     return
@@ -720,6 +723,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 machine.state = State.CALL_TOOL
                 if getattr(machine, 'control', None) is not None:
                     yield 'progress', {'phase': 'tool', 'tool': call['name']}
+                write_attempted |= call['name'] not in READ_TOOLS
                 step, error = machine._execute(row, call)
                 if call['name'] == ENABLE_KIT and not error:
                     enabled_kits.add(call['arguments']['kit'])

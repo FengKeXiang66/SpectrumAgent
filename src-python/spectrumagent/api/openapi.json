@@ -16735,6 +16735,21 @@
       },
       "ExperimentConfig": {
         "properties": {
+          "resample_method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "linear",
+                  "spline"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resample Method"
+          },
           "schema_version": {
             "type": "integer",
             "const": 1,

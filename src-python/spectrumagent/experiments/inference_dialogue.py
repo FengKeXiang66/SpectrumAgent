@@ -292,7 +292,7 @@ class InferenceDialogue:
 
     def prepare_csv(self, owner, table_id, model_id=None, *, check=None):
         from spectrumagent.csv_store.store import CsvStore
-        from .csv_inference import align_indices
+        from .csv_inference import alignment
         from .csv_training import wavelengths
 
         if self.service.has_active(owner):
@@ -315,7 +315,7 @@ class InferenceDialogue:
                         model = archive.model_metadata(item['model_id'],check=check)
                         if model['neighborhood'] != 1 or model['input_stage'] not in ('roi_images','spectra'):
                             continue
-                        align_indices(axis, model['wavelengths_nm'])
+                        alignment(axis, model['wavelengths_nm'], model.get('resample_method'))
                     except (DataError,OSError,ValueError,KeyError):
                         continue
                     model_id = item['model_id']
@@ -612,6 +612,9 @@ class InferenceDialogue:
                 view['presentation']['todo'] = view['question']
                 return view
             view['plan'] += f"\n已核验 {len(reviewed['files'])} 个输入文件；模型SHA-256：{reviewed['model_sha256']}。"
+            if config.input.kind == 'csv':
+                from .inference_presentation import show_resampling
+                show_resampling(view, reviewed)
             excluded = reviewed['excluded_files']
             if excluded:
                 view['plan'] += f'\n按范围排除 {len(excluded)} 幅。' + '\n' + '\n'.join(

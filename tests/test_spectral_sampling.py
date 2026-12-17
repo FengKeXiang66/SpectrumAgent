@@ -227,3 +227,25 @@ def test_download_unlabelled_project_csv(application,tmp_path):
         assert set(npz.files)=={'X','source_name'}
         assert npz['source_name'].shape==(2,)
         np.testing.assert_array_equal(npz['X'],[[1.,2.],[3.,4.]])
+
+
+def test_failed_sampling_releases_slot_and_recovers_old_orphan(saved):
+    from backend.database import connect_database
+    app, service, caller, *_ = saved
+    sampling = service.sampling
+    bad = sampling.prepare(caller, SamplingDraft(method='eroded_mean', radius=20))
+    with pytest.raises(DataError) as err:
+        sampling.action(caller, confirm(bad))
+    assert err.value.code == 'EXTRACTION_INSUFFICIENT'
+    with connect_database(service.database) as db:
+        assert not db.execute('SELECT 1 FROM configuration_draft_active').fetchone()
+        db.execute('INSERT INTO configuration_draft_active SELECT project_id,session_id,draft_id FROM csv_user_operation WHERE session_id=?', (caller.session_id,))
+    good = sampling.action(caller, Update(kind='sampling_update', review_token=bad['review_token'],
+                                          spec=SamplingDraft(method='region_mean')))
+    sampling.action(caller, confirm(good))
+    for _ in range(600):
+        card = sampling.read(caller)['card']
+        if card['status'] != 'running':
+            break
+        time.sleep(.05)
+    assert card['status'] == 'succeeded' and service.store.read(card['table_id']).X.size, card

@@ -183,7 +183,8 @@ class DatasetIntake:
             ready = {row[0] for row in db.execute(
                 'SELECT c.cube_id FROM annotation_confirmation_state c '
                 'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
-                'JOIN annotation_version v ON v.id=c.annotation_version_id WHERE v.labeled_pixels>0')}
+                'JOIN annotation_version v ON v.id=c.annotation_version_id WHERE v.labeled_pixels>0 '
+                'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)')}
         state['ready_ids'] = [cube for cube in state['imported_ids'] if cube in ready]
 
     def card(self, state):
@@ -335,7 +336,7 @@ class DatasetIntake:
                 state['imported_ids'].append(cube)
             with connect_database(self.database) as db:
                 confirmed = db.execute('SELECT 1 FROM annotation_confirmation_state c JOIN annotation_draft d ON d.cube_id=c.cube_id '
-                                       'WHERE c.cube_id=? AND c.draft_revision=d.revision', (cube,)).fetchone()
+                                       'WHERE c.cube_id=? AND c.draft_revision=d.revision AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)', (cube,)).fetchone()
             if confirmed and cube not in state['ready_ids']:
                 state['ready_ids'].append(cube)
             persist()
@@ -455,7 +456,7 @@ class DatasetIntake:
                 else:
                     with connect_database(self.database) as db:
                         from spectrumagent.projects import current
-                        targets = [r[0] for r in db.execute('SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? ORDER BY d.rowid', (current(db),))]
+                        targets = [r[0] for r in db.execute('SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY d.rowid', (current(db),))]
                 from spectrumagent.agent.authorization import dataset_references
                 if DATASET_REF.search(content):
                     catalog = [{'id': row['id'], 'ref': f'D{index}'}

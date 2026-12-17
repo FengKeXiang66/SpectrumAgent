@@ -175,6 +175,11 @@ def majority(row, classes):
     return winner if winner is not None and row['counts'].get(winner,0)>0 else None
 
 
+def resampling_label(methods):
+    labels = {None: '未执行（精确匹配）', 'linear': '线性插值（linear）', 'spline': '样条插值（spline）'}
+    return '、'.join(labels[m] for m in dict.fromkeys(methods))
+
+
 def render_report(result, config, companions):
     classes = result['classes']
     counts, reasons = Counter(), Counter()
