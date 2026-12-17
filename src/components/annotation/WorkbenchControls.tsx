@@ -61,7 +61,7 @@ export function Popup({ title, icon, children, className = '', label = true, act
 export function Sheet({ title, close, children }: { title: string; close(): void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} className="aw-sheet" aria-label={title} onCancel={close}>
+  return <dialog ref={ref} className="aw-sheet" aria-label={title} onCancel={event=>{event.preventDefault();close();}}>
     <header><h3>{title}</h3><button onClick={close}>关闭</button></header>
     {children}
   </dialog>;

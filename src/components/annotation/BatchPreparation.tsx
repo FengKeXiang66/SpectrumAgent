@@ -1,4 +1,5 @@
-import QuickAnnotation from './QuickAnnotation.tsx';
+import { annotations } from './api.ts';
+import { FolderOptions, SampleOptions, freezeSamples, oversizedImage, useCatalog, useFolderPlan, useSamples, type Source } from './QuickAnnotation.tsx';
 import EvaluationDialog from './EvaluationDialog.tsx';
 import StandardDialog from './StandardDialog.tsx';
 import ReferenceDialog from './ReferenceDialog.tsx';
@@ -10,20 +11,25 @@ import type { AnnotationLevel } from './annotationLevels.ts';
 import { describeAnnotationError, type Label, type SamView } from './types.ts';
 
 type Props = { id: string; records: (DatasetReference & {shape?:[number,number,number]})[]; projectId?: string; level: AnnotationLevel; compact?: boolean;
-  quickRecords?: Props['records']; closeQuick?(): void; onFolderLabels?():void;
+  version?: string; onStarting?(value:boolean):void; onFolderLabels?():Promise<void>; overview?: boolean;
   view: SamView | null; labels: Label[]; disabled: boolean; blocked: boolean;
-  onJob(job: PreparationJob, started?: boolean): void; following?: boolean; onFollow?(): void; onNavigate(id: string, method: 'sam' | 'superpixels'): void };
+  onJob(job: PreparationJob, started?: boolean): void; following?: boolean; previewCube?: string; onFollow?(): void; onNavigate(id: string, method: 'sam' | 'superpixels'): void };
 const statusText = { queued: '等待串行队列', running: '正在准备', canceling: '正在停止', canceled: '已停止',
   completed: '准备结束', failed: '准备失败', interrupted: '上次准备已中断', empty: '尚未准备' };
 
-export default function BatchPreparation({ id, quickRecords, closeQuick, onFolderLabels, records, projectId, level, compact, view, labels, disabled, blocked, onJob, onNavigate, onFollow, following }: Props) {
-  const [job, setJob] = useState<PreparationJob | null>(null), [scope, setScope] = useState('current');
+export default function BatchPreparation({ id, version, onStarting, onFolderLabels, records, projectId, level, compact, view, labels, disabled, blocked, onJob, onNavigate, onFollow, following, previewCube, overview }: Props) {
+  const [job, setJob] = useState<PreparationJob | null>(null), [chosenScope, setScope] = useState('');
+  const [custom,setCustom] = useState(new Set([id]));
+  const [attached,setAttached]=useState(false);
   const [loading, setLoading] = useState(true), [working, setWorking] = useState(false), [error, setError] = useState('');
   const [progressError, setProgressError] = useState('');
   const [standard,setStandard]=useState<string>();
   const [evaluating,setEvaluating] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
-  const [source, setSource] = useState<'direct' | 'project' | 'standard'>('direct');
+  const [refineEdges, setRefineEdges] = useState(true);
+  const [angleLimit, setAngleLimit] = useState(15);
+  const [showResults, setShowResults] = useState(false);
+  const [chosenSource, setSource] = useState<Source>();
   const configured = useRef(false);
   const [models, setModels] = useState<AutoModel[]>([]), [modelId, setModelId] = useState('');
   const [mapping, setMapping] = useState<Record<string, string>>({});
@@ -35,17 +41,35 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
   const unmapped = model?.classes.some(c => !labels.some(label => label.id === mapping[c.id]));
   const missingArchive = level==='L2' && !!modelId && !model;
   const method = level === 'L2' ? 'sam' : 'superpixels';
-  const locked = disabled || blocked || loading || working || running;
-  const scopeIds = scope === 'current' ? [id] : records.map(item => item.id);
-  const oversized = method === 'sam' ? records.filter(r => {
-    const shape = 'dataset' in r ? r.dataset.shape : r.shape;
-    return (scope !== 'current' || r.id === id) && shape &&
-      (Math.max(shape[0],shape[1]) > 4096 || shape[0]*shape[1] > 1_000_000);
-  }) : [];
-  const skipped = new Set(oversized.map(r=>r.id));
-  const included = scopeIds.filter(key => !skipped.has(key));
-  const overLimit = scopeIds.length > 1000;
+  const auto = level === 'L2';
   const labelKey = labels.map(label => label.id).join(',');
+  const {catalog,refresh} = useCatalog(id,records,auto && !!projectId && !running,
+    JSON.stringify([projectId,labelKey,version,job?.job_ref,job?.status]));
+  const samples = useSamples(catalog);
+  const suggested:Source = catalog?.folder ? 'folder' : samples.ready ? 'project' : 'direct';
+  const source = chosenSource ?? (modelId ? 'direct' : suggested);
+  const folderMode = auto && source === 'folder';
+  const remaining = records.filter(r=>{
+    const state=catalog?.states[r.id];
+    return state==='new' || state==='pending' || (folderMode && state==='retry');
+  });
+  const defaultScope = records.length>1 && catalog && !catalog.error && (!compact || remaining.length) ? 'remaining' : 'current';
+  const scope = auto ? chosenScope || defaultScope : chosenScope==='all' ? 'all' : 'current';
+  const selected = scope==='current' ? records.filter(r=>r.id===id) : scope==='remaining' ? remaining
+    : scope==='custom' ? records.filter(r=>custom.has(r.id)) : records;
+  const oversized = auto ? selected.filter(oversizedImage) : [];
+  const skipped = new Set(oversized.map(r=>r.id));
+  const includedRows = selected.filter(r => !skipped.has(r.id) && (!folderMode || catalog?.directories?.[r.id]));
+  const included = includedRows.map(r => r.id);
+  const overLimit = selected.length > 1000;
+  const recordIds = new Set(records.map(row => row.id));
+  const navigable = showResults && !following ? recordIds : null;
+  // The retry endpoint always replays the original receipt, including any
+  // failed targets now outside the overview's filtered scope.
+  const retryOutsideScope = overview && job?.items.some(row => row.status !== 'ready' && !recordIds.has(row.cube_id));
+  const loadingCatalog = auto && !!projectId && !catalog && !running;
+  const locked = disabled || blocked || loading || working || running || loadingCatalog;
+  const folder = useFolderPlan(catalog,included,folderMode && !running);
   const receive = (value: PreparationJob, started = false) => {
     receiptVersion.current++;
     setProgressError(''); setJob(value); callbacks.current.onJob(value, started);
@@ -87,6 +111,7 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
     return () => { stopped = true; mounted.current = false; };
   }, [id, projectId, labelKey]);
   useEffect(() => {
+    if (!running) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       // A start, stop or retry may return before an older progress read.
@@ -97,24 +122,27 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
       } catch (e) {
         if (!stopped && version === receiptVersion.current) setProgressError(describeAnnotationError(e));
       }
-      if (!stopped) timer = setTimeout(poll, running ? 500 : 1200);
+      if (!stopped) timer = setTimeout(poll, 350);
     };
-    // Also discover tasks started from another workbench window.
-    timer = setTimeout(poll, running ? 350 : 2500);
+    timer = setTimeout(poll, 350);
     return () => { stopped = true; clearTimeout(timer); };
   }, [id, running]);
 
   const perform = async (action: () => Promise<PreparationJob>, started = false) => {
     if (operation.current) return;
-    operation.current = true; setWorking(true); setError('');
+    operation.current = true; setWorking(true); setError(''); if(started)onStarting?.(true);
     try { const value = await action(); if (mounted.current) receive(value, started); }
     catch (e) {
       if (mounted.current) {
         setError(describeAnnotationError(e));
+        if(started)refresh();
         try { const current = await preparation.read(id); if (mounted.current) receive(current); } catch { /* Original error remains. */ }
       }
-    } finally { operation.current = false; if (mounted.current) setWorking(false); }
+    } finally { operation.current = false; if (mounted.current) { setWorking(false); if(started)onStarting?.(false); } }
   };
+  const inlineSamples = auto && source==='project' && !modelId && samples.selected.length>0 &&
+    samples.selected.every(row => row.object_id.trim()) && samples.selected.length<=256 &&
+    included.every(key=>['new','pending'].includes(catalog?.states[key]??''));
   const start = (resegment = false, reference_id?:string, targets?:string[]) => {
     if (locked || missingArchive || level === 'L0' || overLimit || !included.length || (method === 'sam' && !view)) return;
     if (resegment && (!included.includes(id) || !window.confirm(
@@ -123,17 +151,31 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
       try { localStorage.setItem(`spectrum.annotation.auto.${projectId}`, JSON.stringify({ modelId, mapping, radius, density, minimum })); }
       catch { /* Optional preferences. */ }
     }
-    void perform(() => preparation.start(id, { request_id: crypto.randomUUID(), cube_ids: targets ?? (resegment ? [id] : included), method,
-      ...(method === 'sam' && view ? { sam: { ...(reference_id ? {reference_id} : {}), ...(resegment ? {resegment:true} : {}), revision: 0, view, model_id: modelId || null,
-        class_mapping: modelId ? mapping : {}, edge_trim_radius: radius, points_per_side: density, min_pixels: minimum } } : {}) }), true);
+    void perform(async () => {
+      let folder_batch:string|undefined;
+      if(!resegment && folderMode) {
+        if(!folder.plan || !folder.request || folder.error)throw new Error('请重新核对目录对应关系');
+        const receipt = await annotations.importTreeApply({...folder.request,preview_token:folder.plan.preview_token});
+        folder_batch = receipt.batch_id;
+        setAttached(true);
+        await onFolderLabels?.();
+      }
+      if(!resegment && inlineSamples && !reference_id) reference_id=await freezeSamples(id,samples,included,refineEdges,angleLimit);
+      const result = await preparation.start(id, { request_id: crypto.randomUUID(),
+        cube_ids: targets ?? (resegment ? [id] : included), method, ...(folder_batch ? {folder_batch} : {}),
+        ...(method === 'sam' && view ? { sam: { ...(reference_id ? {reference_id} : {}), ...(resegment ? {resegment:true} : {}),
+          revision: 0, view, model_id: modelId || null, class_mapping: modelId ? mapping : {},
+          edge_trim_radius: radius, points_per_side: density, min_pixels: minimum } } : {}) });
+      setAttached(false);
+      return result;
+    }, true);
   };
   const ready = job?.items.filter(row => row.status === 'ready') ?? [];
   const current = job?.items.find(row => row.cube_id === job.current_cube_id);
-  const next = ready.find(row => row.cube_id === id) ?? ready.find(row => records.some(r => r.id === row.cube_id));
+  const next = ready.find(row => row.cube_id === id) ?? ready.find(row => recordIds.has(row.cube_id));
   const processed = job?.processed_count ?? 0, total = job?.total ?? 0;
-  const auto = level === 'L2';
   const canStart = !locked && !missingArchive && !overLimit && !!included.length &&
-    (!auto || (!!view && !unmapped));
+    (!auto || (!!view && !unmapped && (!folderMode || (!!folder.plan && !folder.error))));
   const setArchive = (value: string) => {
     setModelId(value);
     setMapping(defaultClassMapping(models.find(m => m.id === value)));
@@ -142,33 +184,59 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
   const archiveOptions = models.map(m => <option key={m.id} value={'model:'+m.id}>{m.name}</option>);
   const prepare = () => {
     if (!canStart) return;
-    if (!auto || source === 'direct') start();
+    if (!auto || source === 'direct' || folderMode || inlineSamples) start();
     else if (source === 'standard') setStandard('choose');
     else { setStandard(undefined); setReferencesOpen(true); }
   };
-  const action = !auto ? '提前生成超像素' : source === 'project' ? '选择项目参考谱' :
-    source === 'standard' ? '打开外部标准光谱库' : compact ? '更新区域与推荐' : '开始自动标注';
+  const action = !auto ? '提前生成超像素' : source === 'project' && !inlineSamples ? '核对人工样本' :
+    source === 'standard' ? '打开外部标准光谱库' :
+    (inlineSamples && samples.fresh.length ? '授权并标注' : compact && scope==='current' ? '更新区域与推荐' : '开始自动标注') +
+      (scope==='current' || !included.length || overLimit ? '' : ' '+included.length+' 张');
   const settings = level !== 'L0' && <div className="aw-setup">
-    {auto && !compact && <p className="aw-intro">自动找出物体，可靠的类别会直接标在画布上。检查结果后一次确认保存。</p>}
+    {auto && !compact && <p className="aw-intro">边界清晰、每个文件夹只含一类时，建议按文件夹名称标注。边界不清或同图多类时，先人工勾画并确认保存样本，再选「人工标注样本」处理剩余图片。核查结果后点击「确认保存」。</p>}
+    {loadingCatalog && <p role="status">正在识别图片和类别来源…</p>}
+    {auto && catalog?.error && <p role="alert">无法识别剩余图片。{catalog.error}<button onClick={refresh}>重新识别</button></p>}
     <label>处理范围<select aria-label="处理范围" value={scope} disabled={locked} onChange={e => setScope(e.target.value)}>
-      <option value="current">仅当前图片</option>
+      {auto && records.length>1 && <option value="remaining" disabled={!!catalog?.error}>剩余未标注图片（{remaining.length} 张）</option>}
+      <option value="current">仅当前图片{overview ? ' · ' + records.find(r=>r.id===id)?.display_name : ''}</option>
       {records.length > 1 && <option value="all">全部 {records.length} 张图片</option>}
+      {auto && records.length>1 && <option value="custom">自定义选择（{records.filter(r=>custom.has(r.id)).length} 张）</option>}
     </select></label>
+    {scope==='custom' && <div className="aq-list">{records.map(r=><label key={r.id}>
+      <input type="checkbox" checked={custom.has(r.id)} disabled={locked} onChange={e=>{
+        const next=new Set(custom);
+        if(e.target.checked)next.add(r.id);else next.delete(r.id);
+        setCustom(next);
+      }}/>{r.display_name || ('dataset' in r?r.dataset.name:r.id)}</label>)}</div>}
     {auto && <>
       <label>类别来源<select aria-label="类别来源" disabled={locked}
         value={source === 'direct' && modelId ? 'model:'+modelId : source}
         onChange={e => {
           const value = e.target.value;
           if (value === 'project' || value === 'standard') setSource(value);
-          else { setSource('direct'); setArchive(value === 'direct' ? '' : value.slice(6)); }
+          else { setSource(value==='folder'?'folder':'direct'); setArchive(value.startsWith('model:') ? value.slice(6) : ''); }
         }}>
         {missingArchive && <option value={'model:'+modelId} disabled>原归档不可用</option>}
-        <option value="direct">生成后手动指定</option>
-        <option value="project">项目参考谱</option>
+        <option value="folder">按文件夹名称{catalog?.folder ? '（推荐）':''}</option>
+        <option value="project">人工标注样本{suggested==='project'?'（推荐）':''}</option>
         <option value="standard">外部标准光谱库</option>
         {!!models.length && <optgroup label="归档分类模型">{archiveOptions}</optgroup>}
+        <option value="direct">仅分割，手动指定类别</option>
       </select></label>
-      {source !== 'direct' && (models.length > 0 || missingArchive) && <label>联合模型
+      {folderMode && <FolderOptions folder={folder} labels={labels} locked={locked}/>}
+      {source==='project' && <>
+        <label><input type="checkbox" disabled={locked} checked={refineEdges} onChange={e=>setRefineEdges(e.target.checked)}/>
+          用超像素和样本光谱修整 SAM 边缘</label>
+        {!modelId && <label>光谱角上限<select aria-label="光谱角上限" disabled={locked} value={angleLimit} onChange={e=>setAngleLimit(Number(e.target.value))}>
+          {[5,8,10,12,15,20,25,30].map(n=><option key={n} value={n}>{n}°{n===15?'（默认）':''}</option>)}
+          <option value={0}>严格核查（按样本校准）</option>
+        </select></label>}
+        <p className="annotation-hint">{refineEdges ? '仅收窄与周围背景更接近的未核查边缘。' : '保留 SAM 轮廓及当前去边设置。'}
+          {!modelId && angleLimit ? <>最小光谱角 ≤ {angleLimit}° 时预填最接近的类别，超过上限则留空。角度越小越相似，保存前可改类。</> :
+            '样本差异大时仍可查看最接近的类别，需逐区确认。'}</p>
+      </>}
+      {source==='project' && !modelId && <SampleOptions samples={samples} locked={locked}/>}
+      {(source==='project'||source==='standard') && (models.length > 0 || missingArchive) && <label>联合模型
         <select disabled={locked} value={modelId ? 'model:'+modelId : ''} onChange={e=>setArchive(e.target.value.slice(6))}>
           {missingArchive && <option value={'model:'+modelId} disabled>原归档不可用</option>}
           <option value="">不使用归档模型</option>{archiveOptions}
@@ -181,14 +249,20 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
     {overLimit && <p className="annotation-warning">每批最多 1000 张，请缩小范围。</p>}
     {!!oversized.length && <details className="annotation-warning"><summary>超出 SAM 尺寸限制，将跳过 {oversized.length} 张</summary>
       {oversized.map(r=><p key={r.id}>{r.display_name || ('dataset' in r ? r.dataset.name : r.id)}</p>)}</details>}
-    {auto && <p className="aw-source-note">{source === 'standard' ? '导入或选择标准库，用本机样品验证后再推荐。' :
+    {auto && scope==='remaining' && records.length>remaining.length && <p className="annotation-hint">
+      已跳过 {records.length-remaining.length} 张已保存、有修改或不符合条件的图片。{!remaining.length && '请切换处理范围或继续核查。'}</p>}
+    {folderMode && selected.length>included.length && scope!=='remaining' && <p className="annotation-hint">仅处理可安全赋类的 {included.length} 张，已有标注和核查进度保留。</p>}
+    {auto && !folderMode && !inlineSamples && <p className="aw-source-note">{source === 'standard' ? '导入或选择标准库，用本机样品验证后再推荐。' :
       source === 'project' ? '使用已确认保存的样品，给其他图片推荐类别。' :
         model ? '核对模型类别与项目标签的对应关系后开始。' :
           compact ? '更新后由你指定类别。如需保留光谱推荐，请先选择对应来源。' :
             '有已标注样品或标准库时，可切换类别来源获取推荐。'}</p>}
-    <button className="annotation-primary aw-start-button" disabled={!canStart} onClick={prepare}>{action}</button>
+    {source==='project' && auto && (inlineSamples || !included.length) && <button className="aw-link" disabled={locked}
+      onClick={()=>{setStandard(undefined);setReferencesOpen(true);}}>管理样本与授权</button>}
+    {attached && !working && <p className="annotation-hint">目录类别已关联，可在数据页撤销。</p>}
+    <button className="annotation-primary aw-start-button" disabled={!canStart} onClick={prepare}>{working && !running ? '正在准备…' : action}</button>
     <div className="aw-secondary">
-      {auto && <details><summary>生成设置</summary>
+      {auto && <details><summary>高级设置</summary>
         <div className="annotation-auto-controls">
           <label>去边宽度<select value={radius} disabled={locked} onChange={e => setRadius(Number(e.target.value))}>
             {[0,1,2,3,5,10].map(n => <option key={n} value={n}>{n ? `${n} 像素` : '关闭'}</option>)}</select></label>
@@ -197,25 +271,22 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
           <label>最小区域<select value={minimum} disabled={locked} onChange={e => setMinimum(Number(e.target.value))}>
             {[4,16,64,256].map(n => <option key={n} value={n}>{n} 像素</option>)}</select></label>
         </div>
-        <p className="annotation-hint">沿用画布波段与拉伸设置。最长边 4096，最多 100 万像素。更换模型后可更新未核查的推荐。</p>
+        <p className="annotation-hint">{overview ? '使用首张图片的自动伪彩波段和拉伸设置。' : '沿用画布波段与拉伸设置。'}最长边 4096，最多 100 万像素。更换模型后可更新未核查的推荐。</p>
         <p className="annotation-hint">重新分割会开启新一轮核查，不带入已有参考谱。</p>
         <button disabled={locked || missingArchive || overLimit || !view || !included.includes(id) || !!unmapped}
           onClick={()=>start(true)}>重新分割本图</button>
+        <button className="aw-link" disabled={locked} onClick={()=>setEvaluating(true)}>物体评估</button>
       </details>}
-      <button className="aw-link" disabled={disabled || blocked || loading || working} onClick={()=>setEvaluating(true)}>物体评估</button>
     </div>
   </div>;
   return <section className={'annotation-preparation' + (compact ? ' aw-compact' : '')} aria-label="批量准备与进度">
-    {quickRecords && closeQuick && view && <QuickAnnotation key={JSON.stringify([projectId,id,quickRecords.map(r=>r.id),labelKey])}
-      id={id} records={quickRecords} labels={labels} locked={locked} close={closeQuick} view={view}
-      started={(value,folder)=>{receive(value,true);closeQuick();callbacks.current.onNavigate(id,'sam');if(folder)onFolderLabels?.();}}/>}
     {missingArchive && !loading && <p className="annotation-warning" role="alert">
       上次选择的归档模型已不可用。请在类别来源中另选模型，或
       <button disabled={locked} onClick={()=>{setArchive('');}}>取消归档参与</button>
       后重新核对范围。已有人工决定保留。
     </p>}
     {evaluating && <EvaluationDialog key={JSON.stringify([id,projectId])} id={id}
-      records={records.filter(r=>scopeIds.includes(r.id)).map(r=>({id:r.id,name:r.display_name || ('dataset' in r?r.dataset.name:r.id)}))}
+      records={selected.map(r=>({id:r.id,name:r.display_name || ('dataset' in r?r.dataset.name:r.id)}))}
       search={view?{view,revision:0,model_id:model?.id,class_mapping:model?mapping:{},
         edge_trim_radius:radius,min_pixels:minimum,points_per_side:density}:null}
       close={()=>setEvaluating(false)} />}
@@ -223,38 +294,44 @@ export default function BatchPreparation({ id, quickRecords, closeQuick, onFolde
       id={id} labels={labels} close={()=>setStandard(undefined)}
       useVersion={token=>{setStandard(token);setReferencesOpen(true);}}/>}
     {referencesOpen && level==='L2' && <ReferenceDialog key={JSON.stringify([projectId,id,included,modelId,mapping])}
-      id={id} labels={labels} targets={records.filter(r=>included.includes(r.id)).map(r=>({id:r.id,name:r.display_name || ('dataset' in r?r.dataset.name:r.id)}))}
-      standard={standard} archive={model?.name} locked={locked} close={()=>setReferencesOpen(false)}
+      id={id} labels={labels} targets={includedRows.map(r=>({id:r.id,name:r.display_name || ('dataset' in r?r.dataset.name:r.id)}))}
+      standard={standard} refineEdges={refineEdges} angleLimit={modelId ? undefined : angleLimit} archive={model?.name} locked={locked} close={()=>{setReferencesOpen(false);refresh();}}
       start={(token,ids)=>{setReferencesOpen(false);start(false,token,ids);}}/>}
-    {compact || running
+    {!following && (compact || running
       ? <details key={running ? 'active' : 'settings'}><summary>{auto ? '更新推荐与生成设置' : '批量准备与评估'}</summary>{settings}</details>
-      : settings}
-    {job?.job_ref && (running || total > 1 || ready.length < total || job.error || (next && next.cube_id !== id)) && <div className="annotation-preparation-progress" role="status" aria-live="polite">
+      : settings)}
+    {job?.job_ref && (following || running || total > 1 || ready.length < total || job.error || (next && next.cube_id !== id)) && <div className="annotation-preparation-progress" role="status" aria-live="polite">
       <div className="annotation-preparation-actions"><strong>{job.method === 'sam' ? 'SAM 自动选区' : '超像素'} · {statusText[job.status]}</strong>
         <span>已处理 {processed} / {total} 张 · {job.method === 'sam' ? '检出' : '就绪'} {job.ready_count ?? 0}{job.method === 'sam' ? ` · 未检出 ${job.empty_count ?? 0}` : ''} · 失败 {job.failed_count ?? 0}</span>
         {running ? <button disabled={working || job.status === 'canceling'} onClick={() => { void perform(() => preparation.cancel(id, job.job_ref!)); }}>
-          {job.status === 'canceling' ? '正在停止…' : '停止准备'}</button> : ready.length < total && <button disabled={disabled || blocked || working}
-            onClick={() => { void perform(() => preparation.retry(id, job.job_ref!), true); }}>重试未就绪项</button>}
+          {job.status === 'canceling' ? '正在停止…' : '停止准备'}</button> : !following && ready.length < total && (retryOutsideScope ?
+            <small>上次批次含范围外的未就绪图片，请切换至原范围后重试。</small> : <button disabled={disabled || blocked || working}
+            onClick={() => { void perform(() => preparation.retry(id, job.job_ref!), true); }}>重试未就绪项</button>)}
         {running && onFollow && <button onClick={onFollow}>跟随进度</button>}
-        {next && next.cube_id !== id && <button disabled={disabled || blocked || working} onClick={() => callbacks.current.onNavigate(next.cube_id, job.method!)}>核对已就绪图片</button>}
+        {!following && next && next.cube_id !== id && <button disabled={disabled || blocked || working} onClick={() => callbacks.current.onNavigate(next.cube_id, job.method!)}>核对已就绪图片</button>}
       </div>
       <progress aria-label="批量准备进度" max={Math.max(1, total)} value={processed} />
       {current && !following && <p>当前图片 {current.display_name}{job.detail ? ` · ${job.detail.phase} · ${job.detail.completed} / ${job.detail.total} 个搜索点` : ''}</p>}
-      {current && following && job.detail && <p>{job.detail.phase} · {job.detail.completed} / {job.detail.total} 个搜索点</p>}
+      {current && following && current.cube_id===previewCube && job.detail && <p>{job.detail.phase} · {job.detail.completed} / {job.detail.total} {job.detail.phase==='核对候选与推荐'?'个区域':'个搜索点'}</p>}
       {job.status === 'canceling' && <p>正在停止 SAM 搜索，或等待当前超像素图片处理结束；已完成结果保留。</p>}
-      {(running || (job.empty_count ?? 0) > 0) && <p className="annotation-hint">{(job.empty_count ?? 0) > 0 ? '未检出区域时可重试，或在「调整标注」中点选物体。' : '请检查物体轮廓，核对类别并保存后才计入区域标注。'}</p>}
+      {!following && (running || (job.empty_count ?? 0) > 0) && <p className="annotation-hint">{(job.empty_count ?? 0) > 0 ? '未检出区域时可重试，或在「调整标注」中点选物体。' : '请检查物体轮廓，核对类别并保存后才计入区域标注。'}</p>}
+      {!running && job.items.some(r=>r.error?.code==='CACHE_MEMORY_BUDGET') &&
+        <p className="annotation-warning">部分图片超过了内存预算。已保存的样本和标注仍保留，可点击「重试未就绪项」。若再次出现，请先关闭占用内存较多的程序。</p>}
       {!running && job.items.some(r=>r.error?.code==='REFERENCE_INVALID') &&
         <p className="annotation-warning">参考来源或目标状态已变化，请回到相应的项目参考谱或外部标准库重新核对范围。</p>}
-      <details><summary>逐图结果与失败原因</summary><ul className="annotation-preparation-results">{job.items.map(row => <li key={row.cube_id}>
+      <details onToggle={event=>setShowResults(event.currentTarget.open)}><summary>逐图结果与失败原因</summary>
+      {showResults && <ul className="annotation-preparation-results">{job.items.map(row => <li key={row.cube_id}>
         <span>{row.display_name} · {({ pending: '等待', processing: '处理中', ready: '可核对', no_candidates: '未检出目标', failed: '失败', not_attempted: '未处理' })[row.status]}
           {row.candidate_count !== undefined ? row.candidate_count === 0 && row.covered_count ? ' · 已有标注覆盖' : ` · ${row.candidate_count} 个候选` : ''}{row.reused_contours?' · 已复用轮廓':''}{row.action==='refreshed'?' · 已更新推荐':''}
           {row.statistics?.at_limit?' · 已达上限，可能漏检':''}{row.cache_notice && ' · '+row.cache_notice}
           {row.error ? ` · ${row.error.detail}` : ''}</span>
-        {['ready','no_candidates'].includes(row.status) && row.cube_id !== id && records.some(r => r.id === row.cube_id) && <button disabled={disabled || blocked || working}
+        {navigable?.has(row.cube_id) && ['ready','no_candidates'].includes(row.status) && row.cube_id !== id && <button disabled={disabled || blocked || working}
           onClick={() => callbacks.current.onNavigate(row.cube_id, job.method!)}>打开核对</button>}
-      </li>)}</ul></details>
+      </li>)}</ul>}</details>
       {job.error && <p role="alert">{job.error.detail}</p>}
     </div>}
-    {(error || progressError) && <p className="annotation-error" role="alert">{error || progressError}<button disabled={working} onClick={() => { void perform(() => preparation.read(id)); }}>重新读取任务</button></p>}
+    {(error || progressError) && <p className="annotation-error" role="alert">{error || progressError}
+      {progressError && !error && <button disabled={working} onClick={() => { void perform(() => preparation.read(id)); }}>重新读取任务</button>}</p>}
+    {(error || progressError)?.includes('有效光谱不足') && <p className="annotation-hint" role="note">请在上方「核对样本与实物编号」里取消勾选提示的样本区域，或重新勾画该区域（只框物体主体，避开暗背景与过曝像素）并确认保存后再试。</p>}
   </section>;
 }

@@ -93,6 +93,9 @@ def test_http_native_and_session_requests_use_different_trusted_bindings(divided
         assert client.get('/api/v1/preprocess/current').json()['members'][0]['cube_id'] in rows[b]['cubes']
         response = client.get(f"/api/v1/datasets/{rows[a]['cubes'][0]}")
         assert response.status_code == 404
+        assert client.get(f"/api/v1/datasets/{rows[a]['cubes'][0]}/open").status_code == 404
+        assert client.post('/api/v1/datasets/import/receipt', json={
+            'project_id': a, 'path': str(rows[a]['images'])}).status_code == 404
         assert 'project_id' not in response.json().get('context', {})
         # Existing chat A stays bound to A even though the desktop is on B.
         response = client.patch(f"/api/v1/agent/sessions/{rows[a]['sid']}/selection", json={'cube_id':rows[b]['cubes'][0]})

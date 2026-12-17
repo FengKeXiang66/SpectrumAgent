@@ -1,5 +1,7 @@
 import type { IntakeCardAction, SendAction } from './ui-actions';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { DatasetReference, CatalogRecord } from '../datasets/types.ts';
+import FolderNameReview from '../annotation/FolderNameReview.tsx';
 import { open } from '@tauri-apps/plugin-dialog';
 import { parseLabelNames, replaceLabelRows, slashLabelParts, splitLabelInput } from './label-names.ts';
 import { annotations } from '../annotation/api';
@@ -19,8 +21,9 @@ export type DataIntake = {
   pairs?: { image_name: string; annotation_name: string; region_count: number; labels: string[] }[];
 };
 
-export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, onExtract }: {
+export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, records, onExtract }: {
   card: DataIntake; active: boolean; enabled: boolean;
+  records?: DatasetReference[];
   projectName?: string; projectId?: string;
   onExtract?():void;
   send: SendAction; edit(text: string): void;
@@ -38,14 +41,18 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   current.current = { active, enabled };
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const canAct = active && enabled && !picking && !deleting;
+  const showReview = active && !!projectId && card.stage === 'imported' && card.imported_count > card.ready_count && !card.annotation_retry;
+  const sources = useMemo(() => showReview ? records?.filter((row): row is CatalogRecord =>
+    'source_path' in row && 'available' in row && row.available === true) : undefined, [records, showReview]);
+  const [loadedProject, setLoadedProject] = useState('');
   useEffect(() => {
-    if (!active || !labelForm || !projectId) return;
+    if (!active || (!labelForm && !showReview) || !projectId) return;
     let current = true;
     void annotations.labels(projectId).then(schemas => {
-      if (current) setProjectLabels(schemas.flatMap(schema => schema.labels));
+      if (current) { setProjectLabels(schemas.flatMap(schema => schema.labels)); setLoadedProject(projectId); }
     }).catch(failure => { if (current) setError(describeAnnotationError(failure)); });
     return () => { current = false; };
-  }, [active, labelForm, projectId]);
+  }, [active, labelForm, projectId, showReview, card.id]);
   useEffect(() => {
     if (nextFocus.current !== null) {
       labelInputs.current[nextFocus.current]?.focus();
@@ -144,7 +151,17 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       {!!card.labels?.length && <p role="status">标签类别已就绪：{card.labels.map(label => label.name).join('、')}</p>}
       {retryPaired ? <p className="draft-todo"><strong>标签已补齐，请点击“重新接入标注”挂接已配对的 ROI 标注。</strong></p> : remaining > 0 && <p className="draft-todo">{card.labels?.length
         ? '点击“开始数据标注”进入工作台，自动生成区域后核查类别并确认保存。保存后可配置分类训练或采样提取为轻数据（CSV / NPZ）。'
-        : '先创建标签类别，再点击“开始数据标注”进入工作台。'}</p>}
+        : '边界清晰且每个文件夹只有一类时，可按文件夹名称标注。边界不清时，先人工标注并保存样本，再用 SAM 和样本光谱处理剩余图片。'}</p>}
+      {projectId && loadedProject === projectId && !!sources?.length && !labelForm &&
+        <FolderNameReview key={projectId} records={sources} labels={projectLabels} disabled={!canAct}
+          confirm={async names => {
+            await send({kind:'intake_create_labels', intake_id:card.id, names});
+            if (!live.current) return;
+            const palette = (await annotations.labels(projectId)).flatMap(schema => schema.labels);
+            setProjectLabels(palette);
+            if (!names.every(name => palette.some(label => label.name.toLowerCase() === name.toLowerCase())))
+              throw new Error('部分标签未创建，请核对对话中的提示。');
+          }}/>}
       {!retryPaired && remaining > 0 && <p>创建标签只准备类别名称。核查并确认保存后，才计入已保存区域标注。</p>}
       <div className="work-actions">
         {card.ready_count > 0 && <button className={retryPaired ? undefined : 'draft-primary'} disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}

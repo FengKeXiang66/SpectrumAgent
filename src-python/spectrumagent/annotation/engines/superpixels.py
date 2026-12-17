@@ -142,11 +142,12 @@ def spectral_statistics(dataset, segments, block_size):
     squares = np.zeros_like(sums)
     counts = np.zeros(count_segments, dtype=np.int64)
     for l0, l1, block in row_blocks(dataset, block_size):
-        ids = segments[l0:l1].ravel()
+        # bincount needs platform-width indices for every band. Convert once.
+        ids = segments[l0:l1].ravel().astype(np.intp, copy=False)
         spectra = block.reshape(-1, bands)
         counts += np.bincount(ids, minlength=count_segments)
         for band in range(bands):
-            values = spectra[:, band]
+            values = np.ascontiguousarray(spectra[:, band])
             sums[:, band] += np.bincount(ids, weights=values, minlength=count_segments)
             squares[:, band] += np.bincount(ids, weights=values * values, minlength=count_segments)
         del values, spectra, block
@@ -170,7 +171,11 @@ def boundary_ratio(zscore5, segments):
         left, right = (slice(None, -1), slice(1, None))
         a = (left, slice(None)) if axis == 0 else (slice(None), left)
         b = (right, slice(None)) if axis == 0 else (slice(None), right)
-        distances = np.sum((zscore5[a].astype(np.float64) - zscore5[b]) ** 2, axis=2)
+        difference = zscore5[a].astype(np.float64)
+        difference -= zscore5[b]
+        np.square(difference, out=difference)
+        distances = np.sum(difference, axis=2)
+        del difference
         crossing = segments[a] != segments[b]
         for i, mask in enumerate((~crossing, crossing)):
             sums[i] += float(distances[mask].sum(dtype=np.float64))
@@ -194,9 +199,18 @@ def refine(feature, original, counts, d_s, tau, params):
     next_id = int(original.max()) + 1
     children = {}
     target_half = original.size / params.n_segments / 2
+    boxes = None
+    if len(triggers) > 4:
+        from scipy.ndimage import find_objects
+        # find_objects treats zero as background. Shift so block zero participates.
+        boxes = find_objects(original.astype(np.int32, copy=False) + 1, max_label=len(counts))
     for parent in triggers:
-        rows, cols = np.nonzero(original == parent)
-        l0, l1, s0, s1 = rows.min(), rows.max()+1, cols.min(), cols.max()+1
+        if boxes is None:
+            rows, cols = np.nonzero(original == parent)
+            l0, l1, s0, s1 = rows.min(), rows.max()+1, cols.min(), cols.max()+1
+        else:
+            y, x = boxes[parent]
+            l0, l1, s0, s1 = y.start, y.stop, x.start, x.stop
         owner = original[l0:l1, s0:s1] == parent
         n_sub = max(2, round(int(counts[parent]) / target_half))
         local = slic_map(feature[l0:l1, s0:s1], n_sub, params.compactness)
@@ -237,9 +251,14 @@ def overlay_png(feature, segments):
     pixels[boundary] = np.iinfo(np.uint8).max
     image = Image.fromarray(pixels)
     draw = ImageDraw.Draw(image)
-    for identifier in np.unique(reduced):
-        rows, cols = np.nonzero(reduced == identifier)
-        draw.text((float(cols.mean()), float(rows.mean())), str(identifier), fill="white", anchor="mm")
+    ids = reduced.ravel().astype(np.intp, copy=False)
+    count = np.bincount(ids)
+    y, x = np.indices(reduced.shape)
+    sum_x = np.bincount(ids, weights=x.ravel())
+    sum_y = np.bincount(ids, weights=y.ravel())
+    for identifier in np.flatnonzero(count):
+        center = (float(sum_x[identifier]/count[identifier]), float(sum_y[identifier]/count[identifier]))
+        draw.text(center, str(identifier), fill="white", anchor="mm")
     output = BytesIO()
     image.save(output, format="PNG")
     return {"width": image.width, "height": image.height,
@@ -283,7 +302,7 @@ class SuperpixelEngine:
             scope['depth']-=1
             if not scope['depth']:self._identity_scopes.pop(key,None)
 
-    def source_identity(self, cube_id, *, full=False):
+    def source_identity(self, cube_id, *, full=False, preview_cache=None):
         """Streaming header+data identity; reject mutations during the scan."""
         from spectrumagent.dataset_version.store import cube_content_hash
         from spectrumagent.preprocess.run import file_sha256
@@ -293,7 +312,12 @@ class SuperpixelEngine:
             return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
                          for s in (p.stat() for p in paths))
         before = signature()
-        scope=self._identity_scopes.get((get_ident(),str(cube_id)))
+        # A save preview can share reference hashes between its target images.
+        # Never put these hashes in the canvas/session cache or use them on commit.
+        if preview_cache is not None and os.environ.get('SPECTRUMAGENT_SOURCE_HASH_POLICY') != 'strict':
+            scope=preview_cache.setdefault(str(cube_id), {'paths': None, 'value': None})
+        else:
+            scope=self._identity_scopes.get((get_ident(),str(cube_id)))
         if (not full and scope is not None and scope['paths']==paths and scope['value'] is not None
                 and scope['value'][1]==before):
             return scope['value']
@@ -371,13 +395,17 @@ class SuperpixelEngine:
             pca_seconds = perf_counter() - start
             initial = slic_map(features.normalized, params.n_segments, params.compactness)
             slic_seconds = perf_counter() - start - pca_seconds
-            counts, _, std = spectral_statistics(dataset, initial, params.block_size)
+            counts, means, std = spectral_statistics(dataset, initial, params.block_size)
             d_s = std.mean(axis=1)
             tau = float(params.k * np.median(d_s))
             segments, triggers, children = refine(features.normalized, initial, counts, d_s, tau, params)
             if len(np.unique(segments)) > 65536:
                 raise DataError("INVALID_SUPERPIXEL_PARAMETERS", "细分后超像素块数不得超过 65536")
-            _, means, std = spectral_statistics(dataset, segments, params.block_size)
+            # Refinement only assigns new IDs to additional children. If no
+            # pixels moved, the first pass already contains the final moments.
+            if triggers and not np.array_equal(initial, segments):
+                del means, std
+                _, means, std = spectral_statistics(dataset, segments, params.block_size)
             metrics = boundary_ratio(reference, initial)
             overlay = overlay_png(features.normalized, segments)
             _, peak = memory_bytes()

@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { normalizePath } from './paths.ts';
-import type { RelinkRequest, RelinkResult } from './types.ts';
+import type { ImportedId, RelinkRequest, RelinkResult } from './types.ts';
 import type { BatchDeletePreview, BatchDeleteResult, CatalogPage, DatasetRecord, DatasetTransport, DeletePreview, DeleteResult, ImportResponse, MeanSpectrum, Preview, PreviewOptions, SpectrumRegion } from './types.ts';
 
 // One auditable exit for dataset IPC. No URL, port, method or token is accepted.
 export type Request = { op: 'import'; path: string; raw: boolean; confirm_new?: boolean; project_id?: string } | ({ op: 'preview'; id: string } & PreviewOptions)
-  | { op: 'spectra_mean'; id: string; region: SpectrumRegion } | { op: 'get'; id: string }
+  | { op: 'spectra_mean'; id: string; region: SpectrumRegion } | { op: 'get' | 'open'; id: string }
+  | { op: 'import_receipt'; path: string; raw: boolean; project_id: string }
   | { op: 'catalog'; limit: number; offset: number } | { op: 'delete_preview'; id: string }
   | { op: 'delete'; id: string; confirm: boolean; preview_token: string }
   | ({ op: 'relink' } & RelinkRequest)
@@ -36,6 +37,10 @@ export function datasetClient(chooseDirectories: DatasetTransport['chooseDirecto
       ...(directory ? {} : { filters: [{ name: '光谱头文件', extensions: ['hdr', 'json', 'txt'] }] }) }),
     relink: request => send<RelinkResult>({ op: 'relink', ...request, path: normalizePath(request.path) }),
     get: id => send<DatasetRecord>({ op: 'get', id }),
+    open: id => send<DatasetRecord>({ op: 'open', id }),
+    importReceipt: (path, raw, projectId) => send<{ datasets: ImportedId[] }>({
+      op: 'import_receipt', path: normalizePath(path), raw, project_id: projectId,
+    }),
     importDirectory: (path, raw, confirmNew, projectId) => send<ImportResponse>({ op: 'import', path: normalizePath(path), raw,
       ...(confirmNew === undefined ? {} : { confirm_new: confirmNew }),
       ...(projectId === undefined ? {} : { project_id: projectId }) }),

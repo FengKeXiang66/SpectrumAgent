@@ -1,0 +1,112 @@
+.app .ui-page.ao-overview {
+  height: 100%;
+  min-height: 390px;
+  grid-template-rows: auto minmax(0,1fr);
+  min-width: 0;
+  gap: 10px;
+}
+.ao-overview .ao-tools {
+  padding: 14px 16px;
+  border: 1px solid var(--aw-border);
+  border-radius: 14px;
+  background: white;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.ao-tools header, .ao-filters, .ao-progress, .ao-toggle, .ao-overview .ao-heading,
+.ao-counts, .ao-counts > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ao-tools h2 { font-size: 19px; margin: 0; letter-spacing: .02em; }
+.ao-tools header > span, .ao-group p, .ao-location, .ao-overview small, .ao-heading span {
+  color: var(--aw-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.ao-tools header > span { margin-right: 12px; }
+.ao-tools .ao-refresh, .ao-toggle { margin-left: auto; }
+.ao-tools select { max-width: min(240px, 100%); }
+.ao-tools input[type=search] { width: 230px; max-width: 100%; }
+.ao-tools :is(button,select,input) { min-height: 34px; font-size: 13px; }
+.ao-toggle { background: #edf2f6; border-radius: 9px; padding: 3px; gap: 0; }
+.ao-overview .ao-toggle button { border: 0; background: transparent; color: var(--aw-muted); min-height: 29px; padding: 4px 12px; }
+.ao-overview .ao-toggle button[aria-pressed=true] { background: white; color: var(--aw-accent); box-shadow: 0 1px 4px #0b374018; }
+.ao-progress progress { accent-color: var(--aw-accent); flex: 1; height: 6px; }
+.ao-overview .ao-scroll { min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 2px 6px 16px 2px; }
+.ao-group + .ao-group { margin-top: 20px; }
+.ao-overview button.ao-heading {
+  padding: 8px 4px 11px;
+  background: transparent;
+  color: var(--aw-ink);
+  border: 0;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 12px;
+  box-shadow: none;
+}
+.ao-heading strong { font-size: 16px; overflow-wrap: anywhere; }
+.ao-heading span { font-variant-numeric: tabular-nums; }
+.ao-group p { margin: 0 0 12px 32px; }
+.ao-group i { width: 10px; height: 10px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px #1232; }
+.ao-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(208px,100%), 1fr)); gap: 14px; }
+.ao-overview button.ao-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  text-align: left;
+  padding: 0 0 10px;
+  border: 1px solid var(--aw-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: white;
+  min-width: 0;
+  white-space: normal;
+  color: var(--aw-ink);
+  line-height: 1.5;
+  gap: 3px;
+  box-shadow: 0 2px 6px #19314306;
+}
+.ao-overview button.ao-card:is(:hover,:focus-visible) {
+  border-color: var(--aw-accent);
+  box-shadow: 0 2px 9px #08778a22;
+}
+.ao-card .ao-image {
+  position: relative;
+  aspect-ratio: 4/3;
+  background: #172932;
+  display: grid;
+  place-items: center;
+  margin-bottom: 6px;
+}
+.ao-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.ao-image small { color: #bacad4; }
+.ao-image .ao-status {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: #f1f5f9;
+  color: #405262;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 1px 4px #13253424;
+}
+.ao-status[data-status=pending] { background: #fff3cd; color: #925307; }
+.ao-status[data-status=saved] { background: #dcf7eb; color: #116245; }
+.ao-status[data-status=checked], .ao-status[data-status=processing] { background: #e0f2fe; color: #075985; }
+.ao-status[data-status=failed] { background: #ffebe9; color: #a42723; }
+.ao-card > :is(strong,.ao-location,.ao-counts) { margin-inline: 12px; }
+.ao-card > strong, .ao-location { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ao-card > strong { font-size: 14px; }
+.ao-counts { margin-top: 4px; gap: 4px 10px; font-size: 12px; min-height: 20px; font-weight: 400; overflow-wrap: anywhere; }
+.ao-counts > span { gap: 5px; }
+.ao-overview .ao-error { color: #a42723; overflow-wrap: anywhere; }
+.ao-empty { text-align: center; padding: 46px 12px; color: var(--aw-muted); }
+.ao-overview .aw-sheet { overflow-y: auto; }
+.aw-header > button:first-child { white-space: nowrap; flex: none; }

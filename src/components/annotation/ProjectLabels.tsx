@@ -3,10 +3,13 @@ import { annotations } from './api.ts';
 import { describeAnnotationError, type AnnotationApi, type LabelSchema, type Project } from './types.ts';
 import { orderedLabels } from './working.ts';
 import LabelPanel from './LabelPanel.tsx';
+import type { FolderSource } from './folderNames.ts';
 import './annotation.css';
 import './annotation-skin.css';
 
-export default function ProjectLabels({ api = annotations, onOpenData }: { api?: AnnotationApi; onOpenData(): void }) {
+export default function ProjectLabels({ api = annotations, records = [], onOpenData }: {
+  api?: AnnotationApi; records?: readonly FolderSource[]; onOpenData(): void;
+}) {
   const [projects, setProjects] = useState<Project[]>([]), [project, setProject] = useState('');
   const [schemas, setSchemas] = useState<LabelSchema[]>([]), [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(true), [error, setError] = useState('');
@@ -47,6 +50,7 @@ export default function ProjectLabels({ api = annotations, onOpenData }: { api?:
     </select></label>}
     {error && <p role="alert" className="annotation-error">{error}</p>}
     {project && <LabelPanel key={project} labels={orderedLabels(schemas)} selectedId={selected}
+      folders={{ records, confirm: names => mutate(() => api.ensureLabels(project, names)) }}
       disabled={busy} onSelect={setSelected} onCreate={(name, color_hex) => mutate(async () => {
         const label = await api.addLabel({ project_id: project, name, color_hex });
         if (!Array.isArray(label) && 'color_hex' in label) setSelected(label.id);

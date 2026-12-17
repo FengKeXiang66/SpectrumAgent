@@ -142,6 +142,7 @@ def test_real_training_registration_inference_and_legacy_reads(application, tmp_
     for cube in cubes:
         application.state.segmentation_resources.prepare(cube, Parameters(n_segments=4, pca_components=3))
         sessions.edit(cube, np.ones((8, 8), bool), action='confirm', label_id=label)
+        sessions.save(cube)
         from spectrumagent.preprocess.current import CurrentWorkspace
         result = CurrentWorkspace(sessions, runner).process(cube, recipe['id'])
         runs.append(result['id']); versions.append(result['annotation_version_id'])

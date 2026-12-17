@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {projectResults,type ProjectResultPage,type ResultQuery} from './api';
 import {requestError} from '../assistant/sse';
+import {pollDashboard} from './poll';
 
 export type ProjectResultState={data:ProjectResultPage|null;loading:boolean;error:string};
 export default function useProjectResults(projectId:string|null,active:boolean,generation:number,query:ResultQuery={}){
@@ -9,18 +10,13 @@ export default function useProjectResults(projectId:string|null,active:boolean,g
   const encoded=JSON.stringify(query);
   useEffect(()=>{
     if(!active||!projectId)return;
-    let stopped=false,timer:ReturnType<typeof setTimeout>|undefined;
     setSaved({owner:projectId,data:null,loading:true,error:''});
-    async function read(){
-      try{
-        const data=await projectResults.list(projectId!,JSON.parse(encoded));
-        if(data.project_id!==projectId)throw Error('结果项目与当前项目不一致');
-        if(!stopped)setSaved({owner:projectId,data,loading:false,error:''});
-      }catch(error){if(!stopped)setSaved({owner:projectId,data:null,loading:false,error:requestError(error)});}
-      finally{if(!stopped)timer=setTimeout(read,5000);}
-    }
-    void read();
-    return()=>{stopped=true;if(timer)clearTimeout(timer);};
+    return pollDashboard(5000,async()=>{
+      const data=await projectResults.list(projectId,JSON.parse(encoded));
+      if(data.project_id!==projectId)throw Error('结果项目与当前项目不一致');
+      return data;
+    },data=>setSaved({owner:projectId,data,loading:false,error:''}),
+      error=>setSaved({owner:projectId,data:null,loading:false,error:requestError(error)}));
   },[projectId,active,generation,encoded,version]);
   const state:ProjectResultState=saved.owner===projectId?saved:{data:null,loading:true,error:''};
   return {...state,refresh:()=>setVersion(v=>v+1)};

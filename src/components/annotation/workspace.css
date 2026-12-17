@@ -16,13 +16,18 @@
   font-size: 13px;
   line-height: 1.55;
 }
-.aq-method { display:flex; gap:4px; padding:4px; background:#f0f5f8; border-radius:10px; margin-block:12px; }
-.aw-workspace .aq-method button { flex:1; border:0; background:transparent; color:var(--aw-muted); }
-.aw-workspace .aq-method button[aria-pressed=true] { color:#07697b; background:white; box-shadow:0 1px 5px #1a465c1e; font-weight:600; }
 .aq-folders { border:1px solid var(--aw-border); border-radius:10px; overflow:auto; max-height:220px; }
-.aq-folders > div { display:grid; grid-template-columns:1fr 1fr auto; align-items:center; padding:10px 14px; gap:10px; overflow-wrap:anywhere; }
+.aq-folders > div { display:grid; grid-template-columns:auto 1fr auto; align-items:center; padding:10px 14px; gap:10px; overflow-wrap:anywhere; }
 .aq-folders > div + div { border-top:1px solid var(--aw-border); }
-.aq-folders strong { color:var(--aw-accent); }
+.aq-folders strong { color:var(--aw-ink); }
+.aq-folders i { height:12px; width:12px; border-radius:4px; box-shadow:inset 0 0 0 1px #1232; }
+.aq-folders small { font-weight:400; }
+.aq-folders span { color:var(--aw-muted); font-variant-numeric:tabular-nums; }
+.aq-mapping > label { display:flex; align-items:center; gap:8px; padding:4px 0; }
+.aq-mapping > label > span { max-width:45%; overflow-wrap:anywhere; }
+.aq-mapping > label select { min-width:0; }
+.aq-mapping input { width:100%; box-sizing:border-box; }
+.aw-setup .annotation-hint { line-height:1.55; margin:5px 0 10px; }
 .aw-workspace :where(svg) { flex: none; }
 .aw-header, .aw-stage, .aw-inspector, .aw-start {
   background: #fff;
@@ -270,51 +275,12 @@
   box-sizing: border-box; padding: 7px 10px; line-height: 20px;
 }
 [data-current-screen="s05"] .composer textarea:focus { height: 58px; }
-.aw-workspace .aw-header .aw-quick {
-  color: #07697b;
-  border-color: #b4dde3;
-  background: var(--aw-tint);
-  white-space: nowrap;
-}
-.aw-workspace .aw-header .aw-quick:hover:enabled { background: #d3edf1; }
-.aw-workspace .aw-quick-dialog {
-  color: var(--aw-ink);
-  background: white;
-  width: min(552px, 92vw);
-  max-height: 88vh;
-  overflow: auto;
-  padding: 22px;
-  border: 1px solid var(--aw-border);
-  border-radius: 16px;
-  box-shadow: 0 16px 64px #12304738;
-}
-.aw-quick-dialog::backdrop { background: #0c273f66; }
-.aw-workspace .aw-quick-dialog h2 { font-size: 18px; margin: 0; }
-.aw-workspace .aw-quick-dialog p { margin: 10px 0; color: var(--aw-muted); line-height: 1.6; }
-.aw-quick-dialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-.aq-counts {
-  display: grid;
-  grid-template-columns: repeat(3,1fr);
-  text-align: center;
-  padding: 14px 0;
-  background: var(--aw-tint);
-  color: var(--aw-muted);
-  border-radius: 10px;
-  margin: 6px 0 12px;
-}
-.aq-counts strong { display: block; font-size: 18px; color: #086978; }
-.aq-counts > div + div { border-left: 1px solid #c3e0e5; }
-.aq-tags, .aw-quick-dialog footer { display: flex; gap: 8px; flex-wrap: wrap; }
+.aq-tags { display: flex; gap: 8px; flex-wrap: wrap; }
 .aq-tags span { background: #eef5fa; color: #33516c; padding: 3px 8px; border-radius: 6px; }
-.aw-workspace .aw-quick-dialog .aq-alert, .aq-tags .aq-low { color: #995102; background: #fff5e3; padding: 5px 8px; border-radius: 6px; }
-.aw-workspace .aw-quick-dialog details { padding: 9px 0; border-top: 1px solid var(--aw-border); }
-.aw-workspace .aw-quick-dialog summary { color: var(--aw-accent); cursor: pointer; font-weight: 600; }
 .aq-list { max-height: 168px; overflow: auto; margin-top: 8px; }
 .aw-workspace .aq-list label, .aq-list > div { display: flex; align-items: center; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
 .aw-workspace .aq-list input[type=checkbox] { width: 16px; height: 16px; flex: none; accent-color: var(--aw-accent); }
-.aw-workspace .aq-list input[type=text] { width: 158px; flex: none; margin-left: auto; }
-.aw-workspace .aw-quick-dialog .aq-notice { background: #f3f7fa; padding: 10px 12px; border-radius: 8px; color: #334d62; }
-.aw-quick-dialog footer { justify-content: flex-end; padding-top: 12px; }
+.aw-workspace .aq-list input[type=text] { width: 42%; flex: none; margin-left: auto; }
 .aw-workspace .aw-count button {
   padding: 4px 8px;
   min-height: 28px;
@@ -361,10 +327,20 @@
 .aw-inspector .aw-initial-labels { margin-top: 8px; }
 
 .aw-stage[hidden], .aw-scroll[hidden] { display: none; }
-.aw-live-name, .aw-live-current small {
+.aw-live-name {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.aw-live-legend { border-bottom: 1px solid var(--aw-border); margin-bottom: 10px; }
+.aw-live-legend .aw-assigned-labels span { font-size: 14px; padding: 6px 10px; background: #eef5f8; }
+.aw-live-legend .aw-assigned-labels i { width: 14px; height: 14px; }
+.aw-search-key { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--aw-muted); margin:8px 0; }
+.aw-search-key i { width:10px; height:10px; border:2px solid #12a9c9; border-radius:50%; }
+.aw-search-key i + i { margin-left:8px; border-color:#eaa028; border-radius:3px; background:#ffca482e; }
+@media (prefers-reduced-motion: no-preference) {
+  .aw-result-overlay { animation: aw-paint .45s ease-out; }
+  @keyframes aw-paint { from { opacity:0; } to { opacity:1; } }
 }
 .aw-live-name { font-size: 15px; min-width: 0; }
 .aw-live-status {
@@ -378,10 +354,12 @@
 }
 .aw-header:has(.aw-live-status) button { flex: none; }
 .aw-live-stage { padding: 10px; }
-.aw-live-initial, .aw-live-result { flex: 1; min-height: 0; margin: 0; }
-.aw-live-current { margin: 14px 0 0; }
-.aw-live-current figcaption { padding-top: 6px; font-weight: 600; }
-.aw-live-current small { display: block; font-weight: 400; }
+.aw-live-stage figure { flex: 1; min-height: 0; margin: 0; position: relative; }
+.aw-live-stage figcaption {
+  position: absolute; top: 12px; left: 12px; padding: 6px 12px;
+  font-size: 13px; font-weight: 600; border-radius: 8px;
+  color: white; background: #122633dc; pointer-events: none;
+}
 .aw-live-image {
   height: 100%;
   position: relative;
@@ -391,6 +369,4 @@
   border-radius: 8px;
   overflow: hidden;
 }
-.aw-live-current .aw-live-image { height: clamp(100px, 23cqh, 210px); }
 .aw-live-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.aw-live-image span { position: relative; color: white; background: #152532dc; padding: 4px 10px; }

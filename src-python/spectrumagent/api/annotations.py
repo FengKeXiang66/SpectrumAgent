@@ -58,8 +58,10 @@ def block_summary(segments, label_map, resources=None):
     if resources is not None:
         with resources.temporary(segments.size*24+n_blocks*n_labels*16):
             return block_summary(segments,label_map)
-    histogram = np.bincount(segments.ravel().astype(np.int64) * n_labels + label_map.ravel() + 2,
-                            minlength=n_blocks * n_labels).reshape(n_blocks, n_labels)
+    keys = np.multiply(segments.ravel(), n_labels, dtype=np.intp)
+    keys += label_map.ravel()
+    keys += 2
+    histogram = np.bincount(keys, minlength=n_blocks * n_labels).reshape(n_blocks, n_labels)
     sizes = histogram.sum(axis=1)
     # argmax chooses the first tie: confirmed ascending, then uncertain.
     order = np.r_[np.arange(2, n_labels), 0]
@@ -334,14 +336,15 @@ def label_overlay(label_map, label_index, colors):
     """Presentation only: registered colors, light blank/dark uncertain hatches."""
     stride = max(1, math.ceil(max(label_map.shape) / 512))
     reduced = label_map[::stride, ::stride]
-    rows, cols = np.indices(reduced.shape)
-    maximum = np.iinfo(np.uint8).max
+    rows, cols = np.ogrid[:reduced.shape[0], :reduced.shape[1]]
     diagonal = (rows+cols) % 2 == 0
-    gray = np.where(diagonal, maximum//2, maximum).astype(np.uint8)
-    gray[reduced == -2] = np.where(diagonal, 0, maximum//2)[reduced == -2]
-    pixels = np.repeat(gray[:, :, None], 3, axis=2)
+    palette = np.empty((len(label_index)+2, 3), dtype=np.uint8)
+    palette[-2:] = [[127]*3, [255]*3]
     for index, label_id in label_index.items():
-        pixels[reduced == int(index)] = ImageColor.getrgb(colors[label_id])
+        palette[int(index)] = ImageColor.getrgb(colors[label_id])
+    pixels = palette[reduced]
+    pixels[diagonal & (reduced == -2)] = 0
+    pixels[diagonal & (reduced == -1)] = 127
     image = Image.fromarray(pixels)
     output = BytesIO()
     image.save(output, format="PNG")
@@ -417,37 +420,35 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
             sessions._require_segments(state)
             yield state
 
-    def colors():
-        with connect_database(store.database) as db:
-            return dict(db.execute("SELECT id,color_hex FROM label"))
-
     def working_view(identifier, *, with_overlay=True, snapshot=None):
         lease = engine.resources.lease(identifier, required=False, restore=False) if engine.resources else nullcontext()
         with lease, sessions._lock:
-            engine.registry.get(identifier)  # Existing not-found boundary, no independent source opening.
+            state = sessions._state(identifier)
             with connect_database(store.database) as db:
                 project_id = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (str(identifier),)).fetchone()[0]
-            state = sessions._state(identifier)
             context = {"project_id": project_id, "queue": deepcopy(state.candidates)}
+            if with_overlay:
+                context['draft_revision'] = state.revision
             sam = getattr(sessions, 'sam_engine', None)
             if sam is not None:
                 context['queue'].extend(sam.pending(identifier, state.revision))
-            working = snapshot if snapshot is not None else sessions._working_snapshot(identifier)
+            working = snapshot if snapshot is not None else sessions._working_snapshot(identifier, state=state, copy_map=False)
             if sam is not None and any(item.get('method') == 'sam' for item in context['queue']):
                 # Pixel union, never a sum of overlapping alternative-mask areas.
                 from spectrumagent.annotation.raster import decode_rle
                 from spectrumagent.annotation.engines.sam import unpacked
-                pending = np.zeros(state.label_map.shape, dtype=bool)
+                ids = [index for c in context['queue'] if c.get('method') != 'sam' for index in c['superpixels']]
+                pending = (np.isin(state.segments, ids) if ids and state.segments is not None
+                           else np.zeros(state.label_map.shape, dtype=bool))
                 for item in context['queue']:
                     if item.get('method') == 'sam':
                         pending |= decode_rle(unpacked(sam.candidate(identifier, item['candidate_ref'])[2])['rows'], pending.shape)
-                    elif state.segments is not None:
-                        pending |= np.isin(state.segments, item['superpixels'])
-                working['statistics']['pending_pixels'] = int(pending.sum())
-            return {"superpixel_count": len(np.unique(state.segments)) if state.segments is not None else 0, "params": working["params"] if state.segments is not None else None,
+                working['statistics']['pending_pixels'] = int(np.count_nonzero(pending))
+            return {"superpixel_count": int(np.count_nonzero(np.bincount(state.segments.ravel()))) if state.segments is not None else 0, "params": working["params"] if state.segments is not None else None,
                     "statistics": working["statistics"],
                     "blocks": block_summary(state.segments, working["label_map"], engine.resources) if state.segments is not None else {"label": [], "purity": [], "label_count": []},
-                    **({"overlay": label_overlay(working["label_map"], working["label_index"], colors())}
+                    **({"overlay": label_overlay(working["label_map"], working["label_index"],
+                                                 {row[0]: row[3] for row in state.palette})}
                        if with_overlay else {}), **context}
 
     async def no_body(request: Request):

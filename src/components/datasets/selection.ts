@@ -8,3 +8,14 @@ export function toggleSelectAll(checkedIds: string[], ids: string[]): string[] {
   }
   return [...checked];
 }
+
+// Catalog IDs are unique. Preserve batch order and skip missing members.
+export function recordsInOrder<T extends { id: string }>(records: readonly T[], ids: readonly string[]): T[] {
+  const byId = new Map(records.map(row => [row.id, row]));
+  const result: T[] = [];
+  for (const id of ids) {
+    const record = byId.get(id);
+    if (record) result.push(record);
+  }
+  return result;
+}

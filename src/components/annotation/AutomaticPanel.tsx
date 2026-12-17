@@ -40,9 +40,11 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const compact = reviewOnly && !adjusting;
   const pending = job?.candidates.filter(unresolved) ?? [];
   const painted = pending.filter(c=>!!c.draft_label_id);
+  const skipped = pending.filter(c=>c.angle_skipped).length;
+  const remaining = pending.length - painted.length - skipped;
   const accepted = job?.candidates.filter(c=>c.status==='accepted') ?? [];
   const reviewRisk = (c:AutoCandidate) => c.folder?.conflict ? 'conflict' : c.risk ?? 'unknown';
-  const riskLabel = (c:AutoCandidate) => c.draft_label_id ? '已自动标注' : c.folder?.token && !c.recommendation.label_id && reviewRisk(c)==='unknown'
+  const riskLabel = (c:AutoCandidate) => c.angle_skipped ? '超出光谱角上限' : c.draft_label_id ? '已自动标注' : c.folder?.token && !c.recommendation.label_id && reviewRisk(c)==='unknown'
     ? '请手动选择类别' : riskNames[reviewRisk(c)];
   const matches = (c:AutoCandidate) => (!risk || reviewRisk(c)===risk)
     && (!category || (c.folder?.token ? c.folder.label_id : c.recommendation.label_id ?? c.recommendation.ranking?.[0]?.label_id ?? 'none')===category);
@@ -50,7 +52,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const lastPage = Math.max(0,Math.ceil(filtered.length/8)-1), currentPage = Math.min(page,lastPage);
   const shown = filtered.slice(currentPage*8,currentPage*8+8);
   const candidate = !compact && !overview ? shown.find(c=>c.candidate_ref===selected) : undefined;
-  const first = shown.find(c=>!c.draft_label_id) ?? shown[0];
+  const first = shown.find(c=>!c.draft_label_id && !c.angle_skipped) ?? shown.find(c=>c.draft_label_id) ?? shown[0];
   const focus = overview || job?.needs_refresh ? undefined :
     candidate ?? first ?? (!pending.length ? accepted.find(c=>c.candidate_ref===selected) ?? accepted[0] : undefined);
   const suggested = shown.filter(c=>!c.draft_label_id && c.status==='pending' && c.risk==='normal' && c.batch_allowed && !c.folder?.reason && labels.some(l=>l.id===c.recommendation.label_id));
@@ -62,7 +64,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const labelName = (value?:string|null) => labels.find(l=>l.id===value)?.name ?? (value?'标签待核对':'未指定');
   const stats = job?.statistics;
   const canFinalize = job?.status==='ready' && !job.needs_refresh && !stats?.at_limit &&
-    !job.image_review && painted.length===pending.length && painted.length+accepted.length>0;
+    !job.image_review && remaining===0 && painted.length+accepted.length>0;
   const simple = canFinalize && !!onState;
   useEffect(() => {
     if (compact) {
@@ -96,7 +98,8 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   useEffect(() => {
     alive.current = true; setLoading(true);
     let stopped = false;
-    void Promise.all([api.models(id), api.read(id)]).then(([listing, current]) => {
+    // BatchPreparation owns the model selector when this panel only reviews.
+    void Promise.all([reviewOnly ? {items: [] as AutoModel[]} : api.models(id), api.read(id)]).then(([listing, current]) => {
       if (stopped) return;
       const previous = initialView.current;
       if (adjusting && previous?.cube === id && previous.jobRef === current.job_ref && previous.focusRef) {
@@ -105,6 +108,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         setSelected(previous.focusRef);
       }
       setModels(listing.items); setJob(current); setLoadedVersion(refreshVersion);
+      if (reviewOnly) return;
       try {
         const saved = JSON.parse(localStorage.getItem(`spectrum.annotation.auto.${projectId}`) ?? 'null');
         const remembered = listing.items.find(m => m.id === saved?.modelId);
@@ -122,7 +126,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
     }).catch(e => { if (!stopped) setError(describeAnnotationError(e)); })
       .finally(() => { if (!stopped) setLoading(false); });
     return () => { stopped = true; alive.current = false; callbacks.current.onBusy(false); callbacks.current.onPreview(null); };
-  }, [id, projectId, api]);
+  }, [id, projectId, api, reviewOnly]);
   useEffect(() => { callbacks.current.onBusy(working || (!reviewOnly && running) || loading); }, [working, running, loading, reviewOnly]);
   useEffect(() => {
     if (!refreshing || loading || working) return;
@@ -213,7 +217,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const saved = job?.saved_revision !== undefined && job.saved_revision === job.current_revision;
   useEffect(() => { callbacks.current.onState?.({ cube:id, jobRef:job?.job_ref ?? undefined, revision:job?.current_revision,
       focusRef:focus?.candidate_ref, focusBounds:focus?.focus_bounds, overview,
-      canFinalize:canFinalize && !refreshing, prefilled:painted.length, pending:pending.length, accepted:accepted.length,
+      canFinalize:canFinalize && !refreshing, prefilled:painted.length, pending:pending.length-skipped, accepted:accepted.length,
       selected: !!candidate, status: job?.status ?? 'empty', saved, checked: checked && job?.image_review?.status === 'checked',
       noTarget: checked && job?.image_review?.status === 'no_target' }); }, [job, candidate, focus, overview, checked, saved, refreshing, canFinalize, id]);
   const decide = (action: Decision, candidates = selectedRefs) => {
@@ -243,7 +247,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
       loading ? <p role="status">正在读取候选…</p> : running ? <p role="status">正在搜索物体，完成后可在画布上核对。</p> : null}
     {job?.error && <p className="annotation-hint">{job.status!=='ready' && '请先放弃失败任务，再'}在「调整标注」中补画。</p>}
     {job?.status === 'ready' && <>
-      {simple && <section className="aw-assigned">
+      {(simple || (compact && painted.length+accepted.length>0)) && <section className="aw-assigned">
         <div className="aw-count"><strong>本图已标注 {painted.length+accepted.length} 个区域</strong>
           </div>
         <div className="aw-assigned-labels">{labels.map(label=>{
@@ -252,8 +256,9 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         })}</div>
         {compact && <small>{painted.some(c=>c.folder?.token) ? '按文件夹标注' : painted.length ? '按推荐标注' : '类别已指定'} · 如需修改，点「调整标注」</small>}
       </section>}
-      {compact && !simple && !!pending.length && <p className="annotation-warning" role="status">
-        还有 {pending.length-painted.length} 个区域需要核对，点「调整标注」处理。
+      {skipped>0 && <p className="annotation-hint">{skipped} 个区域超过光谱角上限，保存时留空。{compact && '可在「调整标注」中手动指定类别。'}</p>}
+      {compact && !simple && remaining>0 && <p className="annotation-warning" role="status">
+        还有 {remaining} 个区域需要核对，点「调整标注」处理。
       </p>}
       {!compact && !simple && <><div className="aw-count"><strong>{painted.length ? `已自动标注 ${painted.length} 个` : `已核查 ${job.candidates.length - pending.length} / ${job.candidates.length}`}</strong>
         {!overview && selectedRefs.length > 0
@@ -261,10 +266,16 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
           : !overview && shown.length>1 && suggested.length===shown.length && !job.reference_issue
             ? <button disabled={locked} onClick={()=>decide('adopt',suggested.map(c=>c.candidate_ref))}>
               采纳本页 {shown.length} 项到草稿</button>
-            : !!pending.length && <span>剩余 {pending.length-painted.length} 个</span>}
+            : !!pending.length && <span>剩余 {remaining} 个</span>}
       </div>
-      {!!job.candidates.length && <progress aria-label="区域核查进度" max={job.candidates.length} value={job.candidates.length-pending.length+painted.length}/>}</>}
+      {!!job.candidates.length && <progress aria-label="区域核查进度" max={job.candidates.length} value={job.candidates.length-remaining}/>}</>}
       {job.reference_issue && <p className="annotation-warning">{job.reference_issue}</p>}
+      {!!candidate?.spectral_removed && <p className="annotation-hint">光谱修边已去除 {candidate.spectral_removed} 个疑似背景像素，请核对轮廓。</p>}
+      {!job.reference_issue && !!rec?.reference?.nearest.length && !rec.standard &&
+        <p className="annotation-hint">光谱最接近 {rec.reference.nearest[0].name}（{metric(rec.reference.nearest[0].angle)}°）
+          {rec.reference.nearest[1] && <>，其次为 {rec.reference.nearest[1].name}（{metric(rec.reference.nearest[1].angle)}°）</>}。
+          {candidate?.angle_skipped ? <>超过 {rec.reference.params.max_angle}°，不标注。</> :
+            candidate?.draft_label_id ? <>已预填 {labelName(candidate.draft_label_id)}，可修改。</> : '请手动核对类别。'}</p>}
       {stats?.at_limit && <p className="annotation-warning">已达上限，可能漏检 · 仍有 {stats.unprocessed} 个原始掩膜未处理，数量不代表漏检物体数。</p>}
       {!compact && !!pending.length && <>
         <p className="annotation-hint">{overview ? '点击物体返回逐个核查。' : candidate?.draft_label_id ? '点下方标签改类，或选择非目标。' : '黄色斜纹为当前物体，点标签确认并继续。'}</p>
@@ -294,7 +305,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
             return <div key={ref} className="l2-thumb">
               <button disabled={locked} aria-pressed={ref===selected} onClick={()=>setSelected(ref)}>
                 {image?<img alt="" src={'data:image/png;base64,'+image}/>:<span>{c.pixel_count} px</span>}
-                <strong>#{job.candidates.indexOf(c)+1} · {c.folder?.token?'目录 '+c.folder.name:c.recommendation.label_id?labelName(c.recommendation.label_id):'人工'}</strong>
+                <strong>#{job.candidates.indexOf(c)+1} · {c.angle_skipped?'留空':c.folder?.token?'目录 '+c.folder.name:c.recommendation.label_id?labelName(c.recommendation.label_id):'人工'}</strong>
                 <small>{c.status==='trim'?'待修边':c.status==='later'?'稍后处理':riskLabel(c)}</small>
               </button>
               {suggested.includes(c) && <input aria-label={'勾选区域 '+(job.candidates.indexOf(c)+1)} type="checkbox" disabled={locked}
@@ -305,7 +316,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         {candidate && rec && <div className="l2-evidence">
           <div><strong>区域 {job.candidates.indexOf(candidate)+1} · {candidate.pixel_count} px · {riskLabel(candidate)}</strong>
             {(rec.label_id || candidate.folder?.token || rec.reference || job.model || candidate.foreground==='suspect') &&
-              <p>{rec.label_id?'推荐 '+labelName(rec.label_id):candidate.folder?.token?'目录预填 '+candidate.folder.name:'待人工指定'} · {candidate.folder?.token && !rec.label_id
+              <p>{candidate.angle_skipped?'留空':rec.label_id?'推荐 '+labelName(rec.label_id):candidate.folder?.token?'目录预填 '+candidate.folder.name:'待人工指定'} · {candidate.folder?.token && !rec.label_id
                 ? '来自图片所在文件夹，请核对轮廓和类别' : rec.reason}</p>}
             <details><summary>查看判断依据</summary>
               {!rec.label_id && !rec.reference && !job.model && !candidate.folder?.token && candidate.foreground!=='suspect' && <p>{rec.reason}</p>}
@@ -317,7 +328,8 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
                 {rec.reference.nearest.map((r,i)=><p key={r.label_id}>{i?'备选':'最近'} {r.name} · {metric(r.angle)}° · {rec.standard?'标准曲线':r.object_id||'实物未知'} · {r.image} / {r.region_id}</p>)}
                 {rec.reference.supported!=null&&<p>最近类别且在距离上限内的像素 {rec.reference.supported} / {rec.valid_pixels}</p>}
                 <small>光谱角越小越相似，不代表正确率{rec.reference.gap!=null?' · 类间差 '+metric(rec.reference.gap)+'°':''}</small>
-                <p>{rec.reference.params.reason || '角度上限 '+metric(rec.reference.params.max_angle)+'° · 最小差距 '+metric(rec.reference.params.min_gap)+'°'}</p>
+                <p>{rec.reference.params.rule==='nearest_angle' ? '区域内有效像素按波段取中位数，与各样本计算夹角。最小角超过 '+rec.reference.params.max_angle+'° 留空。' :
+                  rec.reference.params.reason || '角度上限 '+metric(rec.reference.params.max_angle)+'° · 最小差距 '+metric(rec.reference.params.min_gap)+'°'}</p>
                 {rec.archive && <p>归档模型 · {rec.archive.label_id?labelName(rec.archive.label_id):'未推荐'} · {rec.archive.reason} · 投票一致率 {ratio(rec.archive.agreement)}</p>}
               </div>}
               <p>有效像素 {rec.valid_pixels===undefined?'未评估':rec.valid_pixels+' / '+candidate.pixel_count+' · '+ratio(rec.valid_fraction)}

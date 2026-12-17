@@ -10,7 +10,7 @@ export type PreparationJob = { job_ref: string | null;
   status: 'empty' | 'queued' | 'running' | 'canceling' | 'canceled' | 'completed' | 'failed' | 'interrupted';
   method?: 'sam' | 'superpixels'; current_cube_id?: string | null; items: PreparationItem[];
   ready_count?: number; failed_count?: number; empty_count?: number; processed_count?: number; total?: number;
-  detail?: { phase: string; completed: number; total: number };
+  detail?: { search_png?: string; phase: string; completed: number; total: number };
   error?: { code: string; detail: string } | null };
 export type PreparationRequest =
   | { op: 'preparation_start'; id: string; body: { request_id: string; cube_ids: string[]; folder_batch?:string; method: 'sam' | 'superpixels'; sam?: AutoStart } }
@@ -28,21 +28,30 @@ export const preparation = preparationClient();
 export const preparationRunning = (job: PreparationJob | null) => !!job && ['queued', 'running', 'canceling'].includes(job.status);
 
 // A ready row may contain only existing manual regions, with no new contours.
-export function latestResult(job: PreparationJob, end = job.items.length) {
+export function latestResult(job: PreparationJob) {
   if (job.method !== 'sam') return;
-  for (let i = end - 1; i >= 0; i--) {
+  for (let i = job.items.length - 1; i >= 0; i--) {
     const row = job.items[i];
     if (row.status === 'ready' && row.auto_job_ref && row.candidate_count !== 0) return row;
   }
 }
 
-// A retry may already have ready rows *after* the current one. The processed
-// count is a total, not a cursor. Only show results the worker has passed.
+// Freeze the viewing order once, omitting retained results during retries.
+// The worker can finish several images between two UI updates.
 export function livePreparation(job: PreparationJob | null) {
   if (!job?.job_ref || job.method !== 'sam' || !preparationRunning(job)) return null;
-  const index = job.current_cube_id
-    ? job.items.findIndex(row => row.cube_id === job.current_cube_id)
-    : job.items.findIndex(row => row.status === 'processing' || row.status === 'pending');
-  if (index < 0) return null;
-  return { current: job.items[index], previous: latestResult(job, index), index, total: job.items.length, jobRef: job.job_ref };
+  if (job.current_cube_id && !job.items.some(row => row.cube_id === job.current_cube_id)) return null;
+  const order = job.items.filter(row => row.status === 'processing' || row.status === 'pending')
+    .map(row => row.cube_id);
+  return order.length ? { jobRef: job.job_ref, order, index: 0 } : null;
+}
+
+export type Playback = NonNullable<ReturnType<typeof livePreparation>>;
+export function playbackFrame(job: PreparationJob | null, playback: Playback | null) {
+  if (!job || !playback || job.job_ref !== playback.jobRef || job.method !== 'sam' ||
+    (!preparationRunning(job) && job.status !== 'completed')) return null;
+  const id = playback.order[playback.index];
+  const item = job.items.find(row => row.cube_id === id);
+  if (!item) return null;
+  return { ...playback, item, detail: job.current_cube_id === id ? job.detail : undefined };
 }

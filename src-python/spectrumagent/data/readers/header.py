@@ -47,22 +47,27 @@ def classic(text: str, *, magic=True) -> dict:
         if not lines or lines.pop(0).strip().upper() != "ENVI":
             raise DataError("ENVI_NOT_STANDARD", "缺少ENVI魔术行，需非标准头兜底")
     result = {}
-    pending = ""
+    pending = []
+    depth = 0
     for line in lines:
         line = line.strip()
         if not line or line.startswith(("#", ";")):
             continue
-        pending += ("\n" if pending else "") + line
-        if pending.count("{") > pending.count("}"):
+        # A wavelength field can span thousands of lines. Count braces once
+        # per line and join only when the complete field has been received.
+        pending.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth > 0:
             continue
-        if "=" not in pending or pending.count("{") != pending.count("}"):
+        field = "\n".join(pending)
+        pending.clear()
+        if "=" not in field or depth != 0:
             raise DataError("HEADER_INVALID", "头字段必须为key=value，花括号必须配对")
-        name, _, value = pending.partition("=")
+        name, _, value = field.partition("=")
         name, value = name.strip(), value.strip()
         if not name or not value or name in result:
             raise DataError("HEADER_INVALID", "空字段或重复头字段")
         result[name] = [v.strip() for v in value[1:-1].split(",")] if value.startswith("{") and value.endswith("}") else value.strip('"')
-        pending = ""
     if pending:
         raise DataError("HEADER_INVALID", "跨行花括号未闭合")
     return result

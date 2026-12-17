@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {projectResults,type ProjectsOverview} from './api';
 import {requestError} from '../assistant/sse';
+import {pollDashboard} from './poll';
 
 export type OverviewState={data:ProjectsOverview|null;loading:boolean;error:string;refresh():void};
 export default function useProjectsOverview(active:boolean,generation:number):OverviewState{
@@ -8,17 +9,10 @@ export default function useProjectsOverview(active:boolean,generation:number):Ov
   const [version,setVersion]=useState(0);
   useEffect(()=>{
     if(!active)return;
-    let stopped=false,timer:ReturnType<typeof setTimeout>|undefined;
     setSaved({generation,data:null,loading:true,error:''});
-    async function read(){
-      try{
-        const data=await projectResults.overview();
-        if(!stopped)setSaved({generation,data,loading:false,error:''});
-      }catch(error){if(!stopped)setSaved({generation,data:null,loading:false,error:requestError(error)});}
-      finally{if(!stopped)timer=setTimeout(read,15000);}
-    }
-    void read();
-    return()=>{stopped=true;if(timer)clearTimeout(timer);};
+    return pollDashboard(15000,projectResults.overview,
+      data=>setSaved({generation,data,loading:false,error:''}),
+      error=>setSaved({generation,data:null,loading:false,error:requestError(error)}));
   },[active,generation,version]);
   return {...(saved.generation===generation?saved:{data:null,loading:true,error:''}),refresh:()=>setVersion(v=>v+1)};
 }

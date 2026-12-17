@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { describeAnnotationError, type Label } from './types.ts';
 import { similarColors } from './working.ts';
+import FolderNameReview from './FolderNameReview.tsx';
+import type { FolderSource } from './folderNames.ts';
 
 const palette = ['#167d95', '#da7136', '#6b54c6', '#348044', '#d44977', '#bf9318'];
 
 type Props = {
+  folders?: { records: readonly FolderSource[]; confirm(names: string[]): Promise<void> };
   labels: Label[]; selectedId: string | null; disabled: boolean; allowSelection?: boolean;
   onSelect(id: string): void; onCreate(name: string, color: string): Promise<void>; onDelete(id: string): Promise<void>;
 };
 
-export default function LabelPanel({ labels, selectedId, disabled, allowSelection = false, onSelect, onCreate, onDelete }: Props) {
+export default function LabelPanel({ labels, selectedId, disabled, allowSelection = false, onSelect, onCreate, onDelete, folders }: Props) {
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [color, setColor] = useState('');
@@ -50,7 +53,8 @@ export default function LabelPanel({ labels, selectedId, disabled, allowSelectio
         aria-label={`删除标签 ${label.name}`} onClick={() => { setDeleting(label.id); setError(''); }}>删除</button>}
       </div>)}
     </div>
-    {!labels.length && <p className="annotation-hint">添加一个类别，例如 PP 或 PE。</p>}
+    {!!folders?.records.length && <FolderNameReview {...folders} showExtra={false} labels={labels} disabled={locked}/>}
+    {!labels.length && <p className="annotation-hint">也可手动添加类别，例如 PP 或 PE。本项目内所有图片共用。</p>}
     {(!labels.length || creating) && <form className="annotation-add-label" aria-label="添加项目标签" onKeyDown={event => event.stopPropagation()}
       onSubmit={async event => {
         event.preventDefault();

@@ -102,6 +102,47 @@
         }
       }
     },
+    "/api/v1/datasets/import/receipt": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Import Receipt",
+        "operationId": "import_receipt_api_v1_datasets_import_receipt_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/relink": {
       "post": {
         "tags": [
@@ -202,6 +243,49 @@
         ],
         "summary": "Info",
         "operationId": "info_api_v1_datasets__identifier__get",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/open": {
+      "get": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Open Dataset",
+        "operationId": "open_dataset_api_v1_datasets__identifier__open_get",
         "parameters": [
           {
             "name": "identifier",
@@ -1621,6 +1705,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/SimpleLabelRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ProjectLabelNames"
                   }
                 ],
                 "title": "Request"
@@ -6028,6 +6115,98 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/preparation/overview": {
+      "post": {
+        "tags": [
+          "annotation-preparation"
+        ],
+        "summary": "Overview Read",
+        "operationId": "overview_read_api_v1_datasets__identifier__annotations_preparation_overview_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverviewRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/preparation/thumbnail": {
+      "post": {
+        "tags": [
+          "annotation-preparation"
+        ],
+        "summary": "Thumbnail Read",
+        "operationId": "thumbnail_read_api_v1_datasets__identifier__annotations_preparation_thumbnail_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -17412,6 +17591,23 @@
         ],
         "title": "ImageMember"
       },
+      "ImportReceipt": {
+        "properties": {
+          "datasets": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedId"
+            },
+            "type": "array",
+            "title": "Datasets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "datasets"
+        ],
+        "title": "ImportReceipt"
+      },
       "ImportRequest": {
         "properties": {
           "path": {
@@ -17648,6 +17844,26 @@
           "cube_ids"
         ],
         "title": "ImportTreeScope"
+      },
+      "ImportedId": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "existing": {
+            "type": "boolean",
+            "title": "Existing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "existing"
+        ],
+        "title": "ImportedId"
       },
       "Inference": {
         "properties": {
@@ -19215,6 +19431,26 @@
         ],
         "title": "OperationIdentity"
       },
+      "OverviewRead": {
+        "properties": {
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Cube Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube_ids"
+        ],
+        "title": "OverviewRead"
+      },
       "PCA": {
         "properties": {
           "op": {
@@ -20168,6 +20404,35 @@
         ],
         "title": "ProcessInput"
       },
+      "ProjectLabelNames": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "title": "Project Id"
+          },
+          "names": {
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": ".*\\S.*"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Names"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "names"
+        ],
+        "title": "ProjectLabelNames",
+        "description": "Explicitly reviewed names only. Never assign a sample or a region."
+      },
       "ProjectPathRequest": {
         "properties": {
           "source_path": {
@@ -20607,6 +20872,21 @@
             "type": "boolean",
             "title": "Remaining Only",
             "default": false
+          },
+          "edge_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "spectral",
+                  "sam"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge Mode"
           },
           "standard_id": {
             "anyOf": [

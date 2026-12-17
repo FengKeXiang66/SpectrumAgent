@@ -1,6 +1,7 @@
 """Version-addressed pure operators; no recipe storage, HTTP, or cube reading."""
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 import json
 from typing import Callable
 
@@ -75,6 +76,13 @@ class PipelineResult:
     steps: list[dict]
 
 
+@lru_cache(maxsize=128)
+def _check_schema(model):
+    # Registration still rejects non-serializable schemas. Multiple engines
+    # share the same immutable model classes, not mutable schema dictionaries.
+    model.model_json_schema()
+
+
 class OperatorRegistry:
     def __init__(self):
         self.entries: dict[str, dict[int, OperatorEntry]] = {}
@@ -88,7 +96,7 @@ class OperatorRegistry:
             raise ValueError("impl 必须可调用")
         if version in self.entries.get(name, {}):
             raise ValueError("同名同版本不可覆盖；实现变更必须注册新 version")
-        model.model_json_schema()  # Fail at registration if Schema cannot be emitted.
+        _check_schema(model)
         self.entries.setdefault(name, {})[version] = OperatorEntry(version, model, impl)
 
     def resolve(self, name, version):
@@ -118,7 +126,23 @@ class OperatorRegistry:
 
     def run(self, spectra, pipeline, *, wavelengths=None, random_state=None):
         """random_state is reserved for 11.3; these operators are deterministic."""
+        return self.prepare(pipeline)(spectra, wavelengths=wavelengths)
+
+    def prepare(self, pipeline):
+        """Resolve a fixed recipe once per pass. Never cache fitted data across runs."""
         pipeline = self.parse_pipeline(pipeline)
+        plan = []
+        for i, step in enumerate(pipeline.steps):
+            entry = self.resolve(step.op, step.version)
+            params = validate(entry.model, step.params, f"steps.{i}.params").model_dump()
+            plan.append((step, entry, params))
+
+        def apply(spectra, *, wavelengths=None):
+            return self._apply(plan, spectra, wavelengths)
+        return apply
+
+    @staticmethod
+    def _apply(plan, spectra, wavelengths):
         array = np.asarray(spectra)
         if array.ndim != 2 or 0 in array.shape or array.dtype.kind not in "iuf":
             raise invalid("spectra", "需要非空实数谱矩阵 (n_spectra,bands)")
@@ -127,9 +151,7 @@ class OperatorRegistry:
             raise invalid("wavelengths", "波长轴长度必须等于 bands")
         result = array.copy()
         records = []
-        for i, step in enumerate(pipeline.steps):
-            entry = self.resolve(step.op, step.version)
-            params = validate(entry.model, step.params, f"steps.{i}.params").model_dump()
+        for step, entry, params in plan:
             output = entry.impl(result, deepcopy(params))
             output, meta = output if isinstance(output, tuple) and len(output) == 2 else (output, {})
             output = np.asarray(output)

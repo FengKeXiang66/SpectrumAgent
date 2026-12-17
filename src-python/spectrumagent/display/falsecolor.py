@@ -21,8 +21,8 @@ def select_feature_bands(cube_reader, shape, wavelengths):
     if bands < 3:
         raise DataError('INVALID_BANDS', '伪彩至少需要三个波段')
     stride = max(1, math.ceil(height/128))
-    sample = np.asarray(cube_reader.read_subimage(list(range(0, height, stride)),
-                        list(range(0, width, stride)), list(range(bands))), dtype=np.float64)
+    sample = np.asarray(cube_reader.read_subimage(range(0, height, stride),
+                        range(0, width, stride), range(bands)), dtype=np.float64)
     with np.errstate(invalid='ignore', divide='ignore'):
         sigma = np.std(sample, axis=(0, 1), dtype=np.float64)
         noise = np.std(np.diff(sample, axis=1), axis=(0, 1), dtype=np.float64)/np.sqrt(2.)
@@ -39,14 +39,26 @@ def select_feature_bands(cube_reader, shape, wavelengths):
             corr = np.abs(np.corrcoef(x.T))
         assert corr.shape == (len(candidates), len(candidates))
         corr = np.nan_to_num(corr, nan=0.0)
-        for i in range(len(candidates)-2):
-            j, k = np.triu_indices(len(candidates)-i-1, k=1)
-            j, k = j+i+1, k+i+1
-            permitted = axis[candidates[k]]-axis[candidates[i]] >= .15*(axis[-1]-axis[0])
-            j, k = j[permitted], k[permitted]
+        # Each subsequent triangle is a suffix in exactly the same (j,k)
+        # order. Build the pair indices and invariant terms just once.
+        m = len(candidates)
+        left, right = np.triu_indices(m - 1, k=1)
+        left += 1
+        right += 1
+        signal = rho[candidates]
+        positions = axis[candidates]
+        span = .15*(axis[-1]-axis[0])
+        start = 0
+        for i in range(m-2):
+            eligible = positions - positions[i] >= span
+            j, k = left[start:], right[start:]
+            start += m-i-2
+            if not eligible[i+2:].all():
+                permitted = eligible[k]
+                j, k = j[permitted], k[permitted]
             if not len(j):
                 continue
-            scores = rho[candidates[i]]+rho[candidates[j]]+rho[candidates[k]]-2.5*(corr[i, j]+corr[i, k]+corr[j, k])/3
+            scores = signal[i]+signal[j]+signal[k]-2.5*(corr[i, j]+corr[i, k]+corr[j, k])/3
             winner = int(np.argmax(scores))
             # Traversal is lexicographic, so equal scores keep smaller a.
             if scores[winner] > best_score:
@@ -68,24 +80,35 @@ def select_feature_bands(cube_reader, shape, wavelengths):
 def map_values(values, stretch):
     """One range shared by the entire input, including all RGB channels."""
     finite = np.isfinite(values)
-    result = np.zeros(values.shape, dtype=np.uint8)
-    if not finite.any():
-        return result
-    selected = values[finite]
+    complete = finite.all()
+    if not complete and not finite.any():
+        return np.zeros(values.shape, dtype=np.uint8)
+    selected = values if complete else values[finite]
     low, high = (np.percentile(selected, [2, 98]) if stretch == 'auto'
                  else (selected.min(), selected.max()))
     if high == low:
-        return result
-    scaled = np.clip((selected-low)/(high-low)*255, 0, 255)
+        return np.zeros(values.shape, dtype=np.uint8)
+    scaled = (selected-low)/(high-low)
+    scaled *= 255
+    np.clip(scaled, 0, 255, out=scaled)
     # none deliberately preserves HEAD's truncation; auto is a new round path.
-    result[finite] = np.rint(scaled).astype(np.uint8) if stretch == 'auto' else scaled.astype(np.uint8)
+    if stretch == 'auto':
+        np.rint(scaled, out=scaled)
+    if complete:
+        return scaled.astype(np.uint8)
+    result = np.zeros(values.shape, dtype=np.uint8)
+    result[finite] = scaled
     return result
 
 
 def compose_rgb(r, g, b, stretch):
+    return encode_rgb(np.stack((r, g, b), axis=2), stretch)
+
+
+def encode_rgb(image, stretch):
     # Independent channel stretching amplifies low-variance channel noise to
     # full range. Map the joint distribution once, then only assemble RGB.
-    rgb = map_values(np.stack((r, g, b), axis=2), stretch)
+    rgb = map_values(image, stretch)
     height, width, _ = rgb.shape
 
     def chunk(tag, data):

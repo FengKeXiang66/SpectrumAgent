@@ -2,6 +2,7 @@
 from uuid import UUID
 from fastapi import APIRouter
 from spectrumagent.annotation.preparation import PrepareRead, PrepareStart
+from spectrumagent.annotation.overview import OverviewRead, overview, thumbnail
 from spectrumagent.data import DataError
 
 
@@ -15,6 +16,14 @@ def make_router(service):
     @router.post('/read')
     def read(identifier: UUID, request: PrepareRead):
         return service.read(identifier, request.job_ref)
+
+    @router.post('/overview')
+    def overview_read(identifier: UUID, request: OverviewRead):
+        return overview(service, identifier, request)
+
+    @router.post('/thumbnail')
+    def thumbnail_read(identifier: UUID):
+        return thumbnail(service, identifier)
 
     @router.post('/cancel')
     def cancel(identifier: UUID, request: PrepareRead):

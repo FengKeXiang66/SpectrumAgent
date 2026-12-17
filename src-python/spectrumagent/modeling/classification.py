@@ -81,25 +81,42 @@ def load_data(registry, paths, rows, sample_groups=None):
         all_ids.update(ids.values())
         selected = np.flatnonzero(label_map.ravel() >= 0)
         x = np.empty((len(selected), shape[2]), dtype=np.float64)
+        valid = np.empty(len(selected), dtype=bool)
         offset = 0
         for first in range(0, shape[0], 32):
             checkpoint()
             last = min(shape[0], first+32)
-            block = dataset.read_region(first, last, 0, shape[1])
-            mask = label_map[first:last].ravel() >= 0
-            n = int(mask.sum())
-            x[offset:offset+n] = block.reshape(-1, shape[2])[mask]
+            mask = label_map[first:last] >= 0
+            n = int(np.count_nonzero(mask))
+            if n:
+                # Preserve row-major order even when just a few columns in
+                # the strip contain training pixels.
+                cols = np.flatnonzero(mask.any(axis=0))
+                left, right = int(cols[0]), int(cols[-1]) + 1
+                block = dataset.read_region(first, last, left, right)
+                target = x[offset:offset+n]
+                if n == (last-first) * (right-left):
+                    target[:] = block.reshape(-1, shape[2])
+                else:
+                    target[:] = block[mask[:, left:right]]
+                valid[offset:offset+n] = np.isfinite(target).all(axis=1)
+                del block, target
             offset += n
             emit('dataset', image_index=cube_index, total_images=len(rows), rows_read=last, total_rows=shape[0], labeled_read=offset)
-        valid = np.isfinite(x).all(axis=1)
-        if not valid.any():
+        n_valid = int(np.count_nonzero(valid))
+        if not n_valid:
             raise ModelingError("NO_VALID_LABELED_SPECTRA", "图像没有有限的已标光谱")
         group = groups[sample_groups[cube] if sample_groups else cube]
-        local_labels = label_map.ravel()[selected][valid]
-        chunk = {"X": x[valid], "label_ids": [ids[int(v)] for v in local_labels],
-                 "groups": np.full(int(valid.sum()), group, np.int32),
-                 "cube_index": np.full(int(valid.sum()), cube_index, np.int32), "flat_index": selected[valid]}
+        kept = selected if n_valid == len(selected) else selected[valid]
+        # needed is sorted by np.unique. Keep compact local indices until
+        # the global catalog order is known, avoiding Python IDs per pixel.
+        local_labels = np.searchsorted(needed, label_map.ravel()[kept])
+        chunk = {"X": x if n_valid == len(selected) else x[valid],
+                 "local": local_labels, "label_ids": list(ids.values()),
+                 "groups": np.full(n_valid, group, np.int32),
+                 "cube_index": np.full(n_valid, cube_index, np.int32), "flat_index": kept}
         chunks.append(chunk)
+        del x, valid
         current = {"header": file_sha256(Path(dataset.header_path)), "data": file_sha256(Path(dataset.data_path))}
         if current != hashes:
             raise ModelingError("SOURCE_CHANGED", "读取训练输入期间源文件变化")
@@ -107,26 +124,30 @@ def load_data(registry, paths, rows, sample_groups=None):
         import os
         sources = [Path(dataset.header_path), Path(dataset.data_path)]
         source_base = Path(os.path.commonpath([str(p.parent) for p in sources]))
-        source_fingerprints = {p.relative_to(source_base).as_posix(): file_sha256(p) for p in sorted(set(sources))}
+        # The post-read hashes just matched the pre-read hashes. Use that
+        # same verified pair for the preprocessing fingerprint.
+        verified = dict(zip(sources, (current["header"], current["data"])))
+        source_fingerprints = {p.relative_to(source_base).as_posix(): verified[p] for p in sorted(verified)}
         expected = input_fingerprint(cube, source_fingerprints, row["annotation"]["id"]+":"+annotation_identity(label_map,mapping), len(selected))
         if expected != row["run"]["input_fingerprint"]:
             raise ModelingError("TRAINING_REFERENCE_CHANGED", "当前源和标注身份与预处理引用不一致")
+        counts = dict(invalid_spectra=len(selected)-n_valid, unlabeled=int(np.count_nonzero(label_map == -1)),
+                      annotation_uncertain=int(np.count_nonzero(label_map == -2)))
         cubes.append({"cube_id": cube, "group": group, "shape": list(shape), "name": dataset.name,
                       "group_ref": sample_groups[cube] if sample_groups else cube,
                       "annotation_version_id": row["annotation"]["id"], "snapshot_hash": file_sha256(folder / "label_map.npz"),
                       "label_index_hash": file_sha256(folder / "label_index.json"), "source_hashes": hashes,
                       "input_fingerprint": row["run"]["input_fingerprint"], "pipeline": row["pipeline"],
-                      "n_valid": int(valid.sum()), "invalid_spectra": int((~valid).sum()),
-                      "unlabeled": int((label_map == -1).sum()), "annotation_uncertain": int((label_map == -2).sum())})
-        emit('dataset_image', completed=cube_index+1, total=len(rows), valid=int(valid.sum()), invalid=int((~valid).sum()),
-             unlabeled=int((label_map == -1).sum()), annotation_uncertain=int((label_map == -2).sum()))
+                      "n_valid": n_valid, **counts})
+        emit('dataset_image', completed=cube_index+1, total=len(rows), valid=n_valid, invalid=counts['invalid_spectra'],
+             unlabeled=counts['unlabeled'], annotation_uncertain=counts['annotation_uncertain'])
     class_ids = [v for v in catalog if v in all_ids]
     classes = [{**catalog[v], "label": i} for i, v in enumerate(class_ids)]
     index = {v: i for i, v in enumerate(class_ids)}
     if len(classes) < 2:
         raise ModelingError("INSUFFICIENT_CLASSES", "PLS-DA至少需要两个有效类别")
-    X = np.concatenate([c["X"] for c in chunks])
-    y = np.asarray([index[v] for c in chunks for v in c["label_ids"]], dtype=np.int64)
+    X = chunks[0].pop("X") if len(chunks) == 1 else np.concatenate([c.pop("X") for c in chunks])
+    y = np.concatenate([np.asarray([index[v] for v in c["label_ids"]], dtype=np.int64)[c["local"]] for c in chunks])
     if not len(y):
         raise ModelingError("NO_LABELED_PIXELS", "没有有限的有真值光谱")
     return {"X": X, "y": y, **{k: np.concatenate([c[k] for c in chunks]) for k in ("groups", "cube_index", "flat_index")},

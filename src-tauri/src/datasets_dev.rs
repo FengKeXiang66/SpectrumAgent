@@ -59,6 +59,11 @@ pub enum DatasetRequest {
         #[serde(default)]
         confirm_new: bool,
     },
+    ImportReceipt {
+        path: String,
+        raw: bool,
+        project_id: String,
+    },
     Relink {
         project_id: String,
         cube_ids: Vec<String>,
@@ -69,6 +74,9 @@ pub enum DatasetRequest {
         accept_partial: bool,
     },
     Get {
+        id: String,
+    },
+    Open {
         id: String,
     },
     Catalog {
@@ -152,6 +160,12 @@ impl DatasetRequest {
                 }
                 ("/api/v1/datasets/import".to_owned(), Method::POST, Some(payload), None)
             }
+            Self::ImportReceipt { path, raw, project_id } => (
+                "/api/v1/datasets/import/receipt".to_owned(),
+                Method::POST,
+                Some(json!({"path":path,"raw":raw,"project_id":dataset_id(project_id)?})),
+                None,
+            ),
             Self::Relink { project_id, cube_ids, path, directory, preview_token, accept_partial } => {
                 if !(1..=200).contains(&cube_ids.len()) {
                     return Err(ForwardError::new("INVALID_RELINK", "每次可重连 1 至 200 个样品"));
@@ -165,6 +179,12 @@ impl DatasetRequest {
             }
             Self::Get { id } => (
                 format!("/api/v1/datasets/{}", dataset_id(id)?),
+                Method::GET,
+                None,
+                None,
+            ),
+            Self::Open { id } => (
+                format!("/api/v1/datasets/{}/open", dataset_id(id)?),
                 Method::GET,
                 None,
                 None,
@@ -287,7 +307,7 @@ pub fn forward(identity: &Handshake, request: &DatasetRequest) -> Result<Value, 
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
     }
-    if matches!(request, DatasetRequest::Relink { .. }) {
+    if matches!(request, DatasetRequest::Relink { .. } | DatasetRequest::ImportReceipt { .. }) {
         outgoing = outgoing.timeout(Duration::from_secs(600));
     }
     let response = outgoing
@@ -560,6 +580,26 @@ mod tests {
             .ok_or_else(|| io::Error::other("expected error"))?;
         assert_eq!(error.error, "FILE_NOT_FOUND");
         assert_eq!(error.context["path"], "C:/data");
+        Ok(())
+    }
+
+    #[test]
+    fn targeted_dataset_requests() -> Result<(), Box<dyn std::error::Error>> {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let open = json!({"op":"open","id":id});
+        let request: DatasetRequest = serde_json::from_value(open.clone())?;
+        let (url, method, body) = request.destination(4321)?;
+        assert_eq!(url.path(), format!("/api/v1/datasets/{id}/open"));
+        assert_eq!(method, Method::GET);
+        assert!(body.is_none());
+        reject_extra(open);
+        let import = json!({"op":"import_receipt","path":"D:/images","raw":true,"project_id":id});
+        let request: DatasetRequest = serde_json::from_value(import.clone())?;
+        let (url, method, body) = request.destination(4321)?;
+        assert_eq!(url.path(), "/api/v1/datasets/import/receipt");
+        assert_eq!(method, Method::POST);
+        assert_eq!(body, Some(json!({"path":"D:/images","raw":true,"project_id":id})));
+        reject_extra(import);
         Ok(())
     }
 

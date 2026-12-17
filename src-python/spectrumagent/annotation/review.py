@@ -136,6 +136,9 @@ def reconcile(db, cube, job, document, shape):
         if c['status'] not in UNRESOLVED or c.get('parent_ref') or not c['pixel_count']:
             continue
         prior = old.get(c['candidate_ref'])
+        if c['status'] == 'pending' and prior and prior.get('spectral_excluded'):
+            from .spectral_edges import restore
+            restore(c, prior, shape)
         if (prior and prior['rows'] == c['rows'] and prior.get('overlap') == c['overlap']
                 and job.get('statistics', {}).get('at_limit') == stats['at_limit']):
             guard_suggestion(job, prior)

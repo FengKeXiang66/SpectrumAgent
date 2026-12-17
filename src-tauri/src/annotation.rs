@@ -50,6 +50,8 @@ where
 pub enum AnnotationRequest {
     PreparationStart { id: String, body: Value },
     PreparationRead { id: String, body: Value },
+    PreparationOverview { id: String, body: Value },
+    PreparationThumbnail { id: String },
     PreparationCancel { id: String, body: Value },
     PreparationRetry { id: String, body: Value },
     AutoPick { id: String, body: Value },
@@ -297,6 +299,7 @@ impl AnnotationRequest {
     fn id(&self) -> Option<&str> {
         match self {
             Self::PreparationStart { id, .. } | Self::PreparationRead { id, .. }
+            | Self::PreparationOverview { id, .. } | Self::PreparationThumbnail { id }
             | Self::PreparationCancel { id, .. } | Self::PreparationRetry { id, .. }
             | Self::AutoEvaluation { id, .. } | Self::AutoStandards { id, .. } | Self::AutoReferences { id, .. } | Self::AutoPick { id, .. } | Self::AutoModels { id } | Self::AutoStart { id, .. } | Self::AutoRead { id, .. }
             | Self::AutoCancel { id, .. } | Self::AutoPreview { id, .. } | Self::AutoReview { id, .. } | Self::AutoDecide { id, .. } | Self::AutoSummary { id, .. } | Self::AutoSubmit { id, .. } => Some(id),
@@ -327,7 +330,8 @@ impl AnnotationRequest {
             uuid(id, "INVALID_DATASET_ID")?;
         }
         let valid = match self {
-            Self::AutoModels { .. } => true,
+            Self::AutoModels { .. } | Self::PreparationThumbnail { .. } => true,
+            Self::PreparationOverview { body, .. } |
             Self::PreparationStart { body, .. } | Self::PreparationRead { body, .. }
             | Self::PreparationCancel { body, .. } | Self::PreparationRetry { body, .. }
             | Self::AutoEvaluation { body, .. } | Self::AutoStandards { body, .. } | Self::AutoReferences { body, .. } | Self::AutoPick { body, .. } | Self::AutoStart { body, .. } | Self::AutoRead { body, .. } | Self::AutoCancel { body, .. }
@@ -447,9 +451,15 @@ impl AnnotationRequest {
         }
         // R21: management operations have no dataset id and use literal paths.
         match self {
+            Self::PreparationThumbnail { id } => {
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/preparation/thumbnail"));
+                return Ok((url, Method::POST, None));
+            }
             Self::PreparationStart { id, body } | Self::PreparationRead { id, body }
+            | Self::PreparationOverview { id, body }
             | Self::PreparationCancel { id, body } | Self::PreparationRetry { id, body } => {
                 let action = match self { Self::PreparationStart { .. } => "start", Self::PreparationRead { .. } => "read",
+                    Self::PreparationOverview { .. } => "overview",
                     Self::PreparationCancel { .. } => "cancel", _ => "retry" };
                 url.set_path(&format!("/api/v1/datasets/{id}/annotations/preparation/{action}"));
                 return Ok((url, Method::POST, Some(body.clone())));
@@ -574,6 +584,24 @@ impl AnnotationRequest {
     }
 }
 
+// Each save request runs a serial loop over the selected images. Keep the
+// shared client's short deadline for regular reads and cancellation requests.
+fn save_timeout(request: &AnnotationRequest) -> Option<Duration> {
+    use AnnotationRequest::{AutoSubmit, AutoSummary};
+    let seconds = match request {
+        AutoSummary { body, .. } => {
+            let count = body.get("cube_ids")?.as_array()?.len().min(1000);
+            30 + 5 * count
+        }
+        AutoSubmit { body, .. } => {
+            let count = body.get("revisions")?.as_object()?.len().min(1000);
+            60 + 15 * count
+        }
+        _ => return None,
+    };
+    Some(Duration::from_secs(seconds as u64))
+}
+
 pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
     let long_request = matches!(request, AnnotationRequest::SamView { .. } | AnnotationRequest::SamPredict { .. }
@@ -585,12 +613,23 @@ pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Valu
         .timeout(Duration::from_secs(if long_request { 180 } else { 30 })))
         .map_err(|_| ForwardError::new("TRANSPORT", "本机请求初始化失败"))?;
     let mut outgoing = client.request(method, url).bearer_auth(identity.token());
+    if let Some(timeout) = save_timeout(request) {
+        outgoing = outgoing.timeout(timeout);
+    }
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
     }
-    let response = outgoing
-        .send()
-        .map_err(|_| ForwardError::new("TRANSPORT", "数据引擎请求失败或超时"))?;
+    let response = outgoing.send().map_err(|error| {
+        let message = match request {
+            AnnotationRequest::AutoSummary { .. } if error.is_timeout() =>
+                "保存前核对超时，尚未提交保存。请重新核对或缩小保存范围。",
+            AnnotationRequest::AutoSubmit { .. } =>
+                "未收到完整保存回执，部分图片可能已保存。请点击「重查本次提交」。",
+            _ if error.is_connect() => "无法连接本机数据引擎，请检查引擎是否正在运行",
+            _ => "数据引擎请求失败或超时",
+        };
+        ForwardError::new("TRANSPORT", message)
+    })?;
     // Identity is checked before status and body, including errors and redirects.
     let header = |key| response.headers().get(key).and_then(|v| v.to_str().ok());
     if header("X-SpectrumAgent-Boot-Id") != Some(identity.boot_id.as_str())
@@ -654,6 +693,19 @@ pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_deadlines_scale_with_selection_and_leave_other_requests_alone() {
+        use super::{save_timeout, AnnotationRequest::*};
+        use serde_json::json;
+        let id = String::new();
+        let summary = AutoSummary { id: id.clone(), body: json!({"cube_ids":vec!["a"; 35]}) };
+        let submit = AutoSubmit { id: id.clone(), body: json!({"revisions":{"a":0,"b":3}}) };
+        assert_eq!(save_timeout(&summary).unwrap().as_secs(), 205);
+        assert_eq!(save_timeout(&submit).unwrap().as_secs(), 90);
+        assert!(save_timeout(&AutoSummary { id: id.clone(), body: json!({"cancel_operation":"x"}) }).is_none());
+        assert!(save_timeout(&AutoRead { id, body: json!({}) }).is_none());
+    }
+
     #[test]
     fn sam_routes_are_fixed_and_body_is_unwrapped() {
         use serde_json::json;

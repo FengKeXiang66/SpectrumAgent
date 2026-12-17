@@ -425,7 +425,8 @@ def test_review_registration_retry_and_explicit_label_button(application, tmp_pa
     assert str(tmp_path) not in str(state)
     command = f"使用已配对标注 {card['id']}"
 
-    def fail(path):
+    def fail(path, *, result):
+        assert result == 'batch'
         raise DataError('DATASET_IMPORT_FAILED', '模拟登记错误')
     with monkeypatch.context() as m:
         m.setattr(application.state.dataset_registry, 'import_path', fail)

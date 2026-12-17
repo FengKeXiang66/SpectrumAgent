@@ -1,7 +1,7 @@
 // Wire contracts: Rust AnnotationRequest (R21), Python api/annotations.py.
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Pixel = [number, number]; // [line, sample], never canvas [x,y].
-export type ReviewPreview = Png & { focus_bounds?: [number, number, number, number] | null };
+export type ReviewPreview = Png & { legend?: {id:string; name:string; color:string; count:number}[]; unassigned?: number; focus_bounds?: [number, number, number, number] | null };
 export type Seed = { point: Pixel } | { box: [number, number, number, number] } | { doodle: Pixel[] };
 export type Geometry = { superpixels: number[] } | { polygon: Pixel[] };
 export type EditAction = 'confirm' | 'erase' | 'uncertain';
@@ -31,7 +31,7 @@ export type AnnotationRequest =
   | { op: 'export'; id: string; format: 'csv' | 'npz' | 'mat'; annotation_version_id?:string; precision?:'preserve'|'float32_lossy' }
   | { op: 'projects' | 'catalog' }
   | { op: 'labels'; project_id: string }
-  | { op: 'add_label'; body: LabelBody }
+  | { op: 'add_label'; body: LabelBody | { project_id: string; names: string[] } }
   | { op: 'patch_label'; label_id: string; body: LabelPatch }
   | { op: 'delete_label'; label_id: string; confirm: boolean; only_unused?: true }
   | { op: 'merge_labels'; body: MergeLabels }
@@ -77,6 +77,7 @@ export type Statistics = {
   label_counts: Record<string, number>; pending_pixels: number; dominant_label_id: string | null;
 };
 export type Working = {
+  draft_revision?: number;
   project_id: string; queue: Candidate[]; superpixel_count: number; params: Parameters | null;
   statistics: Statistics | Record<string, never>; overlay: Png | null; blocks: Blocks;
 };
@@ -172,6 +173,7 @@ export type AnnotationApi = {
   export(id: string, format: 'csv' | 'npz' | 'mat'): Promise<{path:string;n_spectra:number;annotation_version_id:string}>;
   projects(): Promise<Project[]>;
   labels(projectId: string): Promise<LabelSchema[]>; addLabel(body: LabelBody): Promise<Label | Label[] | LabelSchemaRow>;
+  ensureLabels(projectId: string, names: string[]): Promise<Array<Pick<Label, 'id' | 'code' | 'name' | 'color_hex'> & { existing: boolean }>>;
   catalog(): Promise<CatalogItem[]>;
   patchLabel(labelId: string, body: LabelPatch): Promise<Label>;
   deleteLabel(labelId: string, onlyUnused?: boolean): Promise<{ deleted: string }>;
@@ -197,7 +199,8 @@ export function describeAnnotationError(error: unknown): string {
     };
     if (cacheErrors[code]) return `${code}：${cacheErrors[code]}`;
     const detail = typeof error.detail === 'string' ? error.detail : '标注请求失败';
-    const context = 'context' in error ? `\n${JSON.stringify(error.context, null, 2)}` : '';
+    const context = 'context' in error && error.context && typeof error.context === 'object' && Object.keys(error.context).length
+      ? `\n${JSON.stringify(error.context, null, 2)}` : '';
     return `${code}：${detail}${context}`;
   }
   return error instanceof Error ? error.message : typeof error === 'string' ? error : '标注请求失败，请检查引擎状态。';

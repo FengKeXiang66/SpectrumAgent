@@ -16,7 +16,7 @@ from .draft import Input, conflict
 from .edge_trim import trim_mask, trim_summary
 from .engines.sam import SamView, packed, unpacked
 from .review_overlay import review_overlay, split_parts
-from .raster import encode_rle, decode_rle
+from .raster import encode_rle, decode_rle, rle_window
 from .labels import now
 
 UNRESOLVED = ('pending', 'trim', 'later')
@@ -47,6 +47,39 @@ def foreground_points(rgb):
 def object_mask(item, shape):
     mask = contours.decode(item, shape)
     return None if contours.invalid_shape(mask, shape) else mask
+
+
+class SearchPreview:
+    """Transient display only. Never feed preliminary masks back into SAM or drafts."""
+    def __init__(self, shape):
+        self.shape = shape
+        self.stride = max(1, (max(shape) + 511) // 512)
+        self.found = np.zeros(tuple((n+self.stride-1)//self.stride for n in shape), dtype=bool)
+        self.points = []
+
+    def update(self, points, masks):
+        from base64 import b64encode
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        from scipy.ndimage import binary_erosion
+
+        for item in masks:
+            mask = object_mask({'segmentation': item}, self.shape)
+            if mask is not None:
+                self.found |= mask[::self.stride, ::self.stride]
+        rgba = np.zeros((*self.found.shape, 4), np.uint8)
+        rgba[self.found] = (255, 194, 64, 48)
+        rgba[self.found & ~binary_erosion(self.found)] = (255, 194, 64, 240)
+        image = Image.fromarray(rgba)
+        pen = ImageDraw.Draw(image)
+        self.points.extend((x/self.stride, y/self.stride) for x, y in points)
+        for x, y in self.points:
+            pen.ellipse((x-1, y-1, x+1, y+1), fill=(255, 255, 255, 125))
+        for x, y in self.points[-len(points):]:
+            pen.ellipse((x-3, y-3, x+3, y+3), outline=(70, 224, 255, 255))
+        stream = BytesIO()
+        image.save(stream, format='PNG', compress_level=1)
+        return b64encode(stream.getvalue()).decode('ascii')
 
 
 class AutoStart(Input):
@@ -99,11 +132,13 @@ class AutomaticAnnotation:
         self.sam, self.sessions, self.registry = sam, sam.sessions, sam.registry
         self.paths, self.archive = sam.paths, experiments.archive
         self.lock = RLock()
+        self.search_previews = {}
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='annotation-auto')
         with connect_database(self.paths.database) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS annotation_auto_job (
                 ref TEXT PRIMARY KEY, cube_id TEXT NOT NULL REFERENCES dataset_registry(id) ON DELETE CASCADE,
                 status TEXT NOT NULL, payload BLOB NOT NULL)''')
+            db.execute('CREATE INDEX IF NOT EXISTS annotation_auto_by_cube ON annotation_auto_job(cube_id)')
             contours.initialize(db)
             for ref, payload in db.execute("SELECT ref,payload FROM annotation_auto_job WHERE status IN ('queued','running','canceling')").fetchall():
                 job = unpacked(payload)
@@ -162,82 +197,91 @@ class AutomaticAnnotation:
 
     def read(self, cube, reference=None):
         with self.lock:
-            job = self._load(cube, reference)
-            if job is None:
-                return {'status': 'empty', 'candidates': [], 'job_ref': None}
-            from . import folders
-            from . import references
-            ref_id = job['request'].get('reference_id')
-            info = occupied = pixels = None
-            stale = False
-            draft = self.sessions.drafts.get(cube)
-            if job['status'] == 'ready':
-                with connect_database(self.paths.database) as db:
-                    issue = contours.cache_issue(db, cube, job)
-                    info = folders.hint(db, cube, job)
-                    if ref_id:
-                        job['reference_id'] = ref_id
+            return self._describe(cube, self._load(cube, reference))
+
+    def _describe(self, cube, job):
+        """Project a freshly decoded, private job under self.lock. Never store this copy."""
+        if job is None:
+            return {'status': 'empty', 'candidates': [], 'job_ref': None}
+        from . import folders
+        from . import references
+        ref_id = job['request'].get('reference_id')
+        info = occupied = pixels = None
+        stale = False
+        draft = self.sessions.drafts.get(cube)
+        if job['status'] == 'ready':
+            with connect_database(self.paths.database) as db:
+                issue = contours.cache_issue(db, cube, job)
+                info = folders.hint(db, cube, job)
+                if ref_id:
+                    job['reference_id'] = ref_id
+                    try:
+                        verified = references.verify(self, db, str(cube), ref_id)
+                        if 'external' in verified:
+                            job['standard'] = verified['external']['source']
+                    except (DataError, OSError, ValueError):
+                        stale = True
+                        job['reference_issue'] = references.STALE
+                        for item in job['candidates']:
+                            source = item['recommendation'].get('standard')
+                            if source and item.get('origin', {}).get('reference_id') == ref_id:
+                                job['standard'] = source
+                                job['reference_issue'] = '外部标准或依赖已变化，请重新核对库版本、本机样品和目标范围'
+                                break
+                    if not stale:
                         try:
-                            verified = references.verify(self, db, str(cube), ref_id)
-                            if 'external' in verified:
-                                job['standard'] = verified['external']['source']
-                        except (DataError, OSError, ValueError):
+                            verify_joint(self.archive, db, job)
+                        except DataError:
                             stale = True
-                            job['reference_issue'] = references.STALE
-                            for item in job['candidates']:
-                                source = item['recommendation'].get('standard')
-                                if source and item.get('origin', {}).get('reference_id') == ref_id:
-                                    job['standard'] = source
-                                    job['reference_issue'] = '外部标准或依赖已变化，请重新核对库版本、本机样品和目标范围'
-                                    break
-                        if not stale:
-                            try:
-                                verify_joint(self.archive, db, job)
-                            except DataError:
-                                stale = True
-                                job['reference_issue'] = ARCHIVE_STALE
-                    if (info or ref_id) and draft and draft['document']['regions']:
-                        from .raster import rasterize
-                        doc = draft['document']
-                        pixels = rasterize(doc, self.registry.get(cube)[0].shape[:2])
-                        info = folders.check_foreground(db, cube, info, doc['classes'], pixels)
-                        occupied = pixels != -1
-                        if ref_id:
-                            for c in job['candidates']:
-                                label = c['recommendation'].get('label_id')
-                                if label and c['status'] in UNRESOLVED and references.foreground(
-                                        db, str(cube), doc['classes'], pixels, label):
-                                    c.update(batch_allowed=False, risk='conflict')
-                                    c['recommendation']['reason'] = '图中已有其他前景类别，请逐项判断'
-                if info:
-                    job['folder'] = info
-                if issue:
-                    job['needs_refresh'] = issue
-            from . import prefill
-            for candidate in job['candidates']:
-                # Return half-open bounds with the candidate so adjustment can focus
-                # immediately, even before the overlay arrives or after acceptance.
-                rows = candidate.get('original_rows')
-                if job['status'] == 'ready' and rows and (candidate['status'] in UNRESOLVED or candidate['status'] == 'accepted'):
-                    candidate['focus_bounds'] = [min(r[0] for r in rows), min(r[1] for r in rows),
-                                                 max(r[0] for r in rows)+1, max(r[1]+r[2] for r in rows)]
-                guard_suggestion(job, candidate)
-                if stale and candidate['status'] in UNRESOLVED:
-                    candidate.update(risk='unknown', batch_allowed=False)
-                    candidate['recommendation'].update(label_id=None, reason=job['reference_issue'])
-                suggestion = folders.suggestion(job, candidate, info, occupied)
-                if suggestion:
-                    candidate['folder'] = suggestion
-                    if suggestion['reason']:
-                        candidate['batch_allowed'] = False
-                if job['status']=='ready' and not stale:
-                    assigned = prefill.label(job, candidate, suggestion)
-                    if assigned:
-                        candidate['draft_label_id'] = assigned
-            return {k: v for k, v in job.items() if k not in ('baseline', 'request', 'baseline_doc', 'history', 'restore_labels', 'restore_ref', 'prior_open', 'refresh', 'search_key', 'cache_key', 'reuse_raw', 'mask_refs', 'configuration_id', 'reference_attempt', 'retry_digest')} | {
-                'current_revision': (draft or {}).get('revision', 0),
-                'candidates': [{k: v for k, v in c.items() if k not in ('rows', 'original_rows', 'origin', 'mask_index')}
-                               for c in job['candidates']]}
+                            job['reference_issue'] = ARCHIVE_STALE
+                if (info or ref_id) and draft and draft['document']['regions']:
+                    from .raster import rasterize
+                    doc = draft['document']
+                    pixels = rasterize(doc, self.registry.get(cube)[0].shape[:2])
+                    info = folders.check_foreground(db, cube, info, doc['classes'], pixels)
+                    occupied = pixels != -1
+                    if ref_id:
+                        conflicts = {}
+                        for c in job['candidates']:
+                            label = c['recommendation'].get('label_id')
+                            if not label or c['status'] not in UNRESOLVED:
+                                continue
+                            if label not in conflicts:
+                                conflicts[label] = references.foreground(db, str(cube), doc['classes'], pixels, label)
+                            if conflicts[label]:
+                                c.update(batch_allowed=False, risk='conflict')
+                                c['recommendation']['reason'] = '图中已有其他前景类别，请逐项判断'
+            if info:
+                job['folder'] = info
+            if issue:
+                job['needs_refresh'] = issue
+        from . import prefill
+        for candidate in job['candidates']:
+            # Return half-open bounds with the candidate so adjustment can focus
+            # immediately, even before the overlay arrives or after acceptance.
+            rows = candidate.get('original_rows')
+            if job['status'] == 'ready' and rows and (candidate['status'] in UNRESOLVED or candidate['status'] == 'accepted'):
+                candidate['focus_bounds'] = [min(r[0] for r in rows), min(r[1] for r in rows),
+                                             max(r[0] for r in rows)+1, max(r[1]+r[2] for r in rows)]
+            guard_suggestion(job, candidate)
+            if stale and candidate['status'] in UNRESOLVED:
+                candidate.update(risk='unknown', batch_allowed=False)
+                candidate['recommendation'].update(label_id=None, reason=job['reference_issue'])
+            suggestion = folders.suggestion(job, candidate, info, occupied)
+            if suggestion:
+                candidate['folder'] = suggestion
+                if suggestion['reason']:
+                    candidate['batch_allowed'] = False
+            if job['status']=='ready' and not stale:
+                assigned = prefill.label(job, candidate, suggestion)
+                if assigned:
+                    candidate['draft_label_id'] = assigned
+                elif not suggestion and prefill.skip_distant(job, candidate):
+                    candidate['angle_skipped'] = True
+        return {k: v for k, v in job.items() if k not in ('baseline', 'request', 'baseline_doc', 'history', 'restore_labels', 'restore_ref', 'prior_open', 'refresh', 'search_key', 'cache_key', 'reuse_raw', 'mask_refs', 'configuration_id', 'reference_attempt', 'retry_digest')} | {
+            'current_revision': (draft or {}).get('revision', 0),
+            'candidates': [{k: v for k, v in c.items() if k not in ('rows', 'original_rows', 'spectral_excluded', 'origin', 'mask_index')}
+                           for c in job['candidates']]}
 
     def _weights(self):
         from hashlib import sha256
@@ -398,6 +442,9 @@ class AutomaticAnnotation:
                 return self._generate(cube, reference)
         except Exception as error:
             self._failed(cube, reference, error)
+        finally:
+            with self.lock:
+                self.search_previews.pop(reference, None)
 
     def _failed(self, cube, reference, error):
         # The dataset may have been recycled while queued. Do not require it to
@@ -430,7 +477,7 @@ class AutomaticAnnotation:
                                  (str(cube),reference)).fetchone()
             if not row or row[0] not in ('queued','running'):
                 raise DataError('AUTO_CANCELED', '已取消生成，已有标注保持不变')
-        def progress(completed, phase='自动分割', total=None):
+        def progress(completed, phase='自动分割', total=None, preview=None):
             # Canvas leases already own the session when they take the job lock.
             # Match that order even when the worker is processing another cube.
             with self.sessions._lock, self.lock:
@@ -439,6 +486,10 @@ class AutomaticAnnotation:
                 current.update(status='running', phase=phase, completed=completed)
                 if total is not None: current['total'] = total
                 self._store(current)
+                if preview:
+                    self.search_previews[reference] = (completed, preview)
+                else:
+                    self.search_previews.pop(reference, None)
         try:
             job = self._load(cube, reference)
             refresh = job.get('refresh')
@@ -458,17 +509,27 @@ class AutomaticAnnotation:
                 if adapter.metadata['sha256'] != settings['model']['sha256']:
                     raise DataError('AUTO_MODEL_CHANGED', '归档模型已变化，请重新生成')
             library = None
+            refine = False
             if request.reference_id:
                 from . import references
                 with connect_database(self.paths.database) as db:
                     library = references.verify(self,db,cube,request.reference_id)
                 _, raw_input = self.registry.get(cube)
+                if library.get('refinement') == 'slic-ring-v1' and not raw_input:
+                    try:
+                        refine = references.digest(references.axis(dataset)) == references.digest(library['axis'])
+                    except DataError:
+                        pass  # The matcher reports incompatible inputs without changing the mask.
             resources = self.sessions.resources
             if resources:
                 target_bands = len(adapter.metadata['wavelengths_nm']) if adapter else 0
                 amount = contours.CACHE_LIMIT*2 + blank.size*32 + 64*blank.shape[1]*(dataset.shape[2]+target_bands)*8
+                if refine:
+                    amount += min(blank.size, 100_000) * 1024
                 with self.sam._lease(cube):
-                    resources.ensure(amount, cube=cube)
+                    # Mask serialization, spectral blocks and SLIC buffers live only
+                    # for this generation. Only session state counts against the LRU.
+                    resources.ensure(cube=cube)
                     temporary = resources.temporary(amount)
                     temporary.__enter__()
                     reservation = temporary
@@ -508,6 +569,9 @@ class AutomaticAnnotation:
                     continue
                 check()
                 old = prior.get(c['candidate_ref'])
+                if refine and c['status'] == 'pending':
+                    from . import spectral_edges
+                    spectral_edges.apply(c, dataset, blank, library['examples'], request.min_pixels, check)
                 if (old and 'clear_foreground' in old and old.get('origin') == origin and old['rows'] == c['rows']
                         and old.get('overlap') == c['overlap']
                         and job.get('statistics',{}).get('at_limit') == stats['at_limit']):
@@ -604,7 +668,13 @@ class AutomaticAnnotation:
                 nonlocal completed
                 check()
                 result = super()._process_batch(points, *args, **kwargs)
-                completed += len(points); progress(completed, phase, total)
+                completed += len(points)
+                try:
+                    frame = preview.update(points, result['rles'])
+                except (KeyError, TypeError, ValueError, IndexError, OSError, AttributeError):
+                    # Optional feedback must not invalidate a usable SAM result.
+                    frame = None
+                progress(completed, phase, total, frame)
                 return result
         # A separate predictor prevents automatic generation consuming L1 prompts/embeddings.
         with self.sam.lock:
@@ -612,8 +682,10 @@ class AutomaticAnnotation:
             rgb = self.sam._render(cube, request.view)
             from sam2.utils.amg import build_point_grid
             seeds = foreground_points(rgb)
+            preview = None
             def search(density):
-                nonlocal total
+                nonlocal total, preview
+                preview = SearchPreview(rgb.shape[:2])
                 points = np.concatenate([build_point_grid(density), seeds])
                 total = completed + len(points)
                 progress(completed, phase, total)
@@ -658,22 +730,30 @@ class AutomaticAnnotation:
             original = selected = None
             classes = json.loads(state.document_json)['classes']
             colors = {key: tuple(bytes.fromhex(c['color'].lstrip('#'))) for key,c in zip(state.label_ids, classes)}
-            assigned = {c['candidate_ref']: colors.get(c.get('draft_label_id'))
-                        for c in self.read(cube, request.job_ref)['candidates']}
+            counts = {}
+            displayed = {c['candidate_ref']: c for c in self._describe(cube, job)['candidates']}
             painted = np.zeros((*shape, 4), dtype=np.uint8)
             for c in job['candidates']:
                 if c['status'] not in UNRESOLVED:
                     continue
-                pixels = decode_rle(c['rows'], shape)
-                color = assigned.get(c['candidate_ref'])
+                item = displayed.get(c['candidate_ref'], {})
+                if item.get('angle_skipped') and request.candidate_ref != c['candidate_ref']:
+                    continue
+                window, pixels = rle_window(c['rows'], shape)
+                label = item.get('draft_label_id')
+                color = colors.get(label)
+                counts[label] = counts.get(label, 0) + 1
                 if color and not request.axis:
                     from scipy.ndimage import binary_erosion
-                    painted[pixels] = (*color, 126)
-                    painted[pixels & ~binary_erosion(pixels, iterations=2)] = (*color, 255)
+                    tile = painted[window]
+                    tile[pixels] = (*color, 126)
+                    if pixels.size:
+                        tile[pixels & ~binary_erosion(pixels, iterations=2)] = (*color, 255)
                 else:
-                    mask |= pixels
+                    mask[window] |= pixels
                 if request.candidate_ref == c['candidate_ref']:
-                    selected = decode_rle(c['rows'], shape)
+                    selected = np.zeros(shape, dtype=bool)
+                    selected[window] = pixels
                     original = decode_rle(c['original_rows'], shape)
             guide = None
             if request.axis:
@@ -682,7 +762,11 @@ class AutomaticAnnotation:
                     raise conflict()
                 selected &= state.label_map == -1
                 _, _, guide = split_parts(selected, request.axis, request.position)
-            return review_overlay(mask, selected, original, guide, painted=painted)
+            overlay = review_overlay(mask, selected, original, guide, painted=painted)
+            overlay['legend'] = [dict(id=key, name=c['name'], color=c['color'], count=counts[key])
+                                 for key, c in zip(state.label_ids, classes) if key in counts]
+            overlay['unassigned'] = sum(n for key, n in counts.items() if key not in colors)
+            return overlay
 
     def review(self, cube, request):
         from .review import decide
@@ -702,6 +786,7 @@ def provenance(job, candidate, label_id):
         source = 'archive' if origin['model_id'] else 'none'
     return {'method': 'automatic_l2', 'choice':candidate['choice'], 'risk':candidate.get('risk'),
                         'segmentation_source': 'manual_split' if candidate.get('parent_ref') else 'sam',
+                        **({'spectral_removed': candidate['spectral_removed']} if candidate.get('spectral_removed') else {}),
                         'parent_ref':candidate.get('parent_ref'), 'generator_version':job.get('generator_version'),
                         'folder': candidate.get('folder_decision'),
                         'reference_id': origin.get('reference_id'),

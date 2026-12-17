@@ -230,6 +230,8 @@ def summary(service, anchor, request):
                 raise DataError('SAVE_CHANGED', '找不到本批次，请重新核对图片')
             expected = {r['cube_id']: r['auto_job_ref'] for r in unpacked(row[0])['items']
                         if r['status'] == 'ready' and r.get('auto_job_ref')}
+    # Local to this preview. Submit still rechecks every source in full.
+    preview_cache = {}
     for cube in ids:
         try:
             with service.sam._lease(cube), service.sessions._lock, publication_lock(), connect_database(service.paths.database) as db:
@@ -242,7 +244,7 @@ def summary(service, anchor, request):
                 if request.include_suggestions:
                     from . import prefill
                     from .labels import now
-                    proposal = prefill.project(db, service, cube, state, now())
+                    proposal = prefill.project(db, service, cube, state, now(), preview_cache=preview_cache)
                 if proposal:
                     item, signature = proposal[:2]
                 else:

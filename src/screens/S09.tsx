@@ -60,7 +60,7 @@ export default function S09({ records }: { records: DatasetReference[] }) {
         <tbody>{visibleRuns.map(row => <tr key={row.id}>
           <td><button title={row.id} onClick={() => setSelectedRun(row.id)}>{row.id.slice(0, 8)}</button></td><td>{row.task}{row.task === 'regression' && <p>{regressionProtocolLabel(row.training_protocol)}</p>}</td><td>{row.status}</td>
         </tr>)}</tbody>
-      </table> : <p>{task === 'regression' ? '暂无回归运行记录。请先在建模屏完成训练。' : '暂无运行记录。请先在建模屏完成训练。'}</p>)}
+      </table> : <p>{task === 'regression' ? '暂无回归运行记录。' : '暂无运行记录。'}可在“智能助手”中配置并启动训练。</p>)}
       {detailLoading && <p role="status">正在读取运行详情…</p>}
       {detailError && <pre role="alert">{detailError}</pre>}
       {result && result.task !== 'classification' && <section aria-label="运行详情"><h3>运行详情 · {(result.run_id ?? selectedRun).slice(0, 8)}</h3>
@@ -81,7 +81,7 @@ export default function S09({ records }: { records: DatasetReference[] }) {
           <td><button onClick={() => setSelectedRun(row.id)}>{row.id}</button></td><td>{row.task}</td><td>{row.status}</td>
           <td>{row.oa ?? '不适用'}</td><td>{row.kappa ?? '不适用'}</td><td>{row.lv ?? '不适用'}</td>
         </tr>)}</tbody>
-      </table> : <p>暂无分类运行记录。请先在建模屏完成训练。</p>)}
+      </table> : <p>暂无分类运行记录。可在“智能助手”中配置并启动分类训练。</p>)}
       {selectedRun && result?.task === 'classification' && <ClassificationResults result={result} />}
     </section>
     <section aria-label="预处理运行台账"><h3>预处理运行</h3>

@@ -10,6 +10,7 @@ export type Dataset = {
   metadata: Record<string, unknown>;
 };
 export type DatasetRecord = { id: string; dataset: Dataset; existing: boolean; display_name?: string };
+export type ImportedId = Pick<DatasetRecord, 'id' | 'existing'>;
 export type ImportResponse = {
   datasets: DatasetRecord[];
   all_datasets: DatasetRecord[];
@@ -57,9 +58,11 @@ export type DatasetTransport = {
   chooseSource(directory: boolean): Promise<string | null>;
   relink(request: RelinkRequest): Promise<RelinkResult>;
   get: (id: string) => Promise<DatasetRecord>;
+  open: (id: string) => Promise<DatasetRecord>;
   chooseDirectories: () => Promise<string[] | null>;
   chooseFiles?: () => Promise<string[] | null>;
   importDirectory: (path: string, raw: boolean, confirmNew?: boolean, projectId?: string) => Promise<ImportResponse>;
+  importReceipt: (path: string, raw: boolean, projectId: string) => Promise<{ datasets: ImportedId[] }>;
   catalog: (limit?: number, offset?: number) => Promise<CatalogPage>;
   deletePreview: (id: string) => Promise<DeletePreview>;
   delete: (id: string, previewToken: string, confirm: boolean) => Promise<DeleteResult>;

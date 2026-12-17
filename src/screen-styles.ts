@@ -1,0 +1,19 @@
+// Keep the original global cascade independent of the order screens are opened.
+import './components/datasets/folder-labels.css';
+import './components/datasets/datasets.css';
+import './components/datasets/datasets-skin.css';
+import './components/assistant/assistant.css';
+import './components/preprocess/compare-chart.css';
+import './components/modeling/modeling-skin.css';
+import './components/modeling/classification-results.css';
+import './components/modeling/modeling.css';
+import './components/assistant/preprocessing-editor.css';
+import './components/assistant/sidebar.css';
+import './components/project-results/project-results.css';
+import './screens/light-screens.css';
+import './components/settings/settings.css';
+import './components/modeling/training-progress.css';
+import './components/annotation/annotation.css';
+import './components/annotation/annotation-skin.css';
+import './components/annotation/workspace.css';
+import './components/annotation/overview.css';

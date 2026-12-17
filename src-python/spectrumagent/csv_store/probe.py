@@ -1,7 +1,7 @@
 """Read-only CSV inspection and an explicit, separate model-facing projection."""
 from collections import Counter
 import csv
-from io import StringIO
+from io import BytesIO, TextIOWrapper
 from itertools import groupby, islice
 import json
 import math
@@ -22,6 +22,7 @@ from .store import bounded, fail, json_value, sha
 ENCODINGS = ('utf-8-sig', 'gb18030')
 DELIMITERS = (',', '\t', ';')
 HEADER_SCAN_LINES = 30
+PROFILE_DISTINCT_BUDGET = 1_000_000
 WAVE = re.compile(r'\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(nm|[uµμ]m|cm[-−]1|cm⁻¹)?\s*', re.I)
 BAND = re.compile(r'(?:f|band[\s_-]*)\d+', re.I)
 ID = re.compile(r'sample(?:[\s_-]*(?:id|name))?|(?:row|spectrum|source|region)[\s_-]*id|id|样[品本](?:编号|名称)?|编号')
@@ -38,20 +39,29 @@ LONG_NUMBER = re.compile(r'\d{11,}')
 SOURCE_REF = re.compile(r'(?:S[1-9][0-9]{0,8}|C_CSV_[1-9][0-9]{0,8})')
 
 
-def _decode(raw, encoding):
+def _stream(raw, encoding):
+    return TextIOWrapper(BytesIO(raw), encoding=encoding, newline='')
+
+
+def _encoding(raw, encoding):
     for candidate in (encoding,) if encoding is not None else ENCODINGS:
         try:
-            return raw.decode(candidate), candidate
+            # Validate through EOF before accepting an encoding. An invalid
+            # sequence can be well beyond the small dialect detection sample.
+            with _stream(raw, candidate) as stream:
+                while stream.read(256 * 1024):
+                    pass
+            return candidate
         except UnicodeError:
             continue
     fail('CSV 无法按指定或受支持的编码读取。', 'CSV_INPUT_INVALID')
 
 
-def _header_candidates(text, header_row):
-    with StringIO(text, newline='') as stream:
+def _header_candidates(raw, encoding, header_row):
+    with _stream(raw, encoding) as stream:
         candidates = []
+        offset = stream.tell()
         for index, line in enumerate(iter(stream.readline, '')):
-            offset = stream.tell() - len(line)
             if header_row is not None:
                 if index == header_row:
                     return [(index, offset)]
@@ -59,6 +69,7 @@ def _header_candidates(text, header_row):
                 candidates.append((index, offset))
                 if len(candidates) == HEADER_SCAN_LINES:
                     break
+            offset = stream.tell()
         return candidates
 
 
@@ -73,10 +84,10 @@ def _sample(stream, separator):
     return rows
 
 
-def _format(text, delimiter, header_row):
-    positions = _header_candidates(text, header_row)
+def _format(raw, encoding, delimiter, header_row):
+    positions = _header_candidates(raw, encoding, header_row)
     choices = []
-    with StringIO(text, newline='') as stream:
+    with _stream(raw, encoding) as stream:
         for separator in (delimiter,) if delimiter is not None else DELIMITERS:
             by_width = {}
             for index, offset in positions:
@@ -148,9 +159,8 @@ def _finite(value):
     return number if math.isfinite(number) else None
 
 
-def _profile(index, header, data):
-    counts = Counter(row[index] for row in data if row[index].strip())
-    nonempty = counts.total()
+def _profile(index, header, counts, row_count):
+    nonempty = sum(counts.values())
     nonfinite = nonnumeric = integers = finite_count = 0
     minimum = maximum = None
     for text, count in counts.items():
@@ -170,9 +180,9 @@ def _profile(index, header, data):
     dtype = ('empty' if not nonempty else 'text' if nonnumeric == nonempty
              else 'mixed' if nonnumeric else 'integer' if integers == nonempty else 'number')
     return dict(ref=f'C{index + 1}', name=header, inferred_type=dtype,
-                non_empty_rate=nonempty / len(data) if data else 0.0, unique_count=len(counts),
+                non_empty_rate=nonempty / row_count if row_count else 0.0, unique_count=len(counts),
                 is_unique=bool(nonempty and nonempty == len(counts)), non_empty_count=nonempty,
-                empty_count=len(data) - nonempty, non_finite_count=nonfinite, non_numeric_count=nonnumeric,
+                empty_count=row_count - nonempty, non_finite_count=nonfinite, non_numeric_count=nonnumeric,
                 finite_count=finite_count, integer_count=integers, minimum=minimum, maximum=maximum)
 
 
@@ -244,7 +254,7 @@ def _section(run, profiles, waves, *, canonical_axis=None):
                    for key in ('empty_count', 'non_numeric_count', 'non_finite_count')})
 
 
-def _layout(names, rectangular, profiles, runs, waves):
+def _layout(names, aligned_count, increasing, profiles, runs, waves):
     ids = [i for i, name in enumerate(names) if ID.fullmatch(name) or GROUP.fullmatch(name)]
     wave_columns = [i for i, name in enumerate(names) if WAVE_COLUMN.fullmatch(name)]
     value_columns = [i for i, name in enumerate(names) if VALUE_COLUMN.fullmatch(name)]
@@ -254,11 +264,9 @@ def _layout(names, rectangular, profiles, runs, waves):
                 and any(_numeric(profiles[i]) for i in value_columns)):
             return 'suspected_long', '发现重复样品键及独立波长、数值列；首版暂不支持长表透视。'
     explicit = any(all(waves[i][0] is not None or BAND.fullmatch(names[i]) for i in run) for run in runs)
-    first = [_finite(row[0]) for row in rectangular] if not explicit or 0 in wave_columns else []
-    if (len(names) >= 3 and (len(first) >= 5 or 3 <= len(first) and 0 in wave_columns)
+    if (len(names) >= 3 and (aligned_count >= 5 or 3 <= aligned_count and 0 in wave_columns)
             and (not explicit or 0 in wave_columns) and 0 not in ids
-            and all(value is not None and value > 0 for value in first)
-            and all(a < b for a, b in zip(first, first[1:]))
+            and increasing
             and all(_numeric(profile) for profile in profiles[1:])):
         return 'suspected_transposed', '首列是递增正数序列，后续列为数值样品候选；首版暂不支持自动转置。'
     if runs:
@@ -293,6 +301,61 @@ def _roles(profiles, names, feature_indices):
     return targets, identifiers, groups
 
 
+def _inspect_rows(raw, encoding, separator, offset, preview_rows):
+    """Keep exact frequencies, the requested preview and first-column order.
+
+    A wide, high-cardinality table may need several passes. Rewind the same
+    immutable byte snapshot and narrow the column window rather than holding
+    every cell or approximating counts. A single column is always completed.
+    """
+    preview, profiles = [], []
+    total = aligned = 0
+    previous, increasing = 0.0, True
+    with _stream(raw, encoding) as stream:
+        stream.seek(offset)
+        reader = csv_records(stream, separator)
+        headers = next(reader)
+        header_lines = reader.line_num
+        width = len(headers)
+        window = width
+        while len(profiles) < width:
+            start = len(profiles)
+            if start:
+                stream.seek(offset)
+                reader = csv_records(stream, separator)
+                next(reader)
+            counters = [{} for _ in range(min(window, width - start))]
+            distinct = 0
+            for row in reader:
+                if not start:
+                    total += 1
+                    if total <= preview_rows:
+                        preview.append(row)
+                if len(row) != width:
+                    continue
+                if not start:
+                    aligned += 1
+                    if increasing:
+                        value = _finite(row[0])
+                        increasing = value is not None and value > previous
+                        previous = value
+                for i, counts in enumerate(counters, start):
+                    text = row[i]
+                    if text.strip():
+                        count = counts.get(text, 0)
+                        counts[text] = count + 1
+                        if not count:
+                            distinct += 1
+                if distinct > PROFILE_DISTINCT_BUDGET and len(counters) > 1:
+                    window = len(counters) // 2
+                    del counters[window:]
+                    distinct = sum(map(len, counters))
+            for i, counts in enumerate(counters, start):
+                profiles.append(_profile(i, headers[i], counts, aligned))
+            del counters, counts
+    return headers, header_lines, preview, profiles, total, aligned, increasing
+
+
 def probe_csv_file(path, *, encoding=None, delimiter=None, header_row=None, preview_rows=5):
     """Return local-only facts. Header and first data line are zero-based physical lines."""
     if (encoding is not None and encoding not in ENCODINGS or delimiter is not None and delimiter not in DELIMITERS
@@ -301,7 +364,7 @@ def probe_csv_file(path, *, encoding=None, delimiter=None, header_row=None, prev
         fail('CSV 探查参数不合法。', 'CSV_INPUT_INVALID')
     path = Path(path)
     raw = bounded(path)
-    text, encoding = _decode(raw, encoding)
+    encoding = _encoding(raw, encoding)
     canonical, warning = _canonical(path, raw)
     result = dict(filename=path.name, sha256=sha(raw), encoding=encoding, delimiter=None, header_row=None,
                   data_start_row=None, columns=[], preview=[], row_count=None, column_count=None, layout_kind='ambiguous',
@@ -312,25 +375,19 @@ def probe_csv_file(path, *, encoding=None, delimiter=None, header_row=None, prev
         delimiter, header_row = delimiter if delimiter is not None else ',', header_row if header_row is not None else 0
         if encoding != 'utf-8-sig' or delimiter != ',' or header_row != 0:
             fail('SA-CSV-3 规范表使用 UTF-8、逗号和首行表头。', 'CSV_INPUT_INVALID')
-    format_, issue = _format(text, delimiter, header_row)
+    format_, issue = _format(raw, encoding, delimiter, header_row)
     if issue:
         result['ambiguities'].append(issue)
         result.update(layout_reason=issue, needs_confirmation=['parse_layout'])
         return result
     separator, index, offset = format_
     try:
-        with StringIO(text, newline='') as stream:
-            stream.seek(offset)
-            reader = csv_records(stream, separator)
-            headers = next(reader)
-            data_start = index + reader.line_num
-            rows = list(reader)
+        headers, header_lines, preview, profiles, total, aligned, increasing = _inspect_rows(
+            raw, encoding, separator, offset, preview_rows)
     except csv.Error as error:
         raise DataError('CSV_INPUT_INVALID', '表头或数据区的 CSV 引号格式不合法。') from error
 
     width = len(headers)
-    rectangular = [row for row in rows if len(row) == width]
-    profiles = [_profile(i, name, rectangular) for i, name in enumerate(headers)]
     names = [name.strip().casefold() for name in headers]
     waves = [_wave(name) for name in names]
     if canonical is not None:
@@ -338,7 +395,7 @@ def probe_csv_file(path, *, encoding=None, delimiter=None, header_row=None, prev
         runs = [tuple(range(len(PREFIX_COLUMNS), width))]
     else:
         runs = _features(profiles, names, waves)
-        layout, reason = _layout(names, rectangular, profiles, runs, waves)
+        layout, reason = _layout(names, aligned, increasing, profiles, runs, waves)
     sections, targets, identifiers, groups = [], [], [], []
     if layout in ('wide_spectral', 'canonical_sa_csv_3'):
         sections = [_section(run, profiles, waves, canonical_axis=canonical.axis if canonical else None) for run in runs]
@@ -348,12 +405,12 @@ def probe_csv_file(path, *, encoding=None, delimiter=None, header_row=None, prev
             targets = [] if canonical.targets.kind == 'none' else [dict(ref=target['ref'], name=target['name'],
                 reason='SA-CSV-3 元数据声明目标。', empty_count=target['empty_count'])]
     duplicate_columns = [name for name, count in Counter(headers).items() if count > 1]
-    result.update(layout_kind=layout, layout_reason=reason, delimiter=separator, header_row=index, data_start_row=data_start,
-                  columns=headers, preview=rows[:preview_rows], row_count=len(rows), column_count=width, profiles=profiles,
+    result.update(layout_kind=layout, layout_reason=reason, delimiter=separator, header_row=index, data_start_row=index + header_lines,
+                  columns=headers, preview=preview, row_count=total, column_count=width, profiles=profiles,
                   feature_sections=sections, target_candidates=targets, identifier_candidates=identifiers,
                   group_candidates=groups, unlabeled_candidate=layout in ('wide_spectral', 'canonical_sa_csv_3') and not targets,
                   duplicate_columns=duplicate_columns, empty_header_cells=sum(not name.strip() for name in headers),
-                  irregular_rows=len(rows) - len(rectangular))
+                  irregular_rows=total - aligned)
     if index:
         result['header_reason'] = f'跳过前 {index} 个物理行，第 {index + 1} 行为表头。'
     if canonical is not None:

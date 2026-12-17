@@ -52,6 +52,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   const rows = summary?.items ?? [];
   const valid = rows.filter(row => !row.issues.length);
   const overwrite = valid.filter(row => row.overwrite).length;
+  const checking = selected.length > 0 && !summary && !error && !busy;
   const confirm = async () => {
     if (disabled || sending.current || !summary?.operation || rows.length !== selected.length ||
         rows.some((row, i) => row.cube_id !== selected[i] || row.issues.length)) return;
@@ -76,7 +77,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     {batch && rows.length > valid.length && <p role="alert">请取消勾选暂不可保存的图片，或返回工作台处理后再核对。</p>}
     {receipts.map(r => <p key={r.cube_id} role="status">{images.find(i => i.id === r.cube_id)?.name} · {r.saved?.export.ok ? '已保存' : r.error || '保存失败'} </p>)}
     {receipts.length > 0 && <p>请重新核对失败项后重试。</p>}
-    {!inline && !!selected.length && !summary && !error && !busy && <p>正在核对源文件与草稿…</p>}
+    {!inline && checking && <p role="status">正在核对源文件与草稿…</p>}
     <div className="save-rows">{rows.map(row => <section key={row.cube_id}>
       <strong>{images.find(i=>i.id===row.cube_id)?.name || row.filename} · {row.issues.length ? '暂不可保存' : row.overwrite ? '覆盖上次结果' : '新建'}</strong>
       {row.classes && <p>{row.regions} 个有效区域 · {Object.entries(row.classes).map(([name, n]) => name+' × '+n).join('，')}
@@ -92,9 +93,13 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     for (const row of valid) for (const [name, n] of Object.entries(row.classes))
       totals.set(name, (totals.get(name) ?? 0) + n);
     const issues = rows.length - valid.length;
+    const ignored = valid.reduce((n,r)=>n+(r.ignored?.length ?? 0),0);
     return <section className="aw-final" aria-label="确认自动标注">
       <strong>{batch ? '本批已选 '+selected.length+' 张' : '当前图片'}{summary && ' · '+valid.reduce((n,r)=>n+r.regions,0)+' 个可保存区域'}</strong>
+      {checking && <p role="status">正在核对源文件、参考样本和草稿，尚未提交保存。</p>}
+      {busy && batch && <p role="status">正在逐张保存并检查写入结果，请保持软件打开。</p>}
       {valid.length > 0 && <p>{[...totals].map(([name,n])=>name+' × '+n).join('　')}</p>}
+      {ignored>0 && <p>另有 {ignored} 个候选区域未纳入，原因见保存详情。</p>}
       {overwrite > 0 && <p className="annotation-warning">将覆盖 {overwrite} 张已有标注</p>}
       {note && <p>保存备注 · {note}</p>}
       {issues > 0 && <p role="alert">{issues} 张需处理 · {rows.find(row=>row.issues.length)?.issues[0]}</p>}

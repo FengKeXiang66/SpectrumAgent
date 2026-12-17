@@ -252,7 +252,7 @@ def scan(store, db, req):
     return result, identity, index, hashes, stamps
 
 
-def quick_scope(db, project, status):
+def quick_scope(db, project, status, directories=None):
     """Offer direct material folders, leaving nested or ambiguous layouts to the data page."""
     ids = {cube for cube, state in status.items() if state in ('new', 'pending', 'retry')}
     if not ids:
@@ -277,6 +277,8 @@ def quick_scope(db, project, status):
         mapping = {'label_id': matches[0]['id']} if matches else {
             'name': path.name.upper() if re.fullmatch('[a-zA-Z]{2,5}', path.name) else path.name}
         rules.append(dict(directory=path.relative_to(root).as_posix(), same_class=True, **mapping))
+    if directories is not None:
+        directories.update({cube: path.relative_to(root).as_posix() for cube, path in parents.items()})
     return dict(project_id=project, root=str(root), depth=1, mode='prefill', rules=rules,
                 cube_ids=[key for key in status if key in parents])
 

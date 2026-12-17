@@ -226,6 +226,8 @@ class ClassificationInference:
             counts = np.zeros(len(pack["classes"]), dtype=np.int64)
             valid_total = accepted_total = rejected_total = domain_total = 0
             histogram = np.zeros(20, np.int64)
+            bins = np.linspace(0, 1, 21)
+            lower, upper = np.asarray(pack["feature_min"]), np.asarray(pack["feature_max"])
             domain_accepted = domain_rejected = 0
             for first in range(0, h, block_rows):
                 last = min(h, first+block_rows)
@@ -236,25 +238,29 @@ class ClassificationInference:
                 confidence = np.zeros(len(raw), np.float32)
                 state = np.zeros(len(raw), np.uint8)
                 if valid.any():
-                    transformed = apply_with_calibration(pack["calibration"], pack["pipeline"], raw[valid])
+                    spectra = raw if valid.all() else raw[valid]
+                    transformed = apply_with_calibration(pack["calibration"], pack["pipeline"], spectra)
                     probs = predict(transformed[:, pack["columns"]], pack["model"])
+                    del transformed
                     pred = probs.argmax(axis=1).astype(np.int32)
                     raw_labels[valid] = pred
                     conf = probs.max(axis=1)
                     rejected = conf < threshold
                     pred[rejected] = -2
                     labels[valid], confidence[valid] = pred, conf
-                    out = ((raw[valid] < np.asarray(pack["feature_min"])) | (raw[valid] > np.asarray(pack["feature_max"]))).any(axis=1)
+                    out = ((spectra < lower) | (spectra > upper)).any(axis=1)
+                    del spectra, probs
                     state[valid] = np.where(out, 3, np.where(rejected, 2, 1))
                     counts += np.bincount(pred[pred >= 0], minlength=len(counts))
                     valid_total += len(pred); rejected_total += int(rejected.sum())
                     accepted_total += int((~rejected).sum()); domain_total += int(out.sum())
                     domain_accepted += int((out & ~rejected).sum()); domain_rejected += int((out & rejected).sum())
-                    histogram += np.histogram(conf, bins=np.linspace(0, 1, 21))[0]
+                    histogram += np.histogram(conf, bins=bins)[0]
                 label_map[first:last] = labels.reshape(last-first, w)
                 raw_map[first:last] = raw_labels.reshape(last-first, w)
                 confidence_map[first:last] = confidence.reshape(last-first, w)
                 states[first:last] = state.reshape(last-first, w)
+                del raw
             for a in arrays:
                 a.flush()
             for a in arrays:

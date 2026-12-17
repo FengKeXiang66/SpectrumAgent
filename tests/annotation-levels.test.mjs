@@ -105,7 +105,7 @@ test('busy writes and unfinished regions block tool switches including shortcuts
 test('manual mode hides all pending algorithm candidates; SAM only sees its current view',()=>{
   const expression=ts.transpileModule(`const result=${initializer('canvasWorking')};`,{
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
-  const project=new Function('working','tab','samView',`${expression};return result;`);
+  const project=new Function('working','tab','samView',`const useMemo=compute=>compute();${expression};return result;`);
   const confirmed={png_base64:'same-authoritative-overlay'};
   const working={overlay:confirmed,queue:[{method:'sam',view_ref:'current'}, {method:'sam',view_ref:'old'}, {method:'diffusion'}]};
   assert.deepEqual(project(working,'manual',{view_ref:'current'}).queue,[]);

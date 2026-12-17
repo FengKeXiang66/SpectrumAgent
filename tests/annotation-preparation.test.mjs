@@ -28,15 +28,15 @@ test('live preview follows the batch cursor, never a retained result ahead of it
     {cube_id:'d', status:'ready', auto_job_ref:'m4'},
   ];
   const batch = {job_ref:'retry', method:'sam', status:'running', current_cube_id:'c', processed_count:3, items};
-  const frame = client.livePreparation(batch);
-  assert.equal(frame.current,items[2]);
-  assert.equal(frame.index,2);
-  assert.equal(frame.previous,items[0]);
-  assert.equal(client.livePreparation({...batch,current_cube_id:'a'}).previous,undefined);
+  const playback = client.livePreparation(batch);
+  const frame = client.playbackFrame(batch,playback);
+  assert.equal(frame.item,items[2]);
+  assert.deepEqual(frame.order,['c']);
+  assert.equal(client.playbackFrame({...batch,current_cube_id:'a',detail:{search_png:'wrong'}},playback).detail,undefined);
   assert.equal(client.livePreparation({...batch,current_cube_id:'unknown'}),null);
 });
 
-test('the main image keeps the latest usable overlay until the next one is ready',()=>{
+test('fallback review uses the latest result with a usable overlay',()=>{
   const items = [
     {cube_id:'a',status:'ready',auto_job_ref:'first',candidate_count:2},
     {cube_id:'b',status:'failed'},
@@ -45,7 +45,7 @@ test('the main image keeps the latest usable overlay until the next one is ready
     {cube_id:'e',status:'processing'},
   ];
   const job={job_ref:'batch',method:'sam',status:'running',items,current_cube_id:'e'};
-  assert.equal(client.livePreparation(job).previous,items[0]);
+  assert.equal(client.latestResult(job),items[0]);
   items[4]={cube_id:'e',status:'ready',auto_job_ref:'last',candidate_count:1};
   assert.equal(client.latestResult({...job,status:'completed'}),items[4]);
   assert.equal(client.latestResult({...job,method:'superpixels'}),undefined);
@@ -55,12 +55,32 @@ test('the main image keeps the latest usable overlay until the next one is ready
 test('queued and active SAM previews end at stop or completion and never apply to superpixels', () => {
   const items = [{cube_id:'a',status:'pending'},{cube_id:'b',status:'pending'}];
   const job = {job_ref:'batch',method:'sam',status:'queued',items};
-  assert.equal(client.livePreparation(job).current,items[0]);
+  assert.equal(client.playbackFrame(job,client.livePreparation(job)).item,items[0]);
   assert.equal(client.livePreparation({...job,method:'superpixels'}),null);
   for (const status of ['completed','interrupted','failed','canceled']) {
     assert.equal(client.livePreparation({...job,status,current_cube_id:'b'}),null);
   }
   assert.equal(client.livePreparation(null),null);
+});
+
+test('single-image playback keeps its cursor through rapid completion, including the final image',()=>{
+  const items=['a','b','c'].map(cube_id=>({cube_id,status:'pending'}));
+  const job={job_ref:'batch',method:'sam',status:'queued',items};
+  const cursor=client.livePreparation(job);
+  assert.deepEqual(cursor.order,['a','b','c']);
+  const running={...job,status:'running',current_cube_id:'b',detail:{search_png:'b-mask'},
+    items:[{...items[0],status:'ready',auto_job_ref:'a-mask'},{...items[1],status:'processing'},items[2]]};
+  assert.equal(client.playbackFrame(running,cursor).item.auto_job_ref,'a-mask');
+  assert.equal(client.playbackFrame(running,cursor).detail,undefined);
+  assert.equal(client.playbackFrame(running,{...cursor,index:1}).detail.search_png,'b-mask');
+  const complete={...job,status:'completed',items:items.map((row,i)=>({...row,status:i===1?'no_candidates':'ready'}))};
+  assert.equal(client.playbackFrame(complete,cursor).item.cube_id,'a');
+  assert.equal(client.playbackFrame(complete,{...cursor,index:1}).item.status,'no_candidates');
+  assert.equal(client.playbackFrame(complete,{...cursor,index:2}).item.cube_id,'c');
+  assert.equal(client.playbackFrame(complete,{...cursor,index:3}),null);
+  assert.equal(client.playbackFrame({...complete,job_ref:'other'},cursor),null);
+  assert.equal(client.playbackFrame({...complete,status:'canceled'},cursor),null);
+  assert.equal(client.playbackFrame(complete,null),null);
 });
 
 const quick=compile('../src/components/annotation/QuickAnnotation.tsx',()=>({}));
@@ -109,9 +129,9 @@ test('choosing either spectral source requires the corresponding dialog before s
     assert.ok(standard);
     standard.props.close();await ui.flush();
     ui.source('project');await ui.flush();
-    ui.button('选择项目参考谱').props.onClick();await ui.flush();
+    ui.button('核对人工样本').props.onClick();await ui.flush();
     const ref=ui.nodes.find(n=>n.props?.targets);
-    assert.deepEqual(ref.props.targets.map(t=>t.id),['one']);
+    assert.deepEqual(ref.props.targets.map(t=>t.id),['one','two']);
     assert.equal(ref.props.standard,undefined);
     assert.equal(starts.length,0);
     ref.props.start('confirmed-scope',['one']);await ui.flush();
@@ -132,10 +152,13 @@ function harness(api, initial='L1', onJob=()=>{}) {
     useEffect(fn,deps){const i=at++,prev=slots[i];if(!prev||deps.some((d,j)=>!Object.is(d,prev.deps[j])))
       pending.push(()=>{prev?.cleanup?.();slots[i]={deps,cleanup:fn()};});}
   };
-  const component=compile('../src/components/annotation/BatchPreparation.tsx',name=>name==='react'?hooks:
+  const loadModule=name=>name==='react'?hooks:
     name.includes('preparation-api')?{...client,preparation:api}:
-    name.includes('auto-api')?{automatic:{models:async()=>({items:[]})},defaultClassMapping:()=>({})}:
-    {describeAnnotationError:e=>String(e)}).default;
+    name.includes('auto-api')?{automatic:{models:async()=>({items:[]}),references:api.references??(async()=>({rows:[],quick_status:{one:'new',two:'new'}}))},defaultClassMapping:()=>({})}:
+    name.includes('QuickAnnotation')?compile('../src/components/annotation/QuickAnnotation.tsx',loadModule):
+    name.includes('api.ts')?{annotations:api}:
+    {describeAnnotationError:e=>String(e)};
+  const component=compile('../src/components/annotation/BatchPreparation.tsx',loadModule).default;
   function nodes(n,result=[]){if(!n||typeof n!=='object')return result;if(Array.isArray(n)){n.forEach(v=>nodes(v,result));return result;}
     result.push(n);nodes(n.props?.children,result);return result;}
   const text=n=>typeof n==='string'||typeof n==='number'?String(n):Array.isArray(n)?n.map(text).join(''):n?.props?text(n.props.children):'';
@@ -154,6 +177,81 @@ function harness(api, initial='L1', onJob=()=>{}) {
 const active = {job_ref:'batch',status:'running',method:'superpixels',processed_count:1,total:2,ready_count:1,failed_count:0,
   items:[{cube_id:'one',display_name:'1',status:'ready'},{cube_id:'two',display_name:'2',status:'processing'}]};
 
+test('folder suggestions bind only the selected directories and never include a protected image',()=>{
+  const folder={root:'data',project_id:'p',cube_ids:['one','two'],rules:[
+    {directory:'pe',name:'PE',same_class:true},{directory:'pp',name:'PP',same_class:true}]};
+  const catalog={folder,directories:{one:'pe',two:'pp'}};
+  const assignment={directory:'pp',label_id:'existing',same_class:true};
+  const result=quick.folderRequest(catalog,['two'],{pp:assignment});
+  assert.deepEqual(result.cube_ids,['two']);
+  assert.deepEqual(result.rules,[assignment]);
+  assert.equal(quick.folderRequest(catalog,['one','protected'],{}),undefined);
+  assert.equal(quick.folderRequest(catalog,[],{}),undefined);
+  assert.equal(folder.rules[1].name,'PP');
+});
+
+test('one panel previews selected folders, carries advanced settings and starts only on click',async()=>{
+  const starts=[], applies=[], previews=[];
+  const ui=harness({
+    read:async()=>({status:'empty',items:[]}),
+    references:async()=>({rows:[],quick_status:{one:'new',two:'pending'},folder_directories:{one:'pe',two:'pp'},
+      folder_scope:{project_id:'project',root:'data',mode:'prefill',cube_ids:['one','two'],rules:[
+        {directory:'pe',name:'PE',same_class:true},{directory:'pp',name:'PP',same_class:true}]}}),
+    importTreePreview:async body=>{previews.push(body);return {matched:body.cube_ids.length,changes:[],candidates:[],preview_token:'safe'};},
+    importTreeApply:async body=>{applies.push(body);return {batch_id:'batch'};},
+    start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
+  },'L2');
+  try{
+    await ui.flush();
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='类别来源').props.value,'folder');
+    assert.equal(ui.button('开始自动标注 2 张').props.disabled,true);
+    ui.scope('custom');await ui.flush();
+    await new Promise(resolve=>setTimeout(resolve,220));await ui.flush();
+    assert.deepEqual(previews.map(p=>p.cube_ids),[['one']]);
+    assert.equal(applies.length,0);
+    assert.equal(starts.length,0);
+    const settings=ui.nodes.filter(n=>n.type==='select' && typeof n.props.value==='number');
+    for(const [i,value] of [2,16,64].entries())settings[i].props.onChange({target:{value}});
+    await ui.flush();
+    assert.equal(ui.button('开始自动标注 1 张').props.disabled,false);
+    ui.button('开始自动标注 1 张').props.onClick();await ui.flush();
+    assert.deepEqual(applies,[{...previews[0],preview_token:'safe'}]);
+    assert.deepEqual(starts[0].cube_ids,['one']);
+    assert.equal(starts[0].folder_batch,'batch');
+    assert.equal(starts[0].sam.edge_trim_radius,2);
+    assert.equal(starts[0].sam.points_per_side,16);
+    assert.equal(starts[0].sam.min_pixels,64);
+  }finally{ui.close();}
+});
+
+test('manual samples share scope and freeze only after explicit authorization',async()=>{
+  const calls=[],starts=[];
+  const rows=['a','b','c','d'].map((key,i)=>({key,cube_id:key,label_id:i<2?'pe':'pp',
+    unregistered:true,allowed:false,purpose:'exclude',revision:0,object_id:'',batch:''}));
+  const ui=harness({
+    read:async()=>({status:'empty',items:[]}),
+    references:async(_,body)=>{
+      if(body.action==='catalog')return {rows,quick_status:{one:'saved',two:'pending'}};
+      calls.push(body);
+      return {preview:'frozen'};
+    },
+    start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
+  },'L2');
+  try {
+    await ui.flush();
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='类别来源').props.value,'project');
+    assert.deepEqual(calls,[]);
+    ui.button('授权并标注 1 张').props.onClick(); await ui.flush();
+    assert.deepEqual(calls.map(c=>c.action),['configure','preview','freeze']);
+    assert.deepEqual(calls[2].targets,['two']);
+    assert.deepEqual(calls.slice(1).map(c=>c.edge_mode), ['spectral','spectral']);
+    assert.deepEqual(calls.slice(1).map(c=>c.angle_limit), [15,15]);
+    assert.deepEqual(starts[0].cube_ids,['two']);
+    assert.equal(starts[0].sam.reference_id,'frozen');
+    assert.equal(starts[0].folder_batch,undefined);
+  } finally {ui.close();}
+});
+
 test('only initiating a batch or retry requests automatic progress following',async()=>{
   const events=[];
   const running={...active,method:'sam',current_cube_id:'two'};
@@ -165,7 +263,7 @@ test('only initiating a batch or retry requests automatic progress following',as
   },'L2',(job,started)=>events.push([job.job_ref,started]));
   try{
     await ui.flush();ui.scope('all');await ui.flush();
-    for(const title of ['开始自动标注','停止准备','重试未就绪项']){
+    for(const title of ['开始自动标注 2 张','停止准备','重试未就绪项']){
       ui.button(title).props.onClick();await ui.flush();
     }
     assert.deepEqual(events,[[null,false],['batch',true],['batch',false],['retry',true]]);
@@ -183,7 +281,7 @@ test('actual batch toolbar starts one method for the scope and keeps one progres
     assert.equal(starts.length,1);assert.deepEqual(starts[0].cube_ids,['one','two']);assert.equal(starts[0].method,'superpixels');
     assert.equal(ui.nodes.filter(n=>n.type==='progress').length,1);
     ui.level('L2');await ui.flush();
-    assert.equal(ui.button('开始自动标注').props.disabled,true);
+    assert.equal(ui.button('开始自动标注 2 张').props.disabled,true);
     assert.equal(ui.nodes.filter(n=>n.type==='progress').length,1);assert.match(ui.text,/超像素 · 正在准备/);
     assert.equal(starts.length,1); // Level changes never schedule another operation.
     ui.level('L0');await ui.flush();assert.equal(ui.nodes.filter(n=>n.type==='progress').length,1);
@@ -193,13 +291,14 @@ test('actual batch toolbar starts one method for the scope and keeps one progres
   }finally{ui.close();}
 });
 
-test('default automatic preparation only generates regions for the current image with default erosion and never confirms labels',async()=>{
+test('automatic preparation defaults to remaining images and supports current image with default erosion and never confirms labels',async()=>{
   const starts=[];const ui=harness({read:async()=>({status:'empty',items:[]}),start:async(_id,body)=>{
     starts.push(body);return {...active,method:'sam'};}},'L2');
   try{
     await ui.flush();
     assert.doesNotMatch(ui.text,/L[0-4]|半自动|未开放/);
-    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='处理范围').props.value,'current');
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='处理范围').props.value,'remaining');
+    ui.scope('current');await ui.flush();
     ui.button('开始自动标注').props.onClick();await ui.flush();
     assert.equal(starts[0].method,'sam');assert.equal(starts[0].sam.model_id,null);
     assert.equal(starts[0].sam.edge_trim_radius,1);assert.deepEqual(starts[0].sam.view.bands,[5,3,1]);
@@ -216,11 +315,11 @@ test('scope warns before 1001, accepts 1000 and lists oversized images without s
     assert.match(ui.text,/每批最多 1000 张/);
     assert.equal(ui.button('开始自动标注').props.disabled,true);
     ui.button('开始自动标注').props.onClick();await ui.flush();assert.equal(calls.length,0);
-    ui.records(all.slice(0,1000));await ui.flush();ui.button('开始自动标注').props.onClick();await ui.flush();
+    ui.records(all.slice(0,1000));await ui.flush();ui.button('开始自动标注 1000 张').props.onClick();await ui.flush();
     assert.equal(calls[0].cube_ids.length,1000);
     ui.records([[1000,1000,8],[1001,1000,8],[1,4097,8]].map((shape,i)=>({...all[i],...(i===1?{shape}:{dataset:{shape}})})));
     await ui.flush();assert.match(ui.text,/跳过 2 张/);assert.match(ui.text,/img1/);
-    ui.button('开始自动标注').props.onClick();await ui.flush();
+    ui.button('开始自动标注 1 张').props.onClick();await ui.flush();
     assert.deepEqual(calls[1].cube_ids,['0']);
   } finally{ui.close();}
 });
@@ -248,9 +347,9 @@ test('missing remembered archive needs an explicit choice before another referen
   try{
     await ui.flush();
     assert.match(ui.text,/归档模型已不可用/);
-    assert.equal(ui.button('开始自动标注').props.disabled,true);
+    assert.equal(ui.button('开始自动标注 2 张').props.disabled,true);
     ui.source('project');await ui.flush();
-    assert.equal(ui.button('选择项目参考谱').props.disabled,true);
+    assert.equal(ui.button('核对人工样本').props.disabled,true);
     ui.source('standard');await ui.flush();
     assert.equal(ui.button('打开外部标准光谱库').props.disabled,true);
     ui.button('打开外部标准光谱库').props.onClick();

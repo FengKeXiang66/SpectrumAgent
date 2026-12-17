@@ -75,6 +75,8 @@ def migrate(db):
         for statement in DDL.split(";"):
             if statement.strip():
                 db.execute(statement)
+        db.execute("CREATE INDEX IF NOT EXISTS preprocess_latest_by_cube "
+                   "ON preprocess_run(cube_id,status,created_at DESC,id DESC)")
         if not db.execute("SELECT 1 FROM preprocess_recipe WHERE code=?", (BUILTIN_CODE,)).fetchone():
             identifier, timestamp = str(uuid4()), datetime.now(timezone.utc).isoformat()
             db.execute("INSERT INTO preprocess_recipe (id,code,name,description,builtin,created_at) VALUES (?,?,?,?,?,?)",

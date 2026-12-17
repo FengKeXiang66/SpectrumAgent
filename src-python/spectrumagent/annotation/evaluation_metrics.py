@@ -1,7 +1,6 @@
 """Geometry first. The same matches and denominators feed every replay method."""
 from collections import Counter
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from .raster import decode_rle
 
@@ -17,6 +16,8 @@ def bounds(mask):
 
 def geometry(owner, objects, candidates, complete, ignored, check):
     """Maximize match count, then total IoU. No classes or predictions enter assignment."""
+    from scipy.optimize import linear_sum_assignment
+
     n, m = len(objects), len(candidates)
     sizes = np.bincount(owner.ravel(), minlength=n+1)[1:]
     shared = np.zeros((n, m), dtype=np.int64)

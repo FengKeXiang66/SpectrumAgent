@@ -176,6 +176,8 @@ def filter_masks(items, blank, request, check, previous=(), references=None):
         if c['status'] in ('pending', 'trim', 'later'):
             raw = decode_rle(c['original_rows'], blank.shape)
             core = trim_mask(raw, c['edge_trim']['radius']) & blank
+            if c.get('spectral_excluded'):
+                core &= ~decode_rle(c['spectral_excluded'], blank.shape)
             rows = encode_rle(core)
             if rows != c['rows']:
                 c = dict(c, rows=rows, pixel_count=int(core.sum()), batch_allowed=False)

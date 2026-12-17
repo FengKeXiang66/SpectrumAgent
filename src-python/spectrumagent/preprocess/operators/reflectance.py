@@ -54,8 +54,10 @@ def reflectance(spectra, params):
         raise PreprocessError("REFLECTANCE_GUARD_VIOLATION", "反射率包含负值或零/非有限分母", branch=branch, guard=guard)
     clipped = 0
     if guard == "clip":
-        clipped = int(np.count_nonzero(negative & ~(bad_input | bad_denominator)))
-        output = np.where(negative, 0., output)
-        output = np.where(bad_input | bad_denominator, np.nan, output)
+        invalid_input = bad_input | bad_denominator
+        if negative.any():
+            clipped = int(np.count_nonzero(negative & ~invalid_input))
+            output[negative] = 0.
+        output[invalid_input] = np.nan
     return output, {"branch": branch, "matched_criteria": matches, "guard": guard,
                     "negative_clipped": clipped, "nan_bands": int(np.count_nonzero(np.isnan(output)))}

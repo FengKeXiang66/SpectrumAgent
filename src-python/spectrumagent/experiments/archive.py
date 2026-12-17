@@ -16,13 +16,16 @@ class ExperimentArchive:
         from spectrumagent import projects
         roots = self.service.archive_roots() if projects._maintenance.get() else (self.service.root,)
         folders = [folder for root in roots if root.is_dir() for folder in root.iterdir()]
+        if not folders:
+            return
+        # Share one short-lived connection for discovery. folder() still checks
+        # project ownership and resolves each path immediately before use.
+        with connect_database(self.service.paths.database) as db:
+            allowed = {name for name in {p.name for p in folders} if projects.owned(db, 'experiment', name)}
         seen = set()
         for folder in folders:
-            if folder.name in seen:
+            if folder.name in seen or folder.name not in allowed:
                 continue
-            with connect_database(self.service.paths.database) as db:
-                if not projects.owned(db, 'experiment', folder.name):
-                    continue
             try:
                 if folder.is_dir() and self.service.folder(folder.name).resolve() == folder.resolve():
                     seen.add(folder.name)

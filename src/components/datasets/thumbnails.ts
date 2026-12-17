@@ -3,6 +3,12 @@ import type { DatasetTransport, Preview } from './types.ts';
 const MAX_CONCURRENT_PREVIEWS = 3;
 
 export function createThumbnailQueue(api: Pick<DatasetTransport, 'preview'>) {
+  const enqueue = createPreviewQueue();
+  return (id: string, resolve: (preview: Preview) => void, reject: (error: unknown) => void) =>
+    enqueue(() => api.preview(id, 0), resolve, reject);
+}
+
+export function createPreviewQueue() {
   const pending = new Set<() => void>();
   let active = 0;
 
@@ -14,12 +20,12 @@ export function createThumbnailQueue(api: Pick<DatasetTransport, 'preview'>) {
     job();
   }
 
-  return (id: string, resolve: (preview: Preview) => void, reject: (error: unknown) => void) => {
+  return <T>(request: () => Promise<T>, resolve: (preview: T) => void, reject: (error: unknown) => void) => {
     let cancelled = false;
     const load = () => {
       active++;
       void Promise.resolve().then(() => {
-        if (!cancelled) return api.preview(id, 0);
+        if (!cancelled) return request();
       }).then(preview => {
         if (!cancelled && preview) resolve(preview);
       }, error => {

@@ -1,0 +1,11 @@
+.folder-name-review { margin: 8px 0; min-width: 0; font-size: 13px; }
+.folder-name-review fieldset { min-width: 0; margin: 6px 0; padding: 10px; border: 1px solid var(--aw-border, #ccd6db); border-radius: 8px; }
+.folder-name-review p { margin: 4px 0 8px; line-height: 1.55; overflow-wrap: anywhere; }
+.folder-name-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 6px 14px; max-height: 200px; overflow: auto; margin-block: 8px; }
+.folder-name-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: center; }
+.folder-name-review .folder-name-row label, .folder-name-actions, .folder-name-pages { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.folder-name-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.folder-name-review input[type=text] { min-width: 0; width: 100%; box-sizing: border-box; }
+.folder-name-review input[type=checkbox] { flex: 0 0 auto; }
+.folder-name-actions, .folder-name-pages { flex-wrap: wrap; margin-top: 6px; }
+.folder-name-actions input { flex: 1 1 130px; max-width: 270px; }

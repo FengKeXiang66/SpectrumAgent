@@ -89,6 +89,7 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
     current: id => forward(requests.current(id)),
     export: (id, format) => forward({op:'export',id,format}),
     projects: () => forward(requests.projects()), labels: id => forward(requests.labels(id)),
+    ensureLabels: (project_id, names) => forward({ op: 'add_label', body: { project_id, names } }),
     addLabel: body => forward(requests.addLabel(body)), catalog: () => forward(requests.catalog()),
     patchLabel: (id, body) => forward(requests.patchLabel(id, body)), deleteLabel: (id, onlyUnused) => forward(requests.deleteLabel(id, onlyUnused)),
     mergeLabels: body => forward(requests.mergeLabels(body)), importTreePreview: body => forward(requests.importTreePreview(body)),
