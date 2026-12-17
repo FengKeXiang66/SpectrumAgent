@@ -14,7 +14,7 @@ from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.dataset_version.store import cube_content_hash
 from spectrumagent.storage.guard import for_database
-from .labels import CustomRequest, ImportTreeScope, insert_label, invalid, now, LABEL_COLORS
+from .labels import CustomRequest, ImportTreeScope, LabelStore, insert_label, invalid, now, LABEL_COLORS
 
 # Previews have no durable side effects. A restart requires a fresh preview,
 # while already committed receipts can still be replayed.
@@ -117,10 +117,29 @@ def recommended(groups, names):
     return max(scores, key=lambda i: (scores[i], -i), default=1)
 
 
+def _scan_root(store, db, project, req, index):
+    """Return (root, registry_only). A common parent never grants directory access."""
+    try:
+        return store._import_root(req.root), False
+    except DataError as error:
+        # Only this specific failure follows all the strict path and link checks.
+        if (error.code != 'INVALID_LABEL' or req.depth != 1 or
+                error.payload.context.get('fields') != [{'field': 'root', 'message': '根目录超出已登记数据根'}]):
+            raise
+        store.require_project(db, project)
+        path = Path(req.root)
+        children = {Path(dataset['header_path']).parent for dataset in index.values()}
+        sources = for_database(store.database).sources
+        if (path.parent == path or not path.is_dir() or len(children) < 2
+                or any(child.parent != path or not child.is_dir() or child.is_symlink() or child.is_junction()
+                       or not any(child.is_relative_to(src) for src in sources) for child in children)):
+            raise
+        return path, True
+
+
 def scan(store, db, req):
     project = req.project_id
     store.require_project(db, project)
-    root = store._import_root(req.root)
     labels = catalog(db, project)
     lookup = defaultdict(dict)
     active = {}
@@ -136,6 +155,7 @@ def scan(store, db, req):
         'SELECT id,payload FROM dataset_registry WHERE project_id=? ORDER BY id', (project,)) if cube in ids}
     if index.keys() != ids:
         raise DataError('FOLDER_STALE', f'所选图片中有 {len(ids-index.keys())} 张已移除或不属于当前项目，请重新预览')
+    root, registry_only = _scan_root(store, db, project, req, index)
     groups, skipped, hashes, stamps = defaultdict(list), [], {}, {}
     for cube, dataset in index.items():
         path = Path(dataset['header_path'])
@@ -151,7 +171,7 @@ def scan(store, db, req):
         groups[path.parent.relative_to(root).parts].append(cube)
     depth = req.depth or recommended(groups, lookup)
     try:
-        folders = store._tree_directories(root, depth)
+        folders = () if registry_only else store._tree_directories(root, depth)
     except (OSError, RuntimeError) as exc:
         raise invalid('root', '无法扫描目录，请检查源文件') from exc
     names = {Path(*p).as_posix():p for p in groups}
@@ -255,15 +275,26 @@ def scan(store, db, req):
 def quick_scope(db, project, status, directories=None):
     """Offer direct material folders, leaving nested or ambiguous layouts to the data page."""
     ids = {cube for cube, state in status.items() if state in ('new', 'pending', 'retry')}
-    if not ids:
+    if not ids or len(ids) > 1000:
         return None
-    parents = {cube: Path(header).parent for cube, header in db.execute(
+    index = {cube: {'header_path': header} for cube, header in db.execute(
         "SELECT id,json_extract(payload,'$.header_path') FROM dataset_registry WHERE project_id=?",
         (project,)) if cube in ids}
+    if index.keys() != ids:
+        return None
+    parents = {cube: Path(dataset['header_path']).parent for cube, dataset in index.items()}
     paths = set(parents.values())
     if not paths or len({path.parent for path in paths}) != 1:
         return None
     root = next(iter(paths)).parent if len(paths) > 1 else next(iter(paths))
+    database = db.execute('PRAGMA database_list').fetchone()[2]
+    if not database or root.parent == root:
+        return None
+    try:
+        req = ImportTreeScope(project_id=project, root=str(root), depth=1, cube_ids=list(ids))
+        _scan_root(LabelStore(database), db, project, req, index)
+    except (DataError, OSError, RuntimeError):
+        return None
     labels = [r for r in catalog(db, project) if r['deleted'] is None]
     rules = []
     for path in sorted(paths):

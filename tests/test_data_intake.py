@@ -485,3 +485,29 @@ def test_pending_annotation_excluded_from_sampling_and_counts(application, tmp_p
             with pytest.raises(DataError, match='人工核查'):
                 service.sampling.action(caller, Confirm(kind='sampling_confirm',
                     review_token=card['review_token'], ordinary_without_complete_batches=True))
+
+
+def test_chat_registers_selected_parent_for_folder_labels(application, tmp_path):
+    from spectrumagent.annotation.folders import quick_scope
+    from spectrumagent.annotation.labels import ImportTreeScope, LabelStore
+    from spectrumagent.storage.guard import for_database
+
+    root = tmp_path/'plastics'
+    for i, name in enumerate(('PE', 'PET', 'PP')):
+        folder = root/name
+        folder.mkdir(parents=True)
+        envi.save_image(str(folder/f'{chr(97+i)}.hdr'), np.full((8, 8, 6), i+1, np.float32),
+                        ext='.dat', metadata={'wavelength': [1000, 1010, 1020, 1030, 1040, 1050]})
+    sid, send = session(application)
+    first, _ = send(f'导入 "{root}"')
+    reply, _ = send(f'选择导入方式 {first["data_intake"]["id"]} 未标注')
+    assert reply['data_intake']['imported_count'] == 3
+    database = application.state.experiments.paths.database
+    assert root in for_database(database).sources
+    ids = application.state.agent_tools.data_intake.read(sid)['imported_ids']
+    with connect_database(database) as db:
+        scope = quick_scope(db, projects.current(db), dict.fromkeys(ids, 'new'))
+    assert scope['root'] == str(root)
+    preview = LabelStore(database).import_tree(ImportTreeScope(**scope))
+    assert preview['matched'] == 3
+    assert {item['directory'] for item in preview['candidates']} == {'PE', 'PET', 'PP'}

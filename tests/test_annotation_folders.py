@@ -498,3 +498,36 @@ def test_prefill_requires_explicit_confirmation_per_directory(case,auto):
         assert bool(item['folder'].get('token'))==(key==cube)
         assert item['status']=='pending'
     assert not files(s)
+
+
+def test_direct_registered_siblings_only(auto, tmp_path, monkeypatch):
+    s, _, _, _, pp, data = auto
+    root = tmp_path/'plastics'
+    ids = [add(s, root, name+'/a.hdr', data) for name in ('PE', 'PET')]
+    (root/'private').mkdir()
+    project = pp['project_id']
+    store = LabelStore(s.paths.database)
+    sources = folders.for_database(store.database).sources
+    assert root not in sources and all(root/name in sources for name in ('PE', 'PET'))
+    with connect_database(store.database) as db:
+        scope = folders.quick_scope(db, project, dict.fromkeys(ids, 'new'))
+    assert scope['root'] == str(root)
+    monkeypatch.setattr(store, '_tree_directories', lambda *_: pytest.fail('不得枚举未登记父目录'))
+    preview = store.import_tree(ImportTreeScope(**scope))
+    assert preview['matched'] == 2
+    assert {item['directory'] for item in preview['candidates']} == {'PE','PET'}
+    assert root not in folders.for_database(store.database).sources
+    for change in (dict(cube_ids=ids[:1]), dict(depth=2), dict(depth=None), dict(root=str(tmp_path))):
+        with pytest.raises(DataError) as error:
+            store.import_tree(ImportTreeScope(**(scope | change)))
+        assert error.value.code == 'INVALID_LABEL'
+        assert error.value.payload.context['fields'][0]['message'] == '根目录超出已登记数据根'
+
+    # Simulate a missing source grant without modifying the persisted inventory.
+    from types import SimpleNamespace
+    monkeypatch.setattr(folders, 'for_database', lambda _: SimpleNamespace(sources={root/'PE'}))
+    with connect_database(store.database) as db:
+        assert folders.quick_scope(db, project, dict.fromkeys(ids, 'new')) is None
+    with pytest.raises(DataError) as error:
+        store.import_tree(ImportTreeScope(**scope))
+    assert error.value.code == 'INVALID_LABEL'

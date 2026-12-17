@@ -350,6 +350,19 @@ class DatasetIntake:
                     detail += f'（共 {len(issues)} 条异常）'
                 detail += '。可点击“查看接入异常”核对明细'
             raise DataError('DATASET_IMPORT_FAILED', detail)
+        # Per-header imports register the leaf folders only. Never infer a wider
+        # source from their common prefix or from an unsuccessful input.
+        registered = [Path(r.dataset.header_path).resolve() for r in records]
+        roots = set()
+        for path in map(Path, state['images']):
+            if (not path.is_absolute() or path.parent == path or not path.is_dir()
+                    or any(p.is_symlink() or p.is_junction() for p in (path, *path.parents))):
+                continue
+            root = path.resolve(strict=True)
+            if root.parent != root and any(header.is_relative_to(root) for header in registered):
+                roots.add(root)
+        if roots:
+            self.registry.storage_guard.add_sources(roots)
         return records
 
     def remember(self, machine, records, round_id):
@@ -695,6 +708,12 @@ class DatasetIntake:
                     fields = list(re.finditer(r'原图|原始数据|标注(?=目录|文件|路径|位置|在|为|\s*[：:]|\s*$)', content[cursor:match.start()]))
                     if fields:
                         role = 'annotations' if fields[-1][0] == '标注' else 'images'
+                    # route() resolves paths before dispatch. Check the original
+                    # spelling too, before a linked image directory loses its identity.
+                    if role == 'images' and Path(path).is_dir():
+                        original = Path(match['quoted'] or match['bare'])
+                        if any(p.is_symlink() or p.is_junction() for p in (original, *original.parents)):
+                            raise DataError('INVALID_PATH', '原图目录不能包含符号链接或联结，请选择实际目录')
                     groups[role].append(path)
                     cursor = match.end()
                 state.update(groups)
