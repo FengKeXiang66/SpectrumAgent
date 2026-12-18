@@ -1049,3 +1049,90 @@ def test_parallel_confirmations(single_app, tmp_path, action):
         assert base.inference.presented(sid, 'rechecked')['can_run']
         base.inference.cancel_draft(sid)
         assert base.confirmation(sid) == train_token and base._read(sid)['active']
+
+
+@pytest.mark.parametrize('first', ['plan', 'human'])
+def test_pending_cards_survive_interruption_and_claim_by_reference(single_app, first):
+    from spectrumagent.data import DataError
+    sid = owner(single_app)
+    store = AgentStore(single_app.state.experiments.paths.database)
+    calls = [{'id': 'read', 'name': 'datasets.list', 'arguments': {}}]
+
+    def plan():
+        return store.new_round(sid, '计划', calls, 'plan_check')['id']
+
+    def human():
+        row = store.new_round(sid, '人工确认', calls)
+        return store.add_step(row, 'datasets.list', {}, 'human_check_pending', {}, 0, tool_call_id='read')['id']
+
+    if first == 'plan':
+        plan_id, check_id = plan(), human()
+    else:
+        check_id, plan_id = human(), plan()
+    pending = store.pending(sid)
+    events = send(single_app, sid, '光谱角的原理是什么？', Model(say('比较光谱方向。')))
+    assert events[-1][0] == 'done' and events[-1][1]['content'] == '比较光谱方向。'
+    assert store.pending(sid) == pending
+    plan_row, _ = store.preflight(sid, plan_id=plan_id)
+    check_row, step = store.preflight(sid, check_id=check_id)
+    assert step['id'] == check_id and plan_row['id'] == plan_id
+    other = owner(single_app)
+    for ref in (dict(plan_id=plan_id), dict(check_id=check_id)):
+        with pytest.raises(DataError):
+            store.preflight(other, **ref)
+    running = store.new_round(sid, '正在处理', [])
+    for attempt in (lambda: store.preflight(sid), lambda: store.preflight(sid, plan_id=plan_id),
+                    lambda: store.preflight(sid, check_id=check_id), lambda: store.new_round(sid, '并发', []),
+                    lambda: store.claim(check_row['id']), lambda: store.claim_plan(plan_id)):
+        with pytest.raises(DataError):
+            attempt()
+    store.round_status(running['id'], 'done')
+    approval = dict(check_id=check_id, decision='approve') if first == 'plan' else dict(plan_id=plan_id, action='approve')
+    events = list(machine_for(single_app, sid, Model(say('已读取'))).message(**approval))
+    assert card(events, 'datasets.list') is not None, events
+    assert store.pending(sid) == pending
+    assert send(single_app, sid, '拒绝', Model())[-1][0] == 'done'
+    assert not store.pending(sid)
+    with pytest.raises(DataError):
+        store.preflight(sid, check_id=check_id)
+    with pytest.raises(DataError):
+        store.preflight(sid, plan_id=plan_id)
+
+
+def test_manual_csv_draft_does_not_capture_questions(single_app, tmp_path):
+    from test_csv_primary_store import external, make_csv_env
+    env = make_csv_env(single_app, tmp_path)
+    _, worker, caller = env
+    worker.prepare(caller, external(env, tmp_path, ordinary=None))
+    draft = worker.drafts.active(caller.project_id, caller.session_id)
+    assert draft.provider_id == 'csv.primary_intake'
+    model = Model(say('可以比较类别分布。'))
+    events = send(single_app, caller.session_id, '如何比较类别分布？', model)
+    assert events[-1][1]['content'] == '可以比较类别分布。'
+    assert 'draft.propose' not in names(model.requests[0][1])
+    assert worker.drafts.load(draft.scope) == draft
+
+
+def test_unfinished_intake_only_consumes_expected_choice(single_app, tmp_path):
+    from test_data_intake import source
+    images, _ = source(tmp_path)
+    sid = owner(single_app)
+    intake = single_app.state.agent_tools.data_intake
+    def local(text):
+        return send(single_app, sid, text, Model())[-1][1]['data_intake']
+    assert local('导入原图')['stage'] == 'need_images'
+    for stage in ('need_images', 'choose_mode'):
+        before = intake.read(sid)
+        assert before['stage'] == stage
+        for text in ('查看已有标注的数据分布', '对比历史模型', '看看历史实验'):
+            assert intake.route(machine_for(single_app, sid, Model()), text) is None
+        events = send(single_app, sid, '查看已有标注的数据分布', Model(say('可以做数据体检。')))
+        assert events[-1][1]['content'] == '可以做数据体检。'
+        assert intake.read(sid) == before
+        if stage == 'need_images':
+            assert intake.route(machine_for(single_app, sid, Model()), '已有标注') is None
+            assert local(f'"{images}"')['stage'] == 'choose_mode'
+    assert local('未标注')['stage'] == 'imported'
+    local('导入原图')
+    send(single_app, sid, '取消数据导入', Model())
+    assert intake.read(sid)['stage'] == 'cancelled'

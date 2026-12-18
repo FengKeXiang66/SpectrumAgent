@@ -197,22 +197,31 @@ class AgentStore:
         with connect_database(self.database) as db, _write(db):
             db.execute("UPDATE agent_session SET auto_confirm=? WHERE id=?", (int(value), session_id))
 
+    @staticmethod
+    def _require_idle(db, session_id):
+        if db.execute("SELECT 1 FROM agent_round WHERE session_id=? AND status='running'", (session_id,)).fetchone():
+            raise _failure("INVALID_REQUEST", "本轮尚未结束")
+
     def preflight(self, session_id, check_id=None, plan_id=None):
         self.session(session_id)
         with connect_database(self.database) as db:
-            rounds = _rows(db, "SELECT * FROM agent_round WHERE session_id=? AND status IN ('running','human_check','plan_check') ORDER BY seq", (session_id,))
+            self._require_idle(db, session_id)
             if plan_id is not None:
-                if not rounds or rounds[0]["id"] != plan_id or rounds[0]["status"] != "plan_check":
-                    raise _failure("INVALID_REQUEST", "确认引用不存在或已处理")
-                return rounds[0], None
-            if check_id is None:
+                rounds = _rows(db, "SELECT * FROM agent_round WHERE id=? AND session_id=? AND status='plan_check'",
+                               (plan_id, session_id))
                 if rounds:
-                    raise _failure("INVALID_REQUEST", "本轮尚未结束，只接受待确认应答")
+                    return rounds[0], None
+            elif check_id is not None:
+                steps = _rows(db, "SELECT * FROM agent_step WHERE id=? AND session_id=? AND status='human_check_pending'",
+                              (check_id, session_id))
+                if steps:
+                    rounds = _rows(db, "SELECT * FROM agent_round WHERE id=? AND session_id=? AND status='human_check'",
+                                   (steps[0]["round_id"], session_id))
+                    if rounds:
+                        return rounds[0], steps[0]
+            else:
                 return None
-            pending = _rows(db, "SELECT * FROM agent_step WHERE id=? AND session_id=? AND status='human_check_pending'", (check_id, session_id))
-        if not pending or not rounds or rounds[0]["id"] != pending[0]["round_id"] or rounds[0]["status"] != "human_check":
-            raise _failure("INVALID_REQUEST", "确认引用不存在或已处理")
-        return rounds[0], pending[0]
+        raise _failure("INVALID_REQUEST", "确认引用不存在或已处理")
 
     def pending(self, session_id):
         self.session(session_id)
@@ -225,8 +234,7 @@ class AgentStore:
 
     def new_round(self, session_id, content, calls, status="running", *, turn_id=None):
         with connect_database(self.database) as db, _write(db):
-            if db.execute("SELECT 1 FROM agent_round WHERE session_id=? AND status IN ('running','human_check','plan_check')", (session_id,)).fetchone():
-                raise _failure("INVALID_REQUEST", "本轮尚未结束")
+            self._require_idle(db, session_id)
             identifier, timestamp = str(uuid4()), _now()
             seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM agent_round WHERE session_id=?", (session_id,)).fetchone()[0]
             db.execute("INSERT INTO agent_round (id,session_id,seq,user_message,calls_json,status,created_at,turn_id) VALUES (?,?,?,?,?,?,?,?)",
@@ -241,17 +249,19 @@ class AgentStore:
             db.execute("UPDATE agent_round SET status=? WHERE id=?", (status, round_id))
             db.execute("UPDATE agent_session SET updated_at=? WHERE id=(SELECT session_id FROM agent_round WHERE id=?)", (_now(), round_id))
 
-    def claim(self, round_id):
+    def _claim(self, round_id, status):
         with connect_database(self.database) as db, _write(db):
-            row = db.execute("UPDATE agent_round SET status='running' WHERE id=? AND status='human_check'", (round_id,))
-            if row.rowcount != 1:
+            row = db.execute("SELECT session_id FROM agent_round WHERE id=? AND status=?", (round_id, status)).fetchone()
+            if not row:
                 raise _failure("INVALID_REQUEST", "确认已处理")
+            self._require_idle(db, row[0])
+            db.execute("UPDATE agent_round SET status='running' WHERE id=?", (round_id,))
+
+    def claim(self, round_id):
+        self._claim(round_id, "human_check")
 
     def claim_plan(self, round_id):
-        with connect_database(self.database) as db, _write(db):
-            row = db.execute("UPDATE agent_round SET status='running' WHERE id=? AND status='plan_check'", (round_id,))
-            if row.rowcount != 1:
-                raise _failure("INVALID_REQUEST", "确认已处理")
+        self._claim(round_id, "plan_check")
 
     def add_plan_action(self, round_, action, seq_ref, reason):
         with connect_database(self.database) as db, _write(db):
@@ -361,10 +371,11 @@ class StateMachine:
         return stream()
 
     def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None):
-        service = getattr(self.tools, 'service', None)
-        pending = self.store.pending(self.session_id) if service else None
-        if pending and service.pending_view(pending).get('blocked') and (decision == 'approve' or plan_id is not None and action != 'reject'):
-            raise _failure('PROJECT_RECONFIRM_REQUIRED', '原确认引用已失效，请拒绝旧操作后重新建立并审阅方案', 409)
+        def check_approval(row, check=None):
+            service = getattr(self.tools, 'service', None)
+            if service and service.pending_view((row, check)).get('blocked'):
+                raise _failure('PROJECT_RECONFIRM_REQUIRED', '原确认引用已失效，请拒绝旧操作后重新建立并审阅方案', 409)
+
         if hasattr(self.tools, 'check_workspace'):
             self.tools.check_workspace(workspace)
         if ui_action is not None:
@@ -385,10 +396,13 @@ class StateMachine:
                     raise _failure("INVALID_REQUEST", "计划步骤引用不合法")
             elif step_ref is not None:
                 raise _failure("INVALID_REQUEST", "计划动作不接受步骤引用")
+            if action != "reject":
+                check_approval(continuation[0])
             return self._dispatch(continuation=continuation, plan=(action, step_ref, reason))
         if any(value is not None for value in (plan_id, action, step_ref, reason)):
             raise _failure("INVALID_REQUEST", "消息形态不合法")
         if content is not None and check_id is None and decision is None:
+            self.store.preflight(self.session_id)
             from .clarification_flow import active, route, routes_to_draft
             draft_service, draft = active(self)
             # Explicit composer mode only changes routing, never grants execution.
@@ -413,13 +427,11 @@ class StateMachine:
                             return self.message(plan_id=row["id"], action="approve" if approve else "reject",
                                                 reason=None if approve else content)
                         return self.message(check_id=pending_id, decision="approve" if approve else "reject")
-                    def clarify_pending():
-                        yield "clarify", {"question": "当前操作正在等待你的确认。可以回复“批准执行”“确认保存”或“取消”；也可以使用下方操作卡。", "keep_pending": True}
-                    return clarify_pending()
-            self.store.preflight(self.session_id)
             return self._dispatch(content=content, workspace=workspace)
         if content is None and check_id is not None and decision in {"approve", "reject"}:
             continuation = self.store.preflight(self.session_id, check_id)
+            if decision == "approve":
+                check_approval(continuation[0], check_id)
             return self._dispatch(continuation=continuation, decision=decision)
         raise _failure("INVALID_REQUEST", "消息形态不合法")
 

@@ -19,7 +19,12 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     assert.match(render(RegressionScores,{metrics:{train:score,test:score}}),/R² ↑.*RMSE ↓.*MAE ↓.*RPD ↑.*Bias（越近 0 越好）.*0.8000/);
     const source=file=>readFileSync(new URL('../src/components/assistant/'+file,import.meta.url),'utf8');
     assert.match(source('ExperimentResults.tsx'),/regression_scatter.*regression_residuals.*train_input.*test_input/);
-    assert.match(source('WorkflowGuidePanel.tsx'),/training_draft.*task_type==='regression'[\s\S]*regression\?regressionGroups:operatorGroups/);
+    const {default:Guide}=await load('WorkflowGuidePanel.tsx');
+    const guide=task_type=>render(Guide,{session:{projectId:'p',records:[],state:{entries:[]},content:'',
+      active:{workflow_state:{stage:'training_draft_ready',training_draft:{active:true,revision:1,
+        run_status:'idle',ready:true,task_type}}}},onFill(){}});
+    assert.match(guide('regression'),/>PLSR<.*>SVR<.*>随机森林回归</s);
+    assert.match(guide('classification'),/>PLS-DA</);
     const {RegressionRanking}=await load('StudyLeaderboard.tsx');
     const html=render(RegressionRanking,{result:{candidates:[{id:2,cv_rmse:3},{id:1,cv_rmse:1}],recommended:1}});
     assert.match(html,/CV RMSE ↓.*R² ↑.*MAE ↓.*RPD ↑/);

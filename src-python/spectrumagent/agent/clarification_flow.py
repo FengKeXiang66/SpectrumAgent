@@ -24,21 +24,18 @@ def active(machine):
 
 def routes_to_draft(machine, content, service, draft):
     """Explicitly bound replies remain usable for the old local operation APIs."""
+    if not draft.provider_id.startswith('spectral.extraction.') and draft.provider_id not in (
+            'csv.primary_intake', 'csv.preprocessing', 'csv.modeling', 'model.prediction'):
+        return True
+    explicit = re.match(r'\s*(?:草稿 |确认草稿更新(?: |$)|采用建议 .+ 草稿 |取消草稿 )', content)
+    if not explicit and not re.fullmatch(r'(?:请)?(?:再试一次|重试|(?:查询|查看)(?:原)?任务(?:状态)?)[。！!\s]*', content):
+        return False
     dialogue = getattr(machine.tools, 'experiment_dialogue', None)
     chat_import = getattr(dialogue, 'csv_import', None)
     if draft.provider_id == 'csv.primary_intake' and chat_import and chat_import.owns_draft(machine.session_id, draft.scope.draft_id):
         return False
-    if re.match(r'\s*(?:草稿 |确认草稿更新(?: |$)|采用建议 .+ 草稿 |取消草稿 )', content):
+    if explicit:
         return True
-    extraction = draft.provider_id.startswith('spectral.extraction.')
-    if not extraction and draft.provider_id not in ('csv.primary_intake','csv.preprocessing','csv.modeling','model.prediction'):
-        return True
-    if dialogue:
-        record = dialogue._read(machine.session_id) or {}
-        inference = dialogue.inference.read(machine.session_id) or {}
-        if ((record.get('document') or {}).get('csv_selection') or
-                (inference.get('document') or {}).get('input', {}).get('kind') == 'csv'):
-            return False
     from backend.database import connect_database
     with connect_database(service.database) as db:
         bound = db.execute('''SELECT json_extract(s.document_json,'$.standalone'), o.status
@@ -47,15 +44,7 @@ def routes_to_draft(machine, content, service, draft):
             LEFT JOIN business_operation o ON o.operation_id=i.operation_id
             WHERE u.draft_id=? AND u.project_id=? AND u.session_id=?''',
             (draft.scope.draft_id,draft.scope.project_id,draft.scope.session_id)).fetchone()
-    if not bound:
-        return True
-    if bound[0]:
-        return False
-    if bound[1] in ('succeeded','failed'):
-        # Keep explicit legacy status/retry queries read-only; an old terminal
-        # receipt must not capture the next unrelated conversation.
-        return bool(re.fullmatch(r'(?:请)?(?:再试一次|重试|(?:查询|查看)(?:原)?任务(?:状态)?)[。！!\s]*', content))
-    return True
+    return bool(bound and not bound[0] and bound[1] in ('succeeded', 'failed'))
 
 
 def _tool(provider, fields):

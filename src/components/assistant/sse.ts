@@ -122,7 +122,7 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
     next = { ...next, entries: [...next.entries, { ...event, ...(action.requestId ? {requestId:action.requestId} : {}) }] };
     if (event.event === 'human_check') next.pending = event.data;
     if (event.event === 'plan') next.pending = event.data;
-    if (event.event === 'done' || event.event === 'error' || event.event === 'clarify' && !event.data.keep_pending) next.pending = null;
+    // A reply can finish while an earlier approval is still open. Only session hydration can resolve it.
     if (event.event === 'error') next.error = friendlyError(event.data.code, event.data.detail);
   }
   return next;

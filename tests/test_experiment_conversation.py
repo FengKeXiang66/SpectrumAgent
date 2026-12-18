@@ -310,16 +310,21 @@ def test_split_conflict_blocks_confirmation_and_survives_export(tmp_path, applic
     blocked = draft.presented(owner, 'independent')
     assert not blocked['can_run'] and '同一文件 train.npz' in blocked['plan']
     assert blocked['split_checks']['duplicate_test_spectra'] is None
-    assert draft.confirmation(owner) is None
-    denied = list(machine_for(application, owner, ScriptedModel()).message(content='确认执行'))
-    assert denied[-1][0] == 'clarify' and draft.tasks.latest(owner) is None
+    assert draft.confirmation(owner, 'experiment') is None
+    assert draft.confirmation(owner) == ('inference', 1, 'older-inference-plan')
+    denied = list(machine_for(application, owner, ScriptedModel()).message(content='确认训练'))
+    assert denied[-1][0] == 'error' and denied[-1][1]['code'] == 'EXPERIMENT_CONFIRMATION_REQUIRED'
+    assert draft.tasks.latest(owner) is None
     change = ScriptedModel(tool('experiments.draft_update', {'expected_revision':1, 'test_usage':'development_regression'}))
     revised = list(machine_for(application, owner, change).message(content='改作开发复现核验'))
     assert revised[-1][0] == 'clarify' and '确认执行' in revised[-1][1]['question']
     review = draft.presented(owner, 'regression')
     assert review['can_run'] and review['split_checks']['conflicts'] == blocked['split_checks']['conflicts']
     assert '实物独立性未知' in review['plan']
-    list(machine_for(application, owner, ScriptedModel()).message(content='确认执行'))
+    assert draft.confirmation(owner, 'inference') == ('inference', 1, 'older-inference-plan')
+    ambiguous = list(machine_for(application, owner, ScriptedModel()).message(content='确认执行'))
+    assert ambiguous[-1][0] == 'clarify' and draft.tasks.latest(owner) is None
+    list(machine_for(application, owner, ScriptedModel()).message(content='确认训练'))
     task = wait_task(draft.tasks, owner, draft.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
     with TestClient(application) as client:

@@ -147,6 +147,9 @@ class DatasetIntake:
         start = bool((new_request or paths and re.search(r'原图|ENVI|已有标注|已标注|导入|原数据|原始数据|数据目录|未标注', text, re.I))
                      and not explicit_experiment and not discussion)
         choice = ('unlabeled' if UNLABELED.search(text) else 'labeled' if LABELED.search(text) else None)
+        if active and not new_request and (state['stage'] != 'choose_mode' or re.search(
+                r'历史|对比|模型|体检|分布|波段|查看|列出|解读|报告|是什么|有哪些|分析|查询|训练|预测', text)):
+            choice = None
         if command:
             return self.generate(machine, content, command[1], state, command=command)
         if state and state['imported_ids'] and text in {'进入预处理', '开始预处理', '进入标注', '下一步进入标注',

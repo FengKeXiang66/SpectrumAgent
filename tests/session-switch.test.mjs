@@ -12,6 +12,23 @@ test('running chats detach from the view without stopping or unlocking another r
     const {agent}=await server.ssrLoadModule('/src/components/assistant/api.ts');
     const detail=id=>({id,title:id,scope:{kind:'global'},boot_id:'boot',project_id:'p',
       created_at:'',updated_at:'',history_watermark:0,pending:null,request:null});
+    await t.test('ordinary replies leave earlier approval cards in place until session readback',async()=>{
+      const {reduceChat,initialChat}=await server.ssrLoadModule('/src/components/assistant/sse.ts');
+      const {default:MessageInput}=await server.ssrLoadModule('/src/components/assistant/MessageInput.tsx');
+      for(const entry of [{event:'human_check',data:{check_id:'check'}},{event:'plan',data:{plan_id:'plan'}}]){
+        let state=reduceChat(initialChat,{type:'events',events:[entry]});
+        const html=renderToStaticMarkup(createElement(MessageInput,{session:{enabled:true,state,content:'',setContent(){}}}));
+        assert.match(html,/可输入批准／拒绝，或直接自由提问/);
+        assert.doesNotMatch(html,/disabled/);
+        state=reduceChat(state,{type:'send',content:'光谱角是什么？'});
+        state=reduceChat(state,{type:'events',events:[{event:'done',data:{content:'比较光谱方向。'}}]});
+        assert.deepEqual(state.pending,entry.data);
+        state=reduceChat(state,{type:'hydrate',entries:state.entries,pending:entry.data});
+        assert.equal(state.busy,false);
+        assert.deepEqual(state.entries[0].data,state.pending);
+        assert.equal(reduceChat(state,{type:'hydrate',entries:state.entries,pending:null}).pending,null);
+      }
+    });
     await t.test('only genuinely empty sessions may be reused',async()=>{
       for(const stage of [undefined,'empty','experiment_archived','sampling_review']){
         let session,created=0;

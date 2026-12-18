@@ -394,7 +394,9 @@ def test_real_csv_provider_natural_answer_is_pending_until_native_accept(csv_env
     review=worker.prepare(caller,external(csv_env,tmp_path,ordinary=None))
     from test_experiment_conversation import machine_for,ScriptedModel,tool
     model=ScriptedModel(tool('draft.propose',{'changes':[dict(field='ordinary_without_complete_batches',action='set',value=True)]}))
-    events=list(machine_for(app,caller.session_id,model).message(content='暂按普通数据保存，保留未知批次。'))
+    draft = worker.drafts.active(caller.project_id, caller.session_id)
+    text = f'草稿 {draft.scope.draft_id} 修订 {draft.revision}：暂按普通数据保存，保留未知批次。'
+    events=list(machine_for(app,caller.session_id,model).message(content=text))
     assert events[-1][0]=='clarify'
     current=worker.review(caller,review['operation_ref'])
     assert current['draft']['status']=='pending_review' and current['review_token'] is None
