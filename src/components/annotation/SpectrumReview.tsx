@@ -14,7 +14,7 @@ export default function SpectrumReview({ quality, labels, bands, wavelengths, di
   const suspicious = new Set(quality?.suspicious.map(reviewKey));
   const ticks = [...new Set([0, Math.floor((bands - 1) / 2), bands - 1])].filter(index => index >= 0);
   return <section className="annotation-review" aria-label="谱线复核">
-    <div className="annotation-review-heading"><h3>谱线复核 <small>当前工作态 · 原始反射率</small></h3>
+    <div className="annotation-review-heading"><h3>谱线复核 <small>当前工作态 · 数值缩放后</small></h3>
       <button disabled={disabled} onClick={onRefresh}>刷新谱线</button></div>
     <p className="annotation-hint">按标签叠加已确认超像素均值谱；粗虚线为同类参考谱。横轴固定 band index，悬停查看波长。剔除由你决定。</p>
     <label>查看方式 <select aria-label="谱线查看方式" value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
@@ -24,12 +24,12 @@ export default function SpectrumReview({ quality, labels, bands, wavelengths, di
       <p>已确认组合 {quality!.comparisons.length} 条 · 当前显示 {model.visible.length} 条 · 参考谱 {model.references.length} 条</p>
       <div className="annotation-review-legend">{model.groups.map(group => <span key={group.index}>
         <i className="annotation-swatch" style={{ background: group.color }} />{group.code} · {group.count} 条</span>)}</div>
-      {model.range ? <svg className="annotation-review-chart" viewBox="0 0 800 310" role="img" aria-label="谱线叠加图：band index 横轴，共享原始反射率 y 轴">
+      {model.range ? <svg className="annotation-review-chart" viewBox="0 0 800 310" role="img" aria-label="谱线叠加图：band index 横轴，共享缩放读数 y 轴">
         <title>所有可见曲线与参考谱共用 y 轴；横轴为 band index</title>
         <rect x={65} y={25} width={710} height={225} fill="none" stroke="#b8c5d2" />
         <text x={3} y={33}>{formatReviewNumber(model.range[1], 4)}</text>
         <text x={3} y={250}>{formatReviewNumber(model.range[0], 4)}</text>
-        <text x={65} y={15}>原始反射率</text>
+        <text x={65} y={15}>缩放读数</text>
         {model.groups.map(group => <g key={group.index} data-label-index={group.index}>
           {model.curves.filter(curve => curve.label_index === group.index).map(curve => <g key={curve.key}
             data-curve={curve.key} data-reference={curve.reference} stroke={curve.color} fill={curve.color}

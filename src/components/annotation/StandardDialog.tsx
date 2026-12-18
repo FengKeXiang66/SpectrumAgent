@@ -112,8 +112,8 @@ export default function StandardDialog({id,labels,close,useVersion}:Props){
       <details><summary>示例 CSV 与测量信息填写说明</summary>
         <p>复制下表另存为 UTF-8 CSV。首列为严格递增的波长，之后每列一条完整曲线。最多 4 MiB、128 条、8192 波段、256000 个读数。</p>
         <pre>{example}</pre>
-        <p>示例为合成 nm 反射率。仅支持未经额外预处理的反射率。需核实 ENVI 头中 sensor type、measurement conditions 与下方一致，physical quantity 为 reflectance，preprocessing 为 none。声明缺失时请向数据提供方核实。</p>
-        <p>所有波段均为必需。非同轴时只支持覆盖各波段全宽的高分辨率曲线，按声明的 FWHM 作矩形近似，不能替代实测响应函数。</p>
+        <p>示例为合成 nm 反射率。仅支持未经额外预处理的反射率。请在数据集的“测量信息”核实反射成像、反射率校正、仪器和测量条件。仪器及条件须与下方一致，缩放系数不能证明校正。</p>
+        <p>同轴曲线请提供完整原始轴或与有效波段逐一对应的波长。非同轴时需高分辨率曲线覆盖各有效波段全宽，按声明的 FWHM 作矩形近似，不能替代实测响应函数。</p>
       </details>
     </>}
     {file&&<>

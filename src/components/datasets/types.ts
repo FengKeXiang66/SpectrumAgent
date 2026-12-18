@@ -54,7 +54,38 @@ export type RelinkResult = {
   items: { cube_id: string; source: string; target: string; data_path?: string;
     level: 'full' | 'sample' | 'metadata' | 'blocked'; reason?: string }[];
 };
+export type Measurement = {
+  imaging: 'unknown'|'reflection'|'transmission'|'fluorescence'|'emission';
+  quantity: 'unknown'|'dn'|'intensity'|'reflectance'|'transmittance'|'absorbance'|'radiance'|'percent';
+  calibration: 'unknown'|'uncorrected'|'dark_only'|'white_dark'|'calibrated';
+  processing: 'unknown'|'none'|'processed';
+  instrument: string; conditions: string; acquisition_batch: string;
+};
+export type MeasurementScope = { project_id: string; cube_ids: string[] };
+export type MeasurementInfo = {
+  source: 'unknown'|'header'|'manual'; revision: number; values: Measurement;
+  conflicts: string[]; header?: MeasurementInfo;
+};
+export type MeasurementPreview = {
+  preview: string; items: { cube_id: string; raw: boolean; scale_factor: number;
+    scale_source: 'header'|'default'; measurement: MeasurementInfo }[];
+};
+export type BandPreview = {
+  preview: string; count: number; wavelengths: number[]; unit: string | null; axis_issue: string | null;
+  items: { cube_id: string; revision: number; indices: number[] }[];
+};
+export type BandReport = {
+  total: number; sampled: number; ignore: number | null; saturation: number | null; ceiling: number | null;
+  measurement: MeasurementInfo; raw: boolean; scale: number;
+  bands: { finite: number; zero: number; invalid: number; saturated: number | null;
+    quantiles: number[] | null; deviation: number | null; reasons: string[] }[];
+};
 export type DatasetTransport = {
+  bandPreview(scope: MeasurementScope): Promise<BandPreview>;
+  diagnoseBands(scope: MeasurementScope, preview: string, cube: string): Promise<BandReport>;
+  saveBands(scope: MeasurementScope, preview: string, indices: number[]): Promise<{ changed: number }>;
+  measurements(scope: MeasurementScope): Promise<MeasurementPreview>;
+  confirmMeasurements(scope: MeasurementScope, preview: string, declaration: Measurement): Promise<{ saved: number; conflicts: number }>;
   chooseSource(directory: boolean): Promise<string | null>;
   relink(request: RelinkRequest): Promise<RelinkResult>;
   get: (id: string) => Promise<DatasetRecord>;

@@ -29,7 +29,7 @@ export default function CanvasTools({ mode, tool, bindings, disabled, editing, s
         <Icon name={next}/>{drawingTools[next]}
       </button>)}
     <Popup title="更多工具" icon="more" label={false}
-      active={editing && mode !== 'sam' && mode !== 'manual' && mode !== 'automatic'}>
+      active={editing && ASSISTED_METHODS.some(m => m.id !== 'sam' && m.id === mode)}>
       {ASSISTED_METHODS.filter(m => m.id !== 'sam').map(m =>
         <button key={m.id} disabled={disabled} aria-pressed={m.id === mode} onClick={() => activate(m.id)}>{m.name}</button>)}
     </Popup>

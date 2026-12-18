@@ -9,6 +9,8 @@ import { BatchDatasetDialog } from './RecycleView.ts';
 import BandCanvas from './BandCanvas';
 import FolderLabels from './FolderLabels';
 import RelinkDialog from './RelinkDialog';
+import MeasurementDialog from './MeasurementDialog';
+import BandQualityDialog from './BandQualityDialog';
 import './datasets.css';
 import './datasets-skin.css';
 import { annotations } from '../annotation/api.ts';
@@ -88,6 +90,8 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
     return () => { paletteRequest.current++; };
   }, [projectId, phase, materialRevision, records.length]);
   const [relink, setRelink] = useState<CatalogRecord[]>([]);
+  const [measurementRows, setMeasurementRows] = useState<CatalogRecord[]>([]);
+  const [bandRows, setBandRows] = useState<CatalogRecord[]>([]);
   const [receipt, setReceipt] = useState('');
   const [materials, setMaterials] = useState<Record<string, Label[]>>({}), [materialError, setMaterialError] = useState('');
   const [query, setQuery] = useState('');
@@ -194,7 +198,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
         <button type="button" disabled={disabled} onClick={() => void actions.current?.retryFailedImports()}>
           重试失败项（{state.failedImports.items.length}）
         </button>
-        <span>沿用{state.failedImports.raw ? '原始 DN' : '反射率'}读取模式</span>
+        <span>沿用{state.failedImports.raw ? '原始 DN' : '数值缩放'}读取模式</span>
         <details>
           <summary>查看失败路径和原因</summary>
           <ul>{state.failedImports.items.map(item => <li key={item.path}>
@@ -224,6 +228,11 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
           {allSelected ? '取消本页全选' : '全选本页'}
         </button>
         {!!selectedIds.length && <button type="button" disabled={disabled} onClick={() => setCheckedIds([])}>清空选择</button>}
+        {!!selectedIds.length && <button type="button" disabled={disabled || !!missing.length || selectedIds.length > 200}
+          onClick={() => setMeasurementRows(filtered.filter(row => selected.has(row.id)))}>确认所选测量信息（{selectedIds.length}）</button>}
+        {!!selectedIds.length && <button type="button" disabled={disabled || !!missing.length || selectedIds.length > 200}
+          onClick={() => setBandRows(filtered.filter(row => selected.has(row.id)))}>所选波段质量（{selectedIds.length}）</button>}
+        {!!selectedIds.length && (selectedIds.length > 200 || !!missing.length) && <span>测量确认和波段配置每次限 200 张可用图片</span>}
         {!!missing.length && <button disabled={disabled || missing.length > 200}
           onClick={() => setRelink(missing)}>按目录重连{selected.size ? '所选' : '匹配的'}失联项（{missing.length}）</button>}
         {missing.length > 200 && <span>请筛选或勾选，单次最多重连 200 项。</span>}
@@ -247,12 +256,14 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
           <td><strong>{record.display_name}</strong><code>{record.source_path}</code>{!record.available && <p className="dataset-unavailable">源文件不可用</p>}
             <span>{record.workflow_status === 'ready' ? '已标注 · 有配方结果' : record.workflow_status === 'need_preprocess' ? '已标注 · 可配置训练' : '待标注'}</span></td>
           <td>{materials[record.id]?.map(label => `${label.code} · ${label.name}`).join('、') || (materialError ? '—' : '未归类')}</td>
-          <td>{record.shape.join('×')}</td><td>{record.wavelength_range?.join('–') ?? '未提供'}</td><td>{record.raw ? 'DN 原值' : '反射率'}</td>
+          <td>{record.shape.join('×')}</td><td>{record.wavelength_range?.join('–') ?? '未提供'}</td><td>{record.raw ? 'DN 原值' : '数值缩放'}</td>
           <td><div className="dataset-preview-row">
             {record.available && <Thumbnail id={record.id} request={requestThumbnail} />}
             <div className="dataset-row-actions">
               {!record.available && <button disabled={disabled} onClick={() => setRelink([record])}>定位源文件</button>}
               <button disabled={disabled || !record.available} onClick={() => onOpen('s04', record)}>查看</button>
+              <button disabled={disabled || !record.available} onClick={() => setMeasurementRows([record])}>测量信息</button>
+              <button disabled={disabled || !record.available} onClick={() => setBandRows([record])}>波段质量</button>
               <button disabled={disabled || !record.available} onClick={() => onOpen('s05', record)}>标注</button>
               {onAttachAnnotations && <button disabled={disabled || !record.available} onClick={() => onAttachAnnotations(record)}>接入已有标注</button>}
               {onConfigurePreprocess && <button disabled={disabled || !record.available} onClick={() => onConfigurePreprocess(record)}>在对话中配置预处理</button>}
@@ -266,6 +277,17 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
     {folderScope && folderScope===scopeKey && !disabled && <FolderLabels project={projectId} ids={folderIds}
       scope={selectedIds.length?'跨页勾选':hasFilter?'当前筛选范围':'当前项目全部登记图片'}
       close={()=>setFolderScope('')} changed={message=>{setReceipt(message);refreshMaterials(n=>n+1);}}/>}
+    {!!bandRows.length && <BandQualityDialog key={projectId} rows={bandRows} api={api} projectId={projectId}
+      close={() => setBandRows([])} saved={changed => {
+        setReceipt(changed ? `已更新 ${changed} 张图片的有效波段。请重新预览并冻结相关参考谱推荐。` : '有效波段未变化。');
+        setBandRows([]);
+      }}/>}
+    {!!measurementRows.length && <MeasurementDialog key={projectId} rows={measurementRows} api={api} projectId={projectId}
+      close={() => setMeasurementRows([])} saved={(count, conflicts) => {
+        setReceipt(`已确认 ${count} 张图片的测量信息。涉及声明变化的参考谱推荐需重新预览并冻结。`
+          + (conflicts ? `其中 ${conflicts} 张与头文件冲突或字段无法识别，暂不能匹配。` : ''));
+        setMeasurementRows([]);
+      }}/>}
     {!!relink.length && <RelinkDialog rows={relink} api={api} projectId={projectId} onClose={() => setRelink([])}
       onApplied={ids => {
         setReceipt(`已重连 ${ids.length} 项，保留原有标注和结果关联。其余 ${relink.length - ids.length} 项未更改。图片类别未自动变更，请按文件夹赋类预览差异。`);

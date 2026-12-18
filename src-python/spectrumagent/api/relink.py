@@ -108,7 +108,11 @@ def _check(registry, cube, stored, raw, signature, annotated_header, report, can
     if candidate.header_path == stored.header_path and candidate.data_path == stored.data_path:
         raise DataError('RELINK_SAME', '请选择移动后的新位置')
     current = registry._read_stored(candidate, bool(raw))
-    if current.metadata != stored.metadata:
+    from spectrumagent.data.readers.measurement import legacy_metadata
+    expected = legacy_metadata(stored.metadata)
+    if expected.get('scale_source') == 'unknown' and 'scale_source' not in stored.metadata:
+        expected['scale_source'] = current.metadata['scale_source']
+    if current.metadata != expected:
         raise DataError('RELINK_METADATA', '头文件内容与登记记录不一致')
     if annotated_header and _hash(Path(current.header_path)) != annotated_header:
         raise DataError('RELINK_CONFLICT', '头文件与接入已有标注时的记录不一致')

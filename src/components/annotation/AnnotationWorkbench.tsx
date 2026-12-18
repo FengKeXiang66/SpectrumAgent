@@ -32,6 +32,7 @@ import { Icon, Popup, Sheet } from './WorkbenchControls.tsx';
 import './workspace.css';
 import AutomaticPanel, { type AutoReviewController, type AutoReviewState } from './AutomaticPanel.tsx';
 import CanvasTools from './CanvasTools.tsx';
+import BandSelection, { useBandSelection } from './BandSelection.tsx';
 import BatchPreparation from './BatchPreparation.tsx';
 import LiveImage, { LiveLegend, type LiveStage } from './LiveImage.tsx';
 import { latestResult, livePreparation, playbackFrame, preparationRunning, type Playback, type PreparationJob } from './preparation-api.ts';
@@ -96,7 +97,8 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const adjusting = tab !== 'automatic' || editingRegions;
   const onNavigate = (next: DatasetReference, method: AnnotationMode = batch ? tab : 'automatic') => navigateRecord(next, method);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const level: AnnotationLevel = tab === 'manual' ? 'L0' : tab === 'automatic' ? 'L2' : 'L1';
+  const selectingBand = tab === 'band';
+  const level: AnnotationLevel = tab === 'manual' || selectingBand ? 'L0' : tab === 'automatic' ? 'L2' : 'L1';
   const [autoBusy, setAutoBusy] = useState(false), [autoPreview, setAutoPreview] = useState<import('./types.ts').ReviewPreview | null>(null);
   const autoReview = useRef<AutoReviewController | null>(null);
   const [autoState, setAutoState] = useState<AutoReviewState>({ pending: 0, accepted: 0, selected: false, status: 'empty' });
@@ -120,6 +122,11 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const [force, setForce] = useState(false), [lastSeed, setLastSeed] = useState<Seed | null>(null);
   const [lastGestureRef, setLastGestureRef] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
+  const pendingSelection = !!draft || selectingBand;
+  const band = useBandSelection(api, id, working?.project_id, draftRevision, selectingBand, displayBand, schemas);
+  const [renderedBand, setRenderedBand] = useState<Png | null>(null);
+  const activeBand = selectingBand ? band.band : displayBand;
+  const activeMode = selectingBand ? 'single' : displayMode;
   const [note, setNote] = useState('');
   const [intent, setIntent] = useState<Intent | null>(null);
   const [reviewEpoch, setReviewEpoch] = useState(0);
@@ -146,9 +153,9 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const [synchronized, setSynchronized] = useState(false);
   const guardCallback=useRef(onNavigationGuardChange);guardCallback.current=onNavigationGuardChange;
   useEffect(()=>{
-    guardCallback.current?.(busy||!!draft||!!intent);
+    guardCallback.current?.(busy||pendingSelection||!!intent);
     return()=>guardCallback.current?.(false);
-  },[busy,draft,intent]);
+  },[busy,pendingSelection,intent]);
   const alive = useRef(true), busyRef = useRef(true);
   busyRef.current = busy;
   const clickQueue = useRef<BlockEditQueue | null>(null), clickingRef = useRef(false);
@@ -183,8 +190,13 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     && working.params.k === 3 && working.params.block_size === 32 && working.params.feature_version === 'pca-global-zscore-clip3-unit-v1';
   const ready = !!working && synchronized;
   const superpixelsReady = ready && !!segments && !!working?.params && !dirty && batchReady;
-  const canvasReady = ready && (tab === 'automatic' || !(tool === 'click' || (tool === 'diffuse' && tab !== 'sam')) || superpixelsReady);
-  const canvasWorking = useMemo(() => working ? { ...working, queue: working.queue.filter(c => tab !== 'manual' && tab !== 'automatic'
+  const bandBrush = selectingBand ? band.recommendation.brush : undefined;
+  const bandBaseReady = base?.band === activeBand && !base.bands;
+  const bandFrameReady = !bandBrush && !!band.preview && renderedBand === band.preview.overlay && bandBaseReady;
+  const canApplyBand = ready && bandFrameReady && !band.recommendation.pending && !!band.preview?.token && labels.some(label => label.id === selectedId);
+  const canvasReady = ready && (selectingBand ? (bandBrush ? bandBaseReady : bandFrameReady)
+    : tab === 'automatic' || !(tool === 'click' || (tool === 'diffuse' && tab !== 'sam')) || superpixelsReady);
+  const canvasWorking = useMemo(() => working ? { ...working, queue: working.queue.filter(c => tab !== 'manual' && tab !== 'automatic' && tab !== 'band'
     && (tab === 'sam' ? c.method === 'sam' && c.view_ref === samView?.view_ref : c.method !== 'sam')) } : null,
     [working, tab, samView?.view_ref]);
   const selected = selectedCandidate(canvasWorking, selectedKey);
@@ -215,7 +227,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   useEffect(() => {
     workspaceCallback.current?.({ cube_id: id, gesture_ref: lastGestureRef ?? undefined,
       candidate_ref: samSelected?.candidate_ref, view_ref: tab === 'sam' ? samView?.view_ref : undefined,
-      annotation_method: tab === 'manual' || tab === 'automatic' ? undefined : tab === 'sam' ? 'sam' : 'superpixels' });
+      annotation_method: tab === 'manual' || tab === 'automatic' || tab === 'band' ? undefined : tab === 'sam' ? 'sam' : 'superpixels' });
   }, [id, lastGestureRef, samSelected?.candidate_ref, samView?.view_ref, tab]);
 
   const applyWorking = (next: Working) => {
@@ -267,7 +279,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         let loadFailure: unknown = null;
         try { loaded = await api.getSuperpixels(id); } catch (failure) { loadFailure = failure; }
         if (!isLive()) return;
-        if (loaded?.status !== 'ready' && !loadFailure && prepareOnDemand) {
+        if (loaded?.status !== 'ready' && !loadFailure && prepareOnDemand && initialMethod !== 'band') {
           setMessage('正在为当前图片准备超像素…');
           await prepareOnDemand(id);
           if (!isLive()) return;
@@ -291,16 +303,20 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     })();
     return () => { disposed = true; alive.current = false; loadTicket.current++; };
   }, [api, datasets, id]);
+  const bandConfiguration = selectingBand ? band.info?.configuration : undefined;
   useEffect(() => {
     let cancelled = false;
-    setBase(null); setDisplayError('');
-    let selection;
-    try { selection = displayRequest(displayMode, displayBand, displayRgb, displayStretch === 'manual' ? 'none' : 'auto', record.dataset.shape[2]); }
+    setBase(null); setDisplayError(''); setRenderedBand(null);
+    if (selectingBand && !bandConfiguration) return;
+    let selection: ReturnType<typeof displayRequest>;
+    try { selection = displayRequest(activeMode, activeBand, displayRgb, displayStretch === 'manual' ? 'none' : 'auto', record.dataset.shape[2]); }
     catch (failure) { setDisplayError(describeAnnotationError(failure)); return; }
-    void datasets.preview(id, selection).then(png => { if (!cancelled) setBase(png); })
+    const load = () => void datasets.preview(id, selection).then(png => { if (!cancelled) setBase(png); })
       .catch(failure => { if (!cancelled) setDisplayError(describeAnnotationError(failure)); });
-    return () => { cancelled = true; };
-  }, [datasets, id, displayMode, displayRgb, displayBand, displayStretch, record.dataset.shape]);
+    const timer = selectingBand ? window.setTimeout(load, 130) : undefined;
+    if (!selectingBand) load();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [datasets, id, activeMode, displayRgb, activeBand, displayStretch, record.dataset.shape, selectingBand, bandConfiguration]);
   useEffect(() => {
     let cancelled = false;
     setSamView(null); setSamPrompt({ points: [], point_labels: [] }); setSamError('');
@@ -541,7 +557,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   };
   const save = async (mode: Intent = 'single'): Promise<boolean> => {
     if (intent || busyRef.current) return false;
-    if (draft) { setError('请先确认或清除选区，未确认的区域不会写入保存结果。'); postSave.current = null; return false; }
+    if (pendingSelection) { setError('请先确认或取消选区，未确认的区域不会写入保存结果。'); postSave.current = null; return false; }
     if (!hasLabels && mode !== 'batch' && !inlineReady) { setError('本图尚无已标注像素，请先确认标签后再保存。'); postSave.current = null; return false; }
     if (Array.from(note).length > 2000) { setError('保存备注超过 2000 字符，请缩短后再保存。'); postSave.current = null; return false; }
     if (!ready) { setError('工作态尚未成功读回，请先刷新后再保存。'); postSave.current = null; return false; }
@@ -582,15 +598,15 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   };
   const canNavigate = (delta: number) => {
     const target = navigationRecords[position + delta];
-    return !draft && !busyRef.current && synchronized && position >= 0 && !!target
+    return !pendingSelection && !busyRef.current && synchronized && position >= 0 && !!target
       && (!batch || batch.onDemand || batch.readyCubeIds.includes(target.id));
   };
   const navigate = (delta: number) => {
-    if (draft) { setError('请先确认或清除尚未提交的区域，再切换图片。'); return; }
+    if (pendingSelection) { setError('请先确认或取消尚未提交的区域，再切换图片。'); return; }
     if (canNavigate(delta)) onNavigate(navigationRecords[position + delta]);
   };
   const saveAndNavigate = (delta: number) => {
-    if (draft) { setError('请先确认或清除尚未提交的区域，再切换图片。'); return; }
+    if (pendingSelection) { setError('请先确认或取消尚未提交的区域，再切换图片。'); return; }
     if (!canNavigate(delta)) return;
     postSave.current = saved => {
       if (saved && canNavigate(delta)) {
@@ -605,7 +621,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     void save('next');
   };
   const finishAnnotation = () => {
-    if (draft) { setError('请先确认或清除尚未提交的区域，再完成标注。'); return; }
+    if (pendingSelection) { setError('请先确认或取消尚未提交的区域，再完成标注。'); return; }
     if (busyRef.current || !ready || !synchronized || !hasLabels || !isLastImage || !onReturnToAssistant) return;
     postSave.current = saved => {
       if (!saved || !alive.current) return;
@@ -616,12 +632,12 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   };
   const leaveWorkbench=(leave?:()=>void)=>{
     if(busyRef.current)return;
-    if(draft){setError('请先确认或清除尚未提交的区域，再离开工作台。');return;}
+    if(pendingSelection){setError('请先确认或取消尚未提交的区域，再离开工作台。');return;}
     leave?.();
   };
   const backToOverview = async () => {
     if (!onOverview || busyRef.current || intent || pendingClicks.length) return;
-    if (draft) { setError('请先确认或清除尚未提交的区域，再返回全览。'); return; }
+    if (pendingSelection) { setError('请先确认或取消尚未提交的区域，再返回全览。'); return; }
     busyRef.current = true;
     guardCallback.current?.(true);
     setCheckingExit(true);
@@ -654,13 +670,27 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   // One toolbar owns both the canvas interaction and the inspector.
   const activate = (mode: AnnotationMode, next: Tool = mode === 'superpixels' ? 'click' : 'diffuse', editRegions = false) => {
     if (busyRef.current) return;
-    if (draft) { setError('请先确认或清除未确认选区，再切换工具。'); return; }
+    if (pendingSelection) { setError('请先确认或取消未确认选区，再切换工具。'); return; }
+    if (mode === 'band') {
+      setSelectedId(null);
+      guardCallback.current?.(true);
+    }
     setInspection('edit'); setReviewOpen(false); setError(''); setMessage('');
     setEditingRegions(mode === 'automatic' && editRegions);
     if (mode === tab && tool === next) return;
     setTab(mode); setTool(next);
     setPrompt(next === 'brush' && mode === 'prompt' ? 'doodle' : mode === 'prompt' ? 'box' : 'point');
     setSelectedKey(null); setLastGestureRef(null);
+  };
+  const closeBand = () => {
+    setTab('manual'); setTool('polygon'); setSelectedId(null); setRenderedBand(null);
+    setError(''); setMessage('');
+  };
+  const applyBand = async () => {
+    if (busyRef.current || !canApplyBand || !band.request || !band.preview?.token || !selectedId) return;
+    const body = { ...band.request, label_id: selectedId, token: band.preview.token };
+    setQuality(null); setExportStale(true);
+    await execute(() => api.bandApply(id, body), '已将 ' + band.preview.available + ' 个像素加入草稿，可撤销。', false, closeBand);
   };
   const chooseTool = (next: Tool) => {
     if (availableTools.includes(next)) activate(tab, next);
@@ -688,8 +718,9 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       if (event.repeat && action.command !== 'pan') return;
       event.preventDefault();
       switch (action.command) {
-        case 'confirm': if (tab === 'automatic') { if (selectedId && autoState.selected) autoReview.current?.accept(selectedId); } else void edit('confirm'); break;
-        case 'undo': void undo(); break;
+        case 'confirm': if (selectingBand) break;
+          if (tab === 'automatic') { if (selectedId && autoState.selected) autoReview.current?.accept(selectedId); } else void edit('confirm'); break;
+        case 'undo': if (bandBrush) band.recommendation.undo(); else if (!selectingBand) void undo(); break;
         case 'save': postSave.current = null; void save(); break;
         case 'previous': navigate(-1); break;
         case 'next': navigate(1); break;
@@ -727,9 +758,9 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const saveScope = JSON.stringify([id,autoState.jobRef,batchRef,saveImages.map(i=>i.id)]);
   const reviewed = inReview && (inlineReady || autoState.checked || autoState.saved || autoState.noTarget);
   const awaitingReview = inReview && !reviewed;
-  const saveBlocked = busy || !ready || !hasLabels || !!draft || awaitingReview || (inReview && !!autoState.noTarget);
-  const saveHint = draft ? '请先确认选区' : awaitingReview ? '请先完成整图核查' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';
-  const stateText = draft ? '选区待确认' : inReview && autoState.noTarget ? '无目标' :
+  const saveBlocked = busy || !ready || !hasLabels || pendingSelection || awaitingReview || (inReview && !!autoState.noTarget);
+  const saveHint = pendingSelection ? '请先确认选区' : awaitingReview ? '请先完成整图核查' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';
+  const stateText = pendingSelection ? '选区待确认' : inReview && autoState.noTarget ? '无目标' :
     inlineReady ? '待确认保存' : preparationActive && autoState.canFinalize ? '本图已标注' : awaitingReview ? '待核查' : inReview && !autoState.saved ? '待保存' :
       badge.tone === 'present' ? '已有标注' : hasLabels && badge.label === '未标注' ? '草稿' : badge.label;
   const createLabels = async (create: (project: string) => Promise<string | undefined>) => {
@@ -745,10 +776,11 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     } finally { busyRef.current = false; setBusy(false); }
   };
   const labelPanel = working && <LabelPanel labels={labels} selectedId={automatic && autoState.selected ? null : selectedId}
-    folders={projectRecords && { records: projectRecords, confirm: names => createLabels(async project => {
+    allowManagement={!selectingBand}
+    folders={!selectingBand && projectRecords ? { records: projectRecords, confirm: names => createLabels(async project => {
       const confirmed = await api.ensureLabels(project, names);
       return confirmed.length === 1 ? confirmed[0].id : undefined;
-    }) }}
+    }) } : undefined}
     disabled={busy} allowSelection={clicking} onSelect={selectLabel} onCreate={(name, color_hex) => createLabels(async project_id => {
       const label = await api.addLabel({ project_id, name, color_hex });
       return !Array.isArray(label) && 'color_hex' in label ? label.id : undefined;
@@ -787,11 +819,11 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         {!inlineReady && <button className={saveBlocked ? '' : 'annotation-primary'} title={saveHint} disabled={saveBlocked} onClick={()=>void save()}><Icon name="save"/>保存标注</button>}
         <Popup title="更多保存选项" icon={inlineReady ? "save" : "down"} label={false}>
           <nav aria-label="切换数据集与保存">
-            {navigationRecords.length > 1 && <button disabled={busy || !ready || !!draft}
+            {navigationRecords.length > 1 && <button disabled={busy || !ready || pendingSelection}
               onClick={() => void save('batch')}>选择多图保存</button>}
             {pending.length > 0 && <button disabled={busy || !canNavigate(pending[0] - position)}
               onClick={() => navigate(pending[0] - position)}>下一张待标注（另有 {pending.length} 张）</button>}
-            {isLastImage ? <button className="annotation-primary" disabled={busy || !ready || !hasLabels || !!draft || awaitingReview || !synchronized || !onReturnToAssistant}
+            {isLastImage ? <button className="annotation-primary" disabled={busy || !ready || !hasLabels || pendingSelection || awaitingReview || !synchronized || !onReturnToAssistant}
               onClick={finishAnnotation}>完成</button> :
               <button disabled={busy || !ready || !hasLabels || awaitingReview || !canNavigate(1)} onClick={() => saveAndNavigate(1)}>保存并下一张 →</button>
             }
@@ -800,7 +832,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         </Popup>
       </div>
       <Popup title="更多操作" icon="more" label={false}>
-        <button disabled={busy || !ready} onClick={showReview}>{reviewOpen ? '返回标注画布' : '谱线复核'}</button>
+        <button disabled={busy || !ready || selectingBand} onClick={showReview}>{reviewOpen ? '返回标注画布' : '谱线复核'}</button>
         <button onClick={()=>setSheet('results')}>统计、校验与导出</button>
         <button onClick={()=>setSheet('keys')}>快捷键设置</button>
         <button disabled={busy} onClick={()=>void refreshWorkState()}>刷新工作态</button>
@@ -882,17 +914,19 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       <section className="aw-stage" aria-label="标注画布与工具" hidden={!!live}>
         <div className="aw-tools" role="group" aria-label="画布工具">
           <button className="aw-adjust" aria-expanded={adjusting} disabled={busy || !ready}
-            onClick={toggleAdjustment} title={draft ? '请先确认或清除选区' : adjusting ? '收起工具，回到整图核查' : '改类别、补画或擦除区域'}>
+            onClick={toggleAdjustment} title={pendingSelection ? '请先确认或取消选区' : adjusting ? '收起工具，回到整图核查' : '改类别、补画或擦除区域'}>
             <Icon name={adjusting ? 'previous' : 'brush'}/>{adjusting ? '返回核查' : '调整标注'}
           </button>
+          <button aria-pressed={selectingBand} disabled={busy || !ready || selectingBand}
+            onClick={() => activate('band')}>波段选区</button>
           {adjusting && <>
             <CanvasTools mode={tab} tool={tool} activate={(mode,next)=>activate(mode,next,true)} bindings={preferences.bindings}
               showRegions={autoState.status==='ready'} disabled={busy} editing={!reviewOpen && inspection === 'edit'}/>
-            <button title="撤销一步" aria-label="撤销一步" className="aw-undo" disabled={busy || !ready} onClick={()=>void undo()}><Icon name="undo"/></button>
+            <button title="撤销一步" aria-label="撤销一步" className="aw-undo" disabled={busy || !ready || selectingBand} onClick={()=>void undo()}><Icon name="undo"/></button>
           </>}
           <Popup title="显示与取谱" icon="adjust" label={!adjusting} className="aw-display" active={inspection!=='edit'}>
-            <DisplayToolbar bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths} band={displayBand} onBand={setDisplayBand}
-              mode={displayMode} onMode={setDisplayMode} rgb={displayRgb} onRgb={setDisplayRgb}
+            <DisplayToolbar bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths} band={activeBand} onBand={setDisplayBand}
+              selectingBand={selectingBand} mode={activeMode} onMode={setDisplayMode} rgb={displayRgb} onRgb={setDisplayRgb}
               stretch={displayStretch} onStretch={setDisplayStretch} lut={displayLut} onLut={next => setDisplayLut(previous => changeLut(previous, next))}
               inspection={inspection} onInspection={setInspection} />
             {base?.bands && <p>伪彩 {(['R', 'G', 'B'] as const).map((channel, i) => `${channel}${base.wavelengths?.[i] === undefined ? `#${base.bands![i]}` : `${base.wavelengths[i]} nm`}`).join(' / ')}{base.fallback ? '（自动退化）' : ''}</p>}
@@ -900,7 +934,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         </div>
         <div className="aw-notices">
           {error && <pre className="annotation-error" role="alert">{error}</pre>}
-          {batch && tab !== 'manual' && tab !== 'sam' && tab !== 'automatic' && !busy && !batchReady && <p className="annotation-warning" role="alert">当前批次分割已失效或参数已变化，点选暂不可用。请返回助手重新核验，或按单图流程核查后重试。</p>}
+          {batch && level === 'L1' && tab !== 'sam' && !busy && !batchReady && <p className="annotation-warning" role="alert">当前批次分割已失效或参数已变化，点选暂不可用。请返回助手重新核验，或按单图流程核查后重试。</p>}
           {!busy && !synchronized && <p className="annotation-warning">工作态尚未成功读回，请先刷新；编辑暂不可用。</p>}
           {displayError && <p role="alert">{displayError}</p>}
           {batch && <small>本次范围 · 就绪 {batch.readyCubeIds.length} / {batch.memberCount}</small>}
@@ -914,17 +948,19 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
           <SpectrumReview quality={quality} labels={labels} bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths}
             disabled={busy || !ready} onRefresh={() => { void refreshReview(); }} onBlockErase={blockId => { void reviewBlockErase(blockId); }} />
         </div> :
-          <AnnotationCanvas shape={record.dataset.shape} base={base} segmentation={tab === 'sam' || tab === 'manual' || tab === 'automatic' ? null : segmentation} segments={tab === 'manual' || tab === 'automatic' ? null : segments} labels={labels} working={canvasWorking} selectedKey={selectedKey}
+          <AnnotationCanvas shape={record.dataset.shape} base={base} segmentation={level === 'L1' && tab !== 'sam' ? segmentation : null} segments={level === 'L1' ? segments : null} labels={labels} working={canvasWorking} selectedKey={selectedKey}
             adjusting={adjusting} overview={editingRegions && autoState.overview}
             focusRef={editingRegions ? autoState.focusRef : undefined}
             focusBounds={editingRegions ? autoState.focusBounds : undefined}
-            candidateOverlay={tab === 'automatic' ? autoPreview : null}
+            candidateOverlay={selectingBand && base?.band === activeBand && !base.bands ? band.preview?.overlay : tab === 'automatic' ? autoPreview : null}
+            onBandRendered={selectingBand ? setRenderedBand : undefined}
             manualStretch={displayStretch === 'manual'} lut={displayLut}
             inspection={inspection} onSpectrum={region => { void readSpectrum(region); }}
-            candidatePick={automatic} onCandidatePick={editingRegions ? point => autoReview.current?.pick(point) : undefined}
+            bandBrush={bandBrush} candidatePick={automatic || (selectingBand && !bandBrush)}
+            onCandidatePick={selectingBand ? band.pick : editingRegions ? point => autoReview.current?.pick(point) : undefined}
             tool={tool} prompt={prompt} disabled={busy || !canvasReady || (tab === 'sam' && tool === 'diffuse' && (!samView || samLoading))} panHeld={panHeld} draft={draft} brushPrompt={tab === 'prompt'} samMode={tab === 'sam'}
-            blockClicksEnabled={superpixelsReady && (!busy || clicking)} pendingClicks={pendingClicks}
-            onSeed={(seed, negative, additive) => { if (tab === 'sam') void segmentObject(seed, negative, additive); else if (tab !== 'manual' && tab !== 'automatic') void diffuse(seed); }} onGeometry={value => { setDraft(value); setSelectedKey(null); setMessage('选区已绘制；选择标签后确认，或标记为不确定。'); }}
+            blockClicksEnabled={!selectingBand && superpixelsReady && (!busy || clicking)} pendingClicks={pendingClicks}
+            onSeed={(seed, negative, additive) => { if (tab === 'sam') void segmentObject(seed, negative, additive); else if (level === 'L1') void diffuse(seed); }} onGeometry={value => { setDraft(value); setSelectedKey(null); setMessage('选区已绘制；选择标签后确认，或标记为不确定。'); }}
             onErase={value => { void edit('erase', value); }}
             onBlockClick={(blockId, uncertain) => editBlock(blockId, uncertain ? 'uncertain' : 'confirm')}
             onBlockErase={blockId => editBlock(blockId, 'erase')} />
@@ -964,7 +1000,11 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
               onPublishing={value=>{busyRef.current=value || workingBusy || autoBusy; setPublishing(value);}}/>
           </>}
           {automatic && autoState.saved && <p className="annotation-hint">可用上方箭头查看其他图片。</p>}
-          {!automatic && <>
+          {selectingBand && <BandSelection selection={band} wavelengths={record.dataset.wavelengths}
+            disabled={busy} reviewed={bandFrameReady} canApply={canApplyBand} apply={() => void applyBand()} cancel={closeBand}>
+            {labelPanel}
+          </BandSelection>}
+          {!automatic && !selectingBand && <>
             {tab === 'sam' && <div role="status"><p>点击物体，再点击标签确认。Shift 加左键补点，右键排除。</p>
               <label>提示方式<select value={prompt === 'box' ? 'box' : 'point'} onChange={e => { setPrompt(e.target.value as PromptMode); setTool('diffuse'); }}><option value="point">点选物体</option><option value="box">框选物体</option></select></label>
               {samLoading && <p>正在加载 SAM 2.1 Tiny 并编码当前伪彩图；首次加载耗时较长…</p>}
@@ -1021,7 +1061,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
               const tree=await api.labels(working.project_id);
               if (alive.current) { setSchemas(tree); setReviewEpoch(n=>n+1); }
             }} projectId={working?.project_id} level={level} compact={inReview || !automatic} view={samConfig}
-            labels={labels} disabled={busy || !ready} blocked={!!draft}
+            labels={labels} disabled={busy || !ready} blocked={pendingSelection}
             following={!!live}
             previewCube={stage?.phase === 'search' ? mainImage?.cube_id : undefined}
             onFollow={followable && !live ? () => setPlayback(followable) : undefined}
@@ -1035,13 +1075,13 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
               setPreparationJob(job);
               const row = job.items.find(item => item.cube_id === id);
               const key = `${job.job_ref}:${row?.status}:${row?.auto_job_ref ?? ''}`;
-              if (row?.status === 'ready' && lastPrepared.current !== key && !busyRef.current && !draft) {
+              if (row?.status === 'ready' && lastPrepared.current !== key && !busyRef.current && !pendingSelection) {
                 lastPrepared.current = key;
                 if (job.method === 'superpixels') void refreshWorkState();
               }
             }}
             onNavigate={(cube, method) => {
-              if (busyRef.current || draft) return;
+              if (busyRef.current || pendingSelection) return;
               const target = records.find(item => item.id === cube);
               if (!target) return;
               if (cube !== id) onNavigate(target, method === 'sam' ? 'automatic' : 'superpixels');

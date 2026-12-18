@@ -24,10 +24,26 @@ from spectrumagent.annotation.engines.diffusion import DEFAULT_THRESHOLD, DEFAUL
 from spectrumagent.annotation.session import AnnotationConflict, SessionStore
 from spectrumagent.annotation.projection_io import read_projection_status
 from spectrumagent.annotation.raster import polygon_mask
+from spectrumagent.annotation import scheme_preview
 from spectrumagent.annotation.draft import Polygon
 from spectrumagent.annotation.gestures import region_from_gesture, select_candidates
 from spectrumagent.agent.tools import SLICParameters, SAMParameters
 from spectrumagent.data import DataError
+from . import band_selection
+from .schemas import Envelope
+
+
+class SchemePreview(Envelope):
+    project_id: UUID
+    action: Literal['catalog', 'check', 'probe', 'compare']
+    cube_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    schemes: list[dict] = Field(default_factory=list, max_length=8)
+    class_source: Literal['folder', 'folder_spectral', 'manual', 'archive', 'reference', 'joint'] = 'folder'
+    references_available: StrictBool = False
+    single_object: StrictBool = False
+    edge_trim_radius: StrictInt = Field(default=1, ge=0, le=10)
+    min_pixels: StrictInt = Field(default=16, ge=4, le=10000)
+    brushes: dict[UUID, list[tuple[StrictInt, StrictInt, StrictInt]]] = Field(default_factory=dict, max_length=3)
 
 
 class LabelPaths(set):
@@ -354,6 +370,16 @@ def label_overlay(label_map, label_index, colors):
 
 def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionStore, diffusion: DiffusionEngine):
     router = APIRouter(prefix="/api/v1", tags=["annotation labels"])
+    selector = band_selection.BandSelection(sessions)
+
+    @router.post("/datasets/{identifier}/annotations/band-selection")
+    def select_band(identifier: UUID, request: band_selection.Info | band_selection.Preview | band_selection.Apply
+                    | band_selection.Recommend | band_selection.Compare | band_selection.Reuse):
+        return selector.request(identifier, request)
+
+    @router.post("/datasets/{identifier}/annotations/scheme-preview")
+    def preview_scheme(identifier: UUID, request: SchemePreview):
+        return scheme_preview.preview(sessions, identifier, request)
 
     # TASK-16：UI 入口已移除，保留供审计与未来复用；TASK-15 不走此路径（它读 exports/ 下的 JSON）。
     def change_draft(identifier, operation):

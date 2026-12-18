@@ -6,12 +6,12 @@ from uuid import uuid4
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from .auto_model import AnnotationModel, assess, guard_suggestion, joint_signature, verify_joint, ARCHIVE_STALE
-from . import contours
+from . import contours, schemes
 from .draft import Input, conflict
 from .edge_trim import trim_mask, trim_summary
 from .engines.sam import SamView, packed, unpacked
@@ -83,6 +83,7 @@ class SearchPreview:
 
 
 class AutoStart(Input):
+    _scheme: dict | None = PrivateAttr(default=None)
     reference_id: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     revision: Annotated[int, Field(ge=0)]
     view: SamView
@@ -197,9 +198,9 @@ class AutomaticAnnotation:
 
     def read(self, cube, reference=None):
         with self.lock:
-            return self._describe(cube, self._load(cube, reference))
+            return self._describe(cube, self._load(cube, reference), include_legend=True)
 
-    def _describe(self, cube, job):
+    def _describe(self, cube, job, *, include_legend=False):
         """Project a freshly decoded, private job under self.lock. Never store this copy."""
         if job is None:
             return {'status': 'empty', 'candidates': [], 'job_ref': None}
@@ -213,20 +214,27 @@ class AutomaticAnnotation:
             with connect_database(self.paths.database) as db:
                 issue = contours.cache_issue(db, cube, job)
                 info = folders.hint(db, cube, job)
+                if job.get('folder_check') and info['reason']:
+                    job['folder_issue'] = info['reason']
                 if ref_id:
                     job['reference_id'] = ref_id
                     try:
                         verified = references.verify(self, db, str(cube), ref_id)
+                        if verified.get('skipped'):
+                            job['reference_skipped'] = verified['skipped']
                         if 'external' in verified:
                             job['standard'] = verified['external']['source']
-                    except (DataError, OSError, ValueError):
+                    except (DataError, OSError, ValueError) as exc:
                         stale = True
-                        job['reference_issue'] = references.STALE
+                        changed = isinstance(exc, DataError) and exc.payload.detail in (
+                            references.MEASUREMENT_CHANGED, references.quality.CHANGED)
+                        job['reference_issue'] = exc.payload.detail if changed else references.STALE
                         for item in job['candidates']:
                             source = item['recommendation'].get('standard')
                             if source and item.get('origin', {}).get('reference_id') == ref_id:
                                 job['standard'] = source
-                                job['reference_issue'] = '外部标准或依赖已变化，请重新核对库版本、本机样品和目标范围'
+                                if not changed:
+                                    job['reference_issue'] = '外部标准或依赖已变化，请重新核对库版本、本机样品和目标范围'
                                 break
                     if not stale:
                         try:
@@ -239,8 +247,10 @@ class AutomaticAnnotation:
                     doc = draft['document']
                     pixels = rasterize(doc, self.registry.get(cube)[0].shape[:2])
                     info = folders.check_foreground(db, cube, info, doc['classes'], pixels)
+                    if job.get('folder_check') and info.get('conflict'):
+                        job['folder_issue'] = info['reason']
                     occupied = pixels != -1
-                    if ref_id:
+                    if ref_id and not job.get('folder_check'):
                         conflicts = {}
                         for c in job['candidates']:
                             label = c['recommendation'].get('label_id')
@@ -264,7 +274,7 @@ class AutomaticAnnotation:
                 candidate['focus_bounds'] = [min(r[0] for r in rows), min(r[1] for r in rows),
                                              max(r[0] for r in rows)+1, max(r[1]+r[2] for r in rows)]
             guard_suggestion(job, candidate)
-            if stale and candidate['status'] in UNRESOLVED:
+            if stale and candidate['status'] in UNRESOLVED and not job.get('folder_check'):
                 candidate.update(risk='unknown', batch_allowed=False)
                 candidate['recommendation'].update(label_id=None, reason=job['reference_issue'])
             suggestion = folders.suggestion(job, candidate, info, occupied)
@@ -272,15 +282,31 @@ class AutomaticAnnotation:
                 candidate['folder'] = suggestion
                 if suggestion['reason']:
                     candidate['batch_allowed'] = False
+            if job.get('folder_check') and candidate['status'] in UNRESOLVED:
+                if not suggestion or not suggestion.get('token'):
+                    candidate['batch_allowed'] = False
+                    rec = candidate['recommendation']
+                    rec['label_id'] = None
+                    rec['reason'] = (suggestion or {}).get('reason') or '已暂缓或待修边，请手动指定'
+                    if candidate.get('risk') == 'normal':
+                        candidate['risk'] = 'conflict' if (suggestion or {}).get('conflict') else 'unknown'
             if job['status']=='ready' and not stale:
                 assigned = prefill.label(job, candidate, suggestion)
                 if assigned:
                     candidate['draft_label_id'] = assigned
                 elif not suggestion and prefill.skip_distant(job, candidate):
                     candidate['angle_skipped'] = True
+        if include_legend and job.get('folder_check') and job['status'] == 'ready':
+            from .overview import region_legend
+            labels = {key: (name, color) for key, code, name, color in self.sessions.drafts.labels(cube)}
+            document = draft['document'] if draft else dict(regions=[], classes=[])
+            shape = self.registry.get(cube)[0].shape[:2]
+            _, job['region_legend'] = region_legend(shape, document, job, job, labels)
+        if 'statistics' in job:
+            job['statistics'].pop('background_indices', None)
         return {k: v for k, v in job.items() if k not in ('baseline', 'request', 'baseline_doc', 'history', 'restore_labels', 'restore_ref', 'prior_open', 'refresh', 'search_key', 'cache_key', 'reuse_raw', 'mask_refs', 'configuration_id', 'reference_attempt', 'retry_digest')} | {
             'current_revision': (draft or {}).get('revision', 0),
-            'candidates': [{k: v for k, v in c.items() if k not in ('rows', 'original_rows', 'spectral_excluded', 'origin', 'mask_index')}
+            'candidates': [{k: v for k, v in c.items() if k not in ('rows', 'original_rows', 'spectral_excluded', 'origin', 'mask_index', 'spectral_key')}
                            for c in job['candidates']]}
 
     def _weights(self):
@@ -304,8 +330,29 @@ class AutomaticAnnotation:
         if h*w > 1_000_000 or max(h,w) > 4096:
             raise DataError('AUTO_IMAGE_TOO_LARGE', f'{w} × {h} 超出限制，最长边 4096、最多 100 万像素，请裁剪或使用手绘工具')
 
-    def start(self, cube, request, *, enqueue=True, retry_empty=False, preparation=None, retry_of=None, expected_joint=None):
+    def _search_identity(self, baseline, request, plan, binding):
+        if schemes.uses_index(plan):
+            return schemes.digest([baseline, schemes.geometry(plan), binding]), None
+        weights = self._weights()
+        # The v1 SAM pipeline is the original implementation. Preserve those
+        # cache keys, but namespace any changed step or parameter explicitly.
+        version = GENERATOR_VERSION
+        if plan['steps'][:3] != schemes.template('manual')['steps'][:3]:
+            version = schemes.digest([version, plan['version'], plan['steps'][:3]])
+        return contours.key(baseline, request, weights, version), weights
+
+    def start(self, cube, request, *, enqueue=True, retry_empty=False, preparation=None, retry_of=None,
+              expected_joint=None, folder_check=None, single_object=False, inner_dark=False,
+              scheme=None, scheme_input=None, directory=False):
         cube = str(cube)
+        if inner_dark and not (single_object and preparation):
+            raise DataError('INVALID_REQUEST', '亮环内暗区识别需要启用单目标目录赋类')
+        source = schemes.source_for(request, folder=directory or single_object, combined=bool(folder_check))
+        plan = (schemes.freeze(scheme, source) if scheme is not None else
+                schemes.preset(source) if inner_dark else schemes.template(source))
+        indexed = schemes.uses_index(plan)
+        if indexed and not preparation:
+            raise DataError('SCHEME_INVALID', '请在自动标注的准备流程中选择光谱轮廓方案')
         self.check_size(cube)
         with self.sam._lease(cube), self.sessions._lock, self.lock:
             state = self.sessions._state(cube)
@@ -319,13 +366,23 @@ class AutomaticAnnotation:
             with connect_database(self.paths.database) as db:
                 if db.execute("SELECT COUNT(*) FROM annotation_auto_job WHERE status IN ('queued','running','canceling')").fetchone()[0] >= 4:
                     raise DataError('AUTO_BUSY', '自动标注队列已满，请稍后重试')
+            ready = previous and previous['status'] == 'ready'
+            switching = bool(ready and preparation and not enqueue and not retry_empty and (
+                schemes.geometry(previous.get('scheme')) != schemes.geometry(plan)
+                or previous.get('scheme_input') != scheme_input
+                or bool(previous.get('inner_dark')) != inner_dark))
+            if switching:
+                from .references import quick_target
+                with connect_database(self.paths.database) as db:
+                    if not quick_target(self, db, cube):
+                        raise DataError('AUTO_RISK', '本图已有核查进度，不能切换轮廓提取方式')
             if request.reference_id:
                 from . import references
                 with connect_database(self.paths.database) as db:
                     reference_data = references.verify(self,db,cube,request.reference_id,starting=True,retry_of=retry_of)
                 if request.resegment:
                     raise DataError('REFERENCE_SCOPE','请先单独完成重新分割，再更新推荐')
-                if previous and previous['status']=='ready':
+                if ready and not switching and not indexed:
                     # A recommendation update cannot silently start another segmentation round.
                     request = AutoStart.model_validate(dict(previous['request'], revision=state.revision,
                         model_id=request.model_id, class_mapping=request.class_mapping,
@@ -346,27 +403,43 @@ class AutomaticAnnotation:
                     metadata['joint_signature'] = signature
             baseline = self.sam.superpixels.source_identity(cube, full=True)[0]
             reference = 'a-' + uuid4().hex
+            binding = None
+            if indexed:
+                with connect_database(self.paths.database) as db:
+                    ds, _ = self.registry.readable(cube, raw=False, db=db)
+                    binding = schemes.bind(db, cube, ds, baseline, plan, bool(request.reference_id))
+                if scheme_input is not None and binding != scheme_input:
+                    raise DataError('SCHEME_CHANGED', '测量信息或有效波段已变化，请重新预览方案')
+            version = schemes.generator(plan, GENERATOR_VERSION, inner_dark)
             job = {'job_ref': reference, 'cube_id': cube, 'status': 'queued', 'phase': '等待生成',
                    'baseline': baseline, 'source_hash': baseline, 'base_revision': state.revision,
-                   'request': request.model_dump(), 'model': metadata, 'generator_version': GENERATOR_VERSION, 'candidates': [],
+                   'request': request.model_dump(), 'model': metadata, 'generator_version': version, 'candidates': [],
                    'completed': 0, 'total': request.points_per_side**2, 'error': None}
-            fingerprint = contours.key(baseline, request, self._weights(), GENERATOR_VERSION)
-            ready = previous and previous['status'] == 'ready'
+            job['scheme'] = plan
+            if binding:
+                job['scheme_input'] = binding
+            fingerprint, _ = self._search_identity(baseline, request, plan, binding)
+            if folder_check:
+                job.update(mode='folder_spectral', folder_batch=folder_check['batch_id'], folder_check=folder_check)
+            if single_object:
+                job['single_object'] = True
+            if inner_dark:
+                job['inner_dark'] = True
             cache_ref = contours.bound_key(previous) if ready else None
             with connect_database(self.paths.database) as db:
                 cache_present = cache_ref and db.execute('''SELECT 1 FROM annotation_contour_cache
                     WHERE cube_id=? AND (fingerprint=? OR prior_key=?)''', (cube, cache_ref, cache_ref)).fetchone()
-            changed_model = ready and (previous.get('model') != metadata or any(
+            changed_model = ready and (previous.get('folder_check') != folder_check or previous.get('model') != metadata or any(
                 previous['request'].get(field) != job['request'][field] for field in ('model_id', 'class_mapping', 'reference_id')))
             compatible = (ready and cache_present and fingerprint and not request.resegment
                           and previous.get('search_key') == fingerprint
-                          and previous.get('generator_version') == GENERATOR_VERSION)
+                          and previous.get('generator_version') == version)
             same_filters = ready and all(previous['request'].get(k) == job['request'][k]
                                          for k in ('edge_trim_radius', 'min_pixels'))
             same_search = ready and all(previous['request'].get(k) == job['request'][k]
                                         for k in ('view', 'points_per_side'))
             # Changing a classifier is never implicit consent to replace review history.
-            if (same_search and not compatible and not request.resegment
+            if (same_search and not compatible and not request.resegment and not switching
                     and (changed_model or (not enqueue and not retry_empty and
                          (not cache_ref or previous.get('search_key') == fingerprint)))):
                 raise DataError('AUTO_CACHE_MISSING', contours.CACHE_MISSING)
@@ -374,9 +447,13 @@ class AutomaticAnnotation:
                 retry_empty = bool(retry_empty and retry_of and not previous['candidates']
                                    and not previous.get('covered_count') and not previous.get('image_review')
                                    and not previous.get('history'))
-                if not compatible and not retry_empty:
+                if not compatible and not retry_empty and not switching:
                     raise DataError('AUTO_CACHE_MISSING', contours.CACHE_MISSING)
-            refresh = compatible and not retry_empty and (not enqueue or changed_model) and same_filters
+            refresh = switching or (compatible and not retry_empty and (not enqueue or changed_model) and same_filters)
+            if (refresh and previous.get('folder_check') and not folder_check
+                    and any(c['status'] == 'accepted' and c.get('choice') in ('folder', 'batch')
+                            for c in previous['candidates'])):
+                raise DataError('AUTO_RISK', '本图已采纳组合建议，无法覆盖原核验依据。请先完成核查或撤销采纳')
             job['reuse_raw'] = bool(compatible and not retry_empty and (not enqueue or changed_model or not same_filters))
             if job['reuse_raw']:
                 # A new round with different filtering still uses the exact
@@ -385,6 +462,7 @@ class AutomaticAnnotation:
             # A retry at the same revision belongs to the original round.
             retry = (previous and previous['status'] in ('failed', 'interrupted', 'canceled')
                      and previous['request'] == job['request'] and previous['baseline'] == baseline
+                     and previous.get('scheme') == plan and previous.get('scheme_input') == binding
                      and 'prior_open' in previous)
             job['baseline_doc'] = previous['baseline_doc'] if retry else json.loads(state.document_json)
             job['restore_ref'] = previous.get('restore_ref') if retry else (previous or {}).get('job_ref')
@@ -414,7 +492,10 @@ class AutomaticAnnotation:
                     # atomic successful refresh can swap pending suggestions.
                     reference = previous['job_ref']
                     previous.update(status='queued', phase='等待更新推荐', error=None,
-                                    refresh=dict(request=job['request'], model=metadata, fingerprint=fingerprint))
+                                    refresh=dict(request=job['request'], model=metadata, fingerprint=fingerprint,
+                                                 folder_check=folder_check, single_object=single_object,
+                                                 inner_dark=inner_dark, switching=switching,
+                                                 scheme=plan, scheme_input=binding))
                     db.execute("UPDATE annotation_auto_job SET status='queued',payload=? WHERE ref=?",
                                (packed(previous), reference))
                 else:
@@ -494,7 +575,15 @@ class AutomaticAnnotation:
             job = self._load(cube, reference)
             refresh = job.get('refresh')
             settings = refresh or job
+            expected = settings.get('folder_check')
+            single_object = settings.get('single_object', False)
+            inner_dark = settings.get('inner_dark', False)
+            switching = bool(refresh and refresh.get('switching'))
             request = AutoStart.model_validate(settings['request'])
+            plan = settings['scheme']
+            request._scheme = plan
+            binding = settings.get('scheme_input')
+            indexed = schemes.uses_index(plan)
             check(); progress(0)
             with self.sam._lease(cube):
                 with self.sessions._lock:
@@ -503,6 +592,11 @@ class AutomaticAnnotation:
                         raise conflict()
                     blank = state.label_map == -1
             dataset, _ = self.registry.readable(cube, raw=False)
+            if indexed:
+                with connect_database(self.paths.database) as db:
+                    actual = schemes.bind(db, cube, dataset, job['baseline'], plan, bool(request.reference_id))
+                if actual != binding:
+                    raise DataError('SCHEME_CHANGED', '方案的输入条件已变化，请重新准备')
             adapter = AnnotationModel(self.archive, request.model_id, self.labels(cube), request.class_mapping) if request.model_id else None
             if adapter:
                 adapter.prepare(dataset)
@@ -514,16 +608,30 @@ class AutomaticAnnotation:
                 from . import references
                 with connect_database(self.paths.database) as db:
                     library = references.verify(self,db,cube,request.reference_id)
-                _, raw_input = self.registry.get(cube)
-                if library.get('refinement') == 'slic-ring-v1' and not raw_input:
+                    if expected:
+                        from . import folders
+                        if (folders.spectral_hint(db, cube, expected['batch_id'], job['baseline']) != expected
+                                or library.get('refinement') != 'sam' or 'external' in library):
+                            raise folders.stale()
+                        has_reference = any(r['label_id'] == expected['label_id'] for r in library['examples'])
+                # RGB and model inputs stay scaled. Only same-mode local DN
+                # comparisons may use a separately bound raw reader.
+                spectral, raw_input = self.registry.readable(cube)
+                legacy_raw = raw_input and 'measurement' not in library['axis']
+                if library.get('refinement') == 'slic-ring-v1' and not legacy_raw:
                     try:
-                        refine = references.digest(references.axis(dataset)) == references.digest(library['axis'])
+                        references.check_axis(spectral, library['axis'])
+                        edge_input = references.quality.selected(spectral, library['axis'])
+                        refine = True
                     except DataError:
                         pass  # The matcher reports incompatible inputs without changing the mask.
             resources = self.sessions.resources
             if resources:
                 target_bands = len(adapter.metadata['wavelengths_nm']) if adapter else 0
                 amount = contours.CACHE_LIMIT*2 + blank.size*32 + 64*blank.shape[1]*(dataset.shape[2]+target_bands)*8
+                if indexed:
+                    amount += blank.size * (80 if plan['steps'][1]['params']['components'] == 'largest'
+                                             else 80 + contours.LIMIT)
                 if refine:
                     amount += min(blank.size, 100_000) * 1024
                 with self.sam._lease(cube):
@@ -533,9 +641,9 @@ class AutomaticAnnotation:
                     temporary = resources.temporary(amount)
                     temporary.__enter__()
                     reservation = temporary
-            fingerprint = contours.key(job['baseline'], request, self._weights(), GENERATOR_VERSION)
+            fingerprint, _ = self._search_identity(job['baseline'], request, plan, binding)
             raw = payload = cache_ref = None
-            if refresh or job.get('reuse_raw'):
+            if not switching and (refresh or job.get('reuse_raw')):
                 if fingerprint != job.get('search_key'):
                     raise DataError('AUTO_CACHE_CHANGED', '分割依据已变化，请重新生成')
                 with connect_database(self.paths.database) as db:
@@ -543,16 +651,42 @@ class AutomaticAnnotation:
                 masks, density = raw['items'], raw['density']
                 cache_ref = job['cache_key']
             else:
-                masks = self._masks(cube, request, check, progress)
-                density = 16 if self._load(cube, reference)['total'] >= 256 else request.points_per_side
-                fingerprint = contours.key(job['baseline'], request, self._weights(), GENERATOR_VERSION)
+                if indexed:
+                    masks, density = schemes.generate(plan, dataset, binding['indices'], check), 0
+                else:
+                    masks = schemes.capability(plan, 1).run(self._masks, cube, request, check, progress)
+                    density = 16 if self._load(cube, reference)['total'] >= 256 else request.points_per_side
+                    fingerprint, _ = self._search_identity(job['baseline'], request, plan, binding)
                 if fingerprint:
                     payload = contours.serialize(masks, blank.shape, density, check, fingerprint)
                     if payload is not None:
                         cache_ref = contours.result_key(payload)
-            refs = job.get('mask_refs', {}) if refresh else {}
-            candidates, stats = contours.filter_masks(masks, blank, request, check,
-                                                       job['candidates'] if refresh else (), refs)
+            refs = job.get('mask_refs', {}) if refresh and not switching else {}
+            previous = job['candidates'] if refresh and not switching else ()
+            new_round = refresh and job['request'].get('reference_id') != request.reference_id
+            if new_round:
+                # Deferred candidates keep their review status. Rebuild their
+                # geometry from the SAM mask without the prior round's cut.
+                for candidate in previous:
+                    if candidate['status'] in UNRESOLVED and not candidate.get('parent_ref'):
+                        candidate.pop('spectral_excluded', None)
+                        candidate.pop('spectral_removed', None)
+            background_view = None
+            subject = None
+            if indexed:
+                subject = schemes.subject(masks, single_object, inner_dark)
+            elif masks or previous:
+                rgb = dataset.read_subimage(list(range(blank.shape[0])), list(range(blank.shape[1])), request.view.bands)
+                edge = np.concatenate((rgb[0],rgb[-1],rgb[:,0],rgb[:,-1]))
+                border = np.median(edge.astype(float),axis=0)
+                if expected or single_object:
+                    background_view = (rgb, border)
+            apply_masks = contours.filter_masks if indexed else schemes.capability(plan, 2).run
+            candidates, stats = apply_masks(masks, blank, request, check, previous, refs,
+                                                       background_view=background_view, single_object=single_object,
+                                                       subject=subject)
+            if indexed and (not candidates or single_object and not subject):
+                stats['subject_missing'] = True
             stats['density'] = density
             if refresh and fingerprint != refresh['fingerprint']:
                 raise DataError('AUTO_CACHE_CHANGED', '分割依据已变化，请重新生成')
@@ -560,40 +694,37 @@ class AutomaticAnnotation:
             if library:
                 origin['reference_id'] = request.reference_id
             prior = {c['candidate_ref']:c for c in job['candidates']} if refresh else {}
-            if candidates:
-                rgb = dataset.read_subimage(list(range(blank.shape[0])), list(range(blank.shape[1])), request.view.bands)
-                edge = np.concatenate((rgb[0],rgb[-1],rgb[:,0],rgb[:,-1]))
-                border = np.median(edge.astype(float),axis=0)
             for index, c in enumerate(candidates):
                 if c['status'] not in UNRESOLVED or c.get('parent_ref') or not c['pixel_count']:
                     continue
                 check()
                 old = prior.get(c['candidate_ref'])
-                if refine and c['status'] == 'pending':
+                if refine and (c['status'] == 'pending' or new_round):
                     from . import spectral_edges
-                    spectral_edges.apply(c, dataset, blank, library['examples'], request.min_pixels, check)
-                if (old and 'clear_foreground' in old and old.get('origin') == origin and old['rows'] == c['rows']
+                    spectral_edges.apply(c, edge_input, blank, library['examples'], request.min_pixels, check,
+                                         reflectance=references.is_reflectance(library, spectral))
+                if (old and old.get('subject') == c.get('subject')
+                        and old.get('segmentation_evidence') == c.get('segmentation_evidence')
+                        and 'clear_foreground' in old and old.get('origin') == origin and old['rows'] == c['rows']
+                        and job.get('folder_check') == expected
+                        and (not expected or old.get('spectral_key') == folders.evidence_key(expected, old))
                         and old.get('overlap') == c['overlap']
                         and job.get('statistics',{}).get('at_limit') == stats['at_limit']):
                     candidates[index] = old
                     continue
                 core = decode_rle(c['rows'], blank.shape)
-                center = np.median(rgb[core].astype(float),axis=0)
-                distance = np.linalg.norm(center-border)
-                c['clear_foreground'] = bool(np.isfinite(distance) and distance > .025*max(np.linalg.norm(border),1e-10))
-                if adapter:
+                c['clear_foreground'] = (indexed or background_view is not None and c['status'] == 'pending'
+                                         or contours.clear_foreground(rgb, border, core))
+                if adapter or library:
                     c['like_border'] = not c['clear_foreground']
-                    rec = adapter.classify(dataset, core, check)
-                else:
-                    rec = dict(label_id=None, risk='unknown', reason='未选择光谱模型，请人工选择类别')
-                if library:
-                    c['like_border'] = not c['clear_foreground']
-                    if raw_input:
-                        rec = dict(label_id=None,risk='unknown',reason='原始 DN 不能与反射率参考谱比较')
-                    else:
-                        rec = references.combine(library, dataset, core, check, rec if adapter else None)
+                rec = schemes.capability(plan, 3).run(
+                    adapter=adapter, dataset=dataset, mask=core, check=check, library=library,
+                    spectral=spectral if library else None, legacy_raw=legacy_raw if library else False)
                 c['origin'] = origin
                 assess(c, rec, stats['at_limit'])
+                if expected:
+                    c['expected_reference'] = has_reference
+                    c['spectral_key'] = folders.evidence_key(expected, c)
                 if index % 8 == 0:
                     progress(index+1, '核对候选与推荐', len(candidates))
             check()
@@ -606,18 +737,41 @@ class AutomaticAnnotation:
                 state = self.sessions._state(cube)
                 if state.revision != request.revision or self._load(cube)['job_ref'] != reference:
                     raise conflict()
-                weights = self._weights()
-                if contours.key(job['baseline'], request, weights, GENERATOR_VERSION) != fingerprint:
+                current_key, weights = self._search_identity(job['baseline'], request, plan, binding)
+                if current_key != fingerprint:
                     raise DataError('AUTO_CACHE_CHANGED', '分割权重已变化，请重新生成')
+                version = schemes.generator(plan, GENERATOR_VERSION, inner_dark)
+                if indexed:
+                    segmentation = dict(name=version, **binding, geometry_hash=schemes.geometry(plan))
+                else:
+                    segmentation = dict(name='sam2.1_hiera_tiny', weight_hash=weights)
                 current = self._load(cube, reference)
                 changed = bool(refresh and (candidates != current['candidates'] or current.get('needs_refresh')))
-                config_changed = bool(refresh and (current.get('model') != settings['model'] or any(
+                config_changed = bool(refresh and (switching or current.get('scheme') != plan
+                    or current.get('single_object', False) != single_object
+                    or current.get('folder_check') != expected
+                    or current.get('model') != settings['model'] or any(
                     current['request'].get(k) != settings['request'][k] for k in ('model_id', 'class_mapping', 'reference_id'))))
                 result = dict(current, status='ready', phase='等待人工核对', candidates=candidates,
                               covered_count=stats['covered'], statistics=stats, mask_refs=refs, completed=current['total'],
                               search_key=fingerprint, cache_key=cache_ref, reused_contours=bool(raw),
-                              segmentation_model=dict(name='sam2.1_hiera_tiny', weight_hash=weights))
+                              generator_version=version, scheme=plan,
+                              segmentation_model=segmentation)
+                result.pop('scheme_input', None)
+                if binding:
+                    result['scheme_input'] = binding
                 result.pop('refresh', None)
+                result.pop('folder_check', None)
+                result.pop('mode', None)
+                result.pop('folder_batch', None)
+                result.pop('single_object', None)
+                result.pop('inner_dark', None)
+                if inner_dark:
+                    result['inner_dark'] = True
+                if single_object:
+                    result['single_object'] = True
+                if expected:
+                    result.update(mode='folder_spectral', folder_batch=expected['batch_id'], folder_check=expected)
                 result.pop('needs_refresh', None)
                 if raw:
                     result.pop('cache_notice', None)
@@ -637,16 +791,24 @@ class AutomaticAnnotation:
                     from .review import latest
                     if latest(db, cube) != current:
                         raise conflict()
+                    if binding and schemes.revisions(db, cube) != binding['revisions']:
+                        raise DataError('SCHEME_CHANGED', '生成期间有效波段或测量声明发生变化，请重新准备')
                     if library:
                         references.verify(self, db, cube, request.reference_id)
                         verify_joint(self.archive, db, settings)
+                        if expected and folders.hint(db, cube, result) != expected:
+                            raise folders.stale()
                     if payload:
                         contours.store(db, cube, cache_ref, payload)
                     elif raw and contours.cache_issue(db, cube, result):
                         raise DataError('AUTO_CACHE_MISSING', contours.CACHE_MISSING)
                     db.execute("UPDATE annotation_auto_job SET status='ready',payload=? WHERE ref=?",
                                (packed(result), reference))
-                if changed:
+                # An untouched combination refresh has no draft edit. Keep it
+                # eligible for later rounds, even after a restart.
+                leaving_folder = current.get('folder_check') or current.get('single_object')
+                if changed and not expected and not single_object and not (
+                        leaving_folder and not state.revision and not current.get('history')):
                     self.sessions.drafts._change_checked(cube, state.revision,
                         lambda doc, rev: (doc, {}), on_write=commit)
                 else:
@@ -680,13 +842,14 @@ class AutomaticAnnotation:
         with self.sam.lock:
             self.sam._load()
             rgb = self.sam._render(cube, request.view)
-            from sam2.utils.amg import build_point_grid
+            # Evaluation also calls this method independently of active jobs.
+            grid = schemes.capability(getattr(request, '_scheme', None) or schemes.template('manual'), 0)
             seeds = foreground_points(rgb)
             preview = None
             def search(density):
                 nonlocal total, preview
                 preview = SearchPreview(rgb.shape[:2])
-                points = np.concatenate([build_point_grid(density), seeds])
+                points = grid.run(rgb, density, seeds)
                 total = completed + len(points)
                 progress(completed, phase, total)
                 generator = Generator(self.sam.predictor.model, points_per_side=None, point_grids=[points],
@@ -776,7 +939,7 @@ class AutomaticAnnotation:
 def provenance(job, candidate, label_id):
     origin = candidate.get('origin', dict(model=job['model'], model_id=job['request']['model_id'],
                                          mapping=job['request']['class_mapping']))
-    if candidate['choice'] == 'folder':
+    if candidate['choice'] == 'folder' or (job.get('folder_check') and candidate['choice'] == 'batch'):
         source = 'folder'
     elif candidate['recommendation'].get('standard'):
         source = 'external_standard'
@@ -785,7 +948,16 @@ def provenance(job, candidate, label_id):
     else:
         source = 'archive' if origin['model_id'] else 'none'
     return {'method': 'automatic_l2', 'choice':candidate['choice'], 'risk':candidate.get('risk'),
-                        'segmentation_source': 'manual_split' if candidate.get('parent_ref') else 'sam',
+                        **({'scheme': job['scheme']} if job.get('scheme') else {}),
+                        **({'segmentation_evidence': candidate['segmentation_evidence']}
+                           if candidate.get('segmentation_evidence') else {}),
+                        **({'single_object': True} if job.get('single_object') else {}),
+                        **({'subject': candidate['subject']} if candidate.get('subject') else {}),
+                        **({'mode': 'folder_spectral', 'expected_folder': job['folder_check']}
+                           if job.get('folder_check') else {}),
+                        'segmentation_source': ('manual_split' if candidate.get('parent_ref') else
+                                                'inner_dark' if job.get('inner_dark') else
+                                                'spectral_index' if job.get('scheme_input') else 'sam'),
                         **({'spectral_removed': candidate['spectral_removed']} if candidate.get('spectral_removed') else {}),
                         'parent_ref':candidate.get('parent_ref'), 'generator_version':job.get('generator_version'),
                         'folder': candidate.get('folder_decision'),

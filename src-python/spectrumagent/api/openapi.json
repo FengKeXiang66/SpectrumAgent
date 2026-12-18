@@ -6035,6 +6035,57 @@
         }
       }
     },
+    "/api/v1/datasets/{identifier}/annotations/scheme-preview": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Preview Scheme",
+        "operationId": "preview_scheme_api_v1_datasets__identifier__annotations_scheme_preview_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SchemePreview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{identifier}/annotations/preparation/start": {
       "post": {
         "tags": [
@@ -20659,6 +20710,18 @@
       },
       "PrepareStart": {
         "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "folder_spectral"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
           "request_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
@@ -20703,6 +20766,28 @@
               }
             ],
             "title": "Folder Batch"
+          },
+          "single_object": {
+            "type": "boolean",
+            "title": "Single Object",
+            "default": false
+          },
+          "inner_dark": {
+            "type": "boolean",
+            "title": "Inner Dark",
+            "default": false
+          },
+          "scheme": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheme"
           }
         },
         "additionalProperties": false,
@@ -21475,6 +21560,11 @@
           "remaining_only": {
             "type": "boolean",
             "title": "Remaining Only",
+            "default": false
+          },
+          "cross_acquisition": {
+            "type": "boolean",
+            "title": "Cross Acquisition",
             "default": false
           },
           "edge_mode": {
@@ -22769,6 +22859,111 @@
         ],
         "title": "SchemaRequest"
       },
+      "SchemePreview": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "catalog",
+              "check",
+              "probe",
+              "compare"
+            ],
+            "title": "Action"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Cube Ids"
+          },
+          "schemes": {
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Schemes"
+          },
+          "class_source": {
+            "type": "string",
+            "enum": [
+              "folder",
+              "folder_spectral",
+              "manual",
+              "archive",
+              "reference",
+              "joint"
+            ],
+            "title": "Class Source",
+            "default": "folder"
+          },
+          "references_available": {
+            "type": "boolean",
+            "title": "References Available",
+            "default": false
+          },
+          "single_object": {
+            "type": "boolean",
+            "title": "Single Object",
+            "default": false
+          },
+          "edge_trim_radius": {
+            "type": "integer",
+            "maximum": 10,
+            "minimum": 0,
+            "title": "Edge Trim Radius",
+            "default": 1
+          },
+          "min_pixels": {
+            "type": "integer",
+            "maximum": 10000,
+            "minimum": 4,
+            "title": "Min Pixels",
+            "default": 16
+          },
+          "brushes": {
+            "additionalProperties": {
+              "items": {
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "maxProperties": 3,
+            "title": "Brushes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "action"
+        ],
+        "title": "SchemePreview"
+      },
       "Scope": {
         "properties": {
           "targets": {
@@ -22806,6 +23001,11 @@
             "type": "array",
             "maxItems": 256,
             "title": "Selected"
+          },
+          "cross_acquisition": {
+            "type": "boolean",
+            "title": "Cross Acquisition",
+            "default": false
           },
           "standard_id": {
             "anyOf": [

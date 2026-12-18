@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { normalizePath } from './paths.ts';
-import type { ImportedId, RelinkRequest, RelinkResult } from './types.ts';
+import type { BandPreview, BandReport } from './types.ts';
+import type { ImportedId, Measurement, MeasurementPreview, MeasurementScope, RelinkRequest, RelinkResult } from './types.ts';
 import type { BatchDeletePreview, BatchDeleteResult, CatalogPage, DatasetRecord, DatasetTransport, DeletePreview, DeleteResult, ImportResponse, MeanSpectrum, Preview, PreviewOptions, SpectrumRegion } from './types.ts';
 
 // One auditable exit for dataset IPC. No URL, port, method or token is accepted.
@@ -11,6 +12,8 @@ export type Request = { op: 'import'; path: string; raw: boolean; confirm_new?: 
   | { op: 'catalog'; limit: number; offset: number } | { op: 'delete_preview'; id: string }
   | { op: 'delete'; id: string; confirm: boolean; preview_token: string }
   | ({ op: 'relink' } & RelinkRequest)
+  | ({ op: 'measurements'; preview?: string; declaration?: Measurement } & MeasurementScope)
+  | ({ op: 'band_quality'; preview?: string; diagnose?: string; indices?: number[] } & MeasurementScope)
   | { op: 'batch_preview'; ids: string[] }
   | { op: 'batch_delete'; ids: string[]; confirm: boolean; preview_token: string }
 ;
@@ -33,6 +36,12 @@ function forward<T>(request: Request): Promise<T> {
 export function datasetClient(chooseDirectories: DatasetTransport['chooseDirectories'], send: typeof forward = forward): DatasetTransport {
   return {
     chooseDirectories,
+    bandPreview: scope => send<BandPreview>({ op: 'band_quality', ...scope }),
+    diagnoseBands: (scope, preview, diagnose) => send<BandReport>({ op: 'band_quality', ...scope, preview, diagnose }),
+    saveBands: (scope, preview, indices) => send<{ changed: number }>({ op: 'band_quality', ...scope, preview, indices }),
+    measurements: scope => send<MeasurementPreview>({ op: 'measurements', ...scope }),
+    confirmMeasurements: (scope, preview, declaration) =>
+      send<{ saved: number; conflicts: number }>({ op: 'measurements', ...scope, preview, declaration }),
     chooseSource: directory => open({ directory, multiple: false, title: directory ? '选择移动后的对应目录' : '定位同名头文件',
       ...(directory ? {} : { filters: [{ name: '光谱头文件', extensions: ['hdr', 'json', 'txt'] }] }) }),
     relink: request => send<RelinkResult>({ op: 'relink', ...request, path: normalizePath(request.path) }),

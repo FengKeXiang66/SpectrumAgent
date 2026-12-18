@@ -32,6 +32,26 @@
 .dataset-relink::backdrop { background: #102c3a66; }
 .dataset-relink code { display: block; overflow-wrap: anywhere; white-space: normal; }
 .dataset-relink ul { max-height: 32vh; overflow: auto; }
+.measurement-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 16px; margin: 16px 0; }
+.measurement-fields label { display: grid; gap: 4px; min-width: 0; }
+.dataset-dialog.band-quality { max-width: min(1220px, 96vw); max-height: 94vh; padding: 18px 22px; }
+.band-quality h3 { margin-top: 0; }
+.band-quality .dataset-toolbar { margin-block: 8px; }
+.band-quality select { max-width: min(60vw, 510px); }
+.band-quality fieldset { min-width: 0; border: 1px solid #ccdbe3; border-radius: 8px; margin: 12px 0; }
+.band-quality legend { font-weight: 650; }
+.band-quality input[type=number] { width: 76px; }
+.band-quality [role=alert] { color: #963811; }
+.band-notes p { margin-block: 5px; font-size: 13px; }
+.band-table { max-height: 36vh; overflow: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
+.band-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.band-table td { border-bottom: 1px solid #dce5eb; }
+.band-quality .band-table :is(th,td) { padding: 7px; vertical-align: middle; white-space: nowrap; }
+.band-quality .band-table th { position: sticky; top: 0; background: #eaf2f6; z-index: 1; }
+.band-quality .band-table td:last-child { white-space: normal; min-width: 140px; }
+.band-table .band-suspect td { background: #fff5df; }
+.band-quality .dataset-dialog-actions { margin-top: 12px; }
+.measurement-fields :is(input, select) { min-width: 0; width: 100%; box-sizing: border-box; padding: 6px; }
 .dataset-relink li + li { padding-top: 8px; border-top: 1px solid var(--ds-line); }
 .project-path-row { display: flex; gap: 8px; align-items: end; margin: 12px 0; flex-wrap: wrap; }
 .project-path-row label { display: grid; gap: 6px; flex: 1; min-width: 240px; margin: 0; }

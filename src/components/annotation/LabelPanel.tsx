@@ -7,12 +7,13 @@ import type { FolderSource } from './folderNames.ts';
 const palette = ['#167d95', '#da7136', '#6b54c6', '#348044', '#d44977', '#bf9318'];
 
 type Props = {
+  allowManagement?: boolean;
   folders?: { records: readonly FolderSource[]; confirm(names: string[]): Promise<void> };
   labels: Label[]; selectedId: string | null; disabled: boolean; allowSelection?: boolean;
   onSelect(id: string): void; onCreate(name: string, color: string): Promise<void>; onDelete(id: string): Promise<void>;
 };
 
-export default function LabelPanel({ labels, selectedId, disabled, allowSelection = false, onSelect, onCreate, onDelete, folders }: Props) {
+export default function LabelPanel({ labels, selectedId, disabled, allowSelection = false, allowManagement = true, onSelect, onCreate, onDelete, folders }: Props) {
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [color, setColor] = useState('');
@@ -39,7 +40,7 @@ export default function LabelPanel({ labels, selectedId, disabled, allowSelectio
     <div className="aw-label-title">
       <h3>项目标签</h3>
       {!!labels.length && <>
-        <button type="button" disabled={locked} onClick={() => setManage(!manage)}>{manage ? '完成管理' : '管理'}</button>
+        {allowManagement && <button type="button" disabled={locked} onClick={() => setManage(!manage)}>{manage ? '完成管理' : '管理'}</button>}
         <button type="button" disabled={locked} onClick={() => setCreating(!creating)}>{creating ? '取消' : '＋ 添加'}</button>
       </>}
     </div>

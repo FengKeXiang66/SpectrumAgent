@@ -108,14 +108,14 @@ class ImportTreeScope(FolderProject):
     root: Nonempty
     cube_ids: Annotated[list[Nonempty], Field(min_length=1, max_length=1000)]
     depth: Annotated[int, Field(strict=True, ge=1, le=10)] | None = None
-    mode: Literal['image', 'prefill'] = 'image'
+    mode: Literal['image', 'prefill', 'folder_spectral'] = 'image'
     rules: list[FolderRule] = Field(default_factory=list, max_length=1000)
 
     @model_validator(mode='after')
     def valid_scope(self):
         if len(set(self.cube_ids)) != len(self.cube_ids) or len({r.directory for r in self.rules}) != len(self.rules):
             raise ValueError('图片或目录重复，请重新预览')
-        if self.mode != 'prefill' and any(r.same_class for r in self.rules):
+        if self.mode == 'image' and any(r.same_class for r in self.rules):
             raise ValueError('图片赋类不能授权预填')
         return self
 

@@ -188,21 +188,50 @@ def vote_evidence(classes, labels, votes, score_sum, pixels, definition):
     return dict(result, risk='normal', label_id=labels[keys[best]], reason='票数与平均响应一致，仍需人工核查')
 
 
+def _reference_passed(rec):
+    # Only v5 records an explicit verdict. A standard match also depends on
+    # the local project comparison. Neither can be overridden by another vote.
+    from .references import ALGORITHM
+    for item in (rec, rec.get('project') or {}):
+        evidence = item.get('reference') or {}
+        if (evidence.get('params', {}).get('algorithm') == ALGORITHM
+                and evidence.get('passed') is not True):
+            return False
+    return True
+
+
 def assess(candidate, rec, possible_miss=False):
     iou, stability = candidate.get('predicted_iou'), candidate.get('stability_score')
     area, border = candidate['area_fraction'], candidate['border_fraction']
-    background = area >= .5 or border >= .5 or candidate.get('like_border', False)
-    poor = iou is None or stability is None or iou < .8 or stability < .85 or candidate['overlap']
+    background = (area >= .5 and not candidate.get('subject')) or border >= .5 or candidate.get('like_border', False)
+    issues = []
+    if candidate['overlap']:
+        issues.append('与其他候选轮廓重叠')
+    if iou is None or stability is None:
+        # Spectral candidates carry their own validation evidence and have no SAM scores.
+        if (not candidate.get('subject', {}).get('inner_dark')
+                and candidate.get('segmentation_evidence', {}).get('id') != 'spectral_index_threshold'):
+            issues.append('缺少轮廓分数')
+    else:
+        if not iou >= .8:
+            issues.append('轮廓 IoU 低于 0.80')
+        if not stability >= .85:
+            issues.append('稳定度低于 0.85')
     risk, reason = rec['risk'], rec['reason']
     if background:
         risk, reason = 'background', '覆盖大面积图像、边界或与边界信号相似，请检查背景'
-    elif poor:
-        risk, reason = 'segmentation', '候选轮廓有重叠、质量偏低或缺少轮廓分数，请检查边界'
+    elif issues:
+        risk, reason = 'segmentation', '、'.join(issues)+'，请检查边界'
     elif possible_miss:
         risk, reason = 'miss', '已达候选上限，请先逐项核对并回看整图'
+    if not _reference_passed(rec):
+        if risk == 'normal':
+            risk, reason = 'unknown', '参考谱质量检查未通过，请逐项判断'
+        if reason != rec['reason']:
+            reason += '；' + rec['reason']
     candidate.update(risk=risk, batch_allowed=risk == 'normal' and bool(rec['label_id']),
                      foreground='suspect' if background else 'no_warning',
-                     contour_quality='check' if poor else 'pass',
+                     contour_quality='check' if issues else 'pass',
                      recommendation=dict(rec, label_id=rec['label_id'] if risk == 'normal' else None,
                                          reason=reason))
 
@@ -210,7 +239,8 @@ def assess(candidate, rec, possible_miss=False):
 def batch_safe(candidate):
     return (candidate['status'] == 'pending' and candidate.get('risk') == 'normal'
             and candidate.get('batch_allowed') is True and not candidate.get('overlap')
-            and candidate['recommendation'].get('label_id') is not None)
+            and candidate['recommendation'].get('label_id') is not None
+            and _reference_passed(candidate['recommendation']))
 
 
 def matches_source(job, candidate):

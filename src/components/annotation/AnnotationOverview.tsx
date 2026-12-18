@@ -57,7 +57,7 @@ const Picture = memo(function Picture({ card, loader, disabled, open }: {
   }, [visible, loader, summary, status, record.available]);
   const current = overlay?.stamp === summary?.stamp && overlay?.revision === summary?.revision ? overlay : undefined;
   const pending = current?.pending ?? summary?.pending;
-  const error = baseError || maskError || card.error;
+  const error = baseError || maskError || card.error || current?.issue;
   return <button type="button" ref={ref} className="ao-card" disabled={disabled || !record.available} onClick={() => open(record.id)}
     title={[record.source_path, error].filter(Boolean).join('\n')}>
     <span className="ao-image">

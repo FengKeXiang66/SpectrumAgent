@@ -54,12 +54,12 @@ class MemmapAccess:
         else:
             values = source[np.ix_(rows, columns, bands)]
         if scale is not None:
-            return _reflectance(values, scale)
+            return _scaled(values, scale)
         # Never hand out a view that keeps a source file mapped or writable.
         return np.array(values, order="C", copy=True) if regular else values
 
 
-def _reflectance(values, scale):
+def _scaled(values, scale):
     if np.iscomplexobj(values):
         raise DataError("UNSUPPORTED_DTYPE", "复数不能静默丢弃虚部转为float64；请用raw模式读取")
     # Convert and scale into one independent C-order buffer, even for BSQ/BIL.
@@ -128,7 +128,7 @@ class SpectrumDataSet:
                 return access.read(rows, columns, bands)
             if isinstance(access, MemmapAccess):
                 return access.read(rows, columns, bands, scale=self._scale)
-            return _reflectance(access.read(rows, columns, bands), self._scale)
+            return _scaled(access.read(rows, columns, bands), self._scale)
         except DataError:
             raise
         except (OSError, ValueError, IndexError, EOFError) as exc:
@@ -157,7 +157,7 @@ class SpectrumDataSet:
         return self._read(rows, columns, bands)
 
     def to_numpy(self) -> np.memmap:
-        """raw模式：DN原值，未除scale factor；反射率需自行/65535（塑料样本）。
+        """raw 模式返回文件原值，不应用 scale factor。物理量和校正状态需另行核实。
 
         返回(lines,samples,bands)的零拷贝memmap视图，保持源dtype。
         缩放模式禁止隐式全量物化；使用有界read_*接口。

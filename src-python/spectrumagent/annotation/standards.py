@@ -220,55 +220,55 @@ def request(service, cube, req):
 
 
 def compatible(ds, meta, spec):
-    actual = refs.axis(ds)
+    actual = refs.axis(ds, indices=spec.get('indices'))
     if actual['unit'] == spec['unit'] and actual['fwhm'] != spec['fwhm']:
         if actual['fwhm'] is None or spec['fwhm'] is None:
             refs.fail(ds.name+' 与本机样品的 FWHM 带宽声明不完整，请核对头文件')
         for i, (width, expected) in enumerate(zip(actual['fwhm'], spec['fwhm']), 1):
             if width != expected:
                 unit = actual['unit']
-                refs.fail(f'{ds.name} 第 {i} 通道 FWHM 带宽换算为 {width:g} {unit}，'
+                channel = spec['indices'][i-1]+1 if 'indices' in spec else i
+                refs.fail(f'{ds.name} 第 {channel} 通道 FWHM 带宽换算为 {width:g} {unit}，'
                           f'本机样品为 {expected:g} {unit}，请核对带宽及单位')
-    if refs.digest(actual) != refs.digest(spec):
-        refs.fail(ds.name+' 的波长轴、单位、FWHM 带宽或读取条件与本机样品不同')
+    refs.compatible(actual, spec, ds.name)
+    declaration = actual['measurement']
+    refs.require_reflectance(declaration, ds.name, external=True)
+    for field, label in [('instrument', '仪器'), ('conditions', '测量条件')]:
+        if declaration[field] != norm(meta[field]):
+            refs.fail(ds.name+' 的'+label+'与标准库不同，请核对数据集测量信息')
     fields = {}
     for name, value in ds.metadata.items():
         key = key_name(name)
         if key in fields:
             refs.fail(ds.name+' 的头字段重复，请核对 '+name)
         fields[key] = value
-    for name, required in [('sensor type', meta['instrument']), ('measurement conditions', meta['conditions']),
-                           ('physical quantity', 'reflectance'), ('preprocessing', 'none')]:
-        value = fields.get(key_name(name))
-        if not isinstance(value, str) or norm(value) != norm(required):
-            refs.fail(f'{ds.name} 需在 ENVI 头明确声明 {name} = {required} 并与标准库一致')
     if 'bbl' in fields and 'badbandslist' in fields:
         refs.fail(ds.name+' 的坏波段声明重复')
     if 'bbl' in fields or 'badbandslist' in fields:
         bbl = fields.get('bbl', fields.get('badbandslist'))
-        if not isinstance(bbl, list) or len(bbl)!=ds.shape[2] or any(str(v).strip()!='1' for v in bbl):
-            refs.fail(ds.name+' 的 BBL 含坏波段或格式错误，本轮要求全部波段有效')
+        if (not isinstance(bbl, list) or len(bbl)!=ds.shape[2]
+                or any(str(v).strip() not in ('0','1') for v in bbl)
+                or any(str(bbl[i]).strip()!='1' for i in spec.get('indices', range(ds.shape[2])))):
+            refs.fail(ds.name+' 的 BBL 格式错误或选中通道含坏波段，请核对并排除')
     if any(k in fields for k in ('spectralresponse','responsefunction','spectralresponsefunction','srf')):
         refs.fail('首版不支持外部响应函数，请先核实仪器响应')
-    # Reject contradictory aliases even when the required fields are present.
-    for key, expected in [('instrument',meta['instrument']), ('quantity','reflectance'),
-                          ('processing','none'), ('measurementtype','reflectance')]:
-        if key in fields and norm(str(fields[key])) != norm(expected):
-            refs.fail(ds.name+' 的 '+key+' 与测量声明冲突')
 
 
 def alignment(source, spec, sampling):
     """Plan the band integral using declared widths, never a spacing proxy."""
     scale = 1000 if spec['unit']=='um' else 1
     centers = np.asarray(spec['wavelengths'], float)*scale
+    original = np.asarray(spec.get('source_axis', spec)['wavelengths'], float)*scale
+    indices = spec.get('indices', list(range(len(original))))
+    excluded = sorted(set(range(len(original))) - set(indices))
     x = np.asarray(source, float)
     # Even one missing sample on an otherwise regular grid doubles a step.
     # Compare with a relative tolerance for axes converted from micrometers.
     def gap(steps):
         return steps.max() >= (2-1e-8)*np.median(steps)
 
-    if len(centers)>8192 or not np.isfinite(centers).all() or gap(np.diff(centers)):
-        refs.fail('本机波段有缺口或超过 8192 个波段')
+    if len(original)>8192 or not np.isfinite(original).all() or gap(np.diff(original)):
+        refs.fail('本机原始波长轴有缺口或超过 8192 个波段')
     widths = None if spec['fwhm'] is None else np.asarray(spec['fwhm'],float)*scale
     if widths is not None and (widths.shape!=centers.shape or not np.isfinite(widths).all() or np.any(widths<=0)):
         refs.fail('FWHM 带宽声明无效')
@@ -276,9 +276,11 @@ def alignment(source, spec, sampling):
         refs.fail('FWHM 带宽超出有效波长范围，请核对带宽及单位')
     identical = x.shape == centers.shape and np.allclose(x, centers, atol=1e-8, rtol=0)
     if sampling == 'centers':
+        if x.shape == original.shape and np.allclose(x, original, atol=1e-8, rtol=0):
+            return dict(method='同轴直读', nm=centers.tolist(), excluded=excluded), lambda v: np.asarray(v)[indices]
         if not identical:
-            refs.fail('同仪器通道要求波长逐一相同。重采样需提供高分辨率标准及本机 FWHM')
-        return dict(method='同轴直读', nm=centers.tolist(), excluded=[]), lambda v: np.asarray(v)
+            refs.fail('请提供与原始轴或有效波段逐一相同的波长。重采样需提供高分辨率标准及本机 FWHM')
+        return dict(method='同轴直读', nm=centers.tolist(), excluded=excluded), lambda v: np.asarray(v)
     if widths is None:
         refs.fail('重采样缺少本机 FWHM，不能使用通道间隔代替带宽')
     left, right = centers-widths/2, centers+widths/2
@@ -313,7 +315,7 @@ def alignment(source, spec, sampling):
             return sums[i]+delta*(y[i]+slopes[i]*delta/2)
         return (integral(right)-integral(left))/(right-left)
     return dict(method='FWHM 矩形带宽积分（非实测响应函数）', nm=centers.tolist(),
-                widths=widths.tolist(), excluded=[], window=[float(left.min()),float(right.max())],
+                widths=widths.tolist(), excluded=excluded, window=[float(left.min()),float(right.max())],
                 trim_reason='仅积分各通道带宽内的分段线性曲线，窗口外不参与'), transform
 
 
@@ -395,6 +397,8 @@ def combine(data, ds, mask, check, local):
     if rec['label_id']:
         if not local['label_id'] or rec['label_id'] != local['label_id']:
             rec.update(label_id=None, risk='conflict', reason='外部标准与项目参考谱未达成一致，请逐项判断')
+            if local['reference'].get('passed') is False:
+                rec['reason'] += '；' + local['reason']
         else:
             rec['reason'] = '外部标准与项目参考谱一致，仍需人工核查'
     return rec

@@ -47,9 +47,34 @@ impl Region {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measurement {
+    imaging: String,
+    quantity: String,
+    calibration: String,
+    processing: String,
+    instrument: String,
+    conditions: String,
+    acquisition_batch: String,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DatasetRequest {
+    BandQuality {
+        project_id: String,
+        cube_ids: Vec<String>,
+        preview: Option<String>,
+        diagnose: Option<String>,
+        indices: Option<Vec<u32>>,
+    },
+    Measurements {
+        project_id: String,
+        cube_ids: Vec<String>,
+        preview: Option<String>,
+        declaration: Option<Measurement>,
+    },
     Import {
         path: String,
         #[serde(default)]
@@ -166,6 +191,31 @@ impl DatasetRequest {
                 Some(json!({"path":path,"raw":raw,"project_id":dataset_id(project_id)?})),
                 None,
             ),
+            Self::BandQuality { project_id, cube_ids, preview, diagnose, indices } => {
+                if !(1..=200).contains(&cube_ids.len()) {
+                    return Err(ForwardError::new("INVALID_REQUEST", "波段配置每次可选 1 至 200 张图片"));
+                }
+                for id in cube_ids {
+                    dataset_id(id)?;
+                }
+                if let Some(id) = diagnose {
+                    dataset_id(id)?;
+                }
+                let payload = json!({"project_id":dataset_id(project_id)?, "cube_ids":cube_ids,
+                    "preview":preview, "diagnose":diagnose, "indices":indices});
+                ("/api/v1/datasets/band-quality".to_owned(), Method::POST, Some(payload), None)
+            }
+            Self::Measurements { project_id, cube_ids, preview, declaration } => {
+                if !(1..=200).contains(&cube_ids.len()) || preview.is_some() != declaration.is_some() {
+                    return Err(ForwardError::new("INVALID_REQUEST", "请核对测量信息，每次可选 1 至 200 张图片"));
+                }
+                for id in cube_ids {
+                    dataset_id(id)?;
+                }
+                let payload = json!({"project_id": dataset_id(project_id)?, "cube_ids": cube_ids,
+                    "preview": preview, "declaration": declaration});
+                ("/api/v1/datasets/measurements".to_owned(), Method::POST, Some(payload), None)
+            }
             Self::Relink { project_id, cube_ids, path, directory, preview_token, accept_partial } => {
                 if !(1..=200).contains(&cube_ids.len()) {
                     return Err(ForwardError::new("INVALID_RELINK", "每次可重连 1 至 200 个样品"));
@@ -307,7 +357,8 @@ pub fn forward(identity: &Handshake, request: &DatasetRequest) -> Result<Value, 
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
     }
-    if matches!(request, DatasetRequest::Relink { .. } | DatasetRequest::ImportReceipt { .. }) {
+    if matches!(request, DatasetRequest::Relink { .. } | DatasetRequest::ImportReceipt { .. }
+        | DatasetRequest::BandQuality { .. }) {
         outgoing = outgoing.timeout(Duration::from_secs(600));
     }
     let response = outgoing

@@ -51,6 +51,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   }, [id, note, selected, scope, inline, includeSuggestions, batchRef]);
   const rows = summary?.items ?? [];
   const valid = rows.filter(row => !row.issues.length);
+  const warnings = valid.filter(row=>row.spectral_warning).length;
   const overwrite = valid.filter(row => row.overwrite).length;
   const checking = selected.length > 0 && !summary && !error && !busy;
   const confirm = async () => {
@@ -70,6 +71,11 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     } finally { onPublishing?.(false); sending.current = false; setBusy(false); }
   };
   const details = <>
+    {batch && !inline && <div className="review-actions">
+      <button disabled={busy || uncertain || images.length>1000} onClick={()=>select(images.map(i=>i.id))}>全选</button>
+      {rows.length>valid.length && !!valid.length && <button disabled={busy || uncertain}
+        onClick={()=>select(valid.map(r=>r.cube_id))}>只选可保存的 {valid.length} 张</button>}
+    </div>}
     {batch && <div className="save-choices">{images.map(image =>
       <label key={image.id}><input type="checkbox" disabled={busy || uncertain} checked={selected.includes(image.id)}
         onChange={e => select(e.target.checked ? [...selected, image.id] : selected.filter(key => key !== image.id))}/>
@@ -83,6 +89,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
       {row.classes && <p>{row.regions} 个有效区域 · {Object.entries(row.classes).map(([name, n]) => name+' × '+n).join('，')}
         {' · 忽略 '+row.ignored.length+' 项'}{row.ignored.length ? '（'+row.ignored.join('、')+'）' : ''} · 不确定 {row.uncertain} 像素</p>}
       {row.issues.map(issue => <p key={issue} role="alert">{issue}</p>)}
+      {row.spectral_warning && <p className="annotation-warning">光谱提醒 · {row.spectral_warning}</p>}
     </section>)}</div>
     {note && <p>备注 · {note}</p>}
     {!inline && error && <p role="alert">{error}</p>}
@@ -99,6 +106,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
       {checking && <p role="status">正在核对源文件、参考样本和草稿，尚未提交保存。</p>}
       {busy && batch && <p role="status">正在逐张保存并检查写入结果，请保持软件打开。</p>}
       {valid.length > 0 && <p>{[...totals].map(([name,n])=>name+' × '+n).join('　')}</p>}
+      {warnings>0 && <p>{warnings} 张有光谱提醒，仍按目录保存。可在下方查看详情。</p>}
       {ignored>0 && <p>另有 {ignored} 个候选区域未纳入，原因见保存详情。</p>}
       {overwrite > 0 && <p className="annotation-warning">将覆盖 {overwrite} 张已有标注</p>}
       {note && <p>保存备注 · {note}</p>}
@@ -126,6 +134,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     onKeyDown={e => { if (e.key === 'Enter' || (e.key === ' ' && e.target instanceof HTMLButtonElement) || (e.ctrlKey && e.key.toLowerCase() === 's')) e.preventDefault(); }}>
     <h2>核对保存范围</h2>
     <p>已选 {selected.length} 张 · 可保存 {valid.length} 张 · 新建 {valid.length - overwrite} 张 · 覆盖 {overwrite} 张</p>
+    {warnings>0 && <p>{warnings} 张有光谱提醒，仍按目录保存。</p>}
     {summary && <p>共 {valid.reduce((total, row) => total + row.regions, 0)} 个可保存区域 · 暂不可保存 {rows.length - valid.length} 张</p>}
     {details}
     <footer><button disabled={busy} onClick={cancel}>取消</button>

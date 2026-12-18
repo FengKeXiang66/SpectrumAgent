@@ -13,6 +13,7 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
   const previous = useRef<PreparationJob | null>(null);
   const dirty = useRef(new Set<string>());
   const known = useRef(new Map<string, number>());
+  const spectral = useRef(new Set<string>());
   const generation = useRef(refresh);
   const [changes, setChanges] = useState(0);
   const receive = useCallback((next: PreparationJob) => {
@@ -56,6 +57,9 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
   useEffect(() => {
     if (detail) {
       dirty.current.add(detail);
+      // The opened image may be a reference used by other pending images.
+      // Refresh their cheap ledger stamps on return, preserving the tile cache.
+      for (const id of spectral.current) dirty.current.add(id);
       return;
     }
     if (generation.current !== refresh) {
@@ -92,6 +96,10 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
           if (stopped) return;
           inFlight = [];
           for (const id of page) known.current.set(id, versions[id] ?? 0);
+          for (const row of items) {
+            if (row.spectral) spectral.current.add(row.cube_id);
+            else spectral.current.delete(row.cube_id);
+          }
           setRows(old => {
             let next = old;
             for (const row of items) {

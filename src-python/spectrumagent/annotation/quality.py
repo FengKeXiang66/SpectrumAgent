@@ -50,7 +50,7 @@ def validate(registry, cube_id, label_map, segments, label_ids, params, *, thres
     d_s = std.mean(axis=1)
     tau = float(params["k"] * np.median(d_s))
     return _json_safe({"threshold": float(threshold), "threshold_level": "实现层默认、可调",
-            "reference": "当前工作态原谱反射率均值；(超像素∩label) vs label",
+            "reference": "当前工作态缩放光谱均值，(超像素∩label) vs label",
             "suspicious": suspicious, "comparisons": comparisons,
             "high_variance": {"d_s": d_s.tolist(), "tau": tau,
                               "superpixel_ids": np.flatnonzero((d_s > tau) & (counts >= 8)).tolist()},

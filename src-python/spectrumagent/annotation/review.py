@@ -21,6 +21,7 @@ from uuid import uuid4
 
 
 class Decision(Input):
+    folder_batch: Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')] | None = None
     reference_id: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     job_ref: str
     revision: Annotated[int, Field(ge=0)]
@@ -126,7 +127,11 @@ def reconcile(db, cube, job, document, shape):
         request = AutoStart.model_validate(job['request'])
         previous = job['candidates']
         candidates, stats = contours.filter_masks(raw['items'], rasterize(document, shape) == -1,
-            request, lambda: None, previous, job.setdefault('mask_refs', {}))
+            request, lambda: None, previous, job.setdefault('mask_refs', {}),
+            background_indices=job.get('statistics', {}).get('background_indices', ()),
+            subject=job.get('statistics', {}).get('subject'))
+        if job.get('statistics', {}).get('subject_missing'):
+            stats['subject_missing'] = True
     except (DataError, ValueError, KeyError, TypeError, MemoryError):
         job['needs_refresh'] = '草稿已恢复，无法安全同步候选。请刷新或在生成设置中重新分割本图'
         job.pop('image_review', None)
@@ -301,6 +306,11 @@ def decide(service, cube, request):
         via_folder = single and request.choice == 'folder'
         ref_id = job['request'].get('reference_id')
         using_suggestion = action=='adopt' or single and action=='accept' and request.choice!='manual'
+        expected = job.get('folder_check')
+        if action == 'adopt' and request.folder_batch != (expected or {}).get('batch_id'):
+            raise folders.stale()
+        if using_suggestion and expected and single and not via_folder:
+            raise DataError('AUTO_RISK', '组合模式只能采纳已核验的目录类别，或手动指定')
         original_status = {r:by_ref[r]['status'] for r in refs}
 
         def verify_references(db):
@@ -312,12 +322,26 @@ def decide(service, cube, request):
                 from . import references
                 references.verify(service, db, str(cube), ref_id)
                 verify_joint(service.archive, db, original)
+                if expected:
+                    # Recheck the unmodified pending snapshot, including in the
+                    # draft transaction after the review copy has been edited.
+                    live = current_hint(db)
+                    unavailable = state.label_map != -1
+                    for c in original['candidates']:
+                        key = c['candidate_ref']
+                        if key not in suggestions:
+                            continue
+                        proposal = folders.suggestion(original, c, live, unavailable)
+                        if not proposal or not proposal.get('token') or proposal != suggestions[key]:
+                            raise DataError('AUTO_RISK', (proposal or {}).get('reason') or '目录或光谱依据已失效')
                 for ref in refs:
                     c = by_ref[ref]
                     label = c['recommendation'].get('label_id')
-                    if not matches_source(original,c) or not label or original_status[ref] not in UNRESOLVED:
+                    by_directory = (expected and original.get('single_object') and via_folder
+                                    and (suggestions.get(ref) or {}).get('token'))
+                    if not matches_source(original,c) or not (label or by_directory) or original_status[ref] not in UNRESOLVED:
                         raise conflict()
-                    if action=='adopt' and references.foreground(db,cube,document['classes'],state.label_map,label):
+                    if action=='adopt' and not expected and references.foreground(db,cube,document['classes'],state.label_map,label):
                         raise DataError('AUTO_RISK','图中已有其他前景类别，请逐项核查')
         if using_suggestion and (ref_id or request.reference_id):
             with connect_database(sessions.database) as db:
@@ -385,7 +409,8 @@ def decide(service, cube, request):
                 if action == 'split':
                     _split(candidate, job, request, step, occupied)
                 if status == 'accepted':
-                    label = request.label_id if single else candidate['recommendation'].get('label_id')
+                    label = (request.label_id if single else suggestions[ref]['label_id'] if expected
+                             else candidate['recommendation'].get('label_id'))
                     if label not in state.label_ids:
                         raise DataError('INVALID_LABEL', '缺少有效的项目类别，无法采纳')
                     mask = decode_rle(candidate['rows'], occupied.shape)
@@ -396,7 +421,7 @@ def decide(service, cube, request):
                     number = state.revision + 1
                     while f'r-{number:04d}' in identifiers:
                         number += 1
-                    document['regions'].append(dict(region_id=f'r-{number:04d}', op='add', source='folder' if via_folder else 'model' if candidate['choice'] in ('batch','recommendation') else 'manual',
+                    document['regions'].append(dict(region_id=f'r-{number:04d}', op='add', source='folder' if via_folder or (expected and action == 'adopt') else 'model' if candidate['choice'] in ('batch','recommendation') else 'manual',
                         class_index=state.label_ids.index(label), confidence='medium', created_at=now(),
                         geometry=dict(type='pixel_set', rows=candidate['rows'], segments_fingerprint=None),
                         provenance=provenance(job, candidate, label)))

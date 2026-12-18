@@ -5,6 +5,7 @@ import numpy as np
 
 from ..errors import DataError
 from ..model import MemmapAccess, SpectrumDataSet
+from .measurement import read_metadata
 from .header import classic, normalize, read_text, resolve_data, validate_size
 
 
@@ -40,7 +41,7 @@ def mapped_dataset(path, header, data_path=None, *, raw=False, reader="binary"):
         def asarray(self):
             validate_size(data, header)
             return super().asarray()
-    metadata = dict(header.metadata, scale_factor=header.scale, scale_applied=not raw, value_mode="raw_dn" if raw else "reflectance", value_description=f"DN原值，未除scale factor={header.scale:g}" if raw else f"float64，DN / {header.scale:g}", byte_order=0 if header.dtype.byteorder in ("<", "=", "|") else 1, header_offset=header.offset, reader=reader)
+    metadata = read_metadata(header, raw, reader)
     return SpectrumDataSet(name=path.stem, shape=header.shape, dtype=header.dtype.name, interleave=header.interleave, wavelengths=header.wavelengths, fwhm=header.fwhm, data_path=str(data), header_path=str(path), metadata=metadata).bind(Access(mapping), raw=raw, scale_factor=header.scale)
 
 

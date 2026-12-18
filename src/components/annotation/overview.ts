@@ -10,10 +10,11 @@ export const statuses = {
 export type Status = keyof typeof statuses;
 export type Summary = {
   cube_id: string; revision: number; job_ref: string | null; stamp: string;
-  status: Status; pending: number; dirty: boolean; overlay: boolean; error?: string;
+  status: Status; pending: number; dirty: boolean; overlay: boolean; error?: string; spectral?:boolean;
   folder: { id: string; name: string; color: string } | null; mixed: boolean;
 };
 type Overlay = Pick<Summary, 'revision' | 'stamp' | 'pending'> & {
+  issue?:string|null;
   png_base64: string; legend: {name: string; color: string; count: number}[];
 };
 

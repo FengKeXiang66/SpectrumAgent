@@ -26,7 +26,7 @@ def _thumb(rgb, mask):
     return b64encode(stream.getvalue()).decode()
 
 
-def _curves(dataset, mask, project_reference=False):
+def _curves(dataset, mask, project_reference=False, *, reflectance=True):
     surround = binary_dilation(mask, iterations=3) & ~mask
     bands = dataset.shape[2]
     indices = np.linspace(0, bands-1, min(256,bands), dtype=int)
@@ -41,7 +41,7 @@ def _curves(dataset, mask, project_reference=False):
         block = dataset.read_region(part.start, part.stop, span.start, span.stop)
         if project_reference:
             from .references import valid_pixels
-            valid = valid_pixels(dataset, block)
+            valid = valid_pixels(dataset, block, reflectance=reflectance)
         else:
             valid = np.isfinite(block).all(axis=2)
         for i, area in enumerate((mask, surround)):
@@ -79,17 +79,23 @@ def detail(service, cube, job, request, shape):
     mask = decode_rle(candidate['rows'], shape)
     token = (candidate.get('origin') or {}).get('reference_id')
     reference = candidate['recommendation'].get('reference')
-    curves = _curves(data,mask, bool(token))
-    if token and reference and reference['nearest']:
+    reflectance = False
+    if token:
         from backend.database import connect_database
         from . import references
         with connect_database(service.paths.database) as db:
             frozen = references.verify(service, db, str(cube), token)
+        reflectance = references.is_reflectance(frozen, data)
+        if frozen['axis']['mode'] == 'raw_dn':
+            data, _ = service.registry.readable(cube)
+        data = references.quality.selected(data, frozen['axis'])
+    curves = _curves(data, mask, bool(token), reflectance=reflectance)
+    if token and reference and reference['nearest']:
         indices = np.linspace(0, data.shape[2]-1, len(curves['axis']), dtype=int)
         examples = {r['key']: r for r in frozen.get('external', frozen)['examples']}
         curves['references'] = [dict(name=r['name'], values=np.asarray(examples[r['key']]['curve'])[indices].tolist())
                                 for r in reference['nearest']]
-        _, stats = references.pixels(data,np.argwhere(mask),lambda: None)
+        _, stats = references.pixels(data, np.argwhere(mask), lambda: None, reflectance=reflectance)
         curves['median'] = np.asarray(stats['curve'])[indices].tolist()
         curves['reference_id'] = token
     return dict(candidate_ref=refs[0], **curves)

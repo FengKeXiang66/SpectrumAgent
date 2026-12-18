@@ -16,6 +16,8 @@ import numpy as np
 from spectrumagent.data import DataError
 from spectrumagent.display.falsecolor import FEATURECOLOR_ALGO_VERSION, encode_rgb, map_values, select_feature_bands
 from .registry import DatasetRegistry
+from .measurements import MeasurementRequest, measurements
+from .band_quality import BandQuality, BandRequest
 from .relink import RelinkRequest, relink_sources
 from .schemas import BandResponse, DatasetRecord, Envelope, ImportReceipt, ImportRequest, ImportResponse, PreviewResponse, RegionRequest, RegionResponse
 
@@ -141,6 +143,16 @@ def make_router(registry: DatasetRegistry):
     def import_receipt(request: ImportRequest):
         return registry.import_path(request.path, raw=request.raw, data_path=request.data_path,
                                     confirm_new=request.confirm_new, result='receipt')
+
+    quality = BandQuality(registry)
+
+    @router.post('/band-quality')
+    def band_quality(request: BandRequest):
+        return quality.request(request)
+
+    @router.post('/measurements')
+    def measurement_info(request: MeasurementRequest):
+        return measurements(registry, request)
 
     @router.post('/relink')
     def relink(request: RelinkRequest):

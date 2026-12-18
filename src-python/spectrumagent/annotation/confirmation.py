@@ -122,7 +122,57 @@ def targets(paths, project, cube, saved):
     return outputs, (str(config), fingerprint(config))
 
 
-def inspect(db, sessions, cube, state, binding=None, *, projection=None):
+def _check_folder_decisions(db, sessions, cube, state, document, job, auto, preview_cache):
+    """Revalidate automatic choices, including ones carried into a later SAM round."""
+    from . import folders, references
+    from .engines.sam import unpacked
+    jobs = {job['job_ref']: job}
+    verified = {}
+    for region in auto:
+        proof = region['provenance']
+        if proof.get('choice') in ('manual', 'reclassified'):
+            continue
+        ref = proof.get('auto_job_ref')
+        if proof.get('mode') != folders.SPECTRAL and not (ref == job['job_ref'] and job.get('folder_check')):
+            continue
+        if ref not in jobs:
+            row = db.execute('SELECT payload FROM annotation_auto_job WHERE ref=? AND cube_id=?',
+                             (ref, cube)).fetchone()
+            if not row:
+                raise folders.stale()
+            jobs[ref] = unpacked(row[0])
+        origin = jobs[ref]
+        if ref not in verified:
+            expected = origin.get('folder_check')
+            if not expected or origin['status'] != 'ready' or contours.cache_issue(db, cube, origin):
+                raise folders.stale()
+            info = folders.check_foreground(db, cube, folders.hint(db, cube, origin),
+                                            document['classes'], state.label_map)
+            if info != expected:
+                raise DataError('FOLDER_STALE', info['reason'] or folders.MAPPING_CHANGED)
+            references.verify(sessions, db, cube, origin['request']['reference_id'], preview_cache=preview_cache)
+            verified[ref] = info, {c['candidate_ref']: c for c in origin['candidates']}
+        info, candidates = verified[ref]
+        candidate = candidates.get(proof['auto_candidate_ref'])
+        if (not candidate or candidate['status'] != 'accepted' or candidate.get('choice') not in ('folder', 'batch')
+                or candidate['choice'] != proof['choice'] or proof.get('expected_folder') != info
+                or proof.get('single_object', False) != origin.get('single_object', False)
+                or proof.get('subject') != candidate.get('subject')
+                or proof.get('scheme') != origin.get('scheme')
+                or proof.get('segmentation_evidence') != candidate.get('segmentation_evidence')
+                or proof.get('reference_id') != origin['request']['reference_id']
+                or proof.get('recommendation') != candidate['recommendation']
+                or region['geometry'].get('rows') != candidate['rows']
+                or proof['reviewed_label_id'] != info['label_id']):
+            raise folders.stale()
+        # Its own accepted pixels now occupy the draft. Reapply the original
+        # pending gate without counting those pixels as an external overlap.
+        proposal = folders.suggestion(origin, dict(candidate, status='pending'), info, None)
+        if not proposal or not proposal.get('token'):
+            raise DataError('AUTO_RISK', (proposal or {}).get('reason') or '已采纳的目录建议失效，请撤销或人工改类')
+
+
+def inspect(db, sessions, cube, state, binding=None, *, projection=None, preview_cache=None):
     projects.require(db, 'cube', cube)
     job = projection[0] if projection else latest(db, cube)
     confirmed = db.execute('SELECT * FROM annotation_confirmation_state WHERE cube_id=?', (cube,)).fetchone()
@@ -163,6 +213,7 @@ def inspect(db, sessions, cube, state, binding=None, *, projection=None):
     if auto and not job:
         issues.append('缺少有效任务，请重新生成并核查')
     if job:
+        _check_folder_decisions(db, sessions, cube, state, document, job, auto, preview_cache)
         if confirmed and confirmed[3] == digest(document) and job.get('saved_revision') != state.revision:
             issues.append('标注内容与上次保存相同，无需覆盖，可放弃本轮')
         if job['status'] == 'ready':
@@ -181,6 +232,10 @@ def inspect(db, sessions, cube, state, binding=None, *, projection=None):
             if c['status'] == 'accepted':
                 region = accepted.pop(c['candidate_ref'], None)
                 if (not region or not c.get('reviewed_at') or c.get('reviewed_label_id') not in state.label_ids
+                        or job.get('scheme_input') and (
+                            region['provenance'].get('scheme') != job['scheme']
+                            or region['provenance'].get('segmentation_evidence') != c.get('segmentation_evidence'))
+                        or job.get('folder_check') and region['provenance'].get('choice') != c.get('choice')
                         or region['provenance'].get('reviewed_label_id') != c['reviewed_label_id']):
                     issues.append('已采纳的区域或标签失效，请撤销后重新核查')
             elif c['status'] in ('rejected', 'non_target', 'exclude', 'split') and c.get('reviewed_at'):
@@ -197,6 +252,10 @@ def inspect(db, sessions, cube, state, binding=None, *, projection=None):
     item = dict(cube_id=cube, filename=Path(dataset.header_path).name, revision=state.revision,
                 overwrite=bool(saved or outputs), classes=counts, regions=sum(counts.values()), ignored=ignored,
                 uncertain=int(np.count_nonzero(state.label_map == -2)), issues=list(dict.fromkeys(issues)))
+    warnings = [warning for region in auto if region['provenance'].get('choice') in ('folder', 'batch')
+                and (warning := (region['provenance'].get('folder') or {}).get('spectral_warning'))]
+    if warnings:
+        item['spectral_warning'] = '；'.join(dict.fromkeys(warnings))
     signature = digest([item, projects.current(db), source, projection[1] if projection else document,
                         labels, confirmed, saved, None if projection else job, outputs, config])
     return item, signature
@@ -228,7 +287,8 @@ def summary(service, anchor, request):
                              (project, request.batch_ref)).fetchone()
             if not row:
                 raise DataError('SAVE_CHANGED', '找不到本批次，请重新核对图片')
-            expected = {r['cube_id']: r['auto_job_ref'] for r in unpacked(row[0])['items']
+            batch = unpacked(row[0])
+            expected = {r['cube_id']: r for r in batch['items']
                         if r['status'] == 'ready' and r.get('auto_job_ref')}
     # Local to this preview. Submit still rechecks every source in full.
     preview_cache = {}
@@ -238,8 +298,14 @@ def summary(service, anchor, request):
                 state = service.sessions._state(cube)
                 if expected is not None:
                     current = latest(db, cube)
-                    if not current or not expected.get(cube) or expected[cube] != current['job_ref']:
+                    member = expected.get(cube)
+                    if not current or not member or member['auto_job_ref'] != current['job_ref']:
                         raise DataError('SAVE_CHANGED', '图片任务已变化或不属于本批次，请重新核对')
+                    if batch.get('mode') or current.get('folder_check'):
+                        from .preparation import Preparation
+                        if (not batch.get('mode') or not current.get('folder_check')
+                                or member.get('ready_binding') != Preparation._binding(batch, member, current)):
+                            raise DataError('SAVE_CHANGED', '目录批次或光谱轮次已变化，请重新核对保存范围')
                 proposal = None
                 if request.include_suggestions:
                     from . import prefill
@@ -248,7 +314,8 @@ def summary(service, anchor, request):
                 if proposal:
                     item, signature = proposal[:2]
                 else:
-                    item, signature = inspect(db, service.sessions, cube, publication_state(db, cube, state))
+                    item, signature = inspect(db, service.sessions, cube, publication_state(db, cube, state),
+                                              preview_cache=preview_cache)
         except (DataError, OSError, ValueError) as error:
             item = dict(cube_id=cube, filename=cube, issues=[str(error)])
             signature = ''
@@ -268,8 +335,13 @@ def audit(job, operation, revision, timestamp):
     if not job:
         return None
     keep = ('candidate_ref','parent_ref','split_at','status','reason','risk','choice','reviewed_label_id',
-            'reviewed_at','origin','folder_decision','recommendation','predicted_iou','stability_score','edge_trim')
+            'reviewed_at','origin','folder_decision','recommendation','predicted_iou','stability_score','edge_trim',
+            'segmentation_evidence')
     return dict(operation=operation, job_ref=job['job_ref'], revision=revision, saved_at=timestamp,
+                **({'scheme': job['scheme']} if job.get('scheme') else {}),
+                **({'single_object': True} if job.get('single_object') else {}),
+                **(dict(mode=job['mode'], expected_folder=job['folder_check'],
+                        reference_id=job['request']['reference_id']) if job.get('folder_check') else {}),
                 segmentation=job.get('segmentation_model'), generator=job.get('generator_version'),
                 contour_result=contours.bound_key(job),
                 image_review=job.get('image_review'), statistics=job.get('statistics'),

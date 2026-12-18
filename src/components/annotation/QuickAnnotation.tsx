@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { DatasetReference } from '../datasets/types.ts';
 import { annotations } from './api.ts';
+import { AcquisitionScope } from './ReferenceQuality.tsx';
 import { describeAnnotationError, type FolderRule, type ImportTreeScope, type TreePreview, type Label } from './types.ts';
 import { automatic, type ReferenceRow, type ReferenceCatalog, type QuickState } from './auto-api.ts';
 
 type Picture = DatasetReference & {shape?:[number,number,number]};
-export type Source = 'folder' | 'project' | 'standard' | 'direct';
+export type Source = 'folder' | 'folder_spectral' | 'project' | 'standard' | 'direct';
 type Catalog = { key:string; states:Record<string,QuickState>; rows:ReferenceRow[];
   folder?:ImportTreeScope|null; directories?:Record<string,string>; error?:string };
 
@@ -81,14 +82,15 @@ export function folderRequest(catalog:Catalog|undefined, ids:string[], overrides
   return {...base,cube_ids:ids,rules};
 }
 
-export function useFolderPlan(catalog:Catalog|undefined, ids:string[], active:boolean) {
+export function useFolderPlan(catalog:Catalog|undefined, ids:string[], active:boolean, spectral=false) {
   const [overrides,setOverrides]=useState<Record<string,FolderRule>>({});
   const [checked,setChecked]=useState<{key:string;plan?:TreePreview;error?:string}>();
-  const request=active ? folderRequest(catalog,ids,overrides) : undefined;
+  const base=active ? folderRequest(catalog,ids,overrides) : undefined;
+  const request=base && spectral ? {...base,mode:'folder_spectral' as const} : base;
   const key=JSON.stringify([catalog?.key,request]);
   useEffect(()=>{
     if(!request)return;
-    if(request.rules.some(rule=>rule.name!==undefined && !rule.name.trim())) {
+    if(request.rules?.some(rule=>rule.name!==undefined && !rule.name.trim())) {
       setChecked({key,error:'请填写类别名称，或改选已有标签。'});
       return;
     }
@@ -146,17 +148,21 @@ export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof u
         </div>;
       })}
     </details>
-    <p className="annotation-hint">仅适用于每个目录内目标同类的图片。启动后将关联图片类别，并为可靠前景标注类别。</p>
+    <p className="annotation-hint">仅适用于每个目录内目标同类的图片。{request.mode==='folder_spectral'
+      ? '先冻结样本，再关联目录，用光谱核对目录类别。'
+      : '启动后将关联图片类别，并为可靠前景标注类别。'}</p>
   </>;
 }
 
-export function useSamples(catalog:Catalog|undefined) {
+export function useSamples(catalog:Catalog|undefined, requireObject=false) {
+  const [crossAcquisition,setCrossAcquisition]=useState(false);
   const [omitted,setOmitted]=useState(new Set<string>());
   const [names,setNames]=useState<Record<string,string>>({});
-  const rows=(catalog?.rows??[]).map(r=>r.unregistered && names[r.key]!==undefined?{...r,object_id:names[r.key]}:r);
+  const rows=(catalog?.rows??[]).map(r=>r.unregistered && (requireObject || names[r.key]!==undefined)
+    ? {...r,object_id:names[r.key]??''} : r);
   const selected=rows.filter(r=>!omitted.has(r.key));
   const fresh=selected.filter(r=>r.unregistered);
-  return {rows,omitted,selected,fresh,...coverage(selected),
+  return {rows,omitted,selected,fresh,requireObject,crossAcquisition,setCrossAcquisition,...coverage(selected),
     select:(key:string)=>setOmitted(toggle(omitted,key)),
     edit:(key:string,value:string)=>setNames({...names,[key]:value})};
 }
@@ -167,7 +173,8 @@ export function SampleOptions({samples,locked}:{samples:ReturnType<typeof useSam
     <div className="aq-tags">{Array.from(groups,([id,items])=><span key={id}>
       {selected.find(r=>r.label_id===id)?.name} · {items.size} 件 / {images.get(id)?.size} 图
     </span>)}</div>
-    {!rows.length ? <p className="annotation-hint">尚无可用的人工样本。请先勾画并确认保存，或在样本管理中核对用途与授权。</p> :
+    {!!rows.length && <AcquisitionScope checked={samples.crossAcquisition} onChange={samples.setCrossAcquisition} disabled={locked}/>}
+    {!rows.length ? <p className="annotation-hint">尚无可用的人工样本。请确认标注已保存，并在样本管理中查看未纳入原因及授权。</p> :
       !ready && <p className="annotation-hint">可以先生成轮廓并逐区核对。要比较不同类别，建议每类标注至少两件不同实物，分布在不同图片中。</p>}
     {selected.length>256 && <p className="annotation-warning">每次最多使用 256 个区域，请取消部分样本。</p>}
     {!!rows.length && <details><summary>核对样本与实物编号 · 已选 {selected.length} 个</summary>
@@ -178,7 +185,7 @@ export function SampleOptions({samples,locked}:{samples:ReturnType<typeof useSam
           disabled={locked || !r.unregistered || omitted.has(r.key)} onChange={e=>samples.edit(r.key,e.target.value)}/>
       </div>)}</div>
     </details>}
-    {!!fresh.length && <p className="annotation-hint">将授权 {fresh.length} 个新区域用于本项目。默认每个区域为独立实物，同一实物请使用相同编号，测试样品请取消勾选。</p>}
+    {!!fresh.length && <p className="annotation-hint">将授权 {fresh.length} 个新区域用于本项目。{samples.requireObject?'请展开上方列表填写真实实物编号，':'默认每个区域为独立实物，'}同一实物请使用相同编号，测试样品请取消勾选。</p>}
   </>;
 }
 
@@ -189,9 +196,15 @@ export async function freezeSamples(id:string, samples:ReturnType<typeof useSamp
         key,revision,object_id:object_id.trim(),batch,purpose:'reference',allowed:true
       }))});
   }
-  const scope={remaining_only:true,selected:samples.selected.map(r=>r.key),targets,grouping:'object' as const,
+  const scope={remaining_only:true,cross_acquisition:samples.crossAcquisition,selected:samples.selected.map(r=>r.key),targets,grouping:'object' as const,
     edge_mode:refine?'spectral' as const:'sam' as const, ...(angleLimit ? {angle_limit:angleLimit} : {})};
   const preview=await automatic.references(id,{action:'preview',...scope});
+  if (!preview.examples.length) {
+    const skipped=preview.skipped??[];
+    const reasons=skipped.slice(0,3).map(r=>r.name+' · '+r.image+' / '+r.region_id+'：'+r.reason);
+    if (skipped.length>3) reasons.push('另有 '+(skipped.length-3)+' 条，请在「管理样本与授权」中预览全部原因');
+    throw new Error([preview.params.reason,...reasons].join('。'));
+  }
   const frozen=await automatic.references(id,{action:'freeze',...scope,preview:preview.preview});
   if(frozen.preview!==preview.preview)throw new Error('样本有变化，请重新核对。');
   return frozen.preview;

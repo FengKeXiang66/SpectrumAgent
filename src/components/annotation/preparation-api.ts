@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { AutoStart } from './auto-api.ts';
+import type { AutoStart, SkippedReference } from './auto-api.ts';
 
 export type PreparationItem = { cube_id: string; display_name: string;
   status: 'pending' | 'processing' | 'ready' | 'no_candidates' | 'failed' | 'not_attempted'; action?: string;
@@ -7,13 +7,16 @@ export type PreparationItem = { cube_id: string; display_name: string;
   candidate_count?: number; covered_count?: number; superpixel_count?: number; auto_job_ref?: string;
   error?: { code: string; detail: string } | null };
 export type PreparationJob = { job_ref: string | null;
+  scheme?:import('./scheme-api.ts').Scheme;
+  mode?:'folder_spectral'; folder_batch?:string; inner_dark?:boolean;
+  reference_summary?: { count:number; skipped:SkippedReference[]; reason:string };
   status: 'empty' | 'queued' | 'running' | 'canceling' | 'canceled' | 'completed' | 'failed' | 'interrupted';
   method?: 'sam' | 'superpixels'; current_cube_id?: string | null; items: PreparationItem[];
   ready_count?: number; failed_count?: number; empty_count?: number; processed_count?: number; total?: number;
   detail?: { search_png?: string; phase: string; completed: number; total: number };
   error?: { code: string; detail: string } | null };
 export type PreparationRequest =
-  | { op: 'preparation_start'; id: string; body: { request_id: string; cube_ids: string[]; folder_batch?:string; method: 'sam' | 'superpixels'; sam?: AutoStart } }
+  | { op: 'preparation_start'; id: string; body: { request_id: string; cube_ids: string[]; mode?:'folder_spectral'; folder_batch?:string; single_object?:boolean; inner_dark?:boolean; scheme?:import('./scheme-api.ts').Scheme; method: 'sam' | 'superpixels'; sam?: AutoStart } }
   | { op: 'preparation_read' | 'preparation_cancel' | 'preparation_retry'; id: string; body: { job_ref?: string } };
 export function preparationClient(send: <T>(command: string, args: { request: PreparationRequest }) => Promise<T> = invoke) {
   const forward = (request: PreparationRequest) => send<PreparationJob>('annotations_forward', { request });

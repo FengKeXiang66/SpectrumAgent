@@ -48,6 +48,8 @@ where
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnnotationRequest {
+    BandSelection { id: String, body: Value },
+    SchemePreview { id: String, body: Value },
     PreparationStart { id: String, body: Value },
     PreparationRead { id: String, body: Value },
     PreparationOverview { id: String, body: Value },
@@ -226,7 +228,7 @@ fn valid_plan(body: &Value, apply: bool) -> Result<bool, ForwardError> {
         let path = &rule.directory;
         if !paths.insert(path) || path.contains(['\\', ':', '\0'])
             || (path != "." && path.split('/').any(|p| p.is_empty() || p == "." || p == ".."))
-            || (rule.same_class && b.mode.as_deref() != Some("prefill"))
+            || (rule.same_class && !matches!(b.mode.as_deref(), Some("prefill" | "folder_spectral")))
             || (rule.exclude && (rule.same_class || rule.label_id.is_some() || rule.name.is_some()))
             || rule.name.as_ref().is_some_and(|n| n.trim().is_empty() || rule.label_id.is_some())
         { return Ok(false); }
@@ -239,7 +241,7 @@ fn valid_plan(body: &Value, apply: bool) -> Result<bool, ForwardError> {
     };
     Ok(tree_scope(&b.project_id, &b.root, b.depth)? && token_ok
         && (1..=1000).contains(&ids.len()) && b.rules.len() <= 1000
-        && matches!(b.mode.as_deref(), None | Some("image" | "prefill")))
+        && matches!(b.mode.as_deref(), None | Some("image" | "prefill" | "folder_spectral")))
 }
 
 #[derive(Deserialize)]
@@ -298,6 +300,7 @@ pub fn parse_request(value: Value) -> Result<AnnotationRequest, ForwardError> {
 impl AnnotationRequest {
     fn id(&self) -> Option<&str> {
         match self {
+            Self::BandSelection { id, .. } | Self::SchemePreview { id, .. } => Some(id),
             Self::PreparationStart { id, .. } | Self::PreparationRead { id, .. }
             | Self::PreparationOverview { id, .. } | Self::PreparationThumbnail { id }
             | Self::PreparationCancel { id, .. } | Self::PreparationRetry { id, .. }
@@ -330,6 +333,8 @@ impl AnnotationRequest {
             uuid(id, "INVALID_DATASET_ID")?;
         }
         let valid = match self {
+            Self::BandSelection { body, .. } | Self::SchemePreview { body, .. } => body.is_object()
+                && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
             Self::AutoModels { .. } | Self::PreparationThumbnail { .. } => true,
             Self::PreparationOverview { body, .. } |
             Self::PreparationStart { body, .. } | Self::PreparationRead { body, .. }
@@ -477,6 +482,14 @@ impl AnnotationRequest {
                 url.set_path(&format!("/api/v1/datasets/{id}/annotations/auto/{action}"));
                 return Ok((url, Method::POST, Some(body.clone())));
             }
+            Self::BandSelection { id, body } => {
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/band-selection"));
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
+            Self::SchemePreview { id, body } => {
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/scheme-preview"));
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
             Self::SamStatus {} => {
                 url.set_path("/api/v1/annotations/sam/status");
                 return Ok((url, Method::GET, None));
@@ -605,6 +618,7 @@ fn save_timeout(request: &AnnotationRequest) -> Option<Duration> {
 pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
     let long_request = matches!(request, AnnotationRequest::SamView { .. } | AnnotationRequest::SamPredict { .. }
+        | AnnotationRequest::BandSelection { .. } | AnnotationRequest::SchemePreview { .. }
         | AnnotationRequest::AutoEvaluation { .. } | AnnotationRequest::AutoStandards { .. } | AnnotationRequest::AutoReferences { .. } | AnnotationRequest::ImportTreePreview { .. } | AnnotationRequest::ImportTreeApply { .. });
     let client = crate::http_client::shared(if long_request { "sam-local" } else { "domain-short" }, || Client::builder()
         .no_proxy()

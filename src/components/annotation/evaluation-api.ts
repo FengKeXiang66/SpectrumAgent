@@ -9,7 +9,7 @@ export type Target = {cube:string; complete:boolean; instances:string[]; unknown
 export type Search = {view:SamView; revision:0; model_id?:string; class_mapping:Record<string,string>;
   edge_trim_radius:number; min_pixels:number; points_per_side:number};
 export type Scope = {targets:Target[]; selected:string[]; grouping:'object'|'batch';
-  purpose:'validation'|'test'; standard_id?:string; search:Search};
+  purpose:'validation'|'test'; cross_acquisition?:boolean; standard_id?:string; search:Search};
 type GroupCounts = {object_id:number;batch:number};
 export type Basis = {images:Sample[]; groups?:GroupCounts; scope:Scope; group_missing:boolean; labels:Record<string,string>;
   methods:Record<string,{labels:string[];name?:string;limitation?:string;groups?:GroupCounts;

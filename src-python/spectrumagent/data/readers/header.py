@@ -96,6 +96,7 @@ class Header:
     scale: float
     data_file: str | None
     metadata: dict
+    scale_declared: bool = False
 
 
 def normalize(fields: dict, *, require_interleave=False) -> Header:
@@ -161,7 +162,8 @@ def normalize(fields: dict, *, require_interleave=False) -> Header:
     data_file = values.get("data_file")
     if data_file is not None and (not isinstance(data_file, str) or not data_file.strip()):
         raise DataError("HEADER_INVALID", "data_file必须是非空路径字符串")
-    return Header(shape, dtype, interleave, offset, numeric_list("wavelengths") or [], numeric_list("fwhm"), scale, data_file, metadata)
+    return Header(shape, dtype, interleave, offset, numeric_list("wavelengths") or [], numeric_list("fwhm"),
+                  scale, data_file, metadata, "scale_factor" in values)
 
 
 def resolve_data(header_path: Path, header: Header, explicit=None) -> Path:

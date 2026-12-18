@@ -34,6 +34,7 @@ class Scope(Input):
     grouping: Literal['object', 'batch'] = 'object'
     purpose: Literal['validation', 'test'] = 'validation'
     selected: list[refs.Token] = Field(default_factory=list, max_length=256)
+    cross_acquisition: StrictBool = False
     standard_id: refs.Token | None = None
     search: AutoStart
 
@@ -262,8 +263,12 @@ def plan(auto, scope):
             rows, skipped, axes = refs.catalog(auto, db, project, scope.selected)
             if skipped:
                 fail(skipped[0]['reason'])
-            req = refs.ReferenceRequest(action='preview', targets=ids, selected=scope.selected, grouping=scope.grouping)
+            req = refs.ReferenceRequest(action='preview', targets=ids, selected=scope.selected, grouping=scope.grouping,
+                                        cross_acquisition=scope.cross_acquisition, standard_id=scope.standard_id)
             library = refs.plan(auto, db, project, req, rows, axes)
+            if library['skipped']:
+                item = library['skipped'][0]
+                fail(f"{item['image']} / {item['region_id']}：{item['reason']}。请取消勾选不合格样本后重新评估")
             if library['params']['reason']:
                 if library['params']['comparisons'] < len(library['examples']):
                     needed = '其他批次的不同实物' if scope.grouping == 'batch' else '不同实物'
@@ -282,6 +287,7 @@ def plan(auto, scope):
             examples = library['examples']
             fields = ('key', 'cube_id', 'image', 'version', 'region_id', 'label_id', 'object_id', 'batch', 'revision')
             methods['project'] = dict(params=library['params'], labels=sorted({r['label_id'] for r in examples}),
+                                      band_indices=library['axis']['indices'], band_settings=library['band_settings'],
                                       examples=[{k: r[k] for k in fields} for r in examples],
                                       groups=refs.group_counts(examples), digest=refs.digest(library))
         elif scope.standard_id:
@@ -296,11 +302,11 @@ def plan(auto, scope):
                 labels=sorted(set(search.class_mapping.values())), neighborhood=meta['neighborhood'],
                 limitation='无法证明归档训练实物与本批独立，仅供诊断，不作为独立精度')
         for info in images:
-            ds, raw = auto.registry.get(info['cube'])
+            ds, _ = auto.registry.readable(info['cube']) if library else auto.registry.get(info['cube'])
             if max(search.view.bands) >= ds.shape[2]:
                 fail(ds.name+' 的 RGB 波段超出范围')
-            if library and (raw or refs.axis(ds) != library['axis']):
-                fail(ds.name+' 的波长、单位或读入方式与参考不一致')
+            if library:
+                refs.check_axis(ds, library['axis'])
             if search.model_id:
                 model.prepare(ds)
         record = dict(project=project, scope=scope.model_dump(mode='json'), images=images,

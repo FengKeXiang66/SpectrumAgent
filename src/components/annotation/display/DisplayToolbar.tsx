@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { DEFAULT_LUT, validLut, type DisplayMode, type InspectionMode, type LutParameters } from './display.ts';
 import type { MeanSpectrum } from '../../datasets/types.ts';
-type Props = { bands: number; wavelengths: number[]; band: number; onBand(value: number): void;
+type Props = { bands: number; wavelengths: number[]; band: number; onBand(value: number): void; selectingBand?: boolean;
   mode: DisplayMode; onMode(value: DisplayMode): void; rgb: [number, number, number]; onRgb(value: [number, number, number]): void;
   stretch: 'auto' | 'manual'; onStretch(value: 'auto' | 'manual'): void;
   lut: LutParameters; onLut(value: LutParameters): void;
   inspection: InspectionMode; onInspection(value: InspectionMode): void };
 
-export default function DisplayToolbar({ bands, wavelengths, band, onBand, stretch, onStretch, mode, onMode, rgb, onRgb, lut, onLut, inspection, onInspection }: Props) {
+export default function DisplayToolbar({ bands, wavelengths, band, onBand, stretch, onStretch, mode, onMode, rgb, onRgb, lut, onLut, inspection, onInspection, selectingBand }: Props) {
   const [problem, setProblem] = useState('');
-  const options = Array.from({ length: bands }, (_, i) => <option key={i} value={i}>{i}{wavelengths[i] === undefined ? '' : ` · ${wavelengths[i]} nm`}</option>);
+  const options = selectingBand ? null : Array.from({ length: bands }, (_, i) => <option key={i} value={i}>{i}{wavelengths[i] === undefined ? '' : ` · ${wavelengths[i]} nm`}</option>);
   return <fieldset aria-label="画布显示"><legend>画布显示</legend>
+    {selectingBand ? <small>单波段灰度 · 在右侧调整选区</small> : <>
     <label>模式<select value={mode} onChange={event => onMode(event.target.value as DisplayMode)}>
       <option value="single">单波段</option><option value="rgb" disabled={bands < 3}>手动伪彩</option>
       <option value="auto" disabled={bands < 3}>自动伪彩</option>
@@ -23,6 +24,7 @@ export default function DisplayToolbar({ bands, wavelengths, band, onBand, stret
     {mode === 'rgb' && (['R', 'G', 'B'] as const).map((channel, i) => <label key={channel}>{channel}<select value={rgb[i]} onChange={event => {
       const next = [...rgb] as [number, number, number]; next[i] = Number(event.target.value); onRgb(next);
     }}>{options}</select></label>)}
+    </>}
     <label>拉伸<select value={stretch} onChange={event => onStretch(event.target.value as 'auto' | 'manual')}>
       <option value="auto">自动 · 2/98 分位</option><option value="manual">手动 · 全量程原图 + LUT</option>
     </select></label>

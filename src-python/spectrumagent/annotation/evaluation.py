@@ -39,6 +39,7 @@ class Stopped(Exception):
 def predict(auto, cube, search, library, basis, check):
     # Deliberately no input for the target label map, draft or active auto job.
     ds, _ = auto.registry.readable(cube, raw=False)
+    spectral = auto.registry.readable(cube)[0] if library and library['axis']['mode'] == 'raw_dn' else ds
     shape = ds.shape[:2]
     methods = basis['methods']
     if 'archive' in methods:
@@ -73,7 +74,7 @@ def predict(auto, cube, search, library, basis, check):
                     # Standalone external angle after local validation, without
                     # blending project votes into the method being compared.
                     source = library if key == 'project' else dict(library, examples=library['external']['examples'])
-                    rec = refs.match(source, ds, mask, check)
+                    rec = refs.match(source, spectral, mask, check)
                 if key == 'external' and rec['label_id']:
                     rec['reason'] = '通过外部标准谱距离与类别差距检查'
                 item = candidate.copy()

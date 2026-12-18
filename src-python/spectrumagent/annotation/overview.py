@@ -53,6 +53,7 @@ def _rows(db, ids):
     # A directory name alone never establishes the true class. Keep the latest
     # rule even when undone so a superseded mapping cannot become active again.
     project = projects.current(db)
+    band_stamp = None
     rows = db.execute("""
         SELECT d.id, json_extract(d.payload,'$.header_path'), a.revision,
                v.id, c.draft_revision, c.document_sha256, j.ref, j.status, j.payload,
@@ -82,12 +83,34 @@ def _rows(db, ids):
         state, pending = _status(job, revision, saved, dirty)
         linked = (name and mode and live and not undone and header == mapped and matches)
         mixed = (attached > 1 or any(folders.kind(part) == '混合目录' for part in Path(header).parent.parts)
-                 or (mode == 'prefill' and not same))
+                 or (mode in ('prefill', folders.SPECTRAL) and not same))
         folder = dict(id=label, name=name, color=color) if linked and not mixed else None
         # Refreshes can replace recommendations without changing the job ref.
         stamp = sha256(payload or b'')
-        stamp.update(json.dumps([digest, version, batch, label, folder, status, ref, header]).encode())
+        if pending and job.get('request', {}).get('reference_id'):
+            # A changed reference may be outside this page. Invalidate the
+            # spectral overlays using ledger revisions only, without image I/O.
+            if band_stamp is None:
+                versions = db.execute("""SELECT d.id,a.revision,c.document_sha256,p.operation,o.cube_id
+                    FROM dataset_registry d
+                    JOIN annotation_reference_proof p ON p.cube_id=d.id
+                    LEFT JOIN annotation_review_open o ON o.cube_id=d.id
+                    LEFT JOIN annotation_draft a ON a.cube_id=d.id
+                    LEFT JOIN annotation_confirmation_state c ON c.cube_id=d.id
+                    WHERE d.project_id=? ORDER BY d.id""", (project,)).fetchall()
+                settings = db.execute("""SELECT d.id,s.revision,m.revision FROM dataset_registry d
+                    LEFT JOIN dataset_band_selection s ON s.cube_id=d.id
+                    LEFT JOIN dataset_measurement m ON m.cube_id=d.id
+                    WHERE d.project_id=? AND (s.revision IS NOT NULL OR m.revision IS NOT NULL)
+                    ORDER BY d.id""", (project,)).fetchall()
+                usage = db.execute("""SELECT identity,revision FROM annotation_reference_usage
+                    WHERE project_id=? ORDER BY identity""", (project,)).fetchall()
+                band_stamp = sha256(json.dumps([settings, versions, usage, folders.catalog(db, project)]).encode()).digest()
+            stamp.update(band_stamp)
+        stamp.update(json.dumps([digest, version, batch, label, folder, status, ref, header, same, live,
+                                 mode, undone, attached, matches]).encode())
         summary = dict(cube_id=cube, revision=revision, job_ref=ref, status=state, pending=pending,
+                       spectral=bool(pending and job.get('request', {}).get('reference_id')),
                        dirty=dirty, folder=folder, mixed=bool(mixed),
                        overlay=bool(revision or version or pending), stamp=stamp.hexdigest(),
                        error=(job.get('needs_refresh') or (job.get('error') or {}).get('detail')) if job else None)
@@ -139,15 +162,16 @@ def thumbnail(service, identifier):
     return _render(shape, document, row, job, view, labels)
 
 
-def _render(shape, document, row, job, view, labels):
+def region_legend(shape, document, job, view, labels, rgba=None):
+    """Count the same visible regions in the workbench and on the overview card."""
     counts = Counter()
     neutral = ('未分配', '#94a3b8')
-    rgba = np.zeros((*shape, 4), dtype=np.uint8)
 
     def paint(window, mask, entry):
         if mask.any():
             counts[entry] += 1
-            rgba[window][mask] = (*bytes.fromhex(entry[1].lstrip('#')), 158)
+            if rgba is not None:
+                rgba[window][mask] = (*bytes.fromhex(entry[1].lstrip('#')), 158)
 
     # Reverse paint order matches confirmation._counts, including erased and
     # fully covered regions. Only allocate raster buffers for visible cards.
@@ -172,12 +196,24 @@ def _render(shape, document, row, job, view, labels):
             item = displayed[candidate['candidate_ref']]
             if item['status'] in UNRESOLVED and not item.get('angle_skipped'):
                 pending += 1
-                window, mask = rle_window(candidate['rows'], shape)
-                paint(window, mask, labels.get(item.get('draft_label_id'), neutral))
+                entry = labels.get(item.get('draft_label_id'), neutral)
+                if rgba is None:
+                    if candidate['rows']:
+                        counts[entry] += 1
+                else:
+                    window, mask = rle_window(candidate['rows'], shape)
+                    paint(window, mask, entry)
+    return pending, [dict(name=name, color=color, count=n) for (name, color), n in counts.items()]
+
+
+def _render(shape, document, row, job, view, labels):
+    rgba = np.zeros((*shape, 4), dtype=np.uint8)
+    pending, legend = region_legend(shape, document, job, view, labels, rgba)
     image = Image.fromarray(rgba)
     image.thumbnail((384, 384), Image.Resampling.BOX)
     stream = BytesIO()
     image.save(stream, format='PNG')
     return dict(stamp=row['stamp'], revision=row['revision'], pending=pending,
+                issue=(view.get('folder_issue') or view.get('reference_issue')) if view and view.get('folder_check') else None,
                 png_base64=base64.b64encode(stream.getvalue()).decode(),
-                legend=[dict(name=name, color=color, count=n) for (name, color), n in counts.items()])
+                legend=legend)

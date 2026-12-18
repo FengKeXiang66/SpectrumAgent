@@ -1,15 +1,18 @@
 import { Comparison } from './StandardDialog.tsx';
+import { AcquisitionScope, ReferenceLimits, SkippedReferences } from './ReferenceQuality.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { automatic, type ReferenceCatalog, type ReferencePlan, type ReferenceRow, type TestDeclaration } from './auto-api.ts';
 import { describeAnnotationError, type Label } from './types.ts';
 
 type Props = { id:string; labels:Label[]; targets:{id:string;name:string}[]; standard?:string; archive?:string; locked:boolean;
-  refineEdges?:boolean; angleLimit?:number; close():void; start(token:string,ids:string[]):void };
+  crossAcquisition:boolean; setCrossAcquisition(value:boolean):void;
+  refineEdges?:boolean; contourName?:string; angleLimit?:number; close():void; start(token:string,ids:string[]):void };
 const source:Record<string,string> = {manual:'人工绘制',manual_l2:'候选手选',algorithm:'辅助选区',reclassified:'人工改类',
-  sam_manual:'SAM 选区人工赋类', batch:'批量采纳',folder:'目录采纳',recommendation:'采纳建议'};
+  sam_manual:'SAM 选区人工赋类', band_manual:'波段选区人工赋类', batch:'批量采纳',folder:'目录采纳',recommendation:'采纳建议'};
 const toggle=(ids:string[],key:string)=>ids.includes(key)?ids.filter(v=>v!==key):[...ids,key];
 
-export default function ReferenceDialog({id,labels,targets,standard,archive,locked,close,start,refineEdges=true,angleLimit}:Props) {
+export default function ReferenceDialog({id,labels,targets,standard,archive,locked,close,start,refineEdges=true,contourName,angleLimit,
+  crossAcquisition,setCrossAcquisition}:Props) {
   const dialog=useRef<HTMLDialogElement>(null), alive=useRef(false);
   const [rows,setRows]=useState<ReferenceRow[]>([]), [excluded,setExcluded]=useState<ReferenceCatalog['skipped']>([]);
   const [dirty,setDirty]=useState<string[]>([]), [selected,setSelected]=useState<string[]>([]);
@@ -53,7 +56,7 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
         if(alive.current)show(v);
       }else{
         const v=await automatic.references(id,{action,...(standard?{standard_id:standard}:
-          {edge_mode:refineEdges?'spectral' as const:'sam' as const,...(angleLimit?{angle_limit:angleLimit}:{})}),selected,targets:scope,grouping,preview:plan?.preview});
+          {cross_acquisition:crossAcquisition,edge_mode:refineEdges?'spectral' as const:'sam' as const,...(angleLimit?{angle_limit:angleLimit}:{})}),selected,targets:scope,grouping,preview:plan?.preview});
         if(!alive.current)return;
         if(action==='preview'){
           setPlan(v);
@@ -81,7 +84,12 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
       })}</div>
       <fieldset disabled={busy||locked}>
       <h3>1　核对已保存区域</h3>
-      <p>用途与授权保存在当前项目。仅勾选的已授权区域参与本轮，独立测试样品始终排除。</p>
+      <p>用途与授权保存在当前项目。仅对勾选的已授权区域检查光谱质量，独立测试样品始终排除。</p>
+      {standard ? <p>外部标准谱需核实参考图和目标图的测量信息，仅支持已校正的反射率。</p> :
+        <AcquisitionScope checked={crossAcquisition} onChange={value=>{
+          setCrossAcquisition(value);setPlan(undefined);setError('');
+        }}/>}
+      <p>下方“批次”仅用于划分留组，与采集批次分开记录。</p>
       <label>留组核对 <select value={grouping} disabled={!!dirty.length} onChange={e=>{
         setBusy(true);setPlan(undefined);setGrouping(e.target.value as typeof grouping);
       }}><option value="object">按独立实物</option><option value="batch">按批次及实物</option></select></label>
@@ -118,13 +126,18 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
       <div className="reference-targets">{targets.map(t=><label key={t.id}><input type="checkbox" checked={scope.includes(t.id)}
         onChange={()=>{setScope(toggle(scope,t.id));setPlan(undefined);}}/>{t.name}</label>)}</div>
       {overlap&&<p className="annotation-warning">参考图片和待核查图片重复，请取消一侧的勾选。</p>}
-      <p>复用已有 SAM 候选或生成新候选。{!standard && refineEdges && '用局部超像素的平均光谱修整未核查边缘。'}保留已核查区域。{archive && '同时核对归档模型 '+archive}</p>
+      <p>{contourName?'轮廓方案 · '+contourName+'。':'复用已有 SAM 候选或生成新候选。'}{!standard && refineEdges && '用局部超像素的平均光谱修整未核查边缘。'}保留已核查区域。{archive && '同时核对归档模型 '+archive}</p>
       {selected.length>256 && <p role="alert">每次最多选 256 个参考区域，请取消部分勾选。</p>}
       {plan&&<section className="reference-preview">
-        <strong>本轮 {plan.examples.length} 条参考 → {targets.filter(t=>scope.includes(t.id)).map(t=>t.name).join('、')}</strong>
-        <p>{plan.params.rule==='nearest_angle' ? '取最接近类别，超过 '+plan.params.max_angle+'° 留空' :
-          plan.params.reason || '留组核对 '+plan.params.comparisons+' 条 · 光谱角上限 '+plan.params.max_angle?.toFixed(3)+'° · 最小类别差 '+plan.params.min_gap?.toFixed(3)+'°'}</p>
-        <small>按留组最近同类和异类距离估计，样本较少时可能不稳定，不代表识别正确率。</small>
+        <strong>本轮 {plan.examples.length} 条可靠参考 → {targets.filter(t=>scope.includes(t.id)).map(t=>t.name).join('、')}</strong>
+        {plan.bands && <details>
+          <summary>参考与目标共用 {plan.bands.indices.length} / {plan.bands.total} 个有效波段 · 查看原始编号</summary>
+          <p>{plan.bands.indices.map(i => i+1).join('、')}</p>
+        </details>}
+        <SkippedReferences rows={plan.skipped}/>
+        <ReferenceLimits params={plan.params}/>
+        <small>参考与候选均需至少 4 个有效像素、有效率 ≥ 80%、离散度 ≤ 0.25。候选还需逐像素支持率 ≥ 80%。
+          手动上限只控制距离，仍需通过留组校准和类别差距检查。光谱角不代表识别正确率。</small>
         {plan.external&&<>
           <h3>光谱角匹配 · {plan.external.source.metadata.source} · {plan.external.source.metadata.version}</h3>
           <p>{plan.external.source.metadata.instrument} · {plan.external.source.metadata.conditions} · {plan.external.source.alignment}</p>
@@ -139,7 +152,7 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
       </fieldset>
     </main>
     <footer><span role="status">{busy?'正在核对来源…':error||('本轮已选 '+selected.length+' 条 · 仅生成建议')}</span>
-      {plan?<button className="annotation-primary" disabled={busy||locked||!!plan.external?.reason} onClick={()=>run('freeze')}>确认范围并准备候选</button>:
+      {plan?<button className="annotation-primary" disabled={busy||locked||!plan.examples.length||!!plan.external?.reason} onClick={()=>run('freeze')}>确认范围并准备候选</button>:
         <button className="annotation-primary" disabled={busy||locked||overlap||!!dirty.length||!selected.length||!scope.length||selected.length>256}
           onClick={()=>run('preview')}>{standard?'核对适用范围与曲线':'用已保存核查结果更新推荐'}</button>}
     </footer>

@@ -183,7 +183,7 @@ class SessionStore:
         with self._lock:
             self._states.pop(str(cube_id), None)
 
-    def _state(self, cube_id):
+    def _state(self, cube_id, *, pending_revision=None):
         from spectrumagent import projects
         cube_id = str(cube_id)
         dataset, _ = self.registry.get(cube_id)
@@ -199,6 +199,8 @@ class SessionStore:
                 "SELECT 1 FROM sqlite_master WHERE name='annotation_auto_job'").fetchone()
                 and db.execute('SELECT 1 FROM annotation_auto_job WHERE cube_id=? LIMIT 1',
                                (str(cube_id),)).fetchone())
+        if pending_revision is not None and pending_revision != (stored[0] if stored else 0):
+            raise AnnotationConflict("草稿版本已变化，请刷新并重新预览")
         ids = tuple(row[0] for row in labels)
         state = self._states.get(cube_id)
         needs_raster = state is None or state.label_map is None
@@ -252,7 +254,14 @@ class SessionStore:
             suffix = ids[n:]
             extended = (suffix and normalized['classes'][:n] == document['classes'][:n]
                         and normalized['regions'] == document['regions'] and state.label_ids[:n] == ids[:n])
-            if extended:
+            # A revision-bound edit can include appended classes in the same
+            # DraftStore.add transaction. Never write a palette-only revision
+            # ahead of that edit or silently reconcile a different document.
+            if pending_revision is not None:
+                if not extended and normalized != document:
+                    raise AnnotationConflict("标签已变化，请刷新并重新预览")
+                extended = True
+            elif extended:
                 with connect_database(self.database) as db:
                     extended = folder_suffix(db, suffix)
             if not extended:
@@ -321,12 +330,21 @@ class SessionStore:
             return deepcopy(entry["seed"])
 
     @managed(required=False, restore=False)
-    def edit(self, cube_id, mask, *, action, label_id=None, geometry=None, source=None, confidence=None, provenance=None):
+    def edit(self, cube_id, mask, *, action, label_id=None, geometry=None, source=None, confidence=None,
+             provenance=None, expected_revision=None, before_write=None):
         """Apply an explicit human selection; no automatic label assignment."""
         with self._lock:
-            state = self._state(cube_id)
+            state = self._state(cube_id, pending_revision=expected_revision)
             if mask.shape != state.label_map.shape or mask.dtype != np.bool_:
                 raise DataError("INVALID_REGION", "区域必须为同形布尔像素掩码")
+            band_selection = (provenance or {}).get("method") == "band_threshold"
+            if band_selection and (not mask.any() or np.any(state.label_map[mask] != -1)):
+                raise AnnotationConflict("选区为空或与已有标注重叠，请重新预览")
+            if band_selection and self.resources is not None:
+                # Avoid expanding a noisy threshold into millions of Python
+                # row triples before the ordinary draft budget check runs.
+                runs = np.count_nonzero(mask[:, 0]) + np.count_nonzero(mask[:, 1:] & ~mask[:, :-1])
+                self.resources.ensure(runs * 192, cube=str(cube_id))
             if action == "confirm":
                 if label_id not in state.label_ids:
                     raise DataError("INVALID_LABEL", "标签须属于当前项目", label_id=label_id)
@@ -336,7 +354,8 @@ class SessionStore:
             else:
                 raise DataError("INVALID_REGION_ACTION", "操作须为 confirm/erase/uncertain")
             if geometry is None or "superpixels" in geometry:
-                actual = {"type": "pixel_set", "rows": encode_rle(mask), "segments_fingerprint": state.params if source != "model" and state.segments is not None else None}
+                attached = not band_selection and source != "model" and state.segments is not None
+                actual = {"type": "pixel_set", "rows": encode_rle(mask), "segments_fingerprint": state.params if attached else None}
             else:
                 actual = {"type": "polygon", "points": geometry["polygon"]}
             if self.resources is not None:
@@ -344,9 +363,9 @@ class SessionStore:
             self.drafts.add(cube_id, state.revision, geometry=actual,
                             op="add" if action == "confirm" else action,
                             class_code=json.loads(state.document_json)["classes"][value]["code"] if action == "confirm" else None,
-                            source=source or "manual", confidence=confidence, provenance=provenance)
+                            source=source or "manual", confidence=confidence, provenance=provenance, before_write=before_write)
             state.remember_edit((state.document_json, state.label_map.copy()))
-            if action != "erase" and state.segments is not None:
+            if not band_selection and action != "erase" and state.segments is not None:
                 # Consume explicitly selected candidates; generation belongs to 10.3.5.
                 state.candidates[:] = [candidate for candidate in state.candidates
                                       if candidate.get("method") == "sam" or not np.all(mask[np.isin(state.segments, candidate["superpixels"])])]

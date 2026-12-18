@@ -3,6 +3,7 @@ import {automatic, riskNames, type Risk, type ReferenceRow, type StandardState} 
 import {evaluation, methodNames, ratio, reasons, type Basis, type Preview, type Report,
   type Sample, type Scope, type Search, type Target} from './evaluation-api.ts';
 import {describeAnnotationError} from './types.ts';
+import {AcquisitionScope} from './ReferenceQuality.tsx';
 
 type Props = {id:string; records:{id:string;name:string}[];search:Search|null;close():void};
 const toggle = (ids:string[], id:string) => ids.includes(id)?ids.filter(i=>i!==id):[...ids,id];
@@ -134,6 +135,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
   const [archive,setArchive]=useState(false), [selected,setSelected]=useState<string[]>([]);
   const [targets,setTargets]=useState<Target[]>([]), [grouping,setGrouping]=useState<Scope['grouping']>('object');
   const [purpose,setPurpose]=useState<Scope['purpose']>('validation');
+  const [crossAcquisition,setCrossAcquisition]=useState(false);
   const [preview,setPreview]=useState<Preview>(), [report,setReport]=useState<Report>();
   const [show,setShow]=useState(false), [error,setError]=useState(''), [busy,setBusy]=useState(false);
   const active=report?.status==='running'||report?.status==='canceling';
@@ -171,6 +173,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
     return ()=>{stopped=true;clearInterval(timer);};
   },[active,report?.run,report?.index]);
   const scope:Scope|null=search?{targets,selected,grouping,purpose,standard_id:external?standard?.revision??undefined:undefined,
+    cross_acquisition:!!selected.length && !external && crossAcquisition,
     search:{...search,model_id:archive?search.model_id:undefined,class_mapping:archive?search.class_mapping:{}}}:null;
   const viewing=(show||active)&&report;
   return <dialog ref={dialog} className="reference-dialog evaluation-dialog" aria-label="物体评估" onCancel={close}>
@@ -227,6 +230,8 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
           onChange={()=>setExternal(!external)}/>外部标准谱 · {standard?.issue||standard?.active?.metadata.version||'需先导入 CSV'}</label>
       </div>
       <details open><summary>项目参考谱 · 已选 {selected.length} 条</summary>
+        {external ? <p>外部标准谱需核实参考图和目标图的测量信息，仅支持已校正的反射率。</p> :
+          !!selected.length && <AcquisitionScope checked={crossAcquisition} onChange={setCrossAcquisition}/>}
         {!refs.length&&<p>无可用参考。请先在项目参考谱中登记用途与实物编号。</p>}
         {refs.map(r=><label key={r.key} className="ev-ref"><input type="checkbox" checked={selected.includes(r.key)}
           disabled={!selected.includes(r.key)&&targets.some(t=>t.cube===r.cube_id)}

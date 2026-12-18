@@ -8,7 +8,7 @@ def _directions(values):
     return values / np.maximum(np.linalg.norm(values, axis=-1, keepdims=True), 1e-10)
 
 
-def refine(ds, mask, blank, examples, minimum, check):
+def refine(ds, mask, blank, examples, minimum, check, *, reflectance):
     """Only remove pixels connected to the outer boundary, never grow a mask.
 
     A local outside ring is a comparison sample, not a background label. Require
@@ -38,6 +38,9 @@ def refine(ds, mask, blank, examples, minimum, check):
     # Average adjacent bands for boundary decisions only. Narrow spikes in
     # noisy dark pixels should not dominate the shape of a local superpixel.
     channels = ds.shape[2]
+    if not examples or any(len(r['curve']) != channels for r in examples):
+        from .references import fail
+        fail('修边图像与参考曲线的有效波段数不一致，请重新核对波段配置并冻结')
     bands = np.linspace(0, channels, min(channels, 16)+1, dtype=int)[:-1]
     widths = np.diff(np.append(bands, channels))
     valid = np.zeros(part.shape, bool)
@@ -47,7 +50,9 @@ def refine(ds, mask, blank, examples, minimum, check):
         check()
         end = min(start+step, b)
         block = ds.read_region(start, end, c, d)
-        valid[start-a:end-a] = valid_pixels(ds, block)
+        valid[start-a:end-a] = valid_pixels(ds, block, reflectance=reflectance)
+        if not reflectance:
+            block = block.astype(float, copy=False)
         raw[start-a:end-a] = np.add.reduceat(block, bands, axis=2) / widths
         del block
     interior &= valid
@@ -107,9 +112,9 @@ def refine(ds, mask, blank, examples, minimum, check):
     return result
 
 
-def apply(candidate, ds, blank, examples, minimum, check):
+def apply(candidate, ds, blank, examples, minimum, check, *, reflectance):
     before = decode_rle(candidate['rows'], blank.shape)
-    after = refine(ds, before, blank, examples, minimum, check)
+    after = refine(ds, before, blank, examples, minimum, check, reflectance=reflectance)
     removed = int(before.sum() - after.sum())
     if removed:
         rows = encode_rle(after)

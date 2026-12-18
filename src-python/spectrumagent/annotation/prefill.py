@@ -20,6 +20,12 @@ def label(job, candidate, folder):
             or candidate.get('parent_ref') or candidate.get('overlap') or not candidate['pixel_count']
             or job.get('statistics', {}).get('at_limit')):
         return None
+    if job.get('mode') == folders.SPECTRAL or job.get('folder_check'):
+        expected = job.get('folder_check')
+        if (not expected or not folder or folder.get('reason') or not folder.get('token')
+                or folder.get('batch_id') != expected['batch_id'] or folder.get('label_id') != expected['label_id']
+                or folders.spectral_reason(job, candidate)):
+            return None
     if folder:
         return folder['label_id'] if folder.get('token') and not folder.get('reason') else None
     if batch_safe(candidate) and matches_source(job, candidate):
@@ -32,7 +38,8 @@ def skip_distant(job, candidate):
     rec = candidate['recommendation']
     evidence = rec.get('reference') or {}
     params = evidence.get('params', {})
-    return (candidate['status'] == 'pending' and not job.get('model')
+    return (candidate['status'] == 'pending' and not job.get('model') and not job.get('folder_check')
+            and job.get('mode') != folders.SPECTRAL
             and not job.get('needs_refresh') and not job.get('reference_issue')
             and not job.get('statistics', {}).get('at_limit')
             and not candidate.get('overlap') and not rec.get('label_id')
@@ -59,7 +66,7 @@ def project(db, service, cube, state, timestamp, *, preview_cache=None):
     occupied = state.label_map != -1
     token = job['request'].get('reference_id')
     pending = [c for c in job['candidates'] if c['status'] in UNRESOLVED]
-    if pending and token:
+    if pending and token and not job.get('folder_check'):
         references.verify(service, db, cube, token, preview_cache=preview_cache)
         verify_joint(service.archive, db, job)
     if pending and job.get('model') and not token:
@@ -72,11 +79,13 @@ def project(db, service, cube, state, timestamp, *, preview_cache=None):
     for c in pending:
         guard_suggestion(job, c)
         proposal = folders.suggestion(job, c, info, occupied)
+        if job.get('folder_check') and not (proposal or {}).get('token'):
+            raise DataError('AUTO_PENDING', (proposal or {}).get('reason') or '仍有待核查或待修边区域，请先处理')
         if not proposal and skip_distant(job, c):
             c.update(status='rejected', reviewed_at=timestamp, reason='光谱角超过上限，未标注')
             continue
         key = label(job, c, proposal)
-        if not key or key not in state.label_ids or (token and references.foreground(
+        if not key or key not in state.label_ids or (token and not job.get('folder_check') and references.foreground(
                 db, cube, document['classes'], state.label_map, key)):
             raise DataError('AUTO_PENDING', '仍有未分类、冲突或需修边的区域，请先处理')
         mask = decode_rle(c['rows'], occupied.shape)
@@ -107,7 +116,7 @@ def project(db, service, cube, state, timestamp, *, preview_cache=None):
     inputs = [stored, state.document_json, original, decisions]
     binding = {}
     item, signature = inspect(db, service.sessions, cube, projected, binding,
-                              projection=(job, digest(inputs)))
+                              projection=(job, digest(inputs)), preview_cache=preview_cache)
     item.update(revision=state.revision, prefilled=len(decisions))
     return item, 'direct-'+signature, projected, job, binding['source']
 

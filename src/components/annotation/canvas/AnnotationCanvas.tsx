@@ -10,10 +10,11 @@ import { blockAction, blockBadge, decodeSegments, hitTest, isBlockClick, overlay
 import type { PendingBlockEdit } from '../block-edits.ts';
 import { polygonClick, polygonStartHit, POLYGON_VERTEX_RADIUS, type CanvasPosition } from './polygon.ts';
 import { drawReviewFocus } from './reviewFocus.ts';
+import { BrushStroke, paintSamples, type BandBrush } from './bandBrush.ts';
 
 export type PromptMode = 'point' | 'box' | 'doodle';
 type Layer = 'base' | 'superpixels' | 'candidates' | 'confirmed';
-type Frame = { layer: Layer; image: HTMLImageElement; focusBounds?: ReviewPreview['focus_bounds'] };
+type Frame = { layer: Layer; image: HTMLImageElement; png: Png; focusBounds?: ReviewPreview['focus_bounds'] };
 type Props = {
   shape: [number, number, number]; base: Preview | null; segmentation: Png | null; working: Working | null;
   segments: SegmentsMap | null; labels: Label[];
@@ -24,6 +25,8 @@ type Props = {
   samMode?: boolean;
   candidatePick?: boolean; onCandidatePick?(point: [number, number]): void;
   candidateOverlay?: ReviewPreview | null;
+  onBandRendered?(overlay: Png | null): void;
+  bandBrush?: BandBrush;
   adjusting?: boolean; overview?: boolean; focusRef?: string; focusBounds?: ReviewPreview['focus_bounds'];
   blockClicksEnabled?: boolean; pendingClicks?: readonly PendingBlockEdit[];
   draft: Geometry | null;
@@ -77,7 +80,7 @@ export default function AnnotationCanvas(props: Props) {
   const imageCache = useRef(new Map<string, HTMLImageElement>());
   const [points, setPoints] = useState<Pixel[]>([]);
   const drag = useRef<{ startX: number; startY: number; button: number; shiftKey: boolean;
-    view: Viewport; points: Pixel[]; pan: boolean; click: boolean } | null>(null);
+    view: Viewport; points: Pixel[]; pan: boolean; click: boolean; stroke?: BrushStroke } | null>(null);
   const [polygon, setPolygon] = useState<Pixel[]>([]);
   const [pointer, setPointer] = useState<Pixel | null>(null);
   const [cursorPosition, setCursorPosition] = useState<CanvasPosition | null>(null);
@@ -138,7 +141,8 @@ export default function AnnotationCanvas(props: Props) {
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { setPolygon([]); setPoints([]); setCursorPosition(null); drag.current = null; }, [tool, props.inspection]);
+  useEffect(() => { setPolygon([]); setPoints([]); setCursorPosition(null); drag.current = null; },
+    [tool, props.inspection, props.onBandRendered, props.bandBrush?.mode, props.bandBrush?.radius]);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,9 +162,9 @@ export default function AnnotationCanvas(props: Props) {
     const load = ({ layer, png, focusBounds }: typeof images[number]) => new Promise<Frame>((resolve, reject) => {
       const source = `data:image/png;base64,${png?.png_base64}`;
       const cached = imageCache.current.get(source);
-      if (cached) { nextCache.set(source, cached); resolve({ layer, image: cached, focusBounds }); return; }
+      if (cached) { nextCache.set(source, cached); resolve({ layer, image: cached, png, focusBounds }); return; }
       const image = new Image();
-      image.onload = () => { nextCache.set(source, image); resolve({ layer, image, focusBounds }); };
+      image.onload = () => { nextCache.set(source, image); resolve({ layer, image, png, focusBounds }); };
       image.onerror = () => reject(new Error(`${layer} 图层`));
       image.src = source;
     });
@@ -197,13 +201,16 @@ export default function AnnotationCanvas(props: Props) {
     if (node.width !== width) node.width = width;
     if (node.height !== height) node.height = height;
     const ctx = node.getContext('2d');
-    if (!ctx) { setError('Canvas 2D 不可用。'); return; }
+    if (!ctx) { setError('Canvas 2D 不可用。'); props.onBandRendered?.(null); return; }
+    const currentBand = props.onBandRendered && frames.some(frame => frame.layer === 'base' && frame.png === base);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width / ratio, height / ratio);
     ctx.save(); ctx.translate(viewport.x, viewport.y); ctx.scale(viewport.scale, viewport.scale);
     ctx.beginPath(); ctx.rect(0, 0, samples, lines); ctx.clip(); ctx.imageSmoothingEnabled = false;
     for (const frame of frames) {
       if (!visible[frame.layer]) continue;
+      if (props.bandBrush && frame.layer !== 'base') continue;
+      if (props.onBandRendered && (!currentBand || (frame.layer === 'candidates' && frame.png !== props.candidateOverlay))) continue;
       // Render the authoritative PNGs, including their backend hatch styles.
       // Do not infer a pixel mask or a label from image colors.
       ctx.globalAlpha = frame.layer === 'confirmed' ? 0.55 : 1;
@@ -212,6 +219,9 @@ export default function AnnotationCanvas(props: Props) {
       } else ctx.drawImage(frame.image, 0, 0, samples, lines);
     }
     ctx.globalAlpha = 1;
+    if (props.bandBrush && currentBand && visible.base) {
+      paintSamples(ctx, props.bandBrush, drag.current?.stroke, panHeld || drag.current?.pan ? null : pointer, viewport.scale);
+    }
     // This separate hatched layer acknowledges queued intentions immediately.
     // Confirmed pixels and statistics always come from the backend PNG/snapshot.
     if (hoverFrame) ctx.drawImage(hoverFrame.image, hoverFrame.x, hoverFrame.y);
@@ -243,6 +253,8 @@ export default function AnnotationCanvas(props: Props) {
       }
     }
     ctx.restore();
+    props.onBandRendered?.(!props.bandBrush && currentBand && visible.base && visible.candidates && !mappedBase.error
+      && frames.some(frame => frame.png === props.candidateOverlay) ? props.candidateOverlay ?? null : null);
     const focus = visible.candidates ? frames.find(frame => frame.focusBounds)?.focusBounds : null;
     if (focus) drawReviewFocus(ctx, focus, viewport, size);
     if (polygonDrawing) {
@@ -256,7 +268,7 @@ export default function AnnotationCanvas(props: Props) {
         ctx.strokeStyle = '#17242c'; ctx.lineWidth = 1.5; ctx.stroke();
       });
     }
-  }, [frames, visible, viewport, size, lines, samples, polygon, points, tool, prompt, props.draft, mappedBase, props.manualStretch, props.inspection, hoverFrame, pendingFrame, polygonDrawing, closingPolygon, cursorPosition, panHeld]);
+  }, [frames, visible, viewport, size, lines, samples, polygon, points, tool, prompt, props.draft, mappedBase, props.manualStretch, props.inspection, hoverFrame, pendingFrame, polygonDrawing, closingPolygon, cursorPosition, panHeld, base, props.candidateOverlay, props.onBandRendered, props.bandBrush, props.bandBrush && pointer]);
 
   const location = (event: { clientX: number; clientY: number }) => {
     const box = canvas.current!.getBoundingClientRect();
@@ -278,12 +290,25 @@ export default function AnnotationCanvas(props: Props) {
         onContextMenu={event => event.preventDefault()}
         onWheel={event => {
           event.preventDefault(); const { x, y } = location(event);
+          if (drag.current?.stroke) return;
           // Exponential wheel transform is a viewport operation, not a model parameter.
           setViewport(previous => zoomAt(previous, x, y, Math.exp(-event.deltaY / Math.max(size.height, 1))));
         }}
         onPointerDown={event => {
+          if (props.bandBrush && (!event.isPrimary || drag.current)) return;
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples);
           const pan = panHeld || event.button === 1;
+          if (!pan && props.bandBrush) {
+            if (!p || disabled || event.button !== 0 || !visible.base || mappedBase.error ||
+                !frames.some(frame => frame.layer === 'base' && frame.png === base)) return;
+            const stroke = new BrushStroke(props.bandBrush, samples, lines);
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { startX: x, startY: y, button: 0, shiftKey: false,
+              view: viewport, points: [], pan: false, click: false, stroke };
+            props.bandBrush.begin();
+            stroke.extend(p); setPointer(p);
+            return;
+          }
           const click = (props.candidatePick || tool === 'click') && props.inspection === 'edit';
           const closing = polygonDrawing && polygonStartHit(polygon, { x, y }, viewport);
           if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || (!p && !closing) || (event.button !== 0 && !((click || (props.samMode && tool === 'diffuse')) && event.button === 2)))) return;
@@ -294,10 +319,12 @@ export default function AnnotationCanvas(props: Props) {
           if (!pan && !click && !polygonDrawing && p) setPoints([p]);
         }}
         onPointerMove={event => {
+          if (props.bandBrush && !event.isPrimary) return;
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples); setPointer(p);
           if (polygonDrawing) setCursorPosition({ x, y });
           const current = drag.current;
           if (!current) return;
+          if (current.stroke) { current.stroke.extend(p); return; }
           if (current.pan) { setViewport({ ...current.view, x: current.view.x + x - current.startX, y: current.view.y + y - current.startY }); return; }
           if (current.click) {
             const moved = !isBlockClick(current.startX, current.startY, x, y);
@@ -311,9 +338,16 @@ export default function AnnotationCanvas(props: Props) {
           }
         }}
         onPointerUp={event => {
+          if (props.bandBrush && !event.isPrimary) return;
           const current = drag.current; drag.current = null; setPoints([]);
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           if (!current || current.pan || (props.inspection === 'edit' && disabled && !(current.click && props.blockClicksEnabled))) return;
+          if (current.stroke) {
+            const { x, y } = location(event);
+            current.stroke.extend(imagePoint(x, y, viewport, lines, samples));
+            props.bandBrush?.commit(current.stroke);
+            return;
+          }
           if (polygonDrawing) {
             const position = location(event);
             if (!isBlockClick(current.startX, current.startY, position.x, position.y)) return;
@@ -353,6 +387,9 @@ export default function AnnotationCanvas(props: Props) {
           if (prompt === 'box') { props.onSeed({ box: boxFromPoints(first, last) }); return; }
           props.onSeed({ point: last }, props.samMode && current.button === 2, current.shiftKey);
         }}
+        onLostPointerCapture={() => {
+          if (drag.current?.stroke) { drag.current = null; setPoints([]); }
+        }}
         onPointerCancel={() => { drag.current = null; setPoints([]); }}
         onPointerLeave={() => { setPointer(null); setCursorPosition(null); }} />
       {!base && <p className="annotation-canvas-empty">正在读取底图…</p>}
@@ -361,6 +398,9 @@ export default function AnnotationCanvas(props: Props) {
       <span>{pointer ? `像素 [行 ${pointer[0]}, 列 ${pointer[1]}]` : '移入画布查看坐标'}</span>
       {hoverId !== null && props.segments && working && <span>{blockBadge(hoverId, props.segments.counts, working.blocks, props.labels)}</span>}
       <span>滚轮缩放 · 空格/中键平移</span>
+      {props.bandBrush && <span>{!visible.base ? '请打开底图' :
+        props.bandBrush.mode === 'erase' ? '擦除采样' : props.bandBrush.mode === 'target' ? '目标采样' : '背景采样'} · 掩码暂隐藏</span>}
+      {props.onBandRendered && !props.bandBrush && (!visible.base || !visible.candidates) && <span>请打开底图和候选高亮后应用选区</span>}
       {props.inspection !== 'edit' && <span>{props.inspection === 'point' ? '单击只读光谱；不编辑标注' : '拖框读取左闭右开区域均值谱；不编辑标注'}</span>}
       {polygonDrawing && <><span>{closingPolygon ? '点击起点，闭合多边形' : '逐点单击，点击黄色起点闭合'}</span><button disabled={!polygon.length} onClick={() => setPolygon([])}>取消绘制</button></>}
       {props.inspection === 'edit' && tool === 'erase' && <span>橡皮：拖框擦除；单击擦除一个像素</span>}

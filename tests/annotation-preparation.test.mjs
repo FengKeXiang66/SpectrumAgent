@@ -218,9 +218,40 @@ test('one panel previews selected folders, carries advanced settings and starts 
     assert.deepEqual(applies,[{...previews[0],preview_token:'safe'}]);
     assert.deepEqual(starts[0].cube_ids,['one']);
     assert.equal(starts[0].folder_batch,'batch');
+    assert.equal(starts[0].inner_dark,undefined);
     assert.equal(starts[0].sam.edge_trim_radius,2);
     assert.equal(starts[0].sam.points_per_side,16);
     assert.equal(starts[0].sam.min_pixels,64);
+  }finally{ui.close();}
+});
+
+test('inner ring extraction is opt-in and can replace an unreviewed folder contour',async()=>{
+  const starts=[];
+  const ui=harness({
+    read:async()=>({status:'empty',items:[]}),
+    references:async()=>({rows:[],quick_status:{one:'saved',two:'pending'},folder_directories:{two:'fertile'},
+      folder_scope:{project_id:'project',root:'eggs',mode:'prefill',cube_ids:['two'],
+        rules:[{directory:'fertile',name:'fertile',same_class:true}]}}),
+    importTreePreview:async()=>({matched:1,changes:[],candidates:[],preview_token:'safe'}),
+    importTreeApply:async()=>({batch_id:'batch'}),
+    start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
+  },'L2');
+  const toggle=async(text,checked)=>{
+    const label=ui.nodes.find(n=>n.type==='label' && String(n.props.children).includes(text));
+    label.props.children[0].props.onChange({target:{checked}});
+    await ui.flush();
+  };
+  try{
+    await ui.flush();
+    assert.ok(!ui.text.includes('只标亮环内的暗区'));
+    await toggle('每张图只有一个目标',true);
+    await toggle('只标亮环内的暗区',true);
+    await new Promise(resolve=>setTimeout(resolve,220));await ui.flush();
+    assert.ok(!ui.text.includes('搜索密度'));
+    ui.button('开始自动标注 1 张').props.onClick();await ui.flush();
+    assert.equal(starts[0].single_object,true);
+    assert.equal(starts[0].inner_dark,true);
+    assert.deepEqual(starts[0].cube_ids,['two']);
   }finally{ui.close();}
 });
 
@@ -233,7 +264,7 @@ test('manual samples share scope and freeze only after explicit authorization',a
     references:async(_,body)=>{
       if(body.action==='catalog')return {rows,quick_status:{one:'saved',two:'pending'}};
       calls.push(body);
-      return {preview:'frozen'};
+      return {preview:'frozen',examples:rows};
     },
     start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
   },'L2');

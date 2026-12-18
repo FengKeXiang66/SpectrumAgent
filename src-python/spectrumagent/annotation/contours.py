@@ -1,4 +1,4 @@
-"""Raw SAM masks are private to SQLite and independent of category predictions."""
+"""Raw masks are private to SQLite and independent of category predictions."""
 import base64
 import json
 import zlib
@@ -101,6 +101,10 @@ def serialize(items, shape, density, check, search_key):
             return None
         encoded.append(dict(area=int(mask.sum()), bits=bits, predicted_iou=item.get('predicted_iou'),
                             stability_score=item.get('stability_score')))
+        if item.get('bright_edge'):
+            encoded[-1]['bright_edge'] = True
+        if item.get('evidence'):
+            encoded[-1]['evidence'] = item['evidence']
     payload = json.dumps(dict(search_key=search_key, shape=shape, items=encoded, density=density),
                          allow_nan=False, separators=(',', ':')).encode()
     return payload if len(payload) <= CACHE_LIMIT else None
@@ -120,7 +124,10 @@ def _payload(db, cube, ref):
     return row[0]
 
 
-def cache_issue(db, cube, job):
+def cache_issue(db, cube, job, *, refreshing=False):
+    from . import schemes
+    if not refreshing and schemes.stale(db, cube, job):
+        return schemes.CHANGED
     if job.get('needs_refresh'):
         return job['needs_refresh']
     # A fresh generation can exceed the cache budget. Its self-contained
@@ -162,10 +169,71 @@ def invalid_shape(mask, shape):
         return 'strip'
 
 
-def filter_masks(items, blank, request, check, previous=(), references=None):
+def clear_foreground(rgb, border, mask):
+    center = np.median(rgb[mask].astype(float), axis=0)
+    distance = np.linalg.norm(center-border)
+    return bool(np.isfinite(distance) and distance > .025*max(np.linalg.norm(border), 1e-10))
+
+
+def _solid_component(mask, enclosed):
+    """Remove thin protrusions and keep a solid silhouette, including its centre."""
+    from scipy import ndimage as ndi
+    filled = ndi.binary_fill_holes(mask)
+    if enclosed:
+        # A surrounding background mask can be the only complete boundary.
+        filled &= ~mask
+    size = 2 * (min(mask.shape) // 140) + 1
+    if size > 1:
+        filled = ndi.maximum_filter(ndi.minimum_filter(filled, size), size)
+    labels, count = ndi.label(filled)
+    if not count:
+        return None
+    component = np.bincount(labels.ravel())[1:].argmax() + 1
+    return ndi.binary_fill_holes(labels == component)
+
+
+def single_subject(items, view, minimum, check):
+    """Rank full silhouettes before SAM duplicate suppression. No class inputs."""
+    rgb, border = view
+    h, w = rgb.shape[:2]
+    best = None
+    for index, item in enumerate(items):
+        check()
+        if not ((item.get('predicted_iou') or 0) >= .8 and (item.get('stability_score') or 0) >= .85):
+            continue
+        mask = decode(item, (h, w))
+        if mask.shape != (h, w):
+            raise DataError('AUTO_MASK_SHAPE', '分割结果尺寸不符，请重新生成')
+        edge = np.concatenate((mask[0], mask[-1], mask[1:-1,0], mask[1:-1,-1])).mean()
+        enclosed = edge >= .5 or (edge >= .15 and mask.mean() >= .5)
+        body = _solid_component(mask, enclosed)
+        if body is None:
+            continue
+        area = int(body.sum())
+        if not max(minimum, .02*h*w) <= area <= .85*h*w:
+            continue
+        ys, xs = np.flatnonzero(body.any(axis=1)), np.flatnonzero(body.any(axis=0))
+        height, width = int(ys[-1]-ys[0]+1), int(xs[-1]-xs[0]+1)
+        aspect = min(height, width) / max(height, width)
+        fill = area / (height*width)
+        if aspect < .45 or fill < .5 or (height == h and width == w):
+            continue
+        # Prefer the whole compact object over an inner patch or edge strip.
+        offset = np.hypot((ys[0]+ys[-1]+1)/h-1, (xs[0]+xs[-1]+1)/w-1)
+        score = area * aspect * fill / (1+offset)
+        if enclosed:
+            score *= .8  # Prefer a direct outline when both enclose the same object.
+        if (best is None or score > best[0]) and clear_foreground(rgb, border, body):
+            best = score, dict(index=index, enclosed=bool(enclosed)), body
+    return best[1:] if best else (None, None)
+
+
+def filter_masks(items, blank, request, check, previous=(), references=None, *,
+                 background_view=None, background_indices=(), single_object=False, subject=None):
     """Largest first. Keep decided candidates immutable, including manual subdivisions."""
     stats = dict(density=request.points_per_side, raw=len(items), small=0, large=0, strip=0,
                  duplicate=0, covered=0, overlap=0, unprocessed=0)
+    excluded = set(background_indices)
     refs = references if references is not None else {}
     refs.update({str(c['mask_index']): c['candidate_ref'] for c in previous if 'mask_index' in c})
     fixed = [c for c in previous if c['status'] != 'pending' or c.get('parent_ref')]
@@ -192,14 +260,32 @@ def filter_masks(items, blank, request, check, previous=(), references=None):
     def area(pair):
         item = pair[1]
         return item['area'] if 'area' in item else int(decode(item, blank.shape).sum())
-    order = sorted(enumerate(items), key=area, reverse=True)
+    body = None
+    if single_object and background_view is not None and not fixed and blank.all():
+        subject, body = single_subject(items, background_view, request.min_pixels, check)
+        if subject is None:
+            stats['subject_missing'] = True
+    if subject is not None:
+        index = subject['index']
+        order = [(index, items[index])]
+        stats.update(subject=subject, skipped_masks=len(items)-1)
+        if body is None:  # Replay the same selection on manual edit or undo.
+            body = decode(items[index], blank.shape)
+            if not (subject.get('inner_dark') or subject.get('index_mask')):
+                body = _solid_component(body, subject['enclosed'])
+            if body is None:
+                raise DataError('AUTO_CACHE_MISSING', CACHE_MISSING)
+    else:
+        order = sorted(enumerate(items), key=area, reverse=True)
     runs = 0
     for position, (index, item) in enumerate(order):
         check()
+        if index in excluded and index not in fixed_ids:
+            continue
         if len(candidates) >= LIMIT:
             stats['unprocessed'] = sum(i not in fixed_ids for i, _ in order[position:])
             break
-        mask = decode(item, blank.shape)
+        mask = body if body is not None else decode(item, blank.shape)
         reason = invalid_shape(mask, blank.shape)
         if reason:
             stats[reason] += 1
@@ -216,6 +302,14 @@ def filter_masks(items, blank, request, check, previous=(), references=None):
         if pixels < request.min_pixels:
             stats['covered' if trimmed.sum() >= request.min_pixels else 'small'] += 1
             continue
+        area_fraction = float(mask.mean())
+        border_fraction = float(np.concatenate((mask[0], mask[-1], mask[1:-1,0], mask[1:-1,-1])).mean())
+        # Background must never claim pixels, including in the 85% duplicate
+        # filter. Keep the raw index so undo can replay the same decision.
+        if body is None and background_view is not None and (area_fraction >= .5 or border_fraction >= .5
+                or not clear_foreground(*background_view, core)):
+            excluded.add(index)
+            continue
         overlap = np.bincount(owners[core])[1:]
         if overlap.size and overlap.max() >= pixels*.85:
             stats['duplicate'] += 1
@@ -228,7 +322,6 @@ def filter_masks(items, blank, request, check, previous=(), references=None):
                         and overlap[i] and not previous_item.get('parent_ref')):
                     previous_item['overlap'] = True
         owners[core] = index+1
-        border = np.concatenate((mask[0], mask[-1], mask[1:-1,0], mask[1:-1,-1]))
         rows, original = encode_rle(core), encode_rle(mask)
         runs += len(rows)+len(original)
         if runs > 200000:
@@ -237,11 +330,18 @@ def filter_masks(items, blank, request, check, previous=(), references=None):
             mask_index=index, status='pending', rows=rows, original_rows=original, pixel_count=pixels,
             predicted_iou=item.get('predicted_iou'), stability_score=item.get('stability_score'),
             edge_trim=trim_summary(mask, trimmed, request.edge_trim_radius),
-            area_fraction=float(mask.mean()), border_fraction=float(border.mean()), overlap=bool(overlap.size)))
+            area_fraction=area_fraction, border_fraction=border_fraction, overlap=bool(overlap.size)))
+        if subject is not None:
+            candidates[-1]['subject'] = subject
+        if item.get('evidence'):
+            candidates[-1]['segmentation_evidence'] = item['evidence']
     # Reuse stable ordering as well as references. Undo targets the same logical candidate.
     old_order = {ref: i for i, ref in enumerate(refs.values())}
     for c in previous:
         old_order.setdefault(c['candidate_ref'], len(old_order))
     candidates.sort(key=lambda c: old_order.get(c['candidate_ref'], len(old_order)))
     stats['at_limit'] = len(candidates) >= LIMIT
+    if background_view is not None or excluded:
+        stats['background_indices'] = sorted(excluded)
+        stats['background_removed'] = len(excluded)
     return candidates, stats

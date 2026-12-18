@@ -74,6 +74,11 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
   // The only annotation invoke in the frontend. No URL/port/token parameters.
   const forward = <T>(request: AnnotationRequest) => send<T>('annotations_forward', { request });
   return {
+    bandInfo: (id, project_id) => forward({ op: 'band_selection', id, body: { action: 'info', project_id } }),
+    bandAnalysis: (id, body) => forward({ op: 'band_selection', id, body }),
+    bandReuse: (id, body) => forward({ op: 'band_selection', id, body: { ...body, action: 'reuse' } }),
+    bandPreview: (id, body) => forward({ op: 'band_selection', id, body: { ...body, action: 'preview' } }),
+    bandApply: (id, body) => forward({ op: 'band_selection', id, body: { ...body, action: 'apply' } }),
     samStatus: () => forward({ op: 'sam_status' }),
     samView: (id, body) => forward({ op: 'sam_view', id, body: { ...body, bands: [...body.bands] } }),
     samPredict: (id, body) => forward({ op: 'sam_predict', id, body }),
@@ -101,7 +106,7 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
 }
 export const annotations = annotationClient();
 
-export type SummaryItem = { cube_id: string; filename: string; issues: string[]; revision: number;
+export type SummaryItem = { cube_id: string; filename: string; issues: string[]; revision: number; spectral_warning?:string;
   overwrite: boolean; classes: Record<string, number>; regions: number; ignored: string[]; uncertain: number };
 export type SaveSummary = { operation: string | null; items: SummaryItem[] };
 export type SaveReceipt = { cube_id: string; saved?: import('./types.ts').Saved; error?: string };

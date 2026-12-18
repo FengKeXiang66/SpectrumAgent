@@ -15,7 +15,41 @@ export type LabelBody =
   | { project_id: string; code: string; name: string; tree_path: string; color_hex: string; shortcut_key?: number | null; is_background?: boolean }
   | { project_id: string; schema: SchemaInput }
   | { project_id: string; name: string; color_hex: string };
+export type BandInfo = {
+  configuration: string; revision: number; indices: number[]; unit: string | null; reading: string;
+  mode?: 'raw_dn' | 'scaled'; scale?: number;
+};
+export type BandParameters = {
+  band: number; polarity: 'bright' | 'dark'; threshold: number | null;
+  min_area: number; fill: boolean; picks: Pixel[];
+};
+export type BandOrigin = { cube_id: string; configuration: string };
+export type Representative = BandOrigin & { token: string };
+export type SampleRun = [number, number, number]; // row, start column, signed length (+ target, - background)
+type BandContext = { project_id: string; configuration: string };
+export type BandRequest = BandContext & { revision: number; params: BandParameters; origins?: BandOrigin[] };
+export type BandAnalysis = BandContext & (
+  | { action: 'recommend'; runs: SampleRun[]; retained: string[] }
+  | { action: 'compare'; representatives: Representative[] }
+);
+export type BandReuse = BandContext & { origins: BandOrigin[]; band: number };
+export type BandRanking = {
+  images: number; token?: string; notes: string[];
+  valid_range: { target: [number, number]; background: [number, number] } | null;
+  candidates: {
+    band: number; polarity: BandParameters['polarity']; score: number; target: number; background: number;
+    contrast: number; neighbors: number; stability: number;
+  }[];
+};
+export type BandApply = BandRequest & { token: string; label_id: string };
+export type BandPreview = {
+  overlay: Png; token: string | null; threshold: number; low: number; high: number;
+  valid: number; components: number; kept: number; pixels: number; available: number; overlap: number; missed: boolean;
+};
 export type AnnotationRequest =
+  | { op: 'band_selection'; id: string; body: { action: 'info'; project_id: string }
+      | BandAnalysis | ({ action: 'reuse' } & BandReuse)
+      | ({ action: 'preview' } & BandRequest) | ({ action: 'apply' } & BandApply) }
   | { op: 'sam_status' }
   | { op: 'sam_view'; id: string; body: SamView }
   | { op: 'sam_predict'; id: string; body: { view_ref: string; revision: number; prompt: SamPrompt; edge_trim_radius?: number } }
@@ -46,7 +80,7 @@ export type LabelPatch = { name?: string; color_hex?: string; shortcut_key?: num
 export type MergeLabels = { source_id: string; target_id: string };
 export type FolderRule = {directory:string; name?:string; label_id?:string; exclude?:boolean; same_class?:boolean};
 export type ImportTreeScope = { project_id:string; root:string; depth?:number; cube_ids:string[];
-  mode?:'image'|'prefill'; rules?:FolderRule[] };
+  mode?:'image'|'prefill'|'folder_spectral'; rules?:FolderRule[] };
 export type ImportTreeCandidate = {directory:string; code:string; name:string; color_hex:string; sample_count:number;
   cube_ids:string[]; reuse:boolean; label_id:string|null; reason:string; conflict:string; metadata:string[];
   other_labels:number; prefill_allowed:boolean; same_class:boolean};
@@ -158,6 +192,11 @@ export type LabelSchemaRow = { id: string; project_id: string; name: string; tre
   unit: string | null; config: Json; created_at: string };
 export type LabelSchema = LabelSchemaRow & { labels: Label[] };
 export type AnnotationApi = {
+  bandInfo(id: string, projectId: string): Promise<BandInfo>;
+  bandAnalysis(id: string, body: BandAnalysis): Promise<BandRanking>;
+  bandReuse(id: string, body: BandReuse): Promise<{ compatible: boolean }>;
+  bandPreview(id: string, body: BandRequest): Promise<BandPreview>;
+  bandApply(id: string, body: BandApply): Promise<{ applied: number }>;
   samStatus(): Promise<SamStatus>;
   samView(id: string, body: SamView): Promise<{ view_ref: string; device: string; elapsed_seconds: number }>;
   samPredict(id: string, body: { view_ref: string; revision: number; prompt: SamPrompt; edge_trim_radius?: number }): Promise<{ candidate_ref: string; revision: number; elapsed_seconds: number }>;

@@ -24,10 +24,19 @@ from spectrumagent.data import DataError, SpectrumDataSet
 from spectrumagent.data.readers import BinaryReader, FallbackEnviReader, open_envi
 from spectrumagent.data.readers.header import EXTENSIONS, classic, key_name, read_text
 from spectrumagent.data.readers.binary import json_object
+from spectrumagent.data.readers.measurement import legacy_metadata
+from .measurements import apply_declaration
 from .schemas import DatasetRecord, ImportReceipt, ImportResponse, ImportSummary
 from .relink import source_signature
 
 _DATASET = TypeAdapter(SpectrumDataSet)
+
+
+def stored_view(dataset, declaration):
+    # Only update the response object, after any ledger writes are complete.
+    dataset.metadata.update(legacy_metadata(dataset.metadata))
+    apply_declaration(dataset, declaration)
+    return dataset
 
 
 def safe_name(value):
@@ -50,7 +59,7 @@ def display_names(rows):
         if counts[name] == 1:
             result[identifier] = name
             continue
-        mode = "原始 DN" if raw else "反射率"
+        mode = "原始 DN" if raw else "数值缩放"
         key = (name, mode)
         index = next_suffix.get(key, 1)
         label = f"{name}（{mode}）" if index == 1 else f"{name}（{mode} #{index}）"
@@ -136,6 +145,13 @@ class DatasetRegistry:
             db.execute("""CREATE TABLE IF NOT EXISTS dataset_source_signature (
                 cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
                 signature TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dataset_measurement (
+                cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL, header_key TEXT NOT NULL, payload TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dataset_band_selection (
+                cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL, source_hash TEXT NOT NULL, axis_hash TEXT NOT NULL,
+                indices TEXT NOT NULL)""")
         from backend.paths import AppPaths
         from spectrumagent.storage.recycle import RecycleStore
         self.recycle = RecycleStore(self, AppPaths(self.storage_guard.root))
@@ -256,31 +272,41 @@ class DatasetRegistry:
                 rows = db.execute("SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid", (projects.current(db),)).fetchall()
                 names = display_names((identifier, json.loads(payload).get("name"), mode)
                                       for identifier, payload, mode in rows)
-            records = [DatasetRecord(id=identifier, dataset=dataset, existing=existing,
+            declarations = {cube: (revision, key, payload) for cube, revision, key, payload in db.execute(
+                'SELECT m.cube_id,m.revision,m.header_key,m.payload FROM dataset_measurement m '
+                'JOIN dataset_registry d ON d.id=m.cube_id WHERE d.project_id=?', (projects.current(db),))}
+            records = [DatasetRecord(id=identifier, dataset=stored_view(dataset, declarations.get(identifier)), existing=existing,
                                      display_name=names[identifier])
                        for identifier, dataset, existing in records]
             if result == 'batch':
                 return records
             batch_records = {str(record.id): record for record in records}
             all_records = [batch_records.get(identifier) or DatasetRecord(id=identifier,
-                                         dataset=_DATASET.validate_json(payload),
+                                         dataset=stored_view(_DATASET.validate_json(payload), declarations.get(identifier)),
                                          existing=True, display_name=names[identifier])
                            for identifier, payload, _ in rows]
         existing = sum(r.existing for r in records)
         return ImportResponse(datasets=records, all_datasets=all_records,
                               summary=ImportSummary(total=len(records), imported=len(records)-existing, existing=existing))
 
-    def get(self, identifier):
+    def _lookup(self, identifier, db=None):
+        if db is None:
+            with connect_database(self.database) as connection:
+                connection.execute('BEGIN')
+                return self._lookup(identifier, connection)
         cube = str(identifier)
-        with connect_database(self.database) as db:
-            # Verify ownership and fetch metadata in the same read snapshot.
-            db.execute('BEGIN')
-            projects.require(db, 'cube', cube)
-            self.recycle.coordinator.check(cube)
-            row = db.execute("SELECT payload,raw FROM dataset_registry WHERE id=?", (cube,)).fetchone()
+        projects.require(db, 'cube', cube)
+        self.recycle.coordinator.check(cube)
+        row = db.execute("""SELECT d.payload,d.raw,m.revision,m.header_key,m.payload
+            FROM dataset_registry d LEFT JOIN dataset_measurement m ON m.cube_id=d.id
+            WHERE d.id=? AND d.project_id=?""", (cube, projects.current(db))).fetchone()
         if row is None:
             raise DataError("DATASET_NOT_FOUND", "数据集不存在", id=str(identifier))
-        return _DATASET.validate_json(row[0]), bool(row[1])
+        return _DATASET.validate_json(row[0]), bool(row[1]), row[2:] if row[2] is not None else None
+
+    def get(self, identifier):
+        stored, raw, declaration = self._lookup(identifier)
+        return stored_view(stored, declaration), raw
 
     @staticmethod
     def _labels(db):
@@ -297,15 +323,11 @@ class DatasetRegistry:
         cube = str(identifier)
         with connect_database(self.database) as db:
             db.execute('BEGIN')
-            projects.require(db, 'cube', cube)
-            self.recycle.coordinator.check(cube)
-            row = db.execute("SELECT payload,raw FROM dataset_registry WHERE project_id=? AND id=?",
-                             (projects.current(db), cube)).fetchone()
-            if row is None:
-                raise DataError("DATASET_NOT_FOUND", "数据集不存在", id=cube)
+            dataset, raw, declaration = self._lookup(identifier, db)
             labels = self._labels(db)
-        dataset = _DATASET.validate_json(row[0])
-        self._read_stored(dataset, bool(row[1]))
+        current = self._read_stored(dataset, raw)
+        apply_declaration(current, declaration)
+        dataset = replace(dataset, metadata=current.metadata)
         return DatasetRecord(id=identifier, dataset=dataset, existing=True, display_name=display_names(labels)[cube])
 
     def record(self, identifier):
@@ -313,10 +335,12 @@ class DatasetRegistry:
         return DatasetRecord(id=identifier, dataset=dataset, existing=True,
                              display_name=self.display_names()[str(identifier)])
 
-    def readable(self, identifier, raw=None):
-        stored, default = self.get(identifier)
+    def readable(self, identifier, raw=None, *, db=None):
+        stored, default, declaration = self._lookup(identifier, db)
         mode = default if raw is None else raw
-        return self._read_stored(stored, mode), mode
+        current = self._read_stored(stored, mode)
+        apply_declaration(current, declaration)
+        return current, mode
 
     @staticmethod
     def _read_stored(stored, mode):
