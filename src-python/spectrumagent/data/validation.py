@@ -124,6 +124,8 @@ def safe_error(error):
     if error.code == 'STUDY_PREPARE_INVALID':
         return {**result, 'detail': error.payload.detail}
     state_messages = {
+        'INSUFFICIENT_CLASSES': '分类训练至少需要两个不同的前景类别，请补充标注或检查目标列。',
+        'EXPERIMENT_BUSY': '后台任务正在运行，请等待任务结束或使用任务卡取消。',
         'EXPERIMENT_DRAFT_REQUIRED': '当前没有训练方案。请先新建方案或打开已归档的实验。',
         'STUDY_RUNNING': '后台寻优正在运行，请在寻优任务卡点击“取消寻优”。',
         'INFERENCE_RUNNING': '后台推理正在运行，请在推理任务卡点击“取消推理”。',

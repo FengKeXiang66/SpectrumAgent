@@ -152,8 +152,8 @@ class DatasetIntake:
             choice = None
         if command:
             return self.generate(machine, content, command[1], state, command=command)
-        if state and state['imported_ids'] and text in {'进入预处理', '开始预处理', '进入标注', '下一步进入标注',
-                '配置预处理与训练', '进入人工标注', '开始人工标注', '开始数据标注', '下一步进入人工标注', '下一步：超像素人工标注'}:
+        if state and state['imported_ids'] and text in {'开始预处理', '进入标注', '下一步进入标注',
+                '进入人工标注', '开始人工标注', '开始数据标注', '下一步进入人工标注', '下一步：超像素人工标注'}:
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if csv_request:
             return None  # Let the main loop inspect the CSV.

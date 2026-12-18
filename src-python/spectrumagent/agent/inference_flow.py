@@ -1,12 +1,10 @@
 """Native tool interpretation with an explicit, separate inference confirmation."""
 import json
 from time import perf_counter_ns
-from pathlib import Path
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
-from spectrumagent.experiments.conversation import PATHS
-from spectrumagent.experiments.inference_dialogue import CONFIRM, CANCEL, QUERY, PROBE, PROBE_ACTIONS, INLINE_PREFIX, NEW
+from spectrumagent.experiments.inference_dialogue import CONFIRM
 from .execution import RequestCancelled
 
 PROMPT = """连续回归仅支持 CSV、MAT、NPZ 无标签推理，不做整图染色，不计算无真值的 R² 或 RMSE。
@@ -65,6 +63,13 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
     try:
         prior_document = (dialogue.read(owner) or {}).get('document',{})
         row = store.new_round(owner,content,[],'running')
+        if kind == 'inference_cancel':
+            if dialogue.cancel_draft(owner):
+                yield machine._step_event(store.add_step(row, 'experiments.inference_draft_cancelled', {}, 'ok', {}, 0))
+                yield from finish('已退出未提交的推理草稿。', outcome='cancelled')
+            else:
+                yield from finish('当前没有待取消的推理草稿。')
+            return
         if kind == 'inference_from_csv':
             control = getattr(machine,'control',None)
             if control is not None:
@@ -73,10 +78,9 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
             dialogue.prepare_csv(owner, ui_action['table_id'], ui_action.get('model_id'), check=control.check if control else None)
             yield from present()
             return
-        probe_text = content.strip(' 。！!') if not ui_action else ''
-        if kind == 'inference_adjust' or probe_text.startswith(INLINE_PREFIX):
+        if kind == 'inference_adjust':
             try:
-                payload = {key: value for key, value in ui_action.items() if key != 'kind'} if ui_action else probe_text[len(INLINE_PREFIX):]
+                payload = {key: value for key, value in ui_action.items() if key != 'kind'}
                 dialogue.apply_inline(owner, payload)
             except DataError as error:
                 from spectrumagent.data.validation import parameter_answer
@@ -91,28 +95,17 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
                 return
             yield from present()
             return
-        probe = PROBE.fullmatch(probe_text) if not ui_action else None
-        if probe or probe_action == 'probe':
-            match = PATHS.fullmatch(probe[1]) if probe and probe[1] else None
-            if probe and probe[1] and not match:
-                yield from finish('可直接回复“探查前景”，或附上本批某幅样本图的完整路径。',True)
-                return
-            sample = Path(match['quoted'] or match['bare']) if match else None
-            result = dialogue.probe(owner, sample, revision=revision)
+        if probe_action == 'probe':
+            result = dialogue.probe(owner, revision=revision)
             yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',{'foreground_probe':True},0))
             view = dialogue.view(owner,structured=True,previous_document=prior_document)
             view['presentation']['todo'] = '请审阅新探查的建议。可采用建议、微调或关闭前景筛选。'
             yield from card_step(view)
             yield from finish(dialogue.probe_text(result),True)
             return
-        if probe_action in {'adopt', 'disable'} or probe_text in PROBE_ACTIONS:
-            dialogue.apply_probe(owner, probe_action == 'adopt' or probe_text == '采用前景建议', revision=revision)
+        if probe_action in {'adopt', 'disable'}:
+            dialogue.apply_probe(owner, probe_action == 'adopt', revision=revision)
             yield from present()
-            return
-        if not ui_action and CANCEL.fullmatch(content.strip()):
-            dialogue.cancel(owner)
-            yield machine._step_event(store.add_step(row, 'experiments.inference_draft_cancelled', {}, 'ok', {}, 0))
-            yield from finish('已取消推理草稿或请求取消后台推理，后台任务在批次边界停止；已有产物保留。',outcome='cancelled')
             return
         if kind == 'inference_confirm' or not ui_action and CONFIRM.fullmatch(content.strip()):
             started = perf_counter_ns()
@@ -131,7 +124,7 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
             yield machine._step_event(step)
             yield from finish('推理任务已受理，请查看任务卡的进度和分类结果。停止对话不等于取消推理；不重新训练模型。',outcome='working')
             return
-        if kind == 'inference_view_latest' or not ui_action and QUERY.fullmatch(content.strip()):
+        if kind == 'inference_view_latest':
             with dialogue.lock, connect_database(dialogue.database) as db:
                 db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))
             draft = dialogue.read(owner)
@@ -155,18 +148,6 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
                 return
             prior_document = {}
             note = '已新建草稿。请补充暂存请求的输入选择和参数后继续。\n' if staged else ''
-            yield from present(note)
-            return
-        if new := NEW.fullmatch(content.strip()):
-            try:
-                staged = dialogue.restart(owner, int(new[1]) if new[1] else None, new[2])
-                if staged:
-                    dialogue.capture(owner, staged)
-            except DataError as error:
-                yield from finish(error.payload.detail, True)
-                return
-            prior_document = {}
-            note = '请核对暂存的输入并补齐缺失参数。\n' if staged else ''
             yield from present(note)
             return
         raise DataError('INVALID_REQUEST', '无法识别该推理快捷操作。')

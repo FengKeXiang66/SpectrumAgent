@@ -150,7 +150,8 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
     events = list(machine_for(application, owner, model).message(content='2、4测试，其他用来训练'))
     assert any(kind=='step' and data['tool']=='experiments.workspace_split' and data['status']=='ok' for kind,data in events),events
     assert not any(kind=='step' and data['tool']=='experiments.group_split' for kind,data in events)
-    draft = json.loads(model.requests[0][0][1]['content'])['experiment_draft']
+    draft = next(json.loads(m['content'])['experiment_draft'] for m in model.requests[0][0]
+                 if m['role'] == 'system' and m['content'].startswith('{"experiment_draft":'))
     assert [row['number'] for row in draft['workspace_selection']] == list(range(1,7))
     assert {key for row in draft['workspace_selection'] for key in row} == {'number','class_counts','role'}
     assert events[-1][0] == 'clarify', events
@@ -189,7 +190,7 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
         identifier = dialogue.study.latest(owner)['study_id']
         result = until(dialogue.study, owner, identifier)
         assert result['status'] == 'succeeded', result
-    chat(application, owner, '采用推荐方案新建正式训练')
+    chat(application, owner, '采用推荐方案新建正式训练', tool('experiments.study_adopt', {}))
     assert dialogue.tasks.latest(owner) is None
     events = chat(application, owner, '确认执行')
     assert dialogue.tasks.latest(owner), events
@@ -230,9 +231,14 @@ def test_manual(application, tmp_path):
     dialogue = application.state.agent_tools.experiment_dialogue
     reply, _ = send('标注完成了')
     assert '两个不同的已标注前景类' in reply['content'] and '仍有 1 张未保存' in reply['content']
-    reply, _ = send('发起寻优')
-    assert '至少需要两个' in reply['content']
-    assert dialogue._read(owner) is None
+    events = chat(application, owner, '发起寻优', tool('experiments.workspace_training_prepare', {}))
+    assert '至少需要两个' in events[-1][1]['detail'], events
+    # Binding the experiment kit can initialize an empty, inactive source record.
+    record = dialogue._read(owner)
+    assert not record or (not record['active'] and record['revision'] == 0
+                          and not record['document'] and not record['sources'])
+    assert dialogue.confirmation(owner, 'experiment') is None
+    assert not any(event.get('tool') == 'experiments.draft_presentation' for _, event in events)
     for cube in cubes:
         other = np.zeros((8,8), bool); other[5:7, 5:7] = True
         sessions.edit(cube, other, action='confirm', label_id=labels[1])
@@ -240,7 +246,7 @@ def test_manual(application, tmp_path):
     for text in ('我已经对数据标注完毕', '标注完成了', '标完了', '已经标好了'):
         reply, _ = send(text)
         assert reply['data_intake']['ready_count'] == 2
-    send('预处理用默认的')
+    chat(application, owner, '预处理用默认的', tool('experiments.workspace_training_prepare', {}))
     dialogue = application.state.agent_tools.experiment_dialogue
     assert dialogue.view(owner)['can_study']
     record = dialogue._read(owner)

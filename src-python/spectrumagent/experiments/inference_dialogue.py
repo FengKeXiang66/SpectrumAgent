@@ -389,10 +389,14 @@ class InferenceDialogue:
             'science':science,
         }
 
-    def view(self, owner, *, structured=False, previous_document=None):
+    def tool_view(self, owner):
+        return self.view(owner, for_tool=True)
+
+    def view(self, owner, *, structured=False, previous_document=None, for_tool=False):
         row = self.read(owner)
         if not row:
-            return {'revision':0,'can_run':False,'plan':'尚未创建推理方案','question':'请提供归档模型与推理数据文件或目录。'}
+            empty = {'revision':0,'can_run':False,'plan':'尚未创建推理方案','question':'请提供归档模型与推理数据文件或目录。'}
+            return {**empty, 'ready':False, 'fields_complete':False} if for_tool else empty
         config, model, seed, question = None, {}, None, ''
         missing = []
         try:
@@ -491,6 +495,13 @@ class InferenceDialogue:
                     summary['presentation']['todo'] += ' 已暂存本次请求；选择新建后会使用本次提供的模型和数据。'
                 summary['presentation']['restart_command'] = command
                 summary['presentation']['restart_token'] = pending[1] if pending and pending[0] == row['revision'] else None
+        if for_tool:
+            confirmed = bool(editable and row['reviewed_revision'] == row['revision']
+                             and self.base.confirmation(owner, 'inference') == ('inference', row['revision'], row['review_turn']))
+            summary.update(fields_complete=config is not None, can_run=confirmed, ready=confirmed)
+            if editable and config is not None and not confirmed:
+                summary['question'] = ('当前推理草稿尚未通过输入或波长范围核验，尚未进入待确认状态，不可回复“确认推理”启动；'
+                                       '请核对输入表波长覆盖范围或重新更新审阅方案。')
         return summary
 
     def apply_inline(self, owner, payload):

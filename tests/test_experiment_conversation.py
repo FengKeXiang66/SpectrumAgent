@@ -259,8 +259,9 @@ def test_multi_turn_partial_patch_review_execute_and_query(tmp_path, application
     repeated = list(machine_for(app, session, ScriptedModel()).message(content='确认执行'))
     assert repeated[-1][0] == 'clarify' and '没有有效的待确认方案' in repeated[-1][1]['question']
     assert draft.tasks.latest(session) == task['task_id']
-    queried = list(machine_for(app, session, ScriptedModel()).message(content='查询实验结果'))
-    assert queried[-1][1]['task_result'] == 'succeeded'
+    query = ScriptedModel(tool('experiments.history_select', {'experiment_id': result['experiment_id']}))
+    queried = list(machine_for(app, session, query).message(content='查询实验结果'))
+    assert queried[-1][0] == 'done' and draft.result(session)['status'] == 'succeeded'
     assert len(list(app.state.experiments.root.iterdir())) == 1
     # Repeated delivery cannot retrain the same confirmed revision.
     again = draft.run_confirmed(session, '确认执行', str(uuid4()))
@@ -459,7 +460,7 @@ def test_retraining_finished_draft_uses_new_focused_archive(application,tmp_path
     from spectrumagent.experiments.schema import ExperimentConfig
     second = draft.service.run(ExperimentConfig.model_validate(body))
     draft.select(owner, second['experiment_id'])
-    events = list(machine_for(application,owner,ScriptedModel()).message(content='换个预处理再训一次'))
+    events = list(machine_for(application,owner,ScriptedModel(tool('experiments.draft_resume', {}))).message(content='换个预处理再训一次'))
     assert events[-1][0] == 'clarify', events
     text = events[-1][1]['question']
     assert second['experiment_id'] in text and first['experiment_id'] not in text and '另一项归档' in text

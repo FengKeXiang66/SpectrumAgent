@@ -17,6 +17,10 @@ pub enum UiAction {
     IntakeCancel { intake_id: String },
     IntakeSelectMode { intake_id: String, mode: IntakeMode },
     IntakeCreateLabels { intake_id: String, names: Vec<String> },
+    ExperimentCancel {},
+    ExperimentResume {},
+    StudyCancel {},
+    InferenceCancel {},
     ExperimentConfirm {
         #[serde(skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
@@ -348,7 +352,8 @@ impl UiAction {
                 boundary(candidate_id.is_none_or(|id| (1..=MAX_SAFE_INTEGER).contains(&id)))
             }
             Self::InferenceProbe { revision, .. } => rev(revision.unwrap_or_default()),
-            Self::InferenceViewLatest {} => Ok(()),
+            Self::ExperimentCancel {} | Self::ExperimentResume {} | Self::StudyCancel {}
+            | Self::InferenceCancel {} | Self::InferenceViewLatest {} => Ok(()),
             Self::InferenceRestart { revision, token } => {
                 rev(*revision)?;
                 optional_id(token.as_deref())
@@ -451,6 +456,17 @@ mod band_tests {
 mod csv_action_tests {
     use super::UiAction;
     use serde_json::json;
+
+    #[test]
+    fn draft_actions_are_parameterless() {
+        for kind in ["experiment_cancel", "experiment_resume", "study_cancel", "inference_cancel"] {
+            let body = serde_json::json!({"kind": kind});
+            let action: UiAction = serde_json::from_value(body.clone()).unwrap();
+            assert!(action.validate().is_ok());
+            assert_eq!(serde_json::to_value(action).unwrap(), body);
+            assert!(serde_json::from_value::<UiAction>(serde_json::json!({"kind":kind, "id":"x"})).is_err());
+        }
+    }
 
     #[test]
     fn csv_import_update_validates_refs_digest_and_declarations() {

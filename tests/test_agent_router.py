@@ -44,7 +44,7 @@ def test_crop_text_reaches_normal_npz_edit(application):
     assert model.requests and '已过期' not in str(events)
 
 
-def test_history_shortcut_stays_local_and_comparison_uses_results_kit(application, tmp_path):
+def test_history_selection_and_comparison_use_results_kit(application, tmp_path):
     from test_experiments import config_for
     from spectrumagent.experiments.schema import ExperimentConfig
 
@@ -54,25 +54,24 @@ def test_history_shortcut_stays_local_and_comparison_uses_results_kit(applicatio
     earlier = service.run(ExperimentConfig.model_validate(config))['experiment_id']
     config['name'] = '最近实验'
     latest = service.run(ExperimentConfig.model_validate(config))['experiment_id']
-    model = ScriptedModel(enable_kit('results'), tool('experiments.history_compare', {'first_id': latest, 'second_id': earlier}))
+    model = ScriptedModel(tool('experiments.history_list', {}), tool('experiments.history_select', {'experiment_id': latest}),
+                          enable_kit('results'), tool('experiments.history_compare', {'first_id': latest, 'second_id': earlier}))
     machine = machine_for(application, owner, model)
 
     events = list(machine.message(content='打开最近一次实验报告'))
     assert events[-1][1]['task_result'] == 'succeeded'
     assert any(kind=='step' and data['tool']=='experiments.history_select'
                and data['result_summary']['archived_experiment_id']==latest for kind,data in events)
-    assert not model.requests
+    assert len(model.requests) == 2
 
     events = list(machine.message(content='对比上次和上上次实验'))
     assert any(kind=='step' and data['tool']=='experiments.history_compare' and data['status']=='ok' for kind,data in events)
     assert events[-1][1]['task_result']=='succeeded' and '测试准确率' in events[-1][1]['content']
-    assert len(model.requests) == 2
+    assert len(model.requests) == 4
 
 
 @pytest.mark.parametrize(('command', 'text'), [
     ('确认训练', '核对完整实验方案'), ('确认推理', '待确认'), ('确认寻优', '寻优'),
-    ('取消实验', '已退出'), ('取消推理', '取消'), ('取消寻优', '寻优'),
-    ('查看上次实验', '归档'), ('列出历史实验', '归档'), ('查询实验结果', '归档'),
 ])
 def test_explicit_shortcuts_never_call_model(application, command, text):
     owner = application.state.agent_sessions.create()['id']

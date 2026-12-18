@@ -25,6 +25,7 @@ export type UiAction =
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
   | { kind: 'intake_create_labels'; intake_id: string; names: string[] }
+  | { kind: 'experiment_cancel' | 'experiment_resume' | 'study_cancel' | 'inference_cancel' }
   | { kind: 'experiment_confirm' | 'inference_confirm'; revision?: number; review_token?: string }
   | { kind: 'wavelength_adopt'; revision: number }
   | { kind: 'pairing_action'; action: 'approve' | 'edit' | 'train'; preview_id?: string }
@@ -78,6 +79,7 @@ export function actionLabel(action: UiAction): string {
       intake_cancel:'取消数据导入',experiment_confirm:'确认执行训练',wavelength_adopt:'采用波长建议',
       annotation_complete:'标注完成，配置预处理与训练',
       experiment_explain:'解释实验结果',study_auto_start:'训练集内自动寻优',study_from_archive:'基于归档实验数据寻优',
+      experiment_cancel:'取消训练草稿',experiment_resume:'回到训练方案编辑',study_cancel:'取消寻优',inference_cancel:'取消推理草稿',
       study_confirm:'确认寻优',inference_confirm:'确认推理',inference_view_latest:'查看上次推理结果',inference_restart:'新建推理方案',
       inference_adjust:'应用推理参数微调',sample_evaluation_submit:'声明实物评价并生成报告',
       data_profile_run:'查看数据分布与类间差异',csv_import_update:'更新 CSV 导入声明',csv_import_confirm:'确认导入 CSV',csv_start_training:'用此 CSV 新建训练方案',inference_from_csv:'用已归档模型预测此表',

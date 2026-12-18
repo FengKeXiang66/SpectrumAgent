@@ -179,7 +179,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     assert result['status'] == 'succeeded'
     project = projects.session_project(base.database, sid)
     assert snapshot(base.database, sid, project_id=project)['stage'] == 'experiment_archived'
-    resumed = send(single_app, sid, '回到训练方案编辑', no_model)
+    resumed = list(machine.message(ui_action={'kind': 'experiment_resume'}))
     assert not card(resumed, 'experiments.draft_presentation')['draft_ready']
     state = snapshot(base.database, sid, project_id=project)
     assert state['stage'] == 'training_draft_incomplete'
@@ -268,15 +268,15 @@ def test_finished_experiment_does_not_capture_new_inference_path(single_app, tmp
 
 
 @pytest.mark.parametrize('command', ['发起寻优', '预处理用默认'])
-def test_workspace_training_shortcut_prepares_draft_without_model(single_app, tmp_path, command):
+def test_workspace_training_uses_native_tool(single_app, tmp_path, command):
     sid, base, _ = imported(single_app, tmp_path, prepare_training=False)
     assert not (base._read(sid) or {}).get('document')
-    model = Model()
+    model = Model(tool('experiments.workspace_training_prepare', {}))
     events = send(single_app, sid, command, model)
     assert card(events, 'experiments.draft_presentation'), events
     assert base._read(sid)['document']['workspace_selection']
     assert base.study.latest(sid) is None and base.tasks.latest(sid) is None
-    assert not model.requests
+    assert len(model.requests) == 1
 
 
 def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
@@ -354,7 +354,7 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
     def update(messages, tools):
         assert 'sample_evaluation_form' in str(messages)
         assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
-        assert 'draft_update' not in system_messages(messages)
+        assert 'draft_update' not in system_messages(messages).replace('draft_update(reset=true)', '')
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         return tool('experiments.sample_evaluation_update', {'experiment_id': identifier,
                     'expected_revision': form['revision'], 'mode': 'IMAGE', 'minimum_valid': 100})
@@ -428,7 +428,9 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     assert json.loads(card(events, 'experiments.inference_presentation')['inference_card_json'])['restart_token']
     assert inference.read(sid)['run_id'] == previous['run_id']
     no_model = Model()
-    reopened = send(single_app, sid, '新建推理方案', no_model)
+    restart = json.loads(card(events, 'experiments.inference_presentation')['inference_card_json'])
+    reopened = list(machine_for(single_app, sid, no_model).message(ui_action={
+        'kind':'inference_restart', 'revision':restart['revision'], 'token':restart['restart_token']}))
     assert card(reopened, 'experiments.inference_presentation'), reopened
     draft = inference.read(sid)
     assert draft['run_id'] is None and draft['sources']['I1'] == str(new_path)
@@ -630,7 +632,7 @@ def test_sampling_update_invalidates_study_and_submission_releases_kit(single_ap
         assert base.study._draft(sid, db) is None
     assert '请先审阅' in send(single_app, sid, '确认探索性寻优', Model())[-1][1]['question']
     base.study.prepare_structured(sid, str(uuid4()), spec)
-    cancelled = send(single_app, sid, '取消寻优', Model())
+    cancelled = list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'study_cancel'}))
     assert '已取消待确认' in cancelled[-1][1]['question']
     assert card(cancelled, 'experiments.draft_presentation')['draft_revision'] == base._read(sid)['revision']
     assert base.study.draft_summary(sid) is None
@@ -652,7 +654,7 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
     original = base.run_confirmed(sid, '确认执行', 'execute')
     identifier = original['experiment_id']
     archive = (base.service.folder(identifier) / 'result.json').read_bytes()
-    events = send(single_app, sid, command, Model())
+    events = send(single_app, sid, command, Model(tool('experiments.draft_resume', {})))
     presentation = card(events, 'experiments.draft_presentation')
     assert presentation['draft_ready'] is False
     assert '已切回训练方案编辑（原归档结果保留）' in events[-1][1]['question']
@@ -678,21 +680,21 @@ def test_resume_training_discards_study_preview_and_keeps_inference(single_app, 
     sid, base, _ = imported(single_app, tmp_path, count=6)
     base.study.prepare_structured(sid, str(uuid4()), {'folds': 2})
     assert base.study.draft_summary(sid)
-    events = send(single_app, sid, '回到训练方案编辑', Model())
+    events = list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'experiment_resume'}))
     assert card(events, 'experiments.draft_presentation')['study_preview_invalidated'] is True
     assert base.study.draft_summary(sid) is None
     base.inference.capture(sid, '配置推理')
     assert base.inference.read(sid)['active']
-    assert card(send(single_app, sid, '返回预处理方案', Model()), 'experiments.draft_presentation')
+    assert card(send(single_app, sid, '返回预处理方案', Model(tool('experiments.draft_resume', {}))), 'experiments.draft_presentation')
     assert base.inference.read(sid)['active']
     monkeypatch.setattr(base.tasks, 'active', lambda _sid: True)
-    assert send(single_app, sid, '继续编辑当前训练方案', Model())[-1][1]['code'] == 'EXPERIMENT_BUSY'
+    assert list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'experiment_resume'}))[-1][1]['code'] == 'EXPERIMENT_BUSY'
 
 
 def test_resume_training_from_saved_workspace_without_chat_draft(single_app, tmp_path):
     imported(single_app, tmp_path, count=6, prepare_training=False)
     sid = owner(single_app)
-    events = send(single_app, sid, '回到训练方案编辑', Model())
+    events = send(single_app, sid, '回到训练方案编辑', Model(tool('experiments.workspace_training_prepare', {})))
     assert card(events, 'experiments.draft_presentation')
     assert single_app.state.agent_tools.experiment_dialogue._read(sid)['document']['workspace_selection']
 
@@ -1136,3 +1138,43 @@ def test_unfinished_intake_only_consumes_expected_choice(single_app, tmp_path):
     local('导入原图')
     send(single_app, sid, '取消数据导入', Model())
     assert intake.read(sid)['stage'] == 'cancelled'
+
+
+def test_close_training_draft_preserves_archive_and_inference(single_app, tmp_path, monkeypatch):
+    from test_experiment_inference import prepare
+    from spectrumagent.data import DataError
+    sid, base, config, _ = seeded(single_app, tmp_path)
+    identifier = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
+    archived = base.service.folder(identifier) / 'result.json'
+    original = archived.read_bytes()
+    base.presented(sid, 'training')
+    prepare(base.inference, sid, identifier, input_file(tmp_path)[0])
+    assert base.inference.tool_view(sid)['ready']
+    token = base.confirmation(sid, 'inference')
+    before = base._read(sid)
+    with monkeypatch.context() as patch:
+        patch.setattr(base.tasks, 'active', lambda _: True)
+        with pytest.raises(DataError, match='后台训练正在运行'):
+            base.cancel(sid)
+        denied = send(single_app, sid, '取消训练方案', Model(tool('experiments.draft_cancel', {})))
+        assert '任务卡' in str(denied) and card(denied, 'experiments.draft_cancelled') is None
+        assert base._read(sid) == before
+    events = send(single_app, sid, '取消训练方案', Model(tool('experiments.draft_cancel', {})))
+    assert card(events, 'experiments.draft_cancelled') == {}, events
+    assert base._read(sid) == {**before, 'active': 0, 'reviewed_revision': None, 'review_turn': None,
+                               'review_sources_json': None}
+    assert token and base.confirmation(sid) == token and base.inference.tool_view(sid)['ready']
+    assert archived.read_bytes() == original and not base.cancel(sid)
+
+
+def test_free_text_routes_to_main_agent(single_app):
+    sid = owner(single_app)
+    for text in ('取消实验', '取消训练方案', '回到训练方案编辑', '查看当前训练方案', '查询寻优结果',
+                 '训练集内自动寻优 3 折数 2', '调整寻优，按实物评分', '查看上次推理结果',
+                 '采用推荐方案新建正式训练', '取消寻优', '基于此数据寻优 '+str(uuid4()),
+                 '查询推理结果', '取消推理', '新建推理方案', '探查前景', '查询实验结果',
+                 '解释测试混淆情况', '查看上次实验', '列出历史实验', '换个预处理再训一次',
+                 '预处理用默认', '发起寻优', '进入预处理', '配置预处理与训练'):
+        model = Model(say('已收到请求。'))
+        events = send(single_app, sid, text, model)
+        assert len(model.requests) == 1 and events[-1][1].get('content') == '已收到请求。', (text, events)

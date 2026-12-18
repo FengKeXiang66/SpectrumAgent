@@ -28,6 +28,11 @@ class AdviceOnly(ToolInput):
     advice: DraftAdvice | None = None
 
 
+class CsvTrainingPrepare(AdviceOnly):
+    table_id: ExperimentId
+    test_table_id: ExperimentId | None = None
+
+
 class StudyResultQuery(ToolInput):
     study_id: ExperimentId | None = None
     limit: Annotated[int, Field(ge=1, le=20)] = 10
@@ -376,6 +381,46 @@ def study_prepare(dialogue, args):
 def register_experiments(registry, dialogue):
     from ..llm import _json
 
+    def tables_list(_):
+        import json
+        from backend.database import connect_database
+        from spectrumagent import projects
+        from spectrumagent.api.registry import safe_name
+        from spectrumagent.csv_store.store import safe_path, sha
+
+        with connect_database(dialogue.database) as db:
+            projects.require(db, 'session', owner_session.get())
+            project = projects.require_project(db, projects.current(db))
+            rows = db.execute('SELECT id,document,created_at FROM spectral_table WHERE project_id=? ORDER BY created_at,id',
+                              (project,)).fetchall()
+        tables = []
+        root = None
+        for identifier, document, created in rows:
+            record = json.loads(document)
+            waves = record.get('wavelengths_nm')
+            storage = record.get('storage_kind', 'legacy_readonly')
+            target = record.get('target_kind')
+            # Older registrations only carry the target kind in the hash-verified metadata.
+            if storage == 'csv_v3' and not target and record.get('metadata_sha256'):
+                try:
+                    root = root or dialogue.data_profiles.csv_store.root()
+                    raw = safe_path(root, f'spectra/{identifier}/metadata.json').read_bytes()
+                    if sha(raw) == record['metadata_sha256']:
+                        target = json.loads(raw)['targets']['kind']
+                except (DataError, OSError, ValueError, KeyError, TypeError):
+                    pass
+            item = {key: record.get(key) for key in ('n_samples', 'n_bands', 'stage', 'has_target', 'sample_grouped')}
+            tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
+                               storage_kind=storage, target_kind=target,
+                               wavelength_range_nm=[min(waves), max(waves)] if waves else None))
+        return {'tables_json': _json(tables)}
+
+    def csv_training_prepare(args):
+        from spectrumagent.experiments.csv_training import prepare_from_csv
+        prepare_from_csv(dialogue, dialogue.service.paths, owner_session.get(), args.table_id,
+                         test_table_id=args.test_table_id)
+        return {'draft_changed': True, 'draft_advice': args.advice}
+
     def draft_resume(args):
         owner = owner_session.get()
         record = dialogue._read(owner)
@@ -406,6 +451,9 @@ def register_experiments(registry, dialogue):
             from ..single_loop import redact_values
             result = manager.result(owner, state['study_id'])
             summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
+            if result.get('component_upper_reached'):
+                from spectrumagent.experiments.study import UPPER_BOUND_HINT
+                summary['component_hint'] = UPPER_BOUND_HINT
             rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error') if key in row}
                     for row in result['candidates'][:args.limit]]
             summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
@@ -437,6 +485,13 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.data_profile', DataProfileQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
                       '用户指定项目 CSV 时传 table_id。未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
+    registry.register('experiments.tables_list', NoArguments,
+                      '只读列出本项目光谱表及采样表的编号、目标和波长范围，不包含路径或光谱数据。', tables_list)
+    registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,
+                      '用项目光谱表建立待审阅训练方案，可另指定测试表，不启动训练。', csv_training_prepare)
+    registry.register('experiments.draft_cancel', AdviceOnly,
+                      '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。后台训练只能由用户在任务卡取消。',
+                      lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get())})
     registry.register('experiments.draft_resume', AdviceOnly,
                       '回到已有训练方案编辑，或从已聚焦的归档恢复草稿。保留归档，只切换草稿，不训练。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,

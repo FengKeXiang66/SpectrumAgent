@@ -25,11 +25,15 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  const fill=(prompt:string)=>{setLastFill(guideFill(session.content,prompt,lastFill));onFill(prompt);};
  const train=workflow?.training_draft, infer=workflow?.inference, csv=workflow?.csv_import;
  const status=(ready:boolean)=>ready?'待确认':'待补充';
- const pending:{label:string;prompt?:string;open?:()=>void}[]=[];
- if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${status(train.ready)}`,prompt:'回到训练方案编辑'});
- if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',prompt:'取消寻优'});
- if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,prompt:'查看推理方案'});
- if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',open:onSampling});
+ const pending:{label:string;buttons?:{text:string;click:()=>void}[]}[]=[];
+ if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${status(train.ready)}`,buttons:[
+  {text:'回到编辑',click:()=>session.sendAction({kind:'experiment_resume'})},
+  {text:'取消',click:()=>session.sendAction({kind:'experiment_cancel'})}]});
+ if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优',click:()=>session.sendAction({kind:'study_cancel'})}]});
+ if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,buttons:[
+  {text:'查看推理方案',click:()=>fill('查看推理方案')},
+  {text:'取消推理',click:()=>session.sendAction({kind:'inference_cancel'})}]});
+ if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',buttons:onSampling?[{text:'打开采样卡',click:onSampling}]:[]});
  if(csv?.pending)pending.push({label:`CSV 导入 · ${status(csv.ready)}`});
  const regression=train?.task_type==='regression';
  const groups=(regression?regressionGroups:operatorGroups).map(({title,actions:items})=><section className="guide-group" key={title}>
@@ -49,9 +53,8 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
     {(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={sampling}/>}
   </section>
   {!!pending.length&&<section className="guide-pending"><h3>本对话进行中的方案</h3>
-    {pending.map(({label,prompt,open})=><div key={label}><span>{label}</span>
-      {(prompt||open)&&<button type="button" disabled={disabled} onClick={prompt?()=>fill(prompt):open}>
-        {prompt??'打开采样卡'}</button>}
+    {pending.map(({label,buttons})=><div key={label}><span>{label}</span>
+      {buttons&&<span>{buttons.map(({text,click})=><button key={text} type="button" disabled={disabled} onClick={click}>{text}</button>)}</span>}
     </div>)}
   </section>}
   {editing?<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>

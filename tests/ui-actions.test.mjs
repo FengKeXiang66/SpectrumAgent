@@ -28,6 +28,10 @@ test('assistant transport forwards typed actions without turning them into text'
   assert.deepEqual(requests.sendMessage('session',{ui_action:profile}).body,{ui_action:profile});
   assert.equal(actionLabel({kind:'csv_start_training',table_id:'table'}), '用此 CSV 新建训练方案');
   assert.equal(actionLabel({kind:'inference_from_csv',table_id:'table'}), '用已归档模型预测此表');
+  for(const [kind,label] of Object.entries({experiment_resume:'回到训练方案编辑',experiment_cancel:'取消训练草稿',study_cancel:'取消寻优',inference_cancel:'取消推理草稿'})){
+    assert.equal(actionLabel({kind}),label);
+    assert.deepEqual(requests.sendMessage('session',{ui_action:{kind}}).body,{ui_action:{kind}});
+  }
   const completion={kind:'annotation_complete',cube_ids:['first','last']};
   assert.equal(actionLabel(completion),'标注完成，配置预处理与训练');
   assert.deepEqual(requests.sendMessage('session',{ui_action:completion}).body,{ui_action:completion});
@@ -40,11 +44,11 @@ test('card handlers issue actions and keep separate draft composer affordances',
     CsvImportCard: ['csv_import_update','csv_import_confirm','csv_start_training','inference_from_csv','data_profile_run'],
     DataIntakeCard: ['intake_select_mode','intake_create_labels','data_profile_run'],
     SpectralTablesPanel: ['data_profile_run'],
-    AssistantBar: ['session.sendAction','experiment_confirm','study_confirm','study_switch_target'],
+    AssistantBar: ['experiment_cancel','study_cancel','session.sendAction','experiment_confirm','study_confirm','study_switch_target'],
     ExperimentResults: ['experiment_explain','study_from_archive'],
     StudyCard: ['study_adopt'],
     StudyLeaderboard: ['study_adopt'],
-    InferenceDraftCard: ['inference_confirm','inference_probe','inference_restart','inference_view_latest'],
+    InferenceDraftCard: ['inference_cancel','inference_confirm','inference_probe','inference_restart','inference_view_latest'],
     ForegroundProbeCard: ['inference_probe'],
     InferenceAdjustmentForm: ['inference_adjust'],
     SampleEvaluationCard: ['sampleEvaluationAction'],

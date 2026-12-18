@@ -12958,6 +12958,18 @@
           "ui_action": {
             "oneOf": [
               {
+                "$ref": "#/components/schemas/ExperimentCancel"
+              },
+              {
+                "$ref": "#/components/schemas/ExperimentResume"
+              },
+              {
+                "$ref": "#/components/schemas/StudyCancel"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceCancel"
+              },
+              {
                 "$ref": "#/components/schemas/IntakeAction"
               },
               {
@@ -13044,9 +13056,12 @@
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
                 "csv_start_training": "#/components/schemas/CsvTrainingAction",
                 "data_profile_run": "#/components/schemas/DataProfileRunAction",
+                "experiment_cancel": "#/components/schemas/ExperimentCancel",
                 "experiment_confirm": "#/components/schemas/ConfirmAction",
                 "experiment_explain": "#/components/schemas/ArchiveAction",
+                "experiment_resume": "#/components/schemas/ExperimentResume",
                 "inference_adjust": "#/components/schemas/InferenceAdjustment",
+                "inference_cancel": "#/components/schemas/InferenceCancel",
                 "inference_confirm": "#/components/schemas/ConfirmAction",
                 "inference_from_csv": "#/components/schemas/InferenceFromCsvAction",
                 "inference_probe": "#/components/schemas/InferenceProbe",
@@ -13066,6 +13081,7 @@
                 "split_action": "#/components/schemas/SplitAction",
                 "study_adopt": "#/components/schemas/StudyAdopt",
                 "study_auto_start": "#/components/schemas/StudyAutoStart",
+                "study_cancel": "#/components/schemas/StudyCancel",
                 "study_confirm": "#/components/schemas/StudyConfirm",
                 "study_from_archive": "#/components/schemas/ArchiveAction",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
@@ -17582,6 +17598,21 @@
         ],
         "title": "ExecuteProposal"
       },
+      "ExperimentCancel": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "experiment_cancel",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ExperimentCancel"
+      },
       "ExperimentComparison": {
         "properties": {
           "first_id": {
@@ -17895,6 +17926,21 @@
           "test_usage"
         ],
         "title": "ExperimentConfig"
+      },
+      "ExperimentResume": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "experiment_resume",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ExperimentResume"
       },
       "ExperimentSelection": {
         "properties": {
@@ -18811,6 +18857,21 @@
           "kind"
         ],
         "title": "InferenceAdjustment"
+      },
+      "InferenceCancel": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "inference_cancel",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "InferenceCancel"
       },
       "InferenceFromCsvAction": {
         "properties": {
@@ -24497,6 +24558,21 @@
           "folds"
         ],
         "title": "StudyAutoStart"
+      },
+      "StudyCancel": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "study_cancel",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "StudyCancel"
       },
       "StudyConfirm": {
         "properties": {

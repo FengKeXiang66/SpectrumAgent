@@ -119,6 +119,7 @@ function DraftCard({card,details,active,canAct,send,onViewer,onEdit,onPreprocess
     {active&&<div className="work-actions">
       <button disabled={!canAct} onClick={onPreprocess}>编辑预处理参数</button>
       <button disabled={!canAct} onClick={onEdit}>手动改参</button>
+      <button type="button" disabled={!canAct} onClick={()=>send({kind:'experiment_cancel'})}>取消草稿</button>
       {card.draft_ready===true&&typeof revision==='number'&&<button className="draft-primary" disabled={!canAct} onClick={()=>send({kind:'experiment_confirm',revision,review_token:typeof card.draft_review_token==='string'?card.draft_review_token:undefined})}>
         {card.study_folds?'直接运行当前方案':'确认训练'}</button>}
     </div>}
@@ -433,6 +434,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                       {studyActive&&<div className="work-actions">
                         <button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
+                        <button type="button" disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_cancel'})}>取消寻优</button>
                         {study.task_type!=='regression'&&<>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>

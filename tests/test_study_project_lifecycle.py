@@ -66,7 +66,7 @@ def test_non_default_project_confirmation_runs_with_desktop_on_default(applicati
     assert again[-1][0] == 'clarify', again
     with projects.bind(project):
         assert dialogue.study.latest(owner)['study_id'] == draft['id']
-    adopted = chat(application, owner, '采用推荐方案新建正式训练')
+    adopted = chat(application, owner, '采用推荐方案新建正式训练', tool('experiments.study_adopt', {}))
     assert adopted[-1][0] == 'clarify', adopted
     submitted = chat(application, owner, '确认执行')
     with projects.bind(project):

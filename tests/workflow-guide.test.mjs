@@ -144,6 +144,7 @@ test('the panel fills only the composer and preserves the original input across 
       stage:'study_preview',training_draft:{active:true,revision:2,run_status:'idle',ready:false},
       inference:{active:true,revision:4,ready:true},study:{preview_pending:true},sampling:'review',
       csv_import:{pending:true,ready:false}}}},onSampling:assert.fail,onFill:assert.fail}));
+    assert.match(overview,/>回到编辑<.*>取消<.*>取消寻优<.*>取消推理</s);
     assert.match(overview,/本对话进行中的方案.*训练 · 修订 2 · 待补充.*寻优 · 待确认.*推理 · 修订 4 · 待确认.*打开采样卡.*CSV 导入 · 待补充/s);
     const samplingPanel = (entries, status, stage, samplingHidden=false) => renderToStaticMarkup(createElement(Panel, {
       session:{...initial, content:'', canSend:true, records:[record(status)], state:{entries,pending:null},

@@ -64,6 +64,10 @@ def until(manager,owner,identifier):
     raise AssertionError('Study did not reach a terminal state')
 
 
+def action(app, owner, kind, **fields):
+    return list(machine_for(app, owner, ScriptedModel()).message(ui_action={'kind': kind, **fields}))
+
+
 def chat(app, owner, text, *replies):
     return list(machine_for(app, owner, ScriptedModel(*replies)).message(content=text))
 
@@ -79,7 +83,8 @@ def test_review_restores_training_confirmation(application,tmp_path,review):
     else:
         base.invalidate_review(owner)
         assert not base.confirmation(owner)
-    events = chat(application, owner, review)
+    events = chat(application, owner, review, tool(
+        'experiments.study_cancel' if review == '取消寻优' else 'experiments.draft_resume', {}))
     card = next(row['result_summary'] for event,row in events
                 if event == 'step' and row['tool'] == 'experiments.draft_presentation')
     assert card['draft_ready'] and base.confirmation(owner)[0] == 'experiment'
@@ -87,7 +92,7 @@ def test_review_restores_training_confirmation(application,tmp_path,review):
     assert any(event == 'step' and row['tool'] == 'experiments.run' for event,row in events)
     task = wait_task(base.tasks, owner, base.tasks.latest(owner))
     assert task['status'] == 'succeeded', task
-    archived = chat(application, owner, '审阅当前训练方案')
+    archived = action(application, owner, 'experiment_resume')
     assert not next(row['result_summary']['draft_ready'] for event,row in archived
                     if event == 'step' and row['tool'] == 'experiments.draft_presentation')
     assert not base.confirmation(owner)
@@ -183,7 +188,7 @@ def test_group_study_isolates_holdout_and_applies_recommendation(application,tmp
         client.headers['Authorization'] = 'Bearer '+identity.token
         url = f'/api/v1/agent/sessions/{owner}/studies/{identifier}/result'
         assert client.get(url).json()['recommended']==result['recommended']
-    view = chat(fresh,owner,'采用推荐方案新建正式训练')
+    view = chat(fresh,owner,'采用推荐方案新建正式训练', tool('experiments.study_adopt', {}))
     assert view[-1][0]=='clarify' and '确认执行' in view[-1][1]['question'],view
     assert stored.tasks.latest(owner) is None
     config = stored._config(stored._read(owner))
@@ -277,7 +282,7 @@ def test_pixel_study_compares_models_reuses_folds_and_adopts_non_pls(application
     for kind in ('svm','rf'):
         candidate = next(row for row in result['candidates'] if row['model_kind']==kind)
         assert candidate['n_components'] is None
-        events = chat(application,owner,f'采用候选 {candidate["id"]}新建正式训练 {identifier}')
+        events = action(application,owner,'study_adopt', study_id=identifier, candidate_id=candidate['id'])
         assert '确认执行' in events[-1][1]['question'],events
         assert base._config(base._read(owner)).model.model_dump()==candidate['model_params']
         name = 'SVM' if kind == 'svm' else '随机森林'
@@ -506,7 +511,7 @@ def test_probe_confirm_exclusions_and_verified_preset(application,tmp_path):
     probe = inference.probe_result(owner)
     assert len(probe['suggestion'])==9 and probe['png_base64'] and probe['estimated_left']>=2
     assert probe['excluded_files'][0]['reason']=='前缀 omit_'
-    adopted = chat(application,owner,'采用前景建议')
+    adopted = action(application,owner,'inference_probe', action='adopt')
     assert adopted[0] == ('progress', {'phase':'tool','tool':'experiments.inference_inspect'})
     assert '确认推理' in adopted[-1][1]['question'] and '按范围排除 1 幅' in adopted[-1][1]['question']
     card = json.loads(next(data['result_summary']['inference_card_json'] for kind,data in adopted
@@ -534,7 +539,7 @@ def test_probe_confirm_exclusions_and_verified_preset(application,tmp_path):
     assert change['ready'] and len(change['changes'])==1
     assert change['changes'][0]['label']=='亮度阈值' and change['changes'][0]['after']=='0.11'
     assert 'foreground' not in json.loads(inference.read(owner)['previous_document_json'])['input']
-    reprobe = chat(application,owner,'探查前景')
+    reprobe = action(application,owner,'inference_probe', action='probe')
     card = json.loads(next(data['result_summary']['inference_card_json'] for kind,data in reprobe
                            if kind=='step' and data['tool']=='experiments.inference_presentation'))
     assert not card['ready'] and not card['changes'] and inference.base.confirmation(owner) is None
@@ -554,8 +559,7 @@ def test_inline_inference_edit_uses_current_probe_without_model_and_requires_new
     suggested = inference.probe_result(owner)['suggestion']
 
     def apply(revision, **patch):
-        text = '应用推理参数 '+json.dumps({'expected_revision':revision,**patch})
-        events = chat(application,owner,text)
+        events = action(application,owner,'inference_adjust',expected_revision=revision,**patch)
         card = next(json.loads(data['result_summary']['inference_card_json']) for kind,data in events
                     if kind=='step' and data['tool']=='experiments.inference_presentation')
         return card
@@ -583,7 +587,7 @@ def test_inline_inference_edit_uses_current_probe_without_model_and_requires_new
     blocked = apply(4,foreground={'mode':'brightness_edges','threshold':.11})
     assert blocked['ready'] and blocked['revision']==4 and '重新探查前景' in blocked['todo']
     assert inference.read(owner)==previous and inference.base.confirmation(owner)==target
-    chat(application,owner,'探查前景')
+    action(application,owner,'inference_probe', action='probe')
     assert inference.probe_result(owner)['current']
     reopened = apply(4,foreground={'mode':'brightness_edges','threshold':.11})
     assert reopened['ready'] and reopened['revision']==5 and inference.config(owner).input.foreground.threshold==.11
@@ -737,7 +741,12 @@ def test_upper_bound_hint_and_progress_write_throttle(application,tmp_path,monke
     assert until(manager,owner,identifier)['status']=='succeeded'
     assert writes==[('checking','queued',None),('preparing','running',None),('evaluating','running',None),
                     ('evaluating','running',3),('evaluating','running',5),('reporting','succeeded',5)]
-    assert study.UPPER_BOUND_HINT in chat(application,owner,'查看寻优结果')[-1][1]['content']
+    from spectrumagent.agent.llm import ChatResult
+    def read_hint(messages):
+        summary = json.loads(messages[-1]['content'])
+        return ChatResult(content=summary['component_hint'], finish_reason='stop')
+    reply = chat(application,owner,'查看寻优结果',tool('experiments.study_result', {}), read_hint)
+    assert study.UPPER_BOUND_HINT in reply[-1][1]['content']
 
 
 def test_only_best_at_expandable_upper_bound_sets_flag(tmp_path,monkeypatch):
@@ -867,7 +876,8 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     record = base._read(owner)
     assert record['document']['axis'] == dict(kind='grid', start_nm=1105.,stop_nm=1120.,step_nm=5.)
     assert '已过期' in answer(f'采用波长建议 {revision}')
-    assert '确认探索性寻优' in answer(f"训练集内自动寻优 {record['revision']} 折数 2")
+    preview = action(application, owner, 'study_auto_start', revision=record['revision'], folds=2)
+    assert '确认探索性寻优' in preview[-1][1]['question']
     assert base.study.latest(owner) is None
     assert '确认执行' in answer('把实验方案改为 1105–1115 nm')
     record = base._read(owner)
@@ -900,7 +910,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     base.update(cropped_owner, DraftUpdate(expected_revision=saved_native['revision'],
                 train={'kind':'roi_images','mapping_window_nm':3.,'nearest_tolerance_nm':2.}))
     record_with_mapping = base._read(cropped_owner)
-    chat(application,cropped_owner,'查看当前实验方案')
+    action(application,cropped_owner,'experiment_resume')
     from spectrumagent.experiments import wavelength_proposal
 
     real_recommend = wavelength_proposal.recommend
@@ -919,7 +929,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     updated = base._read(cropped_owner)
     assert updated['document']['name'] == '并发保存'
     assert updated['document']['axis']['kind'] == 'saved_native'
-    chat(application,cropped_owner,'查看当前实验方案')
+    action(application,cropped_owner,'experiment_resume')
     crop = chat(application,cropped_owner,'范围改为 1105nm-1115nm')
     assert '确认执行' in crop[-1][1]['question']
     config = base._config(base._read(cropped_owner))
@@ -998,7 +1008,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     real_hash = inputs.sha256
     with monkeypatch.context() as m:
         m.setattr(inputs,'sha256',track_hash)
-        assert '确认执行' in answer('采用推荐方案新建正式训练')
+        assert '确认执行' in answer('采用推荐方案新建正式训练', tool('experiments.study_adopt', {}))
     assert sorted(hashes) == sorted(row[key] for row in manifest['rows'] if row['split']=='训练'
                                    for key in ('hdr','img','annotation'))
     answer('确认执行')
@@ -1007,7 +1017,7 @@ def test_paired_preview_through_image_study_and_formal_training(application,tmp_
     result = base.service.get(task['experiment_id'])
     assert result['split_checks']['physical_sample_independence']=='unknown'
     assert (base.service.folder(task['experiment_id'])/'split_plan.json').read_bytes()==path.read_bytes()
-    button = chat(application,owner,'基于此数据寻优 '+task['experiment_id'])
+    button = action(application,owner,'study_from_archive',experiment_id=task['experiment_id'])
     card = next(data['result_summary'] for kind,data in button if kind=='step' and data['tool']=='experiments.study_preview')
     assert '2 折' in card['study_overview'] and card['study_confirm']=='确认探索性寻优'
     # Keep size and mtime fixed: only the execution-time byte hash catches this.

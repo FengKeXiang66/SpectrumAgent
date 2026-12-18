@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
-from test_experiment_conversation import ScriptedModel, enable_kit, machine_for, tool, wait_task
+from test_experiment_conversation import ChatResult, ScriptedModel, enable_kit, machine_for, tool, wait_task
 from test_experiment_tasks import prepared
 from test_experiments import config_for
 from backend.identity import EngineIdentity
@@ -108,9 +108,9 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
         selected = client.post(base + '/experiment-history/selection', json={'experiment_id': identifier})
         assert selected.status_code == 200, selected.text
         assert selected.json()['archived_experiment_id'] == identifier
-    model = ScriptedModel()
+    model = ScriptedModel(tool('experiments.history_select', {'experiment_id': identifier}))
     events = list(machine_for(fresh, owner, model).message(content='查询实验结果'))
-    assert events[-1][1]['task_result'] == 'succeeded' and not model.requests
+    assert events[-1][1]['task_result'] == 'succeeded' and len(model.requests) == 1
     assert '持久归档' in events[-1][1]['content']
     import sklearn
     with monkeypatch.context() as versions:
@@ -120,7 +120,11 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
         assert caught.value.code == 'EXPERIMENT_MODEL_ENVIRONMENT_CHANGED'
     # A new conversation can resolve "上次" without reconstructing any old task.
     another = AgentStore(service.paths.database).create_session()['id']
-    events = list(machine_for(fresh, another, ScriptedModel()).message(content='查看上次实验'))
+    def select_latest(messages):
+        latest = json.loads(messages[-1]['content'])['item_1_experiment_id']
+        return tool('experiments.history_select', {'experiment_id': latest})
+    query = ScriptedModel(tool('experiments.history_list', {}), select_latest)
+    events = list(machine_for(fresh, another, query).message(content='查看上次实验'))
     assert any(event == 'step' and data['result_summary'].get('archived_experiment_id') == identifier for event, data in events)
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()} == hashes
     with pytest.raises(DataError) as caught:
@@ -171,11 +175,14 @@ def test_history_ambiguity_and_comparison_keep_evaluation_boundaries(archived_ap
     different = service.archive.compare(second['experiment_id'], third['experiment_id'])
     assert not different['comparable'] and not different['checks']['test_usage']
     owner = AgentStore(service.paths.database).create_session()['id']
-    model = ScriptedModel()
+    def ask(messages):
+        total = json.loads(messages[-1]['content'])['total']
+        return ChatResult(content=f'共{total}条，请选择要查看的实验。', finish_reason='stop')
+    model = ScriptedModel(tool('experiments.history_list', {}), ask)
     events = list(machine_for(app, owner, model).message(content='查询实验结果'))
-    assert events[-1][0] == 'clarify' and '共3条' in events[-1][1]['question']
+    assert '共3条，请选择' in events[-1][1]['content']
     assert app.state.agent_tools.experiment_dialogue.selected(owner) is None
-    assert not model.requests
+    assert len(model.requests) == 2
     model = ScriptedModel(enable_kit('results'), tool('experiments.history_compare',
                           {'first_id': second['experiment_id'], 'second_id': third['experiment_id']}))
     events = list(machine_for(app, owner, model).message(content='比较这两次实验的测试指标'))

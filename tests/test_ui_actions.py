@@ -113,8 +113,10 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
                  'experiments.draft_presentation')
     assert draft['draft_ready'] and draft['draft_review_token']
     assert workflow('training_draft_ready')['active_confirmation']['review_token'] == draft['draft_review_token']
-    query = step(send(client, sid, content='查询寻优结果'), 'experiments.study')
-    assert query['study_query'] and query['study_id'] == study_id
+    from test_single_loop_agent import Model, card, say, tool, send as ask
+    query = card(ask(application, sid, '查询寻优结果', Model(tool('experiments.study_result', {}),
+                 say('已完成。'))), 'experiments.study_result')
+    assert query['status'] == 'succeeded' and query['study_id'] == study_id
     action(client, sid, 'experiment_confirm', revision=draft['draft_revision'], review_token=str(uuid4()))
     assert not base.tasks.active(sid)
     request = str(uuid4())
@@ -312,3 +314,31 @@ def test_label_action_names_are_echoed_and_limited():
     assert label(action) == '创建标签：PE、PA/PE、PET'
     names = [str(i) for i in range(11)]
     assert label({**action, 'names': names}) == '创建标签：' + '、'.join(names[:10]) + ' 等 11 个'
+
+
+def test_parameterless_draft_actions_and_work_scope(application, client, tmp_path, monkeypatch):
+    from test_experiment_conversation import machine_for, ScriptedModel
+    from spectrumagent.agent.ui_actions import dispatch
+    from spectrumagent.data import DataError
+    no_llm(monkeypatch)
+    base, sid, *_ = grouped_draft(application, tmp_path)
+    base.inference.capture(sid, '配置推理')
+    base.study.prepare_structured(sid, str(uuid4()), dict(folds=2, profiles=['raw'],
+        normalizations=['none'], components_min=1, components_max=1), structured=True)
+    machine = machine_for(application, sid, ScriptedModel())
+    with monkeypatch.context() as patch:
+        patch.setattr(machine.tools, 'work', True)
+        for kind in ('experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'):
+            with pytest.raises(DataError) as error:
+                dispatch(machine, {'kind':kind})
+            assert error.value.code == 'SESSION_SCOPE_MISMATCH'
+    assert step(action(client,sid,'study_cancel'), 'experiments.study_preview_cancelled') == {}
+    assert not base.study.draft_summary(sid)
+    assert step(action(client,sid,'inference_cancel'), 'experiments.inference_draft_cancelled') == {}
+    assert not base.inference.read(sid)['active']
+    base.study.prepare_structured(sid, str(uuid4()), dict(folds=2), structured=True)
+    assert step(action(client,sid,'experiment_cancel'), 'experiments.draft_cancelled') == {}
+    assert not base._read(sid)['active'] and not base.study.draft_summary(sid)
+    assert not base.confirmations(sid)
+    assert step(action(client,sid,'experiment_resume'), 'experiments.draft_presentation')['draft_ready']
+    assert base._read(sid)['active'] and not base.tasks.latest(sid)

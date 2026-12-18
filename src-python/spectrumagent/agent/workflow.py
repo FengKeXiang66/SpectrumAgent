@@ -784,7 +784,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.paired_training_prepare',
                         'experiments.workspace_training_prepare', 'experiments.study_prepare', 'experiments.inference_update',
                     } else model_note
-                    if error and call['name'] in {'experiments.study_cancel', 'experiments.inference_cancel',
+                    if error and call['name'] in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
+                                                  'experiments.study_cancel', 'experiments.inference_cancel',
                                                   'experiments.draft_resume', 'experiments.study_adopt',
                                                   'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
                         yield from single_receipt((None, {}, result['detail'], True))

@@ -396,3 +396,51 @@ def test_release_smoke_uses_unified_csv_endpoints(csv_env, tmp_path):
             return json.loads(read_response(path, body))
 
         verify_csv_workflow(request, lambda session, body: chat_message(read_response, session, body), tmp_path)
+
+
+def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tmp_path):
+    from spectrumagent.projects import Projects
+    from spectrumagent.agent.state import AgentStore
+    app, worker, caller = csv_env
+    owner = caller.session_id
+    base = app.state.agent_tools.experiment_dialogue
+    table = publish(csv_env, tmp_path, group='source')
+    def prepare(messages):
+        rows = json.loads(json.loads(messages[-1]['content'])['tables_json'])
+        assert len(rows) == 1
+        row = rows[0]
+        assert set(row) == {'table_id','name','n_samples','n_bands','stage','has_target','target_kind',
+                            'storage_kind','wavelength_range_nm','sample_grouped','created_at'}
+        assert row['table_id'] == table and row['target_kind'] == 'classification'
+        assert row['wavelength_range_nm'] == [1200, 1685] and row['n_samples'] == 48
+        assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
+        return tool('experiments.csv_training_prepare', {'table_id':row['table_id']})
+    model = ScriptedModel(tool('experiments.tables_list', {}), prepare)
+    events = list(machine_for(app, owner, model).message(content='用项目光谱表建立训练方案'))
+    assert step(events,'experiments.draft_presentation')['csv_selection']
+    assert base._read(owner)['document']['csv_selection']['table_id'] == table
+    assert not base.tasks.latest(owner)
+    projects = Projects(base.database)
+    projects.select(projects.create('another')['id'])
+    other = AgentStore(base.database).create_session()['id']
+    model = ScriptedModel(tool('experiments.tables_list', {}), ChatResult(content='没有表。',finish_reason='stop'))
+    events = list(machine_for(app,other,model).message(content='查看项目光谱表'))
+    assert json.loads(step(events,'experiments.tables_list')['tables_json']) == []
+
+
+def test_inference_tool_rejects_complete_but_uncovered_wavelengths(csv_env, tmp_path):
+    app, _, caller = csv_env
+    owner = caller.session_id
+    base = app.state.agent_tools.experiment_dialogue
+    model_id = base.service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
+    table = publish(csv_env, tmp_path, kind='none')
+    base.inference.prepare_csv(owner, table, model_id)
+    view = base.inference.presented(owner, str(uuid4()))
+    assert not view['can_run'] and '不包含模型所需的全部波长' in view['question']
+    model = ScriptedModel(tool('experiments.inference_get', {}), ChatResult(content='请检查波长。',finish_reason='stop'))
+    events = list(machine_for(app,owner,model).message(content='检查推理方案是否就绪'))
+    read = step(events,'experiments.inference_get')
+    assert read['fields_complete'] and not read['ready'] and not read['can_run']
+    assert '尚未通过' in read['question'] and '单独回复' not in read['question']
+    assert '尚未通过' in str(model.requests[0][0])
+    assert not base.confirmation(owner, 'inference')

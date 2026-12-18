@@ -4,15 +4,8 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from .execution import RequestCancelled
-from spectrumagent.experiments.conversation import CANCEL, CONFIRM, PARAMETER_EDIT, PATHS
+from spectrumagent.experiments.conversation import CONFIRM, PARAMETER_EDIT, PATHS
 from spectrumagent.experiments.inputs import split_check_text
-
-
-RECENT_EXPERIMENT = re.compile(r'(?:请)?(?:查看|查询|打开|展示)?(?:上次|最近一次)(?:的)?实验(?:结果|报告)?[。！!\s]*')
-EXPERIMENT_LIST = re.compile(r'(?:请)?(?:查看|查询|列出)?(?:历史|归档)实验(?:列表)?[。！!\s]*')
-RETRAIN_CLARIFICATION = re.compile(
-    r'(?:请|帮我)?(?:换个?|改一下|改一改|调整一下)(?:光谱)?预处理(?:[，, ]*(?:重训|重新训练|再训)(?:一次)?)?[。！! ]*'
-)
 
 
 EXPERIMENT_PROMPT = """连续目标用 task_type=regression，target_name/target_unit 可选。CSV 先确认 target_kind=regression。NPZ/MAT 支持切分或双文件；原图先采样并关联目标。
@@ -161,14 +154,6 @@ def explain_result(dialogue, session, content, *, experiment_id=None):
 
 
 
-RESUME_DRAFT = re.compile(
-    r'(?:请\s*)?(?:帮我\s*)?(?:继续数值实验|回到训练方案(?:编辑)?'
-    r'|回到(?:配置)?预处理(?:方案)?(?:那一步|步骤)?|返回(?:训练|预处理|实验)方案(?:编辑)?'
-    r'|(?:继续)?编辑(?:当前)?训练方案)[。！!？?\s]*')
-REVIEW_DRAFT = re.compile(
-    r'(?:请\s*)?(?:帮我\s*)?(?:查看|查询|展示|重新审阅|审阅|复核)(?:当前|本次)?(?:训练|实验)方案[。！!？?\s]*')
-
-
 def validate_preprocessing_edit(dialogue, session, safe_content, calls):
     explicit_replacement = re.search(
         r'预处理[^，,。；;\n]{0,24}(?:只做|仅做|仅保留|只保留|仅用|只用|替换为|清空)'
@@ -182,7 +167,7 @@ def validate_preprocessing_edit(dialogue, session, safe_content, calls):
             and any(call['name'] == 'experiments.draft_update' and 'preprocessing' in call['arguments'] for call in calls)):
         raise DataError('TOOL_ARGS_INVALID', '局部预处理修改请使用 preprocessing_edit 或 preprocessing_edits，保留其他步骤。')
 
-def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False, retrain=False,
+def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False,
              confirmation=None, confirmation_question=None, pairing_intake_action=None, paired_training=None, wavelength_action=False,
              ui_action=None):
     from .state import State
@@ -249,13 +234,6 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         view = dialogue.presented(session, row['turn_id'], check=check)
         yield from draft_reply(view, f"当前实验方案（修订 {view['revision']}）：\n")
 
-    def open_history(identifier):
-        summary = dialogue.select(session, identifier)
-        step = store.add_step(row, 'experiments.history_select', {'experiment_id': identifier}, 'ok', summary, 0)
-        yield machine._step_event(step)
-        result = dialogue.result(session)
-        yield from finish(result_answer(result), outcome='succeeded' if result['status'] == 'succeeded' else 'needs_input')
-
     def confirm_training():
         yield 'progress', {'phase': 'tool', 'tool': 'experiments.run'}
         if getattr(machine, 'control', None) is not None:
@@ -278,18 +256,9 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         yield machine._step_event(step)
         yield from finish('实验任务已受理，请查看下方任务卡的真实阶段、耗时和结果。停止当前对话不会取消后台实验。', outcome='working')
 
-    def history_choices():
-        page = dialogue.service.archive.list(limit=20)
-        if not page['items']:
-            return '尚无已归档的实验。完成实验后会自动保留，重启后可继续查询。'
-        labels = {'succeeded': '已完成', 'failed': '失败', 'interrupted': '已中断', 'running': '执行中', 'cancelled': '已取消', 'unreadable': '不可读'}
-        return '\n'.join(['已归档实验（最近20条，共' + str(page['total']) + '条）：'] +
-                         [item['experiment_id'] + ' · ' + item['name'] + ' · ' + labels.get(item['status'], item['status'])
-                          for item in page['items']] + ['可在“历史实验”中选择，或说明要查看哪个实验；不会重新训练。'])
-
     try:
         from spectrumagent.experiments.pairing import TRAIN_COMMAND
-        from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP, AUTO_STUDY
+        from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP
         if kind == 'apply_explicit_bands':
             from .ui_actions import ApplyExplicitBandsAction
             row = store.new_round(session, content, [], 'running')
@@ -363,14 +332,16 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                               outcome='succeeded' if scanned or pairing_intake_action=='cancel' else 'needs_input')
             return
         if study:
-            from spectrumagent.experiments.study import ADOPT, QUERY, UPPER_BOUND_HINT, CONFIRM as STUDY_CONFIRM
+            from spectrumagent.experiments.study import UPPER_BOUND_HINT, CONFIRM as STUDY_CONFIRM
             row = store.new_round(session,content,[],'running')
             text = content.strip()
             manager = dialogue.study
             prior_study_confirmation = dialogue.confirmation(session, 'study')
             try:
-                adoption = ADOPT.fullmatch(text) if not ui_action else None
-                if not ui_action and text.strip('。！! ') == '取消寻优' and manager.cancel_preview(session):
+                if kind == 'study_cancel':
+                    if not manager.cancel_preview(session):
+                        yield from finish('当前没有待确认的寻优预览。')
+                        return
                     yield machine._step_event(store.add_step(row, 'experiments.study_preview_cancelled', {}, 'ok', {}, 0))
                     record = dialogue._read(session)
                     if record and record['active'] and record['run_status'] == 'idle' and record['document']:
@@ -379,77 +350,48 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                     else:
                         yield from finish('已取消待确认的寻优方案。', outcome='cancelled')
                     return
-                if kind == 'study_adopt' or adoption or not ui_action and (QUERY.fullmatch(text) or text.strip('。！! ') == '取消寻优'):
-                    if kind == 'study_adopt':
-                        identifier = ui_action['study_id']
-                    else:
-                        latest = manager.latest(session)
-                        identifier = (adoption[3] if adoption else None) or (latest or {}).get('study_id')
-                    if not identifier:
-                        yield from finish('当前会话尚无寻优任务。',clarify=True)
-                        return
-                    if kind == 'study_adopt' or adoption:
-                        result = manager.result(session,identifier)
-                        if kind == 'study_adopt':
-                            choice = ui_action.get('candidate_id')
-                            if choice is None:
-                                choice = result['best']
-                        else:
-                            choice = int(adoption[2]) if adoption[2] else result['best' if adoption[1]=='最高分方案' else 'recommended']
-                        manager.adopt(session,identifier,choice)
-                        facts = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。'
-                        if result.get('sampling'):
-                            classes = {str(item['label']):item['name'] for item in dialogue._read(session)['document']['classes']}
-                            facts += '\n寻优训练缓存各类抽样数／合格数为 ' + '、'.join(
-                                f'{classes[label]} {count["selected"]}/{count["eligible"]}'
-                                for label,count in result['sampling']['class_counts'].items()) + '。'
-                        yield from present()
-                        return
-                    if text.strip('。！! ') == '取消寻优':
-                        manager.cancel(session,identifier)
-                        yield from finish('已请求取消寻优。',outcome='working')
-                        return
-                    state = manager.status(session,identifier)
+                if kind == 'study_adopt':
+                    identifier = ui_action['study_id']
+                    result = manager.result(session, identifier)
+                    choice = ui_action.get('candidate_id')
+                    if choice is None:
+                        choice = result['best']
+                    manager.adopt(session,identifier,choice)
+                    facts = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。'
+                    if result.get('sampling'):
+                        classes = {str(item['label']):item['name'] for item in dialogue._read(session)['document']['classes']}
+                        facts += '\n寻优训练缓存各类抽样数／合格数为 ' + '、'.join(
+                            f'{classes[label]} {count["selected"]}/{count["eligible"]}'
+                            for label,count in result['sampling']['class_counts'].items()) + '。'
+                    yield from present()
+                    return
                 elif kind == 'study_confirm':
                     state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'])
                 elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
                     state = manager.submit(session,row['turn_id'],text)
-                else:
-                    if ui_action:
-                        if kind == 'study_auto_start':
-                            record = dialogue._read(session)
-                            if not record or record['revision'] != ui_action['revision'] or record['run_status'] != 'idle':
-                                yield from study_clarification('草稿已更新，请查看当前实验方案再发起寻优。')
-                                return
-                            spec = {'folds': ui_action['folds']}
-                        elif kind == 'study_from_archive':
-                            spec = {'archive_id': ui_action['experiment_id']}
-                        else:
-                            current = manager.draft_summary(session)
-                            if ui_action.get('study_preview_id') and (not current or current['study_preview_id'] != ui_action['study_preview_id']):
-                                yield from study_clarification('寻优方案已更新，请使用最新卡片。')
-                                return
-                            spec = {'edit': True, 'evaluation_target': ui_action['evaluation_target']}
-                        reply, card = manager.prepare_structured(session, row['turn_id'], spec, structured=True)
-                    else:
-                        if PATHS.search(text):
-                            yield from finish('请先用训练数据路径配置训练草稿，再对该草稿发起寻优。',clarify=True)
+                elif ui_action:
+                    if kind == 'study_auto_start':
+                        record = dialogue._read(session)
+                        if not record or record['revision'] != ui_action['revision'] or record['run_status'] != 'idle':
+                            yield from study_clarification('草稿已更新，请查看当前实验方案再发起寻优。')
                             return
-                        if shortcut := AUTO_STUDY.fullmatch(text):
-                            record = dialogue._read(session)
-                            if not record or record['revision'] != int(shortcut[1]) or record['run_status'] != 'idle':
-                                yield from finish('草稿已更新，请查看当前实验方案再发起寻优。', clarify=True)
-                                return
-                            reply, card = manager.prepare_structured(session, row['turn_id'], {'folds': int(shortcut[2])}, structured=True)
-                        else:
-                            reply, card = manager.prepare(session,row['turn_id'],text,structured=True)
+                        spec = {'folds': ui_action['folds']}
+                    elif kind == 'study_from_archive':
+                        spec = {'archive_id': ui_action['experiment_id']}
+                    else:
+                        current = manager.draft_summary(session)
+                        if ui_action.get('study_preview_id') and (not current or current['study_preview_id'] != ui_action['study_preview_id']):
+                            yield from study_clarification('寻优方案已更新，请使用最新卡片。')
+                            return
+                        spec = {'edit': True, 'evaluation_target': ui_action['evaluation_target']}
+                    reply, card = manager.prepare_structured(session, row['turn_id'], spec, structured=True)
                     step = store.add_step(row,'experiments.study_preview',{},'ok',card,0)
                     yield machine._step_event(step)
                     yield from finish(reply,clarify=True)
                     return
+                else:
+                    raise DataError('INVALID_REQUEST', '请明确确认寻优方案。')
                 summary = {'study_id': state['study_id']}
-                if not ui_action and QUERY.fullmatch(text):
-                    summary['study_query'] = True
                 step = store.add_step(row,'experiments.study',{},'ok',summary,0)
                 yield machine._step_event(step)
                 reply = '寻优任务状态见任务卡。'
@@ -533,11 +475,15 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             yield from finish(answer, outcome='succeeded' if answer.startswith('中心取谱核验通过') else 'needs_input')
             return
         row = store.new_round(session, content, [], 'running')
-        resume_draft = RESUME_DRAFT.fullmatch(content.strip())
-        if resume_draft or REVIEW_DRAFT.fullmatch(content.strip()):
-            record = dialogue._read(session)
-            if resume_draft or not (record and record['document']) or (record['run_status'] == 'idle' and not record['active']):
-                dialogue.resume_training(session)
+        if kind == 'experiment_cancel':
+            if dialogue.cancel(session):
+                yield machine._step_event(store.add_step(row, 'experiments.draft_cancelled', {}, 'ok', {}, 0))
+                yield from finish('已关闭当前未提交的训练方案草稿（历史归档保留）。', outcome='cancelled')
+            else:
+                yield from finish('当前没有可关闭的未提交训练方案草稿。')
+            return
+        if kind == 'experiment_resume':
+            dialogue.resume_training(session, require_edit=True)
             discarded_study = dialogue.study.cancel_preview(session)
             view = dialogue.presented(session, row['turn_id'], check=check)
             if view['run_status'] == 'succeeded':
@@ -546,55 +492,8 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             yield from draft_reply(view, f"当前实验方案（修订 {view['revision']}）：\n",
                                    study_invalidated=discarded_study)
             return
-        if retrain:
-            dialogue.resume_training(session)
-            dialogue.invalidate_review(session)
-            view = dialogue.view(session)
-            view.update(can_run=False, question='请指定要改的预处理步骤或参数。你可以指定修改、插入或删除某一步。')
-            yield from draft_reply(view, '当前实验方案：\n')
-            return
-        if RECENT_EXPERIMENT.fullmatch(content.strip()):
-            page = dialogue.service.archive.list(limit=1)
-            if page['items']:
-                yield from open_history(page['items'][0]['experiment_id'])
-            else:
-                yield from finish(history_choices())
-            return
-        if EXPERIMENT_LIST.fullmatch(content.strip()):
-            yield from finish(history_choices())
-            return
-        if CANCEL.fullmatch(content.strip()):
-            task = dialogue.tasks.active(session)
-            if task:
-                dialogue.tasks.cancel(session, task)
-                yield from finish('已请求取消实验。准备数据时在当前文件、摘要分块或取谱行块的检查点停止，其他阶段在下一个安全检查点停止。', outcome='working')
-                return
-            dialogue.cancel(session)
-            yield machine._step_event(store.add_step(row, 'experiments.draft_cancelled', {}, 'ok', {}, 0))
-            yield from finish('已退出本次实验对话，草稿保留；可说“继续数值实验”恢复。', outcome='cancelled')
-            return
         if CONFIRM.fullmatch(content.strip()):
             yield from confirm_training()
-            return
-        if re.fullmatch(r'(?:请)?(?:查看|查询|打开|展示)?(?:本次|当前)?(?:实验|训练测试)(?:结果|报告)[。！!\s]*', content.strip()):
-            task_id = dialogue.tasks.active(session)
-            if task_id:
-                yield from finish('实验仍在执行，请查看任务卡。不会重复提交训练。', outcome='working')
-                return
-            result = dialogue.result(session)
-            if result is None:
-                page = dialogue.service.archive.list(limit=2)
-                if page['total'] == 1:
-                    yield from open_history(page['items'][0]['experiment_id'])
-                else:
-                    yield from finish(history_choices(), clarify=bool(page['total']))
-                return
-            answer = result_answer(result)
-            if result and result.get('status') == 'succeeded':
-                dialogue.select(session, result['experiment_id'])
-            if result and result.get('status') == 'failed':
-                answer += '\n已记录失败：' + result.get('error', {}).get('error', 'EXPERIMENT_FAILED')
-            yield from finish(answer, outcome='succeeded' if result and result.get('status') == 'succeeded' else 'needs_input')
             return
         raise DataError('INVALID_REQUEST', '无法识别该实验快捷操作。')
     except (GeneratorExit, RequestCancelled):

@@ -6,7 +6,7 @@ import pytest
 
 from test_experiment_conversation import application, workspace, ScriptedModel, enable_kit, machine_for, tool
 from test_experiment_inference import train, wait
-from test_experiment_study import envi_scene, chat
+from test_experiment_study import action, envi_scene, chat
 from backend.database import connect_database
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tools.inference import InferenceUpdate
@@ -84,7 +84,7 @@ def test_repeated_request_offers_choice_then_uses_new_input(application, tmp_pat
     fresh = create_app(dialogue.service.experiments.paths, EngineIdentity())
     dialogue = fresh.state.agent_tools.experiment_dialogue.inference
     assert dialogue.view(owner, structured=True)['presentation']['restart_command'] == shown['restart_command']
-    events = chat(fresh, owner, shown['restart_command'])
+    events = action(fresh, owner, 'inference_restart', revision=shown['revision'], token=shown['restart_token'])
     assert card(events)['editable']
     current = dialogue.read(owner)
     scripted = ScriptedModel(tool('experiments.inference_update', {
@@ -95,7 +95,7 @@ def test_repeated_request_offers_choice_then_uses_new_input(application, tmp_pat
     assert draft['active'] == 1 and draft['run_id'] is None
     assert dialogue.config(owner).input.paths == [str(header)]
     assert dialogue.config(owner).model_id == new_model
-    changed = chat(fresh, owner, '应用推理参数 '+json.dumps(dict(expected_revision=draft['revision'], quality=dict(min_mean=.01))))
+    changed = action(fresh, owner, 'inference_adjust', expected_revision=draft['revision'], quality=dict(min_mean=.01))
     assert card(changed)['revision'] == draft['revision']+1 and card(changed)['editable']
     assert files(dialogue, model, run) == artifacts
 
@@ -114,18 +114,18 @@ def test_restart_operations_reject_a_foreign_session(application):
 def test_explicit_new_from_record_clones_plan_and_rejects_stale_action(application, tmp_path):
     model, dialogue, owner, _, run, _ = completed(application, tmp_path)
     before, artifacts = dialogue.read(owner), files(dialogue, model, run)
-    command = dialogue.view(owner, structured=True)['presentation']['restart_command']
-    events = chat(application, owner, command)
+    command = dialogue.view(owner, structured=True)['presentation']
+    events = action(application, owner, 'inference_restart', revision=command['revision'], token=command['restart_token'])
     assert card(events)['editable'] and card(events)['ready']
     draft = dialogue.read(owner)
     assert draft['revision'] == before['revision']+1 and draft['run_id'] is None and draft['active'] == 1
     assert draft['document'] == before['document'] and draft['sources'] == before['sources']
-    result = chat(application, owner, '查看上次推理结果')
+    result = action(application, owner, 'inference_view_latest')
     archived = next(data['result_summary'] for kind, data in result if kind=='step' and data['tool']=='experiments.inference_status')
     assert archived['inference_run_id'] == run
-    chat(application, owner, command)
+    action(application, owner, 'inference_restart', revision=command['revision'], token=command['restart_token'])
     assert dialogue.read(owner) == draft
-    changed = chat(application, owner, '应用推理参数 '+json.dumps(dict(expected_revision=draft['revision'], quality=dict(min_mean=.01))))
+    changed = action(application, owner, 'inference_adjust', expected_revision=draft['revision'], quality=dict(min_mean=.01))
     assert card(changed)['revision'] == draft['revision']+1
     assert files(dialogue, model, run) == artifacts
 
@@ -136,10 +136,10 @@ def test_latest_restart_choice_and_viewing_results_preserve_old_run(application,
     first = card(chat(application, owner, f'使用模型 {model} 推理 "{header}"', enable_kit('inference')))
     second = card(chat(application, owner, f'使用模型 {model} 再次推理 "{header}"', enable_kit('inference')))
     assert first['restart_command'] != second['restart_command']
-    events = chat(application, owner, first['restart_command'])
+    events = action(application, owner, 'inference_restart', revision=first['revision'], token=first['restart_token'])
     assert events[-1][0] == 'clarify' and '新建请求已更新' in events[-1][1]['question']
     assert dialogue.read(owner) == before
-    events = chat(application, owner, '查看上次推理结果')
+    events = action(application, owner, 'inference_view_latest')
     assert any(kind == 'step' and data['tool'] == 'experiments.inference_status' for kind, data in events)
     with connect_database(dialogue.database) as db:
         assert db.execute('SELECT count(*) FROM inference_restart_request WHERE session_id=?', (owner,)).fetchone()[0] == 0

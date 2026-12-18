@@ -163,8 +163,8 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     base.select(owner, model)
     reply = chat('为什么 PET 预测错这么多', explain())[-1][1]['content']
     assert 'PET 混淆矩阵摘要' in reply and '真值 9 条' in reply
-    clarify = chat('换个预处理再训一次')
-    assert '请指定要改的预处理' in clarify[-1][1]['question'] and base.confirmation(owner) is None
+    clarify = chat('换个预处理再训一次', ScriptedModel(tool('experiments.draft_resume', {})))
+    assert '修改预处理' in clarify[-1][1]['question'] and base.confirmation(owner) is None
     def edit_with_explanation(messages):
         explanation = answer_from_tool(messages).content
         return tool('experiments.draft_update', {
@@ -175,7 +175,7 @@ def test_completed_inference_explain_retrain_then_confirm(application,tmp_path):
     advice = next(data['result_summary']['draft_advice'] for kind,data in edited
                   if kind=='step' and data['tool']=='experiments.draft_presentation')
     assert 'PET 混淆矩阵摘要' in advice and '真值 9 条' in advice
-    assert chat('查询推理结果')[-1][1]['task_result'] == 'succeeded'
+    assert list(machine_for(application,owner,ScriptedModel()).message(ui_action={'kind':'inference_view_latest'}))[-1][1]['task_result'] == 'succeeded'
     model_reply = ScriptedModel(tool('experiments.draft_update', {'expected_revision':base._read(owner)['revision'],
         'preprocessing_edit':{'action':'insert','index':2,'step':{'op':'l2'}}}))
     ready = chat('在第 2 步添加 L2 后再训一次', model_reply)

@@ -36,7 +36,7 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
         tool === 'experiments.study_preview' || studySubmitted) latestTrainingDraft = -1;
     if (tool === 'experiments.study_preview') latestStudyPreview = index;
     if (summary.study_preview_invalidated === true || studySubmitted ||
-      ['experiments.study_preview_cancelled', 'experiments.run'].includes(tool)) latestStudyPreview = -1;
+      ['experiments.study_preview_cancelled', 'experiments.draft_cancelled', 'experiments.run'].includes(tool)) latestStudyPreview = -1;
     if (typeof summary.archived_experiment_id === 'string' && (summary.status === undefined || summary.status === 'succeeded')) {
       studyId = undefined;
       experimentId = summary.archived_experiment_id;

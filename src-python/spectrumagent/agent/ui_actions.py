@@ -46,6 +46,22 @@ class IntakeLabels(ToolInput):
     names: Annotated[list[LabelName], Field(min_length=1, max_length=100)]
 
 
+class ExperimentCancel(ToolInput):
+    kind: Literal['experiment_cancel']
+
+
+class ExperimentResume(ToolInput):
+    kind: Literal['experiment_resume']
+
+
+class StudyCancel(ToolInput):
+    kind: Literal['study_cancel']
+
+
+class InferenceCancel(ToolInput):
+    kind: Literal['inference_cancel']
+
+
 class ConfirmAction(ToolInput):
     kind: Literal['experiment_confirm', 'inference_confirm']
     revision: Revision | None = None
@@ -224,6 +240,7 @@ class DataProfileRunAction(DataProfileQuery):
 
 
 UiAction = Annotated[
+    ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
@@ -238,6 +255,8 @@ INTAKE_COMMANDS = {
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'experiment_cancel': '取消训练草稿', 'experiment_resume': '回到训练方案编辑',
+    'study_cancel': '取消寻优', 'inference_cancel': '取消推理草稿',
     'annotation_complete': '标注完成，配置预处理与训练',
     **INTAKE_COMMANDS, 'intake_create_labels': '创建标签', 'experiment_confirm': '确认执行训练',
     'wavelength_adopt': '采用波长建议', 'experiment_explain': '解释实验结果',
@@ -341,6 +360,8 @@ def dispatch(machine, action):
     kind = action['kind']
     if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
+    if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'} and getattr(machine.tools, 'work', False):
+        raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
     if kind == 'apply_explicit_bands' and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')

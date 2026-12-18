@@ -18,10 +18,11 @@ from .tools import NoArguments, Reference, ToolInput
 from .tools.experiments import ExperimentId
 
 EXPERIMENT_READS = frozenset({
-    'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
+    'experiments.tables_list', 'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
     'experiments.study_result', 'experiments.data_profile',
 })
 EXPERIMENT_WRITES = frozenset({
+    'experiments.draft_cancel', 'experiments.csv_training_prepare',
     'experiments.sampling_draft', 'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split',
     'experiments.archive_split', 'experiments.study_prepare',
     'experiments.pairing_preview', 'experiments.draft_resume', 'experiments.study_cancel', 'experiments.study_adopt',
@@ -34,7 +35,7 @@ RESULTS_READS = frozenset({
 RESULTS_WRITES = frozenset({'experiments.sample_evaluation_update'})
 INFERENCE_TOOLS = frozenset({
     'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update', 'experiments.inference_cancel',
-    'experiments.history_list',
+    'experiments.history_list', 'experiments.tables_list',
 })
 WRITES = EXPERIMENT_WRITES | RESULTS_WRITES | {'experiments.inference_update', 'experiments.inference_cancel'}
 READS = EXPERIMENT_READS | RESULTS_READS | (INFERENCE_TOOLS - WRITES)
@@ -70,7 +71,8 @@ def source_path_key(path):
 CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差为预测减实测，正 Bias 表示平均高估。
 你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
 按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类与回归训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类与连续回归推理；annotation 标注和标签；admin 数据源、导入、删除和系统设置。
-分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
+分类实验的预处理、模型、寻优和返回修改方案一律用 experiment，不引导到旧工作台预处理配方。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出或放弃未提交的训练方案草稿用 experiments.draft_cancel，不要用 draft_update(reset=true) 清空成空白草稿。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
+询问项目有哪些数据或使用已有 CSV、光谱表、采样表时，先用 experiments.tables_list 核对真实 table_id 和波段范围，原图另查 datasets.list。不要要求重传已导入的表。建方案用 experiments.csv_training_prepare(table_id=...)，推理用 experiments.inference_update(input={kind:'csv',table_ids:[...]})，体检用 experiments.data_profile(source_kind='project_csv',table_id=...)。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。未指定来源时优先体检活跃训练草稿的训练侧，工具返回 needs_source 时再请用户选择项目 CSV。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
@@ -444,7 +446,7 @@ class SingleLoop:
                 prompts.append(_json({'sample_evaluation_form': self.form}))
         if 'inference' in kits and 'experiments.inference_get' in self.names:
             sources = (self.inference.read(self.owner) or {}).get('sources', {})
-            context = {'inference_draft': self.inference.view(self.owner),
+            context = {'inference_draft': self.inference.tool_view(self.owner),
                        'input_sources': {ref: '目录' if Path(path).is_dir() else Path(path).suffix for ref, path in sources.items()}}
             prompts.extend([INFERENCE_PROMPT, _json(context)])
         return [{'role': 'system', 'content': prompt} for prompt in prompts]
@@ -544,6 +546,10 @@ class SingleLoop:
         """Publish the existing desktop cards after a local tool completes."""
         from .experiment_flow import result_answer
 
+        if name == 'experiments.draft_cancel':
+            if summary['cancelled_draft']:
+                return 'experiments.draft_cancelled', {}, '已关闭当前未提交的训练方案草稿（历史归档保留）。', False
+            return None, {}, '当前没有可关闭的未提交训练方案草稿。', False
         if name == 'experiments.inference_cancel':
             cancelled = summary['cancelled_draft']
             answer = '已退出未提交的推理草稿。' if cancelled else '当前没有待取消的推理草稿。'
@@ -558,7 +564,7 @@ class SingleLoop:
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',
                     'experiments.paired_training_prepare',
-                    'experiments.workspace_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
+                    'experiments.workspace_training_prepare', 'experiments.csv_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
                     'experiments.study_adopt'}:
             changed = summary.get('draft_changed')
             view = self.dialogue.presented(self.owner, turn, check=check, include_changes=changed is not False)

@@ -1640,10 +1640,19 @@ class ExperimentDialogue:
         sources[str(path.resolve())] = reference.sha256
         return sources, checks
 
-    def cancel(self, session_id):
+    def cancel(self, session_id) -> bool:
+        if self.tasks.active(session_id):
+            raise DataError('EXPERIMENT_BUSY', '后台训练正在运行，请使用任务卡取消。')
         with connect_database(self.database) as db:
-            db.execute('UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,review_turn=NULL WHERE session_id=?', (session_id,))
+            db.execute('BEGIN IMMEDIATE')
+            closed = db.execute("UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,review_turn=NULL,"
+                                "review_sources_json=NULL WHERE session_id=? AND active=1 AND run_status!='running'",
+                                (session_id,))
+            if not closed.rowcount:
+                return False
+            self.study.discard_preview(db, session_id)
             self.clear_confirmation(db, session_id, 'experiment')
+            return True
 
     def invalidate_review(self, session_id):
         with connect_database(self.database) as db:
