@@ -105,7 +105,6 @@ function PreparationSheet({ records, loader, projectId, onClose, onJob, onOpen, 
     return () => { live = false; cancel(); };
   }, [anchor, loader, projectId]);
   return <Sheet title="自动标注" close={() => { if (!starting) onClose(); }}>
-    <p>本次范围共 {records.length} 张，当前图片为 {anchor.display_name}。请在工作台核查并确认保存。</p>
     {error && <p role="alert">{error}</p>}
     {!labels && !error && <p role="status">正在读取项目标签…</p>}
     {labels && <BatchPreparation overview id={anchor.id} records={records} projectId={projectId} labels={labels}

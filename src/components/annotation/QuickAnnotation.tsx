@@ -120,7 +120,7 @@ export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof u
   const {request,plan,error,change}=folder;
   if(!request)return <p className="annotation-hint">没有可直接赋类的目录。请核对图片范围和目录层级，或换用其他来源。</p>;
   return <>
-    {plan && <div className="aq-folders">
+    {plan && <div className="ap-classes" aria-label="按类别统计">
       {plan.candidates.filter(c=>c.sample_count).map(c=><div key={c.directory}>
         <i style={{backgroundColor:c.color_hex}}/><strong>{c.name}{!c.reuse && <small> · 新建</small>}</strong>
         <span>{c.sample_count} 张</span>
@@ -128,7 +128,7 @@ export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof u
     </div>}
     {!plan && !error && <p role="status">正在核对目录和源文件…</p>}
     {error && <p role="alert" className="annotation-warning">{error}</p>}
-    <details>
+    <details className="ap-mapping">
       <summary>修改类别对应关系</summary>
       {request.rules?.map(rule=>{
         const dir=rule.directory;
@@ -148,9 +148,7 @@ export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof u
         </div>;
       })}
     </details>
-    <p className="annotation-hint">仅适用于每个目录内目标同类的图片。{request.mode==='folder_spectral'
-      ? '先冻结样本，再关联目录，用光谱核对目录类别。'
-      : '启动后将关联图片类别，并为可靠前景标注类别。'}</p>
+    <small className="ap-caption">启动后将关联目录类别，请确保同一目录内的目标同类。</small>
   </>;
 }
 
