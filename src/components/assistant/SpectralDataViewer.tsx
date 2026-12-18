@@ -25,7 +25,7 @@ export function OpenSpectralFile({onOpen}:{onOpen:(target:Local)=>void}) {
     {error&&<span role="alert">无法打开文件选择窗口。</span>}</>;
 }
 
-const formats = {npz:'NPZ',mat_v5:'MAT v5',mat_v73:'MAT v7.3',csv:'CSV',csv_v3:'SA-CSV-3',legacy_readonly:'CSV'};
+const formats = {npz:'NPZ',mat_v5:'MAT v5',mat_v73:'MAT v7.3',csv:'CSV',csv_v3:'SA-CSV-3',legacy_readonly:'历史 NPZ'};
 const roles = {
   matrix_key:'光谱矩阵（每行一条光谱，每列为一个波段）',
   wavelength_key:'波段波长轴（与光谱列数逐一对应，按原文件数值显示，不自动推断未声明单位）',
