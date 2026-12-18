@@ -114,6 +114,12 @@ function ProbeRows({probe,choose,disabled,action}:{probe:Probe;choose(i:number):
 export default function SchemePicker(props: Props) {
   const {id,project,ids,source,single,radius,minimum,locked,active,previous,records,refs}=props;
   const {open,setOpen}=props;
+  const dialog=useRef<HTMLDialogElement>(null);
+  const [page,setPage]=useState<'params'|'preview'>('params');
+  const [search,setSearch]=useState('');
+  const [saveCopy,setSaveCopy]=useState(false);
+  const [catalogError,setCatalogError]=useState('');
+  const [attempt,setAttempt]=useState(0);
   const [catalog,setCatalog]=useState<SchemeCatalog>();
   const [compatibility,setCompatibility]=useState<Compatibility[]>([]);
   const [saved,setSaved]=useState<Scheme[]>([]);
@@ -125,7 +131,6 @@ export default function SchemePicker(props: Props) {
   const [advanced,setAdvanced]=useState('');
   const [thresholdText,setThresholdText]=useState('');
   const [error,setError]=useState('');
-  const [note,setNote]=useState('');
   const [busy,setBusy]=useState(false);
   const epoch=useRef(0);
   const selection=JSON.stringify([id,project,ids,source,single,refs,radius,minimum]);
@@ -134,10 +139,11 @@ export default function SchemePicker(props: Props) {
   const scope={project_id:project,cube_ids:ids,class_source:source,references_available:refs,
     single_object:directory && (draft?.recommended_single??single),edge_trim_radius:radius,min_pixels:minimum};
   const items=[...(catalog?.schemes??[]),...saved];
+  const last=previous?.steps[0].id==='spectral_index_threshold'?previous:undefined;
   const params=draft && indexParams(draft);
   const templateIssue=compatibility[items.findIndex(s=>s.id===draft?.id)]?.issues[0];
   function reset() {
-    epoch.current++;setBusy(false);setError('');setNote('');setTrial(undefined);
+    epoch.current++;setBusy(false);setError('');setTrial(undefined);
   }
   function edit(next?:Scheme) {
     reset();setDraft(next && withSource(next,source));setAdvanced('');
@@ -149,7 +155,7 @@ export default function SchemePicker(props: Props) {
   }
   async function run(work:()=>Promise<()=>void>) {
     const version=++epoch.current;
-    setError('');setBusy(true);setNote('');
+    setError('');setBusy(true);
     try {
       const accept=await work();
       if(version===epoch.current)accept();
@@ -157,21 +163,52 @@ export default function SchemePicker(props: Props) {
     finally{if(version===epoch.current)setBusy(false);}
   }
   useEffect(()=>{
-    reset();setProbe(undefined);setCompatibility([]);
+    let alive=true;
+    setSaved(read(project));setCatalogError('');
+    void schemes.catalog(id,project).then(value=>{if(alive)setCatalog(value);})
+      .catch(e=>{if(alive)setCatalogError(describeAnnotationError(e));});
+    return ()=>{alive=false;};
+  },[id,project,attempt]);
+  useEffect(()=>{
     if(!open)return;
-    if(!catalog)edit();
-    setImages(ids.slice(0, Math.min(3,ids.length)));setSaved(read(project));
-    void run(async()=>{
-      const listing=await schemes.catalog(id,project);
-      const templates=listing.schemes.map(item=>withSource(item,source));
-      const checks=ids.length && ids.length<=1000 ? (await schemes.check(id,scope,templates)).checks : [];
-      return ()=>{
-        setCatalog(listing);setCompatibility(checks);
-        edit(draft ?? active ?? listing.schemes.find(s=>s.id==='single'));
-      };
-    });
+    const element=dialog.current;
+    element?.showModal();
+    return ()=>{element?.close();};
+  },[open]);
+  useEffect(()=>{
+    reset();setProbe(undefined);setCompatibility([]);
+    if(!open || !catalog)return;
+    setSearch('');setImages(ids.slice(0,3));
+    if(ids.length && ids.length<=1000) {
+      const version=epoch.current;
+      const templates=catalog.schemes.map(item=>withSource(item,source));
+      void schemes.check(id,scope,templates).then(({checks})=>{
+        if(version===epoch.current)setCompatibility(checks);
+      }).catch(e=>{if(version===epoch.current)setError(describeAnnotationError(e));});
+    }
     return ()=>{epoch.current++;};
-  },[open,selection]);
+  },[open,selection,catalog]);
+  function begin(){
+    setSaveCopy(false);
+    setPage('params');
+    edit(active ? {...active,recommended_single:single} : last ?? items.find(s=>s.id==='single'));
+    setOpen(true);
+  }
+  function close(){
+    edit();setOpen(false);
+  }
+  function options(current:Scheme|undefined){
+    return <>
+      {current && !items.some(s=>s.id===current.id) && <option value={current.id}>{current.name}</option>}
+      {last && <option value="previous">上次使用 · {last.name}</option>}
+      <optgroup label="内置方案">{catalog?.schemes.map((s,i)=>s.id!=='sam_default' &&
+        <option key={s.id} value={s.id}>{s.name}{open && compatibility[i]?.failed?' · '+compatibility[i].failed+' 张需调整':''}</option>)}</optgroup>
+      {!!saved.length && <optgroup label="本机已存">{saved.map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</optgroup>}
+    </>;
+  }
+  function fromList(value:string){
+    return value==='previous'?last:items.find(s=>s.id===value);
+  }
   function plan():Scheme {
     if(!draft)throw new Error('请先选择方案');
     if(advanced)throw new Error('请先应用或取消高级参数');
@@ -209,29 +246,42 @@ export default function SchemePicker(props: Props) {
       };
     });
   }
-  return <div className="aw-schemes">
-    <strong>轮廓方案 · {active?.name ?? 'SAM 自动选区'}</strong>
-    <div className="annotation-actions">
-      <button type="button" disabled={locked} onClick={()=>{edit();setOpen(!open);}}>{open?'关闭方案编辑':'选择与试运行方案'}</button>
-      {active && <button type="button" disabled={locked} onClick={()=>{props.apply();setOpen(false);}}>恢复 SAM</button>}
+  return <div className="ap-picker">
+    <div className="ap-picker-bar">
+      <label className="ap-field"><span>轮廓方案</span>
+        <select aria-label="轮廓方案" disabled={locked || open} value={active?.id??'sam_default'}
+          onChange={e=>{
+            const key=e.target.value;
+            if(key==='sam_default')props.apply();
+            else {
+              const next=fromList(key);
+              if(next)props.apply(withSource(next,source));
+            }
+          }}>
+          <option value="sam_default">SAM 自动选区</option>
+          {options(active)}
+        </select>
+      </label>
+      <button type="button" disabled={!catalog || locked} onClick={begin}>{active?'调整与试运行':'试选光谱方案'}</button>
     </div>
-    {open && <fieldset disabled={locked || busy}>
-      {catalog && !catalog.sam_available && <small>本机未检测到完整 SAM 环境，可使用光谱指数方案。</small>}
-      <label>选择模板或本机已存方案<select value={draft?.id??''}
-        onChange={e=>edit(items.find(s=>s.id===e.target.value))}>
-        {draft && !items.some(s=>s.id===draft.id) && <option value={draft.id}>当前 · {draft.name}</option>}
-        {items.map((s,i)=>s.id!=='sam_default' && <option key={s.id} value={s.id}>{s.name}
-          {compatibility[i]?.failed?' · '+compatibility[i].failed+' 张需调整':''}</option>)}
-      </select></label>
-      {previous?.steps[0].id==='spectral_index_threshold' &&
-        <button type="button" onClick={()=>edit(previous)}>载入上次批次的参数</button>}
-      {draft && params && <>
-        <label>方案名称<input value={draft.name} maxLength={100} onChange={e=>edit({...draft,name:e.target.value})}/></label>
-        <small>{operators[params.operator]} → 连通域 → {draft.steps[2].id==='relative_inset'?'空间校验并收边':'空间校验'} → {assignmentNames[source]}</small>
+    {catalogError && <p role="alert">{catalogError} <button type="button" onClick={()=>setAttempt(n=>n+1)}>重新读取</button></p>}
+    {!active && catalog && !catalog.sam_available && <small className="ap-caption">未检测到完整 SAM 环境，可选择光谱方案。</small>}
+    {active && <small className="ap-caption">{operators[indexParams(active).operator]} · {indexParams(active).bands.join(' / ')}
+      {indexParams(active).unit==='nm'?' nm':' 号波段'} · {indexParams(active).components==='largest'?'仅最大区域':'全部合格区域'}</small>}
+    {open && <dialog ref={dialog} className="ap-editor" aria-label="光谱轮廓方案"
+      onCancel={e=>{e.preventDefault();e.stopPropagation();close();}} onKeyDown={e=>e.stopPropagation()}>
+      <header><h3>光谱轮廓方案</h3><button type="button" aria-label="取消编辑" onClick={close}>取消</button></header>
+      <fieldset disabled={locked || busy}>
+        <label className="ap-field"><span>编辑方案</span><select value={draft?.id??''}
+          onChange={e=>edit(fromList(e.target.value))}>{options(draft)}</select></label>
+        {draft && params && <>
+        <div className="ap-switch" role="group" aria-label="方案编辑">
+          <button type="button" aria-pressed={page==='params'} onClick={()=>setPage('params')}>轮廓参数</button>
+          <button type="button" aria-pressed={page==='preview'} disabled={!!advanced} onClick={()=>setPage('preview')}>试运行与对比</button>
+        </div>
         {templateIssue && <small>模板默认值需调整 · {templateIssue.reason}</small>}
-        {directory && <label><input type="checkbox" checked={scope.single_object}
-          onChange={e=>edit({...draft,recommended_single:e.target.checked})}/> 选用时按单目标直接赋类</label>}
-        {draft.calibration && <small>{draft.calibration.basis} · {draft.calibration.assumptions}</small>}
+        {page==='params' ? <div className="ap-fields">
+        {draft.calibration && <details><summary>适用条件与校准依据</summary><small>{draft.calibration.assumptions} · {draft.calibration.basis}</small></details>}
         <div className="aw-band-row">
           <label>波段单位<select value={params.unit} onChange={e=>update({unit:e.target.value as IndexParams['unit']})}>
             <option value="index">原始编号（从 0 起）</option><option value="nm">波长 nm</option></select></label>
@@ -250,13 +300,16 @@ export default function SchemePicker(props: Props) {
             else reset();
             setThresholdText(value);
           }}/></label>}
-        <label>连通域<select value={params.components} onChange={e=>update({components:e.target.value as IndexParams['components']})}>
+        <div className="aw-band-row"><label>保留区域<select value={params.components} onChange={e=>update({components:e.target.value as IndexParams['components']})}>
           <option value="all">保留全部合格区域</option><option value="largest">仅最大区域</option></select></label>
-        <label>连通域最小面积（像素）<input type="number" min="1" value={params.min_area}
+        <label>最小连通域（px）<input type="number" min="1" value={params.min_area}
           onChange={e=>update({min_area:Number(e.target.value)})}/></label>
+        </div>
+        <div className="ap-actions">
         <label><input type="checkbox" checked={params.fill} onChange={e=>update({fill:e.target.checked})}/> 填充内部孔洞</label>
         <label><input type="checkbox" checked={!!params.exclude_border} onChange={e=>update({exclude_border:e.target.checked})}/> 排除触边区域</label>
-        <label>提纯方法<select value={draft.steps[2].id}
+        </div>
+        <label>边界处理<select value={draft.steps[2].id}
           onChange={e=>{
             const spatial={...draft.steps[2].params};
             if(e.target.value==='relative_inset')spatial.fraction=.05;
@@ -269,8 +322,8 @@ export default function SchemePicker(props: Props) {
         {draft.steps[2].id==='relative_inset' && <label>收边占内切半径的比例
           <input type="number" min={1} max={45} step={1} value={Math.round(Number(draft.steps[2].params.fraction)*100)}
             onChange={e=>update({fraction:Number(e.target.value)/100})}/> %</label>}
-        <small>后续还会去边 {radius} 像素，保留至少 {minimum} 像素的区域。使用缩放读数，换采集条件请重新试运行。</small>
-        <button type="button" onClick={()=>setAdvanced(JSON.stringify(params,null,2))}>高级参数 · 形态学、亮度和空间范围</button>
+        <small>批量设置还会去边 {radius} px，保留至少 {minimum} px 的区域。阈值使用缩放读数。</small>
+        {!advanced && <button className="aw-link" type="button" onClick={()=>setAdvanced(JSON.stringify(params,null,2))}>更多参数 · 形态学、亮度与空间范围</button>}
         {advanced!=='' && <><textarea rows={10} value={advanced} onChange={e=>setAdvanced(e.target.value)}/>
           <div className="annotation-actions"><button type="button" onClick={()=>void run(async()=>{
             let parsed;
@@ -283,13 +336,24 @@ export default function SchemePicker(props: Props) {
             await schemes.check(id,{...scope,cube_ids:[ids[0]??id]},[next]);
             return ()=>edit(next);
           })}>应用参数</button><button type="button" onClick={()=>setAdvanced('')}>取消编辑</button></div></>}
-        <details open><summary>代表图 · 已选 {images.length} / 3</summary>
-          <div className="aq-list">{records.map(r=><label key={r.id}><input type="checkbox" checked={images.includes(r.id)}
-            disabled={images.length===3 && !images.includes(r.id)} onChange={e=>{
-              reset();setProbe(undefined);
-              setImages(e.target.checked?[...images,r.id]:images.filter(i=>i!==r.id));
-            }}/>{label(r.id)}</label>)}</div>
-          <small>建议选择 2–3 张。探针需要已保存的手绘区域，用周边未标注像素估计背景。试运行可选未标注图片，SAM 对照只读取同源缓存。测试样品请留作独立验收。</small>
+        </div> : <div className="ap-fields">
+          <details className="ap-reps">
+            <summary>选择代表图 · {images.length} / 3</summary>
+            <div className="ap-actions">
+              <input type="search" aria-label="查找代表图" placeholder="搜索图片名称" value={search} onChange={e=>setSearch(e.target.value)}/>
+              <button type="button" onClick={()=>{reset();setProbe(undefined);setImages([]);}}>清空选择</button>
+            </div>
+            <div className="aq-list ap-file-list">{records.filter(r=>label(r.id).toLowerCase().includes(search.trim().toLowerCase())).map(r=><label key={r.id}>
+              <input type="checkbox" checked={images.includes(r.id)}
+                disabled={images.length===3 && !images.includes(r.id)} onChange={e=>{
+                  reset();setProbe(undefined);
+                  setImages(e.target.checked?[...images,r.id]:images.filter(i=>i!==r.id));
+                }}/>{label(r.id)}</label>)}</div>
+          </details>
+          <div className="ap-tags">{images.map(cube=><button type="button" key={cube} aria-label={'移除 '+label(cube)}
+            onClick={()=>{reset();setProbe(undefined);setImages(images.filter(i=>i!==cube));}}>{label(cube)} ×</button>)}</div>
+          <details><summary>用已保存的手绘区域推荐波段</summary>
+          <small>选 2–3 张手绘图，周边未标注像素视为背景。请保留测试样品用于独立验收。</small>
           <button type="button" disabled={!images.length} onClick={()=>void run(async()=>{
             const p=await schemes.probe(id,project,images);return ()=>setProbe(p);
           })}>分析代表图的波段可分性</button>
@@ -297,11 +361,13 @@ export default function SchemePicker(props: Props) {
             const base=catalog?.schemes.find(s=>s.id==='single');
             if(base)edit(fromProbe(base,probe,i));
           }}/>}
-          <label>并排对照<select value={comparison} onChange={e=>{reset();setComparison(e.target.value);}}>
+          </details>
+          <label>对比方案<select value={comparison} onChange={e=>{reset();setComparison(e.target.value);}}>
             <option value="">仅当前方案</option>
             {items.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
           </select></label>
-          <button type="button" disabled={!images.length} onClick={compare}>试运行 · 不写入标注</button>
+          {comparison==='sam_default' && <small>SAM 只读取本图已有的同源缓存。</small>}
+          <button type="button" disabled={!images.length} onClick={compare}>预览 {images.length} 张 · 不写入标注</button>
           {trial && images.map(cube=><div key={cube}><strong>{label(cube)}</strong>
             <div className="aw-trial">{trial.results.filter(r=>r.cube_id===cube).map(r=><div key={r.index}>
               <small>{r.index?items.find(s=>s.id===comparison)?.name:'当前参数'}</small>
@@ -311,15 +377,21 @@ export default function SchemePicker(props: Props) {
                 <small>{r.cached?'缓存筛选 ':''}{r.elapsed_ms} ms{r.threshold!=null?' · 阈值 '+Number(r.threshold.toPrecision(4)):''}</small>
               </>}
             </div>)}</div></div>)}
-        </details>
-        <div className="annotation-actions">
-          <button type="button" disabled={!ids.length} onClick={()=>confirm(false)}>检查并选用</button>
-          <button type="button" disabled={!ids.length} onClick={()=>confirm(true)}>另存并选用</button>
-        </div>
-        <small>另存保留在本机当前项目中，最多 20 份。确认选用后可开始自动标注，直接关闭会舍弃本次调整。</small>
-      </>}
-    </fieldset>}
-    {open && busy && <small role="status">正在读取方案或分析代表图…</small>}
-    {open && (error||note) && <p role="alert" className="annotation-warning">{error||note}</p>}
+        </div>}
+        </>}
+      </fieldset>
+      <footer>
+        {busy && <small role="status">正在检查方案或分析图片…</small>}
+        {error && <p role="alert" className="annotation-warning">{error}</p>}
+        {draft && <div className="ap-actions">
+          <label><input type="checkbox" checked={saveCopy} disabled={busy} onChange={e=>setSaveCopy(e.target.checked)}/> 另存到本机</label>
+          {saveCopy && <input aria-label="另存方案名称" maxLength={100} value={draft.name} disabled={busy}
+            onChange={e=>setDraft({...draft,name:e.target.value})}/>}
+          <button type="button" className="annotation-primary" disabled={!ids.length || !!advanced || busy || locked || !draft.name.trim()}
+            onClick={()=>confirm(saveCopy)}>{saveCopy?'保存并选用':'选用方案'}</button>
+        </div>}
+        <small>{assignmentNames[source]}{scope.single_object?' · 单目标':''} · 选用后返回设置，保留本批 {ids.length} 张的处理范围。</small>
+      </footer>
+    </dialog>}
   </div>;
 }

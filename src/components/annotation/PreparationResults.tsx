@@ -1,0 +1,112 @@
+import { useState, type ReactNode } from 'react';
+import { assignmentNames, type SchemeSource } from './scheme-api.ts';
+import type { PreparationItem, PreparationJob } from './preparation-api.ts';
+
+const statuses = { queued:'排队中', running:'正在准备', canceling:'正在停止', canceled:'已停止',
+  completed:'准备完成', failed:'准备失败', interrupted:'准备中断', empty:'尚未准备' };
+const rowStatus = { pending:'等待', processing:'处理中', ready:'可核对', no_candidates:'未检出', failed:'失败', not_attempted:'未处理' };
+const glare = (r:PreparationItem) => !!r.statistics?.subject?.bright_edge;
+type Props = {
+  job:PreparationJob; running:boolean; working:boolean; following?:boolean; currentId?:string; previewCube?:string;
+  recordIds:Set<string>; disabled:boolean; children:ReactNode;
+  onOpen(id:string):void; onFollow?():void; onCancel():void; onRetry?():void;
+};
+
+function details(row:PreparationItem) {
+  const stats=row.statistics;
+  return [
+    row.error?.detail,
+    row.candidate_count===0 && row.covered_count ? '已有标注覆盖' :
+      row.candidate_count!=null ? row.candidate_count+' 个候选' : '',
+    stats?.subject_missing && '未能确定唯一主体',
+    row.reused_contours && '已复用轮廓', row.action==='refreshed' && '已更新推荐',
+    stats?.background_removed && '跳过疑似背景 '+stats.background_removed+' 个',
+    stats?.skipped_masks && '已忽略其他轮廓 '+stats.skipped_masks+' 个',
+    stats?.at_limit && '已达上限，可能漏检', row.cache_notice,
+  ].filter(Boolean).join(' · ');
+}
+
+export default function PreparationResults({job,running,working,following,currentId,previewCube,recordIds,
+  disabled,onOpen,onCancel,onRetry,onFollow,children}:Props) {
+  const [filter,setFilter]=useState<'all'|'glare'|'pending'>('all');
+  const [query,setQuery]=useState('');
+  const [showProgress,setShowProgress]=useState(false);
+  const rows=job.items;
+  const count=job.total??rows.length;
+  const processed=job.processed_count??0;
+  const current=rows.find(row=>row.cube_id===job.current_cube_id);
+  const ready=rows.filter(row=>row.status==='ready');
+  const pending=rows.filter(row=>row.status!=='ready');
+  const warnings=rows.filter(glare);
+  const subset=filter==='glare'?warnings:filter==='pending'?pending:rows;
+  const search=query.trim().toLowerCase();
+  const visible=search ? subset.filter(r=>r.display_name.toLowerCase().includes(search)) : subset;
+  const next=ready.find(r=>glare(r) && recordIds.has(r.cube_id) && r.cube_id!==currentId) ??
+    ready.find(r=>recordIds.has(r.cube_id) && r.cube_id!==currentId);
+  const name=job.scheme?.name??(job.inner_dark?'亮环内暗区':job.method==='sam'?'SAM 自动选区':'超像素');
+  const source=assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
+  const step=job.detail;
+  const sam=job.method==='sam' && !job.inner_dark && (!job.scheme || job.scheme.steps[0].id==='sam_grid');
+  const reason=job.items.some(r=>r.error?.code==='CACHE_MEMORY_BUDGET')?'部分图片超出内存预算，释放内存后可重试。':
+    job.items.some(r=>r.error?.code==='REFERENCE_INVALID')?'参考来源或目标状态有变，请重新核对范围。':'';
+  return <section className="ap-results" aria-label="批次结果">
+    <div role="status">
+      <div className="ap-result-title"><strong>{statuses[job.status]}</strong><span>已处理 {processed} / {count} 张</span></div>
+      <small>{name}{source && ' · '+source}</small>
+      {running && <progress aria-label="批量准备进度" max={Math.max(1,count)} value={processed}/>}
+      {running && current && (!following || current.cube_id===previewCube) && <p>
+        {!following && current.display_name} {step?.phase}
+        {step && sam && step.total>0 && ' · '+step.completed+' / '+step.total+(step.phase==='核对候选与推荐'?' 个区域':' 个搜索点')}
+      </p>}
+    </div>
+    <div className="ap-counts">
+      <span><b>{ready.length}</b>{job.method==='sam'?'检出':'就绪'}</span>
+      {job.method==='sam' && <span><b>{job.empty_count??0}</b>未检出</span>}
+      <span><b>{job.failed_count??0}</b>失败</span>
+    </div>
+    {job.error && <p className="annotation-error" role="alert">{job.error.detail}</p>}
+    {job.status==='canceling' && <p>已完成的结果会保留。</p>}
+    {!running && reason && <p className="annotation-warning">{reason}</p>}
+    {!running && !!job.empty_count && <small>未检出的图片可调整方案后重试，或在工作台手动选区。</small>}
+    {!running && !!warnings.length && <p className="ap-glare">{warnings.length} 张有局部强光，建议优先检查边界。</p>}
+    {!running && job.method==='sam' && !!ready.length && <small>检出结果需在工作台核查并确认保存。</small>}
+    <div className="ap-actions">
+      {running && <button disabled={working || job.status==='canceling'} onClick={onCancel}>停止准备</button>}
+      {running && onFollow && <button onClick={onFollow}>跟随进度</button>}
+      {!following && next && <button className="annotation-primary" disabled={disabled}
+        onClick={()=>onOpen(next.cube_id)}>{glare(next)?'优先核对强光图片':'核对已就绪图片'}</button>}
+      {!following && !running && !!pending.length && (onRetry
+        ? <button disabled={disabled} onClick={onRetry}>重试未就绪项（{pending.length}）</button>
+        : <small>重试前请切回原处理范围。</small>)}
+    </div>
+    {job.mode==='folder_spectral' && !running && !!pending.length && <small>重试会沿用本轮目录和参考谱。</small>}
+    {children}
+    {running && !following && !!rows.length && <button type="button" className="aw-link"
+      aria-expanded={showProgress} onClick={()=>setShowProgress(value=>!value)}>
+      {showProgress?'收起逐图进度':'查看逐图进度'}
+    </button>}
+    {!following && (!running || showProgress) && !!rows.length && <>
+      <div className="ap-filters" role="group" aria-label="筛选逐图结果">
+        <button aria-pressed={filter==='all'} onClick={()=>setFilter('all')}>全部 {rows.length}</button>
+        {(!!warnings.length || filter==='glare') && <button aria-pressed={filter==='glare'} onClick={()=>setFilter('glare')}>强光 {warnings.length}</button>}
+        {(!!pending.length || filter==='pending') && <button aria-pressed={filter==='pending'} onClick={()=>setFilter('pending')}>未就绪 {pending.length}</button>}
+      </div>
+      {rows.length>8 && <input type="search" aria-label="搜索结果图片" placeholder="搜索图片名称" value={query} onChange={e=>setQuery(e.target.value)}/>}
+      <ul className="ap-result-list" key={filter+query}>
+        {visible.map(r=>{
+          const here=r.cube_id===currentId;
+          const canOpen=recordIds.has(r.cube_id) && ['ready','no_candidates'].includes(r.status);
+          const detail=details(r);
+          return <li key={r.cube_id}>
+            <div><strong>{r.display_name}</strong>
+              <small>{rowStatus[r.status]}{glare(r) && <b> · 强光</b>}{detail && ' · '+detail}</small>
+            </div>
+            {canOpen && (here?<small>当前图</small>:<button disabled={disabled} aria-label={'打开核对 '+r.display_name}
+              onClick={()=>onOpen(r.cube_id)}>核对</button>)}
+          </li>;
+        })}
+        {!visible.length && <li>没有匹配的图片</li>}
+      </ul>
+    </>}
+  </section>;
+}
