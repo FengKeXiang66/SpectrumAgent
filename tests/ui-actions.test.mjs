@@ -17,6 +17,12 @@ test('assistant transport forwards typed actions without turning them into text'
   const update = {kind:'csv_import_update',source_ref:'S1',expected_sha256:'a'.repeat(64),wavelength_unit:'um'};
   assert.equal(actionLabel(update), '更新 CSV 导入声明');
   assert.deepEqual(requests.sendMessage('session',{ui_action:update}).body,{ui_action:update});
+  const fixed = {kind:'apply_explicit_bands',wavelengths_nm:[1100,1120],tolerance_nm:1};
+  assert.deepEqual(requests.sendMessage('session',{ui_action:fixed}).body,{ui_action:fixed});
+  assert.equal(actionLabel(fixed),'用 2 个固定波段更新训练方案');
+  assert.equal(actionLabel({...fixed,source_label:'diff_bands'}),'用前 2 个差异波段更新训练方案');
+  assert.equal(actionLabel({...fixed,source_label:'key_bands'}),'用前 2 个关键波段更新训练方案');
+  assert.equal(actionLabel({...fixed,source_label:'frozen_bands'}),'用冻结入选波段（2 个）更新训练方案');
   const profile = {kind:'data_profile_run',source_kind:'project_csv',table_id:'43103baa-1c5d-4bcd-8263-27120be03fd0'};
   assert.equal(actionLabel(profile),'查看数据分布与类间差异');
   assert.deepEqual(requests.sendMessage('session',{ui_action:profile}).body,{ui_action:profile});
@@ -30,6 +36,7 @@ test('assistant transport forwards typed actions without turning them into text'
 
 test('card handlers issue actions and keep separate draft composer affordances', async () => {
   const contracts = {
+    BandReuse: ['apply_explicit_bands','onAction(bandAction(waves.slice(0, n)','onAction(bandAction(frozen'],
     CsvImportCard: ['csv_import_update','csv_import_confirm','csv_start_training','inference_from_csv','data_profile_run'],
     DataIntakeCard: ['intake_select_mode','intake_create_labels','data_profile_run'],
     SpectralTablesPanel: ['data_profile_run'],
@@ -44,6 +51,7 @@ test('card handlers issue actions and keep separate draft composer affordances',
   };
   for (const [component, actions] of Object.entries(contracts)) {
     const code = await readFile(new URL('../src/components/assistant/' + component + '.tsx', import.meta.url),'utf8');
+    if (component==='BandReuse') assert.doesNotMatch(code,/JSON\.stringify|explicitBandsPrompt|onUseBands/);
     for (const action of actions) assert.ok(code.includes(action), component + ' must send ' + action);
     assert.doesNotMatch(code, /(?:send|onAction)\s*\(\s*['"\`]/);
   }

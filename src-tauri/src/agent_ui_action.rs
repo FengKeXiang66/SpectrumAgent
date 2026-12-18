@@ -36,6 +36,15 @@ pub enum UiAction {
         preview_id: Option<String>,
     },
     ExperimentExplain { experiment_id: String },
+    ApplyExplicitBands {
+        wavelengths_nm: Vec<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tolerance_nm: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_experiment_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_label: Option<BandReuseSource>,
+    },
     StudyFromArchive { experiment_id: String },
     StudyAutoStart { revision: u64, folds: u8 },
     StudySwitchTarget {
@@ -126,6 +135,14 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         model_id: Option<String>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BandReuseSource {
+    KeyBands,
+    FrozenBands,
+    DiffBands,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -289,6 +306,13 @@ impl UiAction {
     pub(super) fn validate(&self) -> Result<(), ForwardError> {
         let rev = |n| boundary(n <= MAX_SAFE_INTEGER);
         match self {
+            Self::ApplyExplicitBands { wavelengths_nm, tolerance_nm, source_experiment_id, .. } => {
+                optional_id(source_experiment_id.as_deref())?;
+                boundary(tolerance_nm.is_none_or(|v| v.is_finite() && v >= 0.0))?;
+                boundary((2..=256).contains(&wavelengths_nm.len()) && wavelengths_nm.iter().enumerate().all(|(i, w)| {
+                    w.is_finite() && *w > 0.0 && wavelengths_nm[..i].iter().all(|v| (v - w).abs() > 1e-9)
+                }))
+            }
             Self::AnnotationComplete { cube_ids } => {
                 boundary((1..=1000).contains(&cube_ids.len()))?;
                 for id in cube_ids { canonical_id(id)?; }
@@ -389,6 +413,36 @@ impl UiAction {
                 canonical_id(table_id)?;
                 optional_id(model_id.as_deref())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::UiAction;
+    use serde_json::json;
+
+    #[test]
+    fn explicit_bands_wire_contract() {
+        let body = json!({"kind":"apply_explicit_bands","wavelengths_nm":[1100.0,1150.0],
+            "source_label":"key_bands","source_experiment_id":"01234567-1234-4123-8123-123456789abc","tolerance_nm":0.0});
+        let mut action: UiAction = serde_json::from_value(body.clone()).unwrap();
+        assert!(action.validate().is_ok());
+        assert_eq!(serde_json::to_value(&action).unwrap(), body);
+        if let UiAction::ApplyExplicitBands { wavelengths_nm, .. } = &mut action {
+            wavelengths_nm[0] = f64::NAN;
+        }
+        assert!(action.validate().is_err());
+        for waves in [json!([1]), json!([-1,2]), json!([1,1]), json!((1..=257).collect::<Vec<_>>())] {
+            let mut bad = body.clone();
+            bad["wavelengths_nm"] = waves;
+            assert!(serde_json::from_value::<UiAction>(bad).unwrap().validate().is_err());
+        }
+        for (key, value) in [("source_label",json!("free")), ("source_experiment_id",json!("bad")),
+                             ("other",json!(true)), ("tolerance_nm",json!(-1))] {
+            let mut bad = body.clone();
+            bad[key] = value;
+            assert!(!serde_json::from_value::<UiAction>(bad).is_ok_and(|a| a.validate().is_ok()));
         }
     }
 }

@@ -9,8 +9,8 @@ const phases = [['checking','检查输入'],['preparing','准备数据'],['train
 const labels = {queued:'等待执行',running:'正在执行',succeeded:'已完成',failed:'执行失败',cancelled:'已取消',interrupted:'已中断'};
 const terminal = new Set(['succeeded','failed','cancelled','interrupted']);
 
-export default function ExperimentTaskCard({taskId,sessionId,enabled,onUseBands,onInfer,onHistory,onAction,onInferenceView,onStatus}: {
-  taskId:string;sessionId:string;enabled:boolean;onUseBands?:(prompt:string)=>void;onInfer?:(id:string)=>void;onHistory:()=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView;
+export default function ExperimentTaskCard({taskId,sessionId,enabled,bandsDisabled,onInfer,onHistory,onAction,onInferenceView,onStatus}: {
+  taskId:string;sessionId:string;enabled:boolean;bandsDisabled?:boolean;onInfer?:(id:string)=>void;onHistory:()=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView;
   onStatus?: GuideTaskUpdate;
 }) {
   const [task,setTask] = useState<ExperimentTask|null>(null);
@@ -47,7 +47,7 @@ export default function ExperimentTaskCard({taskId,sessionId,enabled,onUseBands,
       {task.subprogress.rows_total!=null&&` · 已处理 ${task.subprogress.rows_done}／${task.subprogress.rows_total} 行`}
     </p> : <p>当前阶段正在处理，请稍候。</p>)}
     {task?.cancel_requested&&!terminal.has(task.status)&&<p role="status">已请求取消，等待当前处理块或阶段到达检查点。</p>}
-    {task?.status==='succeeded'&&<ExperimentResults sessionId={sessionId} taskId={taskId} enabled={enabled} onUseBands={onUseBands} onInfer={onInfer} onAction={onAction} onInferenceView={onInferenceView}/>}
+    {task?.status==='succeeded'&&<ExperimentResults sessionId={sessionId} taskId={taskId} enabled={enabled} bandsDisabled={bandsDisabled} onInfer={onInfer} onAction={onAction} onInferenceView={onInferenceView}/>}
     {task?.status==='failed'&&<p role="alert">失败阶段：{phases.find(([id])=>id===task.failed_phase)?.[1]??'提交检查'}；{task.error}。已完成产物保留。</p>}
     {task?.status==='cancelled'&&<p>实验已取消，已完成产物保留；未宣称完成后续阶段。</p>}
     {task?.status==='interrupted'&&<p>引擎退出时实验已中断。</p>}

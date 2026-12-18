@@ -300,19 +300,21 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
 test('key bands reuse exact ranked wavelengths, with an independent frozen list', async () => {
   const vite = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
-    const {explicitBandsPrompt} = await vite.ssrLoadModule('/src/components/assistant/BandReuse.tsx');
+    const {bandAction} = await vite.ssrLoadModule('/src/components/assistant/BandReuse.tsx');
     const {WavelengthImportance} = await vite.ssrLoadModule('/src/components/assistant/ExperimentResults.tsx');
     const waves = [1317.589125, 1201.000001];
-    const prompt = explicitBandsPrompt(waves, '关键波段');
-    assert.match(prompt, /关键波段/);
-    assert.deepEqual(JSON.parse(prompt.match(/\{.*\}/)[0]), {
-      op:'band_select',method:'explicit',wavelengths_nm:waves,tolerance_nm:1,
-    });
-    const show = count => renderToStaticMarkup(createElement(WavelengthImportance, {
-      result:{wavelength_importance:{method:'plsda_vip',selected_wavelengths_nm:waves,
+    const id='43103baa-1c5d-4bcd-8263-27120be03fd0';
+    for (const source_label of ['key_bands','frozen_bands']) {
+      assert.deepEqual(bandAction(waves,source_label,id), {
+        kind:'apply_explicit_bands',source_label,source_experiment_id:id,wavelengths_nm:waves,tolerance_nm:1,
+      });
+    }
+    const show = (count,bandsDisabled=false) => renderToStaticMarkup(createElement(WavelengthImportance, {
+      enabled:true,bandsDisabled,result:{experiment_id:id,wavelength_importance:{method:'plsda_vip',selected_wavelengths_nm:waves,
         top_wavelengths:Array.from({length:count},(_,i)=>({rank:i+1,wavelength_nm:1100+i,vip:1}))}},
-      onUseBands(){},
+      onAction(){},
     }));
+    assert.equal(show(32,true).match(/<button[^>]*disabled/g).length,2);
     const html=show(32);
     assert.match(html,/VIP 排名前 15 的波段.*展开其余排名（共 32 个）.*取前 .*min="2" max="32".*value="8".*用前 8 个关键波段建方案.*用冻结入选波段建方案/s);
     assert.equal(html.split('展开其余排名')[0].match(/scope="row"/g).length,15);

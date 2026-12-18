@@ -290,6 +290,16 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
     try:
         from spectrumagent.experiments.pairing import TRAIN_COMMAND
         from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP, AUTO_STUDY
+        if kind == 'apply_explicit_bands':
+            from .ui_actions import ApplyExplicitBandsAction
+            row = store.new_round(session, content, [], 'running')
+            updated = dialogue.apply_explicit_bands(session, ApplyExplicitBandsAction.model_validate(ui_action), check=check)
+            if updated is None:
+                yield from finish('当前会话还没有活跃训练方案，请先建立训练方案再复用差异波段。', clarify=True)
+            else:
+                view = dialogue.presented(session, row['turn_id'], check=check)
+                yield from draft_reply(view, '已应用固定波段。', study_invalidated=updated.get('study_preview_invalidated'))
+            return
         if kind == 'csv_start_training':
             from spectrumagent.experiments.csv_training import prepare_from_csv
             row = store.new_round(session, content, [], 'running')

@@ -11,7 +11,16 @@ export type InlineAdjustment = {
     edge_low?: number; edge_high?: number };
 };
 
+export type ApplyExplicitBandsAction = {
+  kind: 'apply_explicit_bands';
+  wavelengths_nm: number[];
+  tolerance_nm?: number;
+  source_experiment_id?: string;
+  source_label?: 'key_bands' | 'frozen_bands' | 'diff_bands';
+};
+
 export type UiAction =
+  | ApplyExplicitBandsAction
   | { kind: 'annotation_complete'; cube_ids: string[] }
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
@@ -48,6 +57,13 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'apply_explicit_bands': {
+      const n = action.wavelengths_nm.length;
+      if (action.source_label === 'frozen_bands') return `用冻结入选波段（${n} 个）更新训练方案`;
+      if (action.source_label === 'key_bands') return `用前 ${n} 个关键波段更新训练方案`;
+      if (action.source_label === 'diff_bands') return `用前 ${n} 个差异波段更新训练方案`;
+      return `用 ${n} 个固定波段更新训练方案`;
+    }
     case 'intake_create_labels': return labelListText(action.names);
     case 'intake_select_mode': return action.mode === 'unlabeled' ? '按未标注直接导入' : '按已有标注导入';
     case 'study_adopt': return action.candidate_id == null ? '采用最高分方案新建正式训练' : '采用候选 ' + action.candidate_id;

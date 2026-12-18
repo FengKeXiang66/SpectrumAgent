@@ -63,6 +63,21 @@ class PairingAction(ToolInput):
     preview_id: Uuid | None = None
 
 
+class ApplyExplicitBandsAction(ToolInput):
+    kind: Literal['apply_explicit_bands']
+    wavelengths_nm: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=2, max_length=256)]
+    tolerance_nm: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    source_experiment_id: Uuid | None = None
+    source_label: Literal['key_bands', 'frozen_bands', 'diff_bands'] | None = None
+
+    @model_validator(mode='after')
+    def unique_bands(self):
+        waves = sorted(self.wavelengths_nm)
+        if any(b - a <= 1e-9 for a, b in zip(waves, waves[1:])):
+            raise ValueError('固定波段选择不能有重复波长')
+        return self
+
+
 class ArchiveAction(ToolInput):
     kind: Literal['experiment_explain', 'study_from_archive']
     experiment_id: Uuid
@@ -210,7 +225,7 @@ class DataProfileRunAction(DataProfileQuery):
 
 UiAction = Annotated[
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
-    ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
+    ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
     Field(discriminator='kind'),
@@ -237,6 +252,11 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind == 'apply_explicit_bands':
+        n = len(action['wavelengths_nm'])
+        return {'key_bands': f'用前 {n} 个关键波段更新训练方案',
+                'frozen_bands': f'用冻结入选波段（{n} 个）更新训练方案',
+                'diff_bands': f'用前 {n} 个差异波段更新训练方案'}.get(action.get('source_label'), f'用 {n} 个固定波段更新训练方案')
     if kind == 'intake_create_labels':
         names = action['names']
         suffix = f" 等 {len(names)} 个" if len(names) > 10 else ''
@@ -322,6 +342,8 @@ def dispatch(machine, action):
     if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
     content = label(action)
+    if kind == 'apply_explicit_bands' and getattr(machine.tools, 'work', False):
+        raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
     if kind == 'data_profile_run':
         if getattr(machine.tools, 'work', False):
             raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话查看数据体检。')

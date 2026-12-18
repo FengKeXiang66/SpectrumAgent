@@ -12779,6 +12779,9 @@
                 "$ref": "#/components/schemas/PairingAction"
               },
               {
+                "$ref": "#/components/schemas/ApplyExplicitBandsAction"
+              },
+              {
                 "$ref": "#/components/schemas/ArchiveAction"
               },
               {
@@ -12835,6 +12838,7 @@
               "propertyName": "kind",
               "mapping": {
                 "annotation_complete": "#/components/schemas/AnnotationComplete",
+                "apply_explicit_bands": "#/components/schemas/ApplyExplicitBandsAction",
                 "center_action": "#/components/schemas/CenterAction",
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
@@ -13280,6 +13284,72 @@
           "skipped"
         ],
         "title": "AppliedTree"
+      },
+      "ApplyExplicitBandsAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "apply_explicit_bands",
+            "title": "Kind"
+          },
+          "wavelengths_nm": {
+            "items": {
+              "type": "number",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 256,
+            "minItems": 2,
+            "title": "Wavelengths Nm"
+          },
+          "tolerance_nm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tolerance Nm"
+          },
+          "source_experiment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Experiment Id"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "key_bands",
+                  "frozen_bands",
+                  "diff_bands"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "wavelengths_nm"
+        ],
+        "title": "ApplyExplicitBandsAction"
       },
       "ArchiveAction": {
         "properties": {

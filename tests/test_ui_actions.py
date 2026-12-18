@@ -183,6 +183,53 @@ def test_sample_form_action_obeys_archived_project_and_revision(application, cli
     assert service.sample_evaluations.view(identifier)['revision'] == 1
 
 
+def test_apply_bands_review_and_replace(application, client, tmp_path, monkeypatch):
+    from test_experiment_conversation import patch_for
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    no_llm(monkeypatch)
+    sid = session(client)
+    dialogue = application.state.agent_tools.experiment_dialogue
+    args = dict(wavelengths_nm=[1115, 1100], source_label='diff_bands')
+    assert '还没有活跃训练方案' in action(client, sid, 'apply_explicit_bands', **args)[-1]['question']
+    body, patch = patch_for(tmp_path)
+    dialogue.capture(sid, ' '.join(f'"{body[r]["paths"][0]}"' for r in ('train', 'test')))
+    steps = [dict(op='snv'), dict(op='savgol', window=5, polyorder=2, derivative=1, delta_nm=5),
+             dict(op='pca', n_components=2)]
+    dialogue.update(sid, DraftUpdate(**{**patch, 'preprocessing': steps}))
+    for waves in ([1115, 1100], [1120, 1105]):
+        events = action(client, sid, 'apply_explicit_bands', wavelengths_nm=waves, source_label='diff_bands')
+        assert step(events, 'experiments.draft_presentation')['draft_ready'], events
+        record = dialogue._read(sid)
+        assert record['document']['preprocessing'] == steps[:2] + [
+            dict(op='band_select', method='explicit', wavelengths_nm=waves, tolerance_nm=1)] + steps[2:]
+        assert record['run_status'] == 'idle' and dialogue.confirmation(sid)[0] == 'experiment'
+
+
+def test_bands_from_archive_is_project_scoped(application, client, tmp_path, monkeypatch):
+    from test_experiments import config_for
+    from spectrumagent.experiments.schema import ExperimentConfig
+    no_llm(monkeypatch)
+    dialogue = application.state.agent_tools.experiment_dialogue
+    service = dialogue.service
+    identifier = service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
+    original = service.folder(identifier) / 'config.json'
+    before = original.read_bytes()
+    sid = session(client)
+    args = dict(source_experiment_id=identifier, wavelengths_nm=[1100, 1110], tolerance_nm=0, source_label='key_bands')
+    events = action(client, sid, 'apply_explicit_bands', **args)
+    assert step(events, 'experiments.draft_presentation')['draft_ready'], events
+    record = dialogue._read(sid)
+    assert record['base_experiment_id'] == identifier and record['run_status'] == 'idle'
+    assert record['document']['preprocessing'][-1]['tolerance_nm'] == 0
+    assert original.read_bytes() == before
+    other = projects.Projects(service.paths.database).create('隔离项目')['id']
+    other_sid = client.post('/api/v1/agent/sessions', json={'project_id': other}).json()['id']
+    response = client.post(f'/api/v1/agent/sessions/{other_sid}/messages',
+                           json={'ui_action': dict(kind='apply_explicit_bands', **args)})
+    assert 'RESOURCE_NOT_FOUND' in response.text, response.text
+    assert not (dialogue._read(other_sid) or {}).get('document')
+
+
 def test_split_buttons_use_the_reviewed_manifest(application, client, tmp_path, monkeypatch):
     no_llm(monkeypatch)
     sid = session(client)
