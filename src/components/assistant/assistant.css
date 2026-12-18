@@ -426,3 +426,6 @@
 .spectral-viewer .spectral-preview tr > :first-child { position: sticky; left: 0; background: #eff4f8; }
 .spectral-viewer .spectral-preview th:first-child { z-index: 2; }
 .spectral-viewer .sv-selected { background: #e5f3ff; }
+
+.guide-pending > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 4px; font-size: 12px; }
+.guide-pending button { font-size: inherit; padding: 2px 6px; }

@@ -17,7 +17,7 @@ export type GuideTaskStatuses = Record<string, TaskStatus>;
 export type GuideTaskUpdate = (sessionId: string, taskId: string, status: string, experimentId?: string | null) => void;
 
 export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatuses = {}) {
-  let latestDraft = -1, latestStudyPreview = -1, latestIntake = -1;
+  let latestTrainingDraft = -1, latestInferenceDraft = -1, latestStudyPreview = -1, latestIntake = -1;
   let experimentId: string | undefined, modelId: string | undefined, studyId: string | undefined;
   const running = new Set<string>();
   const runningInference = new Set<string>();
@@ -25,15 +25,16 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     if (entry.event === 'done' && entry.data.data_intake) latestIntake = index;
     if (entry.event !== 'step' || entry.data.status !== 'ok') return;
     const { tool, result_summary: summary } = entry.data;
-    if (tool === 'experiments.draft_presentation' || tool === 'experiments.inference_presentation') latestDraft = index;
-    if (['experiments.run', 'experiments.inference_run', 'experiments.draft_cancelled',
-      'experiments.inference_draft_cancelled'].includes(tool)) latestDraft = -1;
     const studySubmitted = tool === 'experiments.study' && summary.study_query !== true;
-    if (tool === 'experiments.study_preview' || studySubmitted) latestDraft = -1;
-    if (tool === 'experiments.study_preview') latestStudyPreview = index;
-    if (tool === 'experiments.draft_presentation' ||
-        (tool === 'experiments.inference_presentation' && inferenceDraft(summary)?.editable))
+    if (tool === 'experiments.draft_presentation') {
+      latestTrainingDraft = index;
       latestStudyPreview = -1;
+    }
+    if (tool === 'experiments.inference_presentation') latestInferenceDraft = index;
+    if (tool === 'experiments.inference_run' || tool === 'experiments.inference_draft_cancelled') latestInferenceDraft = -1;
+    if (tool === 'experiments.run' || tool === 'experiments.draft_cancelled' ||
+        tool === 'experiments.study_preview' || studySubmitted) latestTrainingDraft = -1;
+    if (tool === 'experiments.study_preview') latestStudyPreview = index;
     if (summary.study_preview_invalidated === true || studySubmitted ||
       ['experiments.study_preview_cancelled', 'experiments.run'].includes(tool)) latestStudyPreview = -1;
     if (typeof summary.archived_experiment_id === 'string' && (summary.status === undefined || summary.status === 'succeeded')) {
@@ -64,7 +65,8 @@ export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatus
     }
     if (tool === 'experiments.study' && typeof taskId === 'string') studyId = taskId;
   });
-  return { latestDraft, latestStudyPreview, latestIntake, experimentId, modelId, studyId,
+  const latestDraft = Math.max(latestTrainingDraft, latestInferenceDraft);
+  return { latestDraft, latestTrainingDraft, latestInferenceDraft, latestStudyPreview, latestIntake, experimentId, modelId, studyId,
     running: running.size > 0, runningInference: runningInference.size > 0 };
 }
 
@@ -258,7 +260,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'training_draft_ready':
     case 'training_draft_incomplete': {
       // Keep revision-specific wavelength and fold suggestions when their card is still visible.
-      const entry = entries[guideCards(entries).latestDraft];
+      const entry = entries[guideCards(entries).latestTrainingDraft];
       if (entry?.event === 'step' && entry.data.tool === 'experiments.draft_presentation' &&
           entry.data.result_summary.draft_revision === train?.revision && entry.data.result_summary.draft_ready === train?.ready)
         return deriveLegacyStage(records, phase, [entry], {});
@@ -296,7 +298,7 @@ export function workflowGuide({ projectId, records, catalogPhase, state, active 
   const stage = projectId ? snapshot ? snapshotGuide(snapshot, records, catalogPhase, state.entries)
     : deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
-  const current = state.entries[guideCards(state.entries, tasks).latestDraft];
+  const current = state.entries[guideCards(state.entries, tasks).latestTrainingDraft];
   const draft = current?.event === 'step' && current.data.tool === 'experiments.draft_presentation'
     ? current.data.result_summary : undefined;
   const source = snapshot?.training_draft?.input_kind;

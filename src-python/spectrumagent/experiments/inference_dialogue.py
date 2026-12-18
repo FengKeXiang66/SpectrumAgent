@@ -333,7 +333,7 @@ class InferenceDialogue:
                        "revision=revision+1,active=1,reviewed_revision=NULL,review_turn=NULL,review_json=NULL,run_id=NULL WHERE session_id=?",
                        (json.dumps(document,ensure_ascii=False),owner))
             db.execute('DELETE FROM inference_restart_request WHERE session_id=?',(owner,))
-            self.base.clear_confirmation(db,owner)
+            self.base.clear_confirmation(db, owner, 'inference')
 
     def _presentation(self, owner, row, config, model, preset, question, previous_document):
         document = provided(row['document'])
@@ -582,7 +582,7 @@ class InferenceDialogue:
                     db.execute('UPDATE inference_draft SET previous_document_json=document_json,document_json=?,revision=revision+1,'
                                'reviewed_revision=NULL,review_json=NULL,run_id=NULL,active=1 WHERE session_id=?',
                                (json.dumps(doc,ensure_ascii=False),owner))
-                    self.base.clear_confirmation(db, owner)
+                    self.base.clear_confirmation(db, owner, 'inference')
                     db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))
         view = self.view(owner)
         if advice:
@@ -607,7 +607,7 @@ class InferenceDialogue:
             except (DataError,OSError,ValueError,KeyError) as error:
                 with connect_database(self.database) as db:
                     db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_json=NULL WHERE session_id=?',(owner,))
-                    self.base.clear_confirmation(db, owner)
+                    self.base.clear_confirmation(db, owner, 'inference')
                 view.update(can_run=False,question=self.redact(owner,error.payload.detail) if isinstance(error,DataError) else '无法按声明读取输入，请核对格式、字段和波长。')
                 view['presentation']['todo'] = view['question']
                 return view
@@ -631,7 +631,7 @@ class InferenceDialogue:
                                         todo='请核对方案，确认后开始推理。' if view['can_run'] else '草稿已变更，请重新审阅。')
         else:
             with connect_database(self.database) as db:
-                self.base.clear_confirmation(db, owner)
+                self.base.clear_confirmation(db, owner, 'inference')
         return view
 
     def probe(self, owner, sample=None, *, revision=None):
@@ -650,7 +650,7 @@ class InferenceDialogue:
             db.execute('INSERT OR REPLACE INTO inference_foreground_probe VALUES (?,?,?)',
                        (owner,row['revision'],json.dumps(probe,ensure_ascii=False)))
             db.execute('UPDATE inference_draft SET reviewed_revision=NULL,review_json=NULL WHERE session_id=?',(owner,))
-            self.base.clear_confirmation(db,owner)
+            self.base.clear_confirmation(db, owner, 'inference')
         return probe
 
     def probe_result(self, owner):
@@ -703,7 +703,7 @@ class InferenceDialogue:
             def claim():
                 with connect_database(self.database) as db:
                     db.execute('BEGIN IMMEDIATE')
-                    if self.base.confirmation(owner, db) != target or confirmation is not None and confirmation != target:
+                    if self.base.confirmation(owner, 'inference', db) != target or confirmation is not None and confirmation != target:
                         raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '当前推理方案没有等待确认，请重新审阅。')
                     self.base.clear_confirmation(db, owner, 'inference')
 

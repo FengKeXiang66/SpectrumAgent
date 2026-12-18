@@ -246,9 +246,8 @@ def _save(dialogue, owner, previous, document, sources):
                    "previous_document_json=?,base_experiment_id=NULL WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False),
                     json.dumps(previous['document'], ensure_ascii=False) if previous else None, owner))
-        db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (owner,))
         invalidated = dialogue.study.discard_preview(db, owner)
-        dialogue.clear_confirmation(db, owner)
+        dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
     return invalidated
 
 

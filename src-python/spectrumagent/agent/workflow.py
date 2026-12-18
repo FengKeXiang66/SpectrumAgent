@@ -222,7 +222,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def study_rejected(detail):
         previous = single.confirmation
-        if previous and previous[0] == 'study' and single.dialogue.confirmation(session_id) == previous:
+        if previous and previous[0] == 'study' and single.dialogue.confirmation(session_id, 'study') == previous:
             yield machine._step_event(store.add_step(row, 'experiments.study_preview_retained', {}, 'ok',
                 {'retained_study_preview_id': previous[2]}, 0))
             detail += '\n上一张寻优方案仍待确认，可以继续使用原卡片上的确认按钮。'

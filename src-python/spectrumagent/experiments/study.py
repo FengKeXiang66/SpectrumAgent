@@ -709,7 +709,7 @@ class StudyService:
         draft = self._draft(owner, db)
         current = self.dialogue._read(owner, db)
         if (draft and current and current['revision'] == draft['revision']
-                and self.dialogue.confirmation(owner, db) == ('study', draft['revision'], draft['id'])):
+                and self.dialogue.confirmation(owner, 'study', db) == ('study', draft['revision'], draft['id'])):
             return draft
         return None
 
@@ -862,6 +862,7 @@ class StudyService:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿已更新，请查看最新方案再发起寻优。')
             projects.register(db, 'study', identifier)
             db.execute('INSERT OR REPLACE INTO study_draft VALUES (?,?)',(owner,json.dumps(document,ensure_ascii=False)))
+            self.dialogue.clear_confirmation(db, owner, 'experiment')
             self.dialogue.set_confirmation(db,owner,'study',record['revision'],identifier)
         base = '基于归档实验 '+record['base_experiment_id']+'。\n' if record['base_experiment_id'] else ''
         candidates = '、'.join(item['name'] for item in settings['preparations'])
@@ -930,7 +931,7 @@ class StudyService:
                     projects.require(db, 'session', owner)
                     draft = db.execute('SELECT document FROM study_draft WHERE session_id=?',(owner,)).fetchone()
                     draft = json.loads(draft[0]) if draft else None
-                    target = self.dialogue.confirmation(owner,db)
+                    target = self.dialogue.confirmation(owner, 'study', db)
                     current = self.dialogue._read(owner, db)
                     if (not draft or not current or target != ('study',draft['revision'],draft['id'])
                             or draft['revision'] != current['revision'] or draft['turn']==turn
@@ -1153,4 +1154,4 @@ class StudyService:
                        (json.dumps(document,ensure_ascii=False),json.dumps(snapshot['sources'],ensure_ascii=False),
                         snapshot['base_experiment_id'],json.dumps(plan['snapshot']['document'],ensure_ascii=False),owner))
             self.discard_preview(db, owner)
-            self.dialogue.clear_confirmation(db, owner)
+            self.dialogue.clear_confirmation(db, owner, ('experiment', 'study'))

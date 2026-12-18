@@ -249,3 +249,61 @@ def test_failed_sampling_releases_slot_and_recovers_old_orphan(saved):
             break
         time.sleep(.05)
     assert card['status'] == 'succeeded' and service.store.read(card['table_id']).X.size, card
+
+
+@pytest.mark.parametrize('guard', [None, 'authorized', 'registered', 'running', 'needs_reconciliation'])
+def test_csv_sampling_slot_transfer(saved, tmp_path, guard):
+    from backend.database import connect_database
+    from test_spectral_extraction import body
+    from test_csv_primary_store import external
+    app, service, caller, *_ = saved
+    csv = app.state.csv_intake
+    native = caller.model_copy(update={'channel': 'native-csv'})
+    env = app, csv, native
+    review = csv.prepare(native, external(env, tmp_path))
+    with connect_database(service.database) as db:
+        if guard == 'authorized':
+            db.execute('UPDATE csv_user_operation SET authorized_sha256=? WHERE reference=?',
+                       ('a'*64, review['operation_ref']))
+        elif guard:
+            db.execute('''INSERT INTO business_operation(operation_id,submission_ref,action_ref,owner_session_id,
+                authorization_source,kind,payload_sha256,status,created_at,updated_at)
+                VALUES ('id','ref','action',?,'user','sampling','hash',?,'now','now')''', (caller.session_id, guard))
+    request = body(saved).model_copy(update={'standalone': True, 'new_import_intent': True})
+    if guard:
+        with pytest.raises(DataError) as error:
+            service.prepare(caller, request)
+        assert error.value.code == 'DRAFT_ACTIVE_EXISTS'
+        assert csv.drafts.active(caller.project_id, caller.session_id).provider_id == 'csv.primary_intake'
+        return
+    assert service.prepare(caller, request)['draft']['status'] == 'ready'
+    service.sampling.save(caller, {'card': {'status': 'running'}})
+    with pytest.raises(DataError) as error:
+        csv.prepare(native, external(env, tmp_path))
+    assert error.value.code == 'DRAFT_ACTIVE_EXISTS'
+    service.sampling.save(caller, {'card': {'status': 'review'}})
+    assert csv.prepare(native, external(env, tmp_path))['draft']['status'] == 'ready'
+
+
+def test_chat_csv_review_can_commit_after_sampling(saved, tmp_path):
+    from spectrumagent.agent.tools.experiments import CsvImportDraft
+    from test_chat_csv_import import fixture_csv, VALUES
+    app, service, caller, *_ = saved
+    base = app.state.agent_tools.experiment_dialogue
+    sid = caller.session_id
+    path, *_ = fixture_csv(tmp_path, labels=False)
+    base.capture(sid, f'导入 "{path}"')
+    args = CsvImportDraft(source_ref='S1', unlabeled_confirmed=True, **VALUES)
+    assert base.csv_import.inspect(sid, args, draft=True)['ready']
+    review = base.csv_import.read(sid, 'S1')['card']
+    sampling = service.sampling
+    initial = sampling.prepare(caller, SamplingDraft(method='region_mean'))
+    sampling.action(caller, confirm(initial))
+    for _ in range(600):
+        card = sampling.read(caller)['card']
+        if card['status'] != 'running':
+            break
+        time.sleep(.05)
+    assert card['status'] == 'succeeded', card
+    imported = base.csv_import.confirm(sid, review['operation_ref'], review['review_token'])
+    assert imported['table_id'] != card['table_id'] and imported['row_count'] == 8

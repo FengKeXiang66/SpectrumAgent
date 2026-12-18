@@ -113,6 +113,54 @@ class CsvIntake:
         if not row:fail('原用户操作不存在','CSV_OPERATION_NOT_FOUND')
         return row
 
+    @staticmethod
+    def _release_unsubmitted(db, caller, draft_id):
+        return db.execute('''DELETE FROM configuration_draft_active
+            WHERE project_id=? AND session_id=? AND draft_id=?
+            AND EXISTS (SELECT 1 FROM csv_user_operation u WHERE u.draft_id=configuration_draft_active.draft_id
+                        AND u.project_id=configuration_draft_active.project_id
+                        AND u.session_id=configuration_draft_active.session_id AND u.authorized_sha256 IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM business_operation WHERE owner_session_id=?
+                            AND status NOT IN ('succeeded','failed'))
+            AND NOT EXISTS (SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i
+                            ON i.execution_ref=u.reference WHERE u.draft_id=?)''',
+            (caller.project_id,caller.session_id,draft_id,caller.session_id,draft_id)).rowcount
+
+    def _release_for_csv(self, db, caller, active):
+        completed=db.execute('''SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference
+            JOIN business_operation o ON o.operation_id=i.operation_id
+            WHERE u.draft_id=? AND u.project_id=? AND u.session_id=? AND o.status IN ('succeeded','failed')''',
+            (active.scope.draft_id,caller.project_id,caller.session_id)).fetchone()
+        if completed:
+            # A new explicit native operation may release the completed
+            # configuration pointer; query/ready never does so.
+            db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?',
+                (caller.project_id,caller.session_id,active.scope.draft_id))
+            return True
+        if not active.provider_id.startswith('spectral.extraction.'):
+            return False
+        # The sampling worker can be scheduled before it registers its operation.
+        if db.execute("""SELECT 1 FROM sampling_review WHERE session_id=?
+                         AND json_extract(state_json,'$.card.status')='running'""", (caller.session_id,)).fetchone():
+            return False
+        return self._release_unsubmitted(db, caller, active.scope.draft_id)
+
+    def _resume_chat_review(self, db, caller, draft_id):
+        # Only a still-current chat card may reclaim its pointer after sampling.
+        active = self.drafts.active_slot(db, caller.project_id, caller.session_id)
+        if active and active.scope.draft_id == draft_id:
+            return
+        if not db.execute('''SELECT 1 FROM chat_csv_review c JOIN csv_user_operation u
+                ON u.reference=json_extract(c.state_json,'$.native.operation_ref')
+                WHERE c.session_id=? AND u.session_id=c.session_id AND u.project_id=? AND u.draft_id=?
+                AND u.authorized_sha256 IS NULL AND json_extract(c.state_json,'$.card.stage')='review' ''',
+                (caller.session_id, caller.project_id, draft_id)).fetchone():
+            return
+        if active and not self._release_for_csv(db, caller, active):
+            return
+        db.execute('INSERT INTO configuration_draft_active VALUES(?,?,?)',
+                   (caller.project_id, caller.session_id, draft_id))
+
     @input_errors
     def prepare(self, caller, body):
         """Called by the authenticated native form. No grant or numerical task."""
@@ -161,17 +209,8 @@ class CsvIntake:
                 if db.execute('SELECT 1 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone():
                     fail('并发准备已完成，请重读同一用户操作','CSV_PREPARE_CONFLICT')
                 active=self.drafts.active_slot(db, caller.project_id, caller.session_id, replacing=True)
-                if active:
-                    completed=db.execute('''SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference
-                        JOIN business_operation o ON o.operation_id=i.operation_id
-                        WHERE u.draft_id=? AND u.project_id=? AND u.session_id=? AND o.status IN ('succeeded','failed')''',
-                        (active.scope.draft_id,caller.project_id,caller.session_id)).fetchone()
-                    if completed:
-                        # A new explicit native operation may release the completed
-                        # configuration pointer; query/ready never does so.
-                        db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?',
-                            (caller.project_id,caller.session_id,active.scope.draft_id))
-                        active=None
+                if active and self._release_for_csv(db, caller, active):
+                    active=None
                 if active:fail('当前会话已有草稿，请继续或明确取消原草稿','DRAFT_ACTIVE_EXISTS')
                 from spectrumagent.clarification.schema import Draft
                 from spectrumagent.clarification.engine import evaluate
@@ -277,6 +316,10 @@ Only an explicit new_import_intent user action may create another root import.
         with connect_database(self.database) as db:
             review=db.execute('SELECT revision,caller_json FROM csv_intake_review WHERE token=? AND reference=?',(token,reference)).fetchone()
         if not review or review[0]!=document.revision or json_value(review[1].encode())!=caller.model_dump():fail('取消绑定已过期，请重新读取','CSV_REVIEW_STALE')
+        if document.provider_id == PROVIDER and document.status != 'cancelled':
+            with connect_database(self.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                self._resume_chat_review(db, caller, draft_id)
         cancelled=self.drafts.update(scope,document.revision,cancel=True)
         return dict(operation_ref=reference,draft=self.drafts.present(cancelled))
 
@@ -297,6 +340,8 @@ Only an explicit new_import_intent user action may create another root import.
             review=db.execute('SELECT revision,intent_sha256,caller_json FROM csv_intake_review WHERE token=? AND reference=?',(token,reference)).fetchone()
             if not review or json_value(review[2].encode())!=caller.model_dump():fail('缺少当前用户已展示配置绑定','CSV_REVIEW_STALE')
             row=db.execute('SELECT draft_id,authorized_sha256 FROM csv_user_operation WHERE reference=?',(reference,)).fetchone()
+            if caller.channel == 'native-csv':
+                self._resume_chat_review(db, caller, row[0])
             intent=self.protocol._snapshot(db,caller,row[0],review[0])
             if digest(intent)!=review[1]:fail('展示后意图或输入变化，请重新核对','CSV_REVIEW_STALE')
             if row[1] is not None and row[1]!=review[1]:fail('此用户执行引用已授权不同意图','CSV_OPERATION_CONFLICT')

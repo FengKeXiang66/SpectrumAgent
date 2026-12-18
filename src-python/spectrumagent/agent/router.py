@@ -29,13 +29,24 @@ def direct(machine, dialogue, content):
     if bare == pairing.TRAIN_COMMAND:
         return experiment(machine,content,paired_training='load')
     train_confirmation, infer_confirmation = CONFIRM.fullmatch(text), infer.CONFIRM.fullmatch(text)
-    if train_confirmation and infer_confirmation:
-        target = dialogue.confirmation(owner)
-        if target and target[0] == 'inference':
+    if (train_confirmation and infer_confirmation) or bare == '确认':
+        pending = dialogue.confirmations(owner)
+        if len(pending) > 1:
+            labels = {'experiment': '训练', 'inference': '推理', 'study': '寻优'}
+            kinds = [labels[flow] for flow, _, _ in pending]
+            question = ('当前有' + '、'.join(kinds) + '方案待确认。请点击对应卡片的确认按钮，或明确回复'
+                        + '或'.join(f'「确认{kind}」' for kind in kinds) + '。')
+            return experiment(machine, content, confirmation_question=question)
+        if bare == '确认':
+            return None
+        if not pending:
+            return experiment(machine, content, confirmation_question='当前没有有效的待确认方案。请重新展示要执行的训练或推理方案。')
+        target = pending[0]
+        if target[0] == 'inference':
             return inference(machine,content,confirmation=target)
-        if target and target[0] == 'study':
+        if target[0] == 'study':
             return experiment(machine,content,study=True)
-        return experiment(machine,content,confirmation=target,missing_confirmation=target is None)
+        return experiment(machine,content,confirmation=target)
     if infer_confirmation or infer.QUERY.fullmatch(text) or infer.CANCEL.fullmatch(text) or infer.NEW.fullmatch(text) or infer.probe_requested(text):
         return inference(machine, content)
     if train_confirmation or CANCEL.fullmatch(text):

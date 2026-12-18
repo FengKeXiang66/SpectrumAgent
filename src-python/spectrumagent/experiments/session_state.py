@@ -199,7 +199,8 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             s.latest_experiment_id = focus[1]
         else:
             focus = None
-        confirm = db.execute('SELECT flow,revision,plan_id FROM experiment_confirmation WHERE session_id=?', (sid,)).fetchone()
+        confirmations = {row[0]: tuple(row) for row in db.execute(
+            'SELECT flow,revision,plan_id FROM experiment_confirmation WHERE session_id=?', (sid,))}
         train = db.execute("""SELECT revision,active,reviewed_revision,review_turn,run_status,experiment_id,
             json_array_length(document_json,'$.preprocessing'),json_type(document_json,'$.test'),
             json_extract(document_json,'$.train.kind'),json_type(document_json,'$.csv_selection'),json_extract(document_json,'$.task_type')
@@ -213,13 +214,14 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             s.latest_experiment_id = s.latest_experiment_id or experiment
             if active and status not in ('queued', 'running'):
                 status = 'idle'
-            ready = bool(active and status == 'idle' and reviewed == rev and confirm == ('experiment', rev, token))
+            ready = bool(active and status == 'idle' and reviewed == rev and confirmations.get('experiment') == ('experiment', rev, token))
             s.training_draft = TrainingDraft(task_type=task_type or 'classification', active=bool(active), revision=rev, ready=ready, has_preprocessing=bool(processing),
                 needs_test=test != 'object', input_kind='csv' if csv else kind, run_status=status,
                 experiment_id=experiment, task_id=task[0] if task else None)
             if ready:
                 s.active_confirmation = Confirmation(kind='experiment', revision=rev, review_token=token)
-        if confirm and confirm[0] == 'study' and train and train[0] == confirm[1]:
+        confirm = confirmations.get('study')
+        if confirm and train and train[0] == confirm[1]:
             preview = db.execute("""SELECT json_extract(document,'$.options'),json_extract(document,'$.grouping'),
                 json_extract(document,'$.config.sample_evaluation.mode') FROM study_draft WHERE session_id=?
                 AND json_extract(document,'$.id')=? AND json_extract(document,'$.revision')=?""",
@@ -240,8 +242,8 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             FROM inference_draft WHERE session_id=? AND document_json!='{}'""", (sid,)).fetchone()
         if inference:
             rev, active, reviewed, token, run_id, model_id, kind = inference
-            ready = bool(active and not run_id and reviewed == rev and confirm == ('inference', rev, token))
-            if ready:
+            ready = bool(active and not run_id and reviewed == rev and confirmations.get('inference') == ('inference', rev, token))
+            if ready and not (s.study and s.study.preview_pending):
                 s.active_confirmation = Confirmation(kind='inference', revision=rev, review_token=token)
             s.inference = Inference(active=bool(active and not run_id), revision=rev, ready=ready,
                                     run_status='idle' if active else 'closed', run_id=None, envi=kind=='envi')

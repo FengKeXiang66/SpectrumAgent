@@ -674,7 +674,7 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
     assert (base.service.folder(identifier) / 'result.json').read_bytes() == archive
 
 
-def test_resume_training_discards_study_preview_and_closes_inference(single_app, tmp_path, monkeypatch):
+def test_resume_training_discards_study_preview_and_keeps_inference(single_app, tmp_path, monkeypatch):
     sid, base, _ = imported(single_app, tmp_path, count=6)
     base.study.prepare_structured(sid, str(uuid4()), {'folds': 2})
     assert base.study.draft_summary(sid)
@@ -684,7 +684,7 @@ def test_resume_training_discards_study_preview_and_closes_inference(single_app,
     base.inference.capture(sid, '配置推理')
     assert base.inference.read(sid)['active']
     assert card(send(single_app, sid, '返回预处理方案', Model()), 'experiments.draft_presentation')
-    assert not base.inference.read(sid)['active']
+    assert base.inference.read(sid)['active']
     monkeypatch.setattr(base.tasks, 'active', lambda _sid: True)
     assert send(single_app, sid, '继续编辑当前训练方案', Model())[-1][1]['code'] == 'EXPERIMENT_BUSY'
 
@@ -975,3 +975,77 @@ def test_kit_retry_only_once(single_app):
     events = send(single_app, sid, '请帮忙看看', model)
     assert len(model.requests) == 2
     assert events[-1][0] == 'clarify' and '套件' in events[-1][1]['question']
+
+
+def test_legacy_confirmation_migrates_once(single_app):
+    from backend.database import connect_database
+    from spectrumagent.experiments.conversation import ExperimentDialogue
+    sid = owner(single_app)
+    service = single_app.state.experiments
+    with connect_database(service.paths.database) as db:
+        db.execute('DROP TABLE experiment_confirmation')
+        db.execute('CREATE TABLE experiment_confirmation (session_id TEXT PRIMARY KEY, flow TEXT, revision INTEGER, plan_id TEXT)')
+        db.execute("INSERT INTO experiment_confirmation VALUES (?, 'experiment', 3, 'old')", (sid,))
+    base = ExperimentDialogue(service)
+    assert base.confirmation(sid) == ('experiment', 3, 'old')
+    with connect_database(base.database) as db:
+        base.set_confirmation(db, sid, 'inference', 1, 'new')
+    assert ExperimentDialogue(service).confirmations(sid) == [('experiment', 3, 'old'), ('inference', 1, 'new')]
+
+
+@pytest.mark.parametrize('action', ['确认训练', '确认推理', '修改', '寻优'])
+def test_parallel_confirmations(single_app, tmp_path, action):
+    from test_experiment_inference import prepare
+    sid, base, config, _ = seeded(single_app, tmp_path)
+    model = base.service.run(ExperimentConfig.model_validate(config))['experiment_id']
+    assert base.presented(sid, 'training')['can_run']
+    path, *_ = input_file(tmp_path)
+    prepare(base.inference, sid, model, path)
+    project = projects.session_project(base.database, sid)
+    state = snapshot(base.database, sid, project_id=project)
+    for key in ('training_draft', 'inference'):
+        assert state[key]['active'] and state[key]['ready']
+    assert state['active_confirmation']['kind'] == 'inference'
+    train_token = base.confirmation(sid, 'experiment')
+    infer_token = base.confirmation(sid, 'inference')
+    assert train_token and infer_token and base.confirmation(sid) is None
+    if action == '寻优':
+        base.study.prepare_structured(sid, str(uuid4()), {'folds': 2, 'profiles': ['raw'],
+            'normalizations': ['none'], 'components_min': 1, 'components_max': 1})
+        state = snapshot(base.database, sid, project_id=project)
+        assert state['study']['preview_pending'] and state['inference']['ready']
+        assert state['active_confirmation']['kind'] == 'study'
+    for text in ('确认执行', '确认'):
+        kind, reply = send(single_app, sid, text, Model())[-1]
+        assert kind == 'clarify' and '确认推理' in reply['question']
+        assert ('确认寻优' if action == '寻优' else '确认训练') in reply['question']
+        assert not base.tasks.latest(sid) and not base.inference.read(sid)['run_id']
+    if action == '寻优':
+        from test_experiment_study import until
+        result = card(send(single_app, sid, '确认探索性寻优', Model()), 'experiments.study')
+        assert until(base.study, sid, result['study_id'])['status'] == 'succeeded'
+        assert base.confirmation(sid) == infer_token and base.inference.read(sid)['active']
+    elif action == '确认推理':
+        assert card(send(single_app, sid, action, Model()), 'experiments.inference_run')
+        assert wait(base.inference.service, model, base.inference.read(sid)['run_id'])['status'] == 'succeeded'
+        assert base.confirmation(sid) == train_token and not base.tasks.latest(sid)
+    elif action == '确认训练':
+        assert card(send(single_app, sid, action, Model()), 'experiments.run')
+        assert wait_task(base.tasks, sid, base.tasks.latest(sid))['status'] == 'succeeded'
+        assert base.confirmation(sid) == infer_token and base.inference.read(sid)['active']
+    elif action == '修改':
+        base.update(sid, DraftUpdate(expected_revision=train_token[1], name='重新训练'))
+        assert base.confirmation(sid) == infer_token
+        base.cancel(sid)
+        assert base.confirmation(sid) == infer_token and base.inference.read(sid)['active']
+        base.resume_training(sid)
+        base.presented(sid, 'updated')
+        train_token = base.confirmation(sid, 'experiment')
+        assert train_token
+        from spectrumagent.agent.tools.inference import InferenceUpdate
+        base.inference.update(sid, InferenceUpdate(expected_revision=infer_token[1],
+                                                    input={'kind': 'npz', 'wavelength_unit': 'nm'}))
+        assert base.confirmation(sid) == train_token
+        assert base.inference.presented(sid, 'rechecked')['can_run']
+        base.inference.cancel_draft(sid)
+        assert base.confirmation(sid) == train_token and base._read(sid)['active']

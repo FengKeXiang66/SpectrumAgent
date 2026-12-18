@@ -414,9 +414,19 @@ class ExperimentDialogue:
                 db.execute('ALTER TABLE experiment_pairing ADD COLUMN replay_id TEXT')
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_selection (
                 session_id TEXT PRIMARY KEY REFERENCES agent_session(id), experiment_id TEXT NOT NULL)''')
+            db.execute('BEGIN IMMEDIATE')
+            columns = db.execute('PRAGMA table_info(experiment_confirmation)').fetchall()
+            migrate = any(row[1] == 'flow' and not row[5] for row in columns)
+            if migrate:
+                db.execute('ALTER TABLE experiment_confirmation RENAME TO experiment_confirmation_old')
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_confirmation (
-                session_id TEXT PRIMARY KEY REFERENCES agent_session(id),
-                flow TEXT NOT NULL, revision INTEGER NOT NULL, plan_id TEXT NOT NULL)''')
+                session_id TEXT NOT NULL REFERENCES agent_session(id),
+                flow TEXT NOT NULL, revision INTEGER NOT NULL, plan_id TEXT NOT NULL,
+                PRIMARY KEY (session_id, flow))''')
+            if migrate:
+                db.execute('''INSERT INTO experiment_confirmation
+                              SELECT session_id, flow, revision, plan_id FROM experiment_confirmation_old''')
+                db.execute('DROP TABLE experiment_confirmation_old')
             db.execute("""CREATE TABLE IF NOT EXISTS experiment_wavelength_proposal (
                 session_id TEXT PRIMARY KEY REFERENCES agent_session(id), revision INTEGER NOT NULL,
                 document TEXT NOT NULL)""")
@@ -457,15 +467,22 @@ class ExperimentDialogue:
         if flow is None:
             db.execute('DELETE FROM experiment_confirmation WHERE session_id=?', (session_id,))
         else:
-            db.execute('DELETE FROM experiment_confirmation WHERE session_id=? AND flow=?', (session_id, flow))
+            for item in (flow,) if isinstance(flow, str) else flow:
+                db.execute('DELETE FROM experiment_confirmation WHERE session_id=? AND flow=?', (session_id, item))
 
-    def confirmation(self, session_id, db=None):
+    def confirmations(self, session_id, db=None) -> list[tuple[str, int, str]]:
         if db is None:
             with connect_database(self.database) as connection:
-                return self.confirmation(session_id, connection)
-        row = db.execute('SELECT flow, revision, plan_id FROM experiment_confirmation WHERE session_id=?',
-                         (session_id,)).fetchone()
-        return tuple(row) if row else None
+                return self.confirmations(session_id, connection)
+        return [tuple(row) for row in db.execute(
+            'SELECT flow, revision, plan_id FROM experiment_confirmation WHERE session_id=? ORDER BY flow',
+            (session_id,))]
+
+    def confirmation(self, session_id, flow=None, db=None):
+        items = self.confirmations(session_id, db)
+        if flow is not None:
+            return next((item for item in items if item[0] == flow), None)
+        return items[0] if len(items) == 1 else None
 
     @staticmethod
     def set_focus(db, session_id, flow, model_id, run_id=None):
@@ -596,8 +613,7 @@ class ExperimentDialogue:
         self.update(session_id,draft.model_copy(update={'preprocessing':preprocessing}))
         # A separate confirmation now belongs to the new training draft.
         with connect_database(self.database) as db:
-            db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
-            self.clear_confirmation(db, session_id)
+            self.clear_confirmation(db, session_id, ('experiment', 'study'))
 
     def handles(self, session_id, content):
         if HISTORY.search(content):
@@ -969,8 +985,7 @@ class ExperimentDialogue:
                        "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
                        "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",
                        (json.dumps(document, ensure_ascii=False, allow_nan=False), session_id))
-            db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
-            self.clear_confirmation(db, session_id)
+            self.clear_confirmation(db, session_id, ('experiment', 'study'))
 
     def _resumed_training(self, session_id, record, *, archive_id=None, study_only=False):
         if self.tasks.active(session_id):
@@ -1031,9 +1046,8 @@ class ExperimentDialogue:
         if current != previous:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。',
                             latest_revision=current['revision'] if current else 0)
-        self.clear_confirmation(db, session_id, 'inference')
-        db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
         if previous and record['revision'] == previous['revision']:
+            # Keep the preview identifiable until cancel_preview reports its invalidation.
             db.execute('UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?',
                        (record['base_experiment_id'], session_id))
             return
@@ -1043,7 +1057,7 @@ class ExperimentDialogue:
                    "experiment_id=NULL,previous_document_json=NULL,base_experiment_id=? WHERE session_id=?",
                    (json.dumps(record['document'], ensure_ascii=False), json.dumps(record['sources'], ensure_ascii=False),
                     record['revision'], record['base_experiment_id'], session_id))
-        self.clear_confirmation(db, session_id)
+        self.clear_confirmation(db, session_id, ('experiment', 'study'))
 
     def resume_training(self, session_id, *, archive_id=None, study_only=False, require_edit=False):
         previous = self._read(session_id)
@@ -1561,7 +1575,7 @@ class ExperimentDialogue:
                             json.dumps(record['document'], ensure_ascii=False) if record['document'] else None,
                             None if reset else current['base_experiment_id'], session_id))
                 invalidated_study = self.study.discard_preview(db, session_id)
-                self.clear_confirmation(db, session_id)
+                self.clear_confirmation(db, session_id, ('experiment', 'study'))
         view = self.view(session_id, include_changes=changed)
         view['draft_changed'] = changed
         if advice:
@@ -1598,14 +1612,14 @@ class ExperimentDialogue:
             if current['revision'] != view['revision'] or current['run_status'] != 'idle':
                 view.update(can_run=False)
             else:
-                db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (session_id,))
                 if view['can_run']:
                     db.execute('UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?',
                                (view['revision'], turn, json.dumps(sources, ensure_ascii=False), session_id))
+                    self.clear_confirmation(db, session_id, 'study')
                     self.set_confirmation(db, session_id, 'experiment', view['revision'], turn)
                 else:
                     db.execute('UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?', (session_id,))
-                    self.clear_confirmation(db, session_id)
+                    self.clear_confirmation(db, session_id, ('experiment', 'study'))
         return view
 
     def review_sources(self, config, *, check=None):
@@ -1653,7 +1667,7 @@ class ExperimentDialogue:
             if accepted_plan != target:
                 raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '训练方案已更新，请重新审阅。')
             return self._run_reviewed(session_id, record, progress, on_detail)
-        if self.confirmation(session_id) != target:
+        if self.confirmation(session_id, 'experiment') != target:
             raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
         self.service.acquire_compute()
         try:
@@ -1672,7 +1686,7 @@ class ExperimentDialogue:
             if self._read(session_id, db) != record:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验方案已变更，请重新审阅后确认。')
             if claim is not None:
-                if self.confirmation(session_id, db) != claim:
+                if self.confirmation(session_id, 'experiment', db) != claim:
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
                 self.clear_confirmation(db, session_id, 'experiment')
             db.execute("UPDATE experiment_dialogue SET run_status='running' WHERE session_id=?", (session_id,))

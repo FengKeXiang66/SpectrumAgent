@@ -83,7 +83,7 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
                 detail = parameter_answer(error) if error.code=='TOOL_ARGS_INVALID' else error.payload.detail
                 view = dialogue.view(owner,structured=True,previous_document=prior_document)
                 if card := view.get('presentation'):
-                    target = dialogue.base.confirmation(owner)
+                    target = dialogue.base.confirmation(owner, 'inference')
                     card.update(todo='修改未应用。'+detail,
                                 ready=bool(target and target[:2]==('inference',view['revision']) and view['can_run']))
                     yield from card_step(view)

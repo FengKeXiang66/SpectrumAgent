@@ -183,7 +183,7 @@ def validate_preprocessing_edit(dialogue, session, safe_content, calls):
         raise DataError('TOOL_ARGS_INVALID', '局部预处理修改请使用 preprocessing_edit 或 preprocessing_edits，保留其他步骤。')
 
 def generate(machine, content, *, pairing=False, group_split=False, study=False, explain=False, retrain=False,
-             confirmation=None, missing_confirmation=False, pairing_intake_action=None, paired_training=None, wavelength_action=False,
+             confirmation=None, confirmation_question=None, pairing_intake_action=None, paired_training=None, wavelength_action=False,
              ui_action=None):
     from .state import State
     dialogue, store, session = machine.tools.experiment_dialogue, machine.store, machine.session_id
@@ -218,7 +218,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
 
     def retain_study():
         if (prior_study_confirmation and prior_study_confirmation[0]=='study'
-                and dialogue.confirmation(session)==prior_study_confirmation):
+                and dialogue.confirmation(session, 'study')==prior_study_confirmation):
             step = store.add_step(row, 'experiments.study_preview_retained', {}, 'ok',
                                   {'retained_study_preview_id': prior_study_confirmation[2]}, 0)
             yield machine._step_event(step)
@@ -367,7 +367,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             row = store.new_round(session,content,[],'running')
             text = content.strip()
             manager = dialogue.study
-            prior_study_confirmation = dialogue.confirmation(session)
+            prior_study_confirmation = dialogue.confirmation(session, 'study')
             try:
                 adoption = ADOPT.fullmatch(text) if not ui_action else None
                 if not ui_action and text.strip('。！! ') == '取消寻优' and manager.cancel_preview(session):
@@ -465,10 +465,10 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 message = error.payload.detail if isinstance(error,DataError) else str(error)
                 yield from study_clarification('寻优 · ' + message)
             return
-        if explain or missing_confirmation:
+        if explain or confirmation_question:
             row = store.new_round(session, content, [], 'running')
-            if missing_confirmation:
-                yield from finish('当前没有有效的待确认方案。请重新展示要执行的训练或推理方案。', clarify=True)
+            if confirmation_question:
+                yield from finish(confirmation_question, clarify=True)
             else:
                 yield from finish(explain_result(dialogue, session, content, experiment_id=ui_action['experiment_id'] if ui_action else None), outcome='succeeded')
             return

@@ -213,8 +213,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                    "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,"
                    "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False), owner))
-        db.execute('UPDATE inference_draft SET active=0 WHERE session_id=?', (owner,))
-        dialogue.clear_confirmation(db, owner)
+        dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
     return document
 
 
@@ -254,7 +253,7 @@ def split(dialogue, owner, test_numbers):
              owner, record['revision']))
         if not updated.rowcount:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
-        dialogue.clear_confirmation(db, owner)
+        dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
     return {'training_count': len(rows)-len(selected), 'test_count': len(selected)}
 
 

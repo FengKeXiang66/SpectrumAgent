@@ -17,12 +17,21 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  const disabled=!session.canSend||!!session.state.pending;
  const hasInput=editing||['archived_result','ready_for_training','study_preview','inference_draft'].includes(stage)
    ||session.records.length>0||session.projects?.some(p=>p.id===session.projectId&&(p.table_count??0)>0);
- const workflowStage=session.active?.workflow_state?.stage;
+ const workflow=session.active?.workflow_state;
+ const workflowStage=workflow?.stage;
  const sampling=workflowStage!=='sampling_running' && (workflowStage!=='sampling_review'||!!samplingHidden) &&
    session.records.some(r=>'workflow_status' in r && (r.workflow_status==='need_preprocess'||r.workflow_status==='ready')) ? onSampling : undefined;
  const previous=guideUndo(session.content,lastFill);
  const fill=(prompt:string)=>{setLastFill(guideFill(session.content,prompt,lastFill));onFill(prompt);};
- const regression=session.active?.workflow_state?.training_draft?.task_type==='regression';
+ const train=workflow?.training_draft, infer=workflow?.inference, csv=workflow?.csv_import;
+ const status=(ready:boolean)=>ready?'待确认':'待补充';
+ const pending:{label:string;prompt?:string;open?:()=>void}[]=[];
+ if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${status(train.ready)}`,prompt:'回到训练方案编辑'});
+ if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',prompt:'取消寻优'});
+ if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,prompt:'查看推理方案'});
+ if(workflow?.sampling==='review')pending.push({label:'采样 · 待确认',open:onSampling});
+ if(csv?.pending)pending.push({label:`CSV 导入 · ${status(csv.ready)}`});
+ const regression=train?.task_type==='regression';
  const groups=(regression?regressionGroups:operatorGroups).map(({title,actions:items})=><section className="guide-group" key={title}>
   <h4>{title}</h4><GuideActions items={items.filter(item=>item.label==='重采样为等距波长'
     ? projectCsv : !table||!['空间邻域','划分测试集'].includes(item.label))}
@@ -39,6 +48,12 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
   <section className="guide-priority"><h3>当下优先建议</h3><p className="guide-note">{note}</p>
     {(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={sampling}/>}
   </section>
+  {!!pending.length&&<section className="guide-pending"><h3>本对话进行中的方案</h3>
+    {pending.map(({label,prompt,open})=><div key={label}><span>{label}</span>
+      {(prompt||open)&&<button type="button" disabled={disabled} onClick={prompt?()=>fill(prompt):open}>
+        {prompt??'打开采样卡'}</button>}
+    </div>)}
+  </section>}
   {editing?<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>
     :<details className="guide-operators"><summary>全部已支持算子与模型速查</summary><p className="guide-note">{hasInput?'点击即可填入输入框，直接编辑或续改方案。':'导入数据或建立训练方案后可一键填入。'}</p>{groups}</details>}
  </div>;

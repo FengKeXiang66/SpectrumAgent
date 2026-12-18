@@ -299,7 +299,13 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(blocked, /class="draft-unapplied".*本轮请求未生效（原方案保持不变）.*class="draft-summary".*class="draft-advice"/s);
       assert.doesNotMatch(blocked, /class="draft-changes"/);
       assert.match(render(prefix, true), /<button class="draft-primary" disabled="">确认训练<\/button>/);
-      for (const terminal of ['experiments.run', 'experiments.inference_run', 'experiments.draft_cancelled']) {
+      const combined = [...prefix, user('配置推理'), receipt('experiments.inference_presentation', {
+        inference_card_json: JSON.stringify({revision:1, todo:'核对推理输入', groups:[], changes:[], ready:true, editable:true}),
+      }), reply];
+      assert.match(render(combined), /class="draft-primary">确认训练<.*class="draft-primary">确认推理</s);
+      assert.match(render([...combined, receipt('experiments.inference_run')]), /class="draft-primary">确认训练</);
+      assert.match(render([...combined, receipt('experiments.run')]), /class="draft-primary">确认推理</);
+      for (const terminal of ['experiments.run', 'experiments.draft_cancelled']) {
         const submitted=render([...prefix, receipt(terminal)]);
         assert.match(submitted, /data-draft="history"/);
         assert.doesNotMatch(submitted, /<button[^>]*>确认训练<\/button>/);

@@ -14,7 +14,7 @@ from spectrumagent.clarification import Field,Provider,InputRef
 from spectrumagent.clarification.schema import Draft,Scope
 from spectrumagent.clarification.engine import evaluate
 from spectrumagent.contracts import schema_v3 as v3
-from spectrumagent.csv_store.intake import CsvIntake
+from spectrumagent.csv_store.intake import CsvIntake, PROVIDER as CSV_PROVIDER
 from spectrumagent.csv_store.store import json_value
 from spectrumagent.tasks import Adapter,Caller,InputEvidence,Resolution
 from spectrumagent.tasks.service import digest
@@ -139,6 +139,8 @@ class ExtractionService(CsvIntake):
                 if active:
                     done=db.execute('''SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i ON i.execution_ref=u.reference
                         JOIN business_operation o ON o.operation_id=i.operation_id WHERE u.draft_id=? AND o.status IN ('succeeded','failed')''',(active.scope.draft_id,)).fetchone()
+                    if not done and active.provider_id == CSV_PROVIDER:
+                        done = self._release_unsubmitted(db, caller, active.scope.draft_id)
                     if not done and body.standalone and active.provider_id.startswith(PROVIDER):
                         old = db.execute('''SELECT s.document_json FROM csv_user_operation u
                             JOIN csv_intake_source s ON s.id=u.source_id
@@ -166,16 +168,6 @@ class ExtractionService(CsvIntake):
                     db.execute('BEGIN IMMEDIATE')
                     self._release_unsubmitted(db, caller, scope.draft_id)
             raise
-
-    @staticmethod
-    def _release_unsubmitted(db, caller, draft_id):
-        return db.execute('''DELETE FROM configuration_draft_active
-            WHERE project_id=? AND session_id=? AND draft_id=?
-            AND NOT EXISTS (SELECT 1 FROM business_operation WHERE owner_session_id=?
-                            AND status NOT IN ('succeeded','failed'))
-            AND NOT EXISTS (SELECT 1 FROM csv_user_operation u JOIN business_operation_intent i
-                            ON i.execution_ref=u.reference WHERE u.draft_id=?)''',
-            (caller.project_id,caller.session_id,draft_id,caller.session_id,draft_id)).rowcount
 
     def _finish_prepare(self, caller, body, document, identifier, reference, request_sha):
         # Recover an interrupted initial parameter save, preserving accepted answers.

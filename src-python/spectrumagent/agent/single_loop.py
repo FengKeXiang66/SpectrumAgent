@@ -362,7 +362,7 @@ class SingleLoop:
         self.captured = set()
         self.restart_pending = False
         self.previous_inference = (infer or {}).get('document', {})
-        self.confirmation = self.dialogue.confirmation(self.owner)
+        self.confirmation = self.dialogue.confirmation(self.owner, 'study')
         self.sources = {}
         self.csv_names = set()
 

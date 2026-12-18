@@ -71,7 +71,7 @@ test('catalog loading or missing workflow status does not assert annotation coun
 });
 
 test('historical or invalidated cards cannot reactivate, and verified task results use archive identifiers', () => {
-  for (const tool of ['run','inference_run','draft_cancelled','inference_draft_cancelled'])
+  for (const tool of ['run','draft_cancelled'])
     assert.equal(guideCards([ready, step(tool)]).latestDraft, -1);
   for (const invalidator of [step('run'), step('study'), step('study_preview_cancelled'),
     step('draft_presentation', {study_preview_invalidated:true})])
@@ -139,6 +139,12 @@ test('the panel fills only the composer and preserves the original input across 
       const value = {...session, ...initial, content:'', canSend, state:{...session.state,entries,pending}};
       return renderToStaticMarkup(createElement(Panel, {session:value, onFill() {}}));
     };
+    assert.doesNotMatch(sidebar,/本对话进行中的方案/);
+    const overview=renderToStaticMarkup(createElement(Panel,{session:{...session,...initial,active:{workflow_state:{
+      stage:'study_preview',training_draft:{active:true,revision:2,run_status:'idle',ready:false},
+      inference:{active:true,revision:4,ready:true},study:{preview_pending:true},sampling:'review',
+      csv_import:{pending:true,ready:false}}}},onSampling:assert.fail,onFill:assert.fail}));
+    assert.match(overview,/本对话进行中的方案.*训练 · 修订 2 · 待补充.*寻优 · 待确认.*推理 · 修订 4 · 待确认.*打开采样卡.*CSV 导入 · 待补充/s);
     const samplingPanel = (entries, status, stage, samplingHidden=false) => renderToStaticMarkup(createElement(Panel, {
       session:{...initial, content:'', canSend:true, records:[record(status)], state:{entries,pending:null},
         active:stage ? {workflow_state:{stage}} : null},
@@ -239,4 +245,18 @@ test('session snapshot wins over stale receipts even outside the last 50 message
   assert.equal(from('inference_draft_ready').actions[0].prompt,'确认推理');
   assert.equal(from('inference_draft_incomplete').actions[0].label,'补充推理数据目录');
   assert.equal(from('inference_completed').actions[0].label,'查看推理结果');
+});
+
+test('independent training and inference cards survive unrelated actions',()=>{
+  const both=[ready,inference(true)];
+  const cards=guideCards(both);
+  assert.deepEqual([cards.latestTrainingDraft,cards.latestInferenceDraft,cards.latestDraft],[0,1,1]);
+  for(const tool of ['inference_run','inference_draft_cancelled']){
+    const left=guideCards([...both,step(tool)]);
+    assert.deepEqual([left.latestTrainingDraft,left.latestInferenceDraft,left.latestDraft],[0,-1,0]);
+  }
+  for(const tool of ['run','draft_cancelled','study_preview']){
+    const left=guideCards([...both,step(tool)]);
+    assert.deepEqual([left.latestTrainingDraft,left.latestInferenceDraft],[-1,1]);
+  }
 });

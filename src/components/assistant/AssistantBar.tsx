@@ -312,7 +312,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const tasks=taskPositions(state.entries,session.taskCards??[]);
       const legacy=(session.batchCards??[]).map(card=>({card,start:state.entries.findIndex(entry=>!!card.requestId&&entry.requestId===card.requestId)}))
         .filter(item=>item.start>=0).map(item=>({...item,anchor:replyPosition(state.entries,item.start)}));
-      const { latestIntake, latestDraft, latestStudyPreview } = guideCards(state.entries);
+      const { latestIntake, latestTrainingDraft, latestInferenceDraft, latestStudyPreview } = guideCards(state.entries);
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       const latestCsvBySource = new Map<Scalars[string], number>();
@@ -367,7 +367,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const csvView = reply ? csv : undefined;
             const card = reply?draftCard:undefined;
             const inference = reply?inferCard:undefined;
-            const currentDraft = draftIndex>=0&&draftIndex===latestDraft;
+            const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft);
             const draftTitle = inference ? '推理方案' : '训练方案';
             const ready = inference?.ready ?? card?.draft_ready===true;
             const revision = inference?.revision ?? card?.draft_revision;
@@ -377,8 +377,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const retained = typeof retainedStudyId==='string'&&
               (study?.study_preview_id===undefined||study.study_preview_id===retainedStudyId);
             const workflow=session.active?.workflow_state;
-            const stillPending=workflow?.stage==='study_preview'&&workflow.study?.preview_pending&&
-              workflow.study.study_id===study?.study_preview_id&&workflow.active_confirmation?.review_token===study?.study_preview_id;
+            const stillPending=workflow?.study?.preview_pending&&workflow.study.study_id===study?.study_preview_id;
             const studyActive = studyIndex===latestStudyPreview&&(current||retained||stillPending);
             if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;

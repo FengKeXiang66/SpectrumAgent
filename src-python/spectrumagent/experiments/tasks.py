@@ -115,7 +115,7 @@ class ExperimentTasks:
                     return self.view(owner, existing[0])
                 if db.execute("SELECT 1 FROM experiment_task WHERE status IN ('queued','running')").fetchone():
                     raise DataError('EXPERIMENT_BUSY', '已有数值实验正在运行，请先完成或取消该任务')
-                if (self.dialogue.confirmation(owner, db) != target or
+                if (self.dialogue.confirmation(owner, 'experiment', db) != target or
                         confirmation is not None and confirmation != target):
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
                 self.dialogue.service.acquire_compute()
