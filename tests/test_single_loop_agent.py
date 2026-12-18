@@ -15,6 +15,8 @@ from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.agent.workflow import CORE_TOOLS
 from spectrumagent.app import create_app
+from spectrumagent import projects
+from spectrumagent.experiments.session_state import snapshot
 from spectrumagent.experiments.schema import ExperimentConfig
 from test_experiment_inference import input_file, train, wait
 from test_experiment_study import envi_scene
@@ -110,6 +112,31 @@ def single_app(workspace):
     return create_app(workspace, EngineIdentity())
 
 
+def test_silent_experiment_activation_binds_before_validation(single_app, tmp_path):
+    sid = owner(single_app)
+    config, patch = patch_for(tmp_path)
+    path = config['train']['paths'][0]
+    test = config['test']['paths'][0]
+    model = Model(tool('experiments.draft_update', {**patch, 'expected_revision': 99}),
+                  tool('experiments.draft_update', patch))
+    events = send(single_app, sid, f'训练 "{path}"，测试 "{test}"', model)
+    assert card(events, 'experiments.draft_presentation')['draft_ready'], events
+    assert len(model.requests) == 2 and names(model.requests[0][1]) == CORE_TOOLS
+    messages, tools = model.requests[1]
+    assert 'experiments.draft_update' in names(tools)
+    assert '最新 expected_revision' in system_messages(messages)
+    assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
+    assert all('tools.enable_kit' != row['tool'] for event, row in events if event == 'step')
+
+
+def test_unoffered_admin_still_requires_explicit_activation(single_app):
+    events = send(single_app, owner(single_app), '核对当前信息', Model(
+        tool('settings.llm_get', {}), say('需要先展开设置套件。')))
+    assert any(event == 'step' and row['status'] == 'rejected' and
+               row['result_summary']['error'] == 'TOOL_KIT_NOT_ENABLED' for event, row in events), events
+    assert card(events, 'settings.llm_get') is None
+
+
 def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_app, tmp_path):
     sid = owner(single_app)
     base = single_app.state.agent_tools.experiment_dialogue
@@ -147,7 +174,19 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     done = send(single_app, sid, '好的，确认训练吧', no_model)
     task = card(done, 'experiments.run')
     assert task and not no_model.requests, done
-    assert wait_task(base.tasks, sid, task['experiment_task_id'])['status'] == 'succeeded'
+    task_id = task['experiment_task_id']
+    result = wait_task(base.tasks, sid, task_id)
+    assert result['status'] == 'succeeded'
+    project = projects.session_project(base.database, sid)
+    assert snapshot(base.database, sid, project_id=project)['stage'] == 'experiment_archived'
+    resumed = send(single_app, sid, '回到训练方案编辑', no_model)
+    assert not card(resumed, 'experiments.draft_presentation')['draft_ready']
+    state = snapshot(base.database, sid, project_id=project)
+    assert state['stage'] == 'training_draft_incomplete'
+    assert state['training_draft']['run_status'] == 'idle'
+    assert state['training_draft']['task_id'] == task_id
+    assert state['latest_experiment_id'] == result['experiment_id']
+    assert state['active_confirmation'] is None
 
 
 def test_active_workspace_numbered_split(single_app, tmp_path):
@@ -380,12 +419,19 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     readonly = card(events, 'experiments.inference_presentation')
     assert readonly and not json.loads(readonly['inference_card_json'])['editable'], events
     assert inference.read(sid)['run_id'] == previous['run_id']
-    inference.request_restart(sid, f'用模型 {identifier} 对 "{path}" 再次推理')
+    new_path = path.with_name('new-input' + path.suffix)
+    new_path.write_bytes(path.read_bytes())
+    direct = Model(tool('experiments.inference_inspect', {'source_ref': 'I1'}))
+    events = send(single_app, sid, f'用模型 {identifier} 对 "{new_path}" 再次推理', direct)
+    assert len(direct.requests) == 1 and 'experiments.inference_inspect' not in names(direct.requests[0][1])
+    assert card(events, 'experiments.inference_inspect') is None
+    assert json.loads(card(events, 'experiments.inference_presentation')['inference_card_json'])['restart_token']
+    assert inference.read(sid)['run_id'] == previous['run_id']
     no_model = Model()
     reopened = send(single_app, sid, '新建推理方案', no_model)
     assert card(reopened, 'experiments.inference_presentation'), reopened
     draft = inference.read(sid)
-    assert draft['run_id'] is None and draft['sources']['I1'] == str(path)
+    assert draft['run_id'] is None and draft['sources']['I1'] == str(new_path)
     assert not no_model.requests
 
 
@@ -448,9 +494,10 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
         assert events[-1][0] == 'done', events
 
 
-def test_results_kit_does_not_escape_work_session(single_app, monkeypatch):
+@pytest.mark.parametrize('request_tool', [enable('results'), tool('experiments.history_list', {})])
+def test_results_kit_does_not_escape_work_session(single_app, monkeypatch, request_tool):
     sid = owner(single_app)
-    machine = machine_for(single_app, sid, Model(enable('results'), say('请进入全局会话。')))
+    machine = machine_for(single_app, sid, Model(request_tool, say('请进入全局会话。')))
     # Keep the real scoped registry and force its work-session policy for this fixture.
     monkeypatch.setattr(machine.tools, 'work', True)
     events = list(machine.message(content='查看归档里的实物级评价'))
@@ -491,7 +538,6 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     enable_wire = 'sa_tools__enable_kit'
     requests = []
     calls = [(enable_wire, {'kit': 'results'}), (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
-             (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}), (enable_wire, {'kit': 'results'}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id}),
              (enable_wire, {'kit': 'results'}),
              (wire, {'topic': 'coefficients', 'experiment_id': experiment_id[:8]}),
@@ -510,20 +556,16 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
     first = send(single_app, sid, '请解读归档实验的 VIP', model)
     assert card(first, 'experiments.explain_result')['archived_experiment_id'] == experiment_id
     events = send(single_app, sid, '再看一下回归系数和 VIP', model)
-    unoffered = next(row for event, row in events if event == 'step' and row['status'] == 'rejected')
-    assert unoffered['tool'] == 'experiments.explain_result'
-    assert unoffered['result_summary']['error'] == 'TOOL_KIT_NOT_ENABLED'
-    assert 'kit=results' in unoffered['result_summary']['detail']
+    assert card(events, 'experiments.explain_result')['archived_experiment_id'] == experiment_id
+    assert not any(event == 'step' and row['status'] == 'rejected' for event, row in events)
     assert wire not in names(requests[2]['tools'])
     assert any(call['function']['name'] == wire for message in requests[2]['messages']
                for call in message.get('tool_calls', []))
-    assert {'sa_datasets__describe', 'sa_workspace__current'} <= names(requests[4]['tools'])
-    assert any('仅重试一次' in (message.get('content') or '') for message in requests[3]['messages'])
-    assert len(requests) == 5
+    assert len(requests) == 3
     assert 'VIP' in events[-1][1]['content']
     events = send(single_app, sid, '再解释一下波段权重', model)
-    assert any('仅重试一次' in (message.get('content') or '') for message in requests[7]['messages'])
-    assert len(requests) == 8
+    assert any('仅重试一次' in (message.get('content') or '') for message in requests[5]['messages'])
+    assert len(requests) == 6
     answer = events[-1][1]['content']
     assert experiment_id[:8] in answer and '潜变量 2' in answer
     assert f"{importance['above_one_count']} / {importance['band_count']}" in answer
@@ -615,11 +657,20 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
     assert presentation['draft_ready'] is False
     assert '已切回训练方案编辑（原归档结果保留）' in events[-1][1]['question']
     assert not base.confirmation(sid) and base._read(sid)['run_status'] == 'succeeded'
+    project = projects.session_project(base.database, sid)
+    state = snapshot(base.database, sid, project_id=project)
+    assert state['training_draft']['run_status'] == 'idle'
+    assert state['stage'] == 'training_draft_incomplete'
+    assert state['latest_experiment_id'] == identifier
+    assert not base.view(sid)['can_run']
+    assert not card(send(single_app, sid, '确认训练', Model()), 'experiments.run')
+    assert base.tasks.latest(sid) is None
     model = Model(tool('experiments.draft_update', {
         'expected_revision': presentation['draft_revision'], 'additional_metrics': ['balanced_accuracy'],
     }))
     events = send(single_app, sid, '附加均衡准确率', model)
     assert card(events, 'experiments.draft_presentation')['draft_ready'] is True
+    assert snapshot(base.database, sid, project_id=project)['stage'] == 'training_draft_ready'
     assert (base.service.folder(identifier) / 'result.json').read_bytes() == archive
 
 
@@ -919,8 +970,8 @@ def test_archive_source_keeps_kit_for_short_answer(single_app, tmp_path):
 
 def test_kit_retry_only_once(single_app):
     sid = owner(single_app)
-    call = tool('experiments.history_list', {})
-    model = Model(call, tool('experiments.history_list', {}))
+    call = tool('settings.llm_get', {})
+    model = Model(call, tool('settings.llm_get', {}))
     events = send(single_app, sid, '请帮忙看看', model)
     assert len(model.requests) == 2
     assert events[-1][0] == 'clarify' and '套件' in events[-1][1]['question']

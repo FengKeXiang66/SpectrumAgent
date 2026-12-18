@@ -15,6 +15,8 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  if(stage==='no_project')return <p className="guide-note">{note}</p>;
  const editing=stage==='training_draft_incomplete'||stage==='training_draft_ready';
  const disabled=!session.canSend||!!session.state.pending;
+ const hasInput=editing||['archived_result','ready_for_training','study_preview','inference_draft'].includes(stage)
+   ||session.records.length>0||session.projects?.some(p=>p.id===session.projectId&&(p.table_count??0)>0);
  const workflowStage=session.active?.workflow_state?.stage;
  const sampling=workflowStage!=='sampling_running' && (workflowStage!=='sampling_review'||!!samplingHidden) &&
    session.records.some(r=>'workflow_status' in r && (r.workflow_status==='need_preprocess'||r.workflow_status==='ready')) ? onSampling : undefined;
@@ -24,7 +26,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  const groups=(regression?regressionGroups:operatorGroups).map(({title,actions:items})=><section className="guide-group" key={title}>
   <h4>{title}</h4><GuideActions items={items.filter(item=>item.label==='重采样为等距波长'
     ? projectCsv : !table||!['空间邻域','划分测试集'].includes(item.label))}
-    disabled={disabled||!editing} fill={fill}/>
+    disabled={disabled||!hasInput} fill={fill}/>
  </section>);
  return <div className="workflow-guide" data-stage={stage}>
   {session.content===lastFill?.prompt&&<div className="guide-fill-note" role="status">
@@ -38,6 +40,6 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
     {(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={sampling}/>}
   </section>
   {editing?<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>
-    :<details className="guide-operators"><summary>全部已支持算子与模型速查</summary><p className="guide-note">建立训练方案后可一键填入。</p>{groups}</details>}
+    :<details className="guide-operators"><summary>全部已支持算子与模型速查</summary><p className="guide-note">{hasInput?'点击即可填入输入框，直接编辑或续改方案。':'导入数据或建立训练方案后可一键填入。'}</p>{groups}</details>}
  </div>;
 }

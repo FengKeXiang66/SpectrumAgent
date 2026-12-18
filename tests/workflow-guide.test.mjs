@@ -155,6 +155,14 @@ test('the panel fills only the composer and preserves the original input across 
     for (const hidden of [false,true])
       assert.doesNotMatch(samplingPanel([],'ready','sampling_running',hidden),/采样提取为轻数据/);
     assert.doesNotMatch(samplingPanel([ready],'need_annotation'),/采样提取为轻数据/);
+    const operator = /<button type="button"><span>波段聚合<\/span>/;
+    for(const panel of [render([archive],null,true),samplingPanel([],'ready'),render([study],null,true),render([inference(true)],null,true)]){
+      assert.match(panel,/全部已支持算子与模型速查.*点击即可填入输入框，直接编辑或续改方案。/s);
+      assert.match(panel,operator);
+    }
+    for(const panel of [render([],null,true),render([archive],null,false),render([ready],{},true)]){
+      assert.match(panel,/<button type="button" disabled=""><span>波段聚合<\/span>/);
+    }
     const enviGuide = render([ready], null, true);
     const csvGuide = render([step('draft_presentation', {draft_ready:true, csv_selection:true})], null, true);
     assert.match(enviGuide, /当前阶段可用算子与模型/);

@@ -208,11 +208,11 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             rev, active, reviewed, token, status, experiment, processing, test, kind, csv, task_type = train
             task = db.execute('SELECT task_id,status FROM experiment_task WHERE session_id=? AND revision=?',
                               (sid, rev)).fetchone()
-            if task:
-                status = task[1]
-            if status != 'succeeded' or not projects.owned(db, 'experiment', experiment):
-                experiment = None
+            status = task[1] if task else status
+            experiment = experiment if status == 'succeeded' and projects.owned(db, 'experiment', experiment) else None
             s.latest_experiment_id = s.latest_experiment_id or experiment
+            if active and status not in ('queued', 'running'):
+                status = 'idle'
             ready = bool(active and status == 'idle' and reviewed == rev and confirm == ('experiment', rev, token))
             s.training_draft = TrainingDraft(task_type=task_type or 'classification', active=bool(active), revision=rev, ready=ready, has_preprocessing=bool(processing),
                 needs_test=test != 'object', input_kind='csv' if csv else kind, run_status=status,

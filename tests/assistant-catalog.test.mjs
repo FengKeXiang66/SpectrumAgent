@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
@@ -256,6 +257,18 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         data_intake:{id,stage:'imported'},annotation_target_cube_ids:['10000000-0000-4000-8000-000000000099']}}]});
       await session.sendAction({kind:'intake_enter_annotation',intake_id:id});
       assert.equal(opened,undefined);assert.equal(selected,undefined);
+    });
+    await t.test('the training editor is attached to the active draft and labels regression without changing its protocol', async () => {
+      const {default:Editor}=await server.ssrLoadModule('/src/components/assistant/PreprocessingEditorCard.tsx');
+      const session={canSend:true,records:[],state:{pending:null,entries:[]}};
+      const render=taskType=>renderToStaticMarkup(createElement(Editor,{session,kind:'classification',taskType,onClose(){}}));
+      assert.match(render('regression'),/aria-label="回归预处理参数表单".*回归训练预处理.*当前还没有训练方案/s);
+      assert.match(render(undefined),/aria-label="分类预处理参数表单".*分类训练预处理.*当前还没有分类训练方案/s);
+      const bar=await readFile('src/components/assistant/AssistantBar.tsx','utf8');
+      assert.equal(bar.split('<PreprocessingEditorCard').length,2);
+      assert.match(bar,/<DraftCard .*?setEditorOpen\(editorKey\).*?currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard.*?kind="classification" taskType=.*?card.task_type.*?training_draft/s);
+      const editor=await readFile('src/components/assistant/PreprocessingEditorCard.tsx','utf8');
+      assert.match(editor,/scrollIntoView\(\{behavior:'smooth',block:'nearest'/);
     });
     await t.test('the current training draft stays usable and submitted cards remain historical', () => {
       const review = { draft_revision: 4, draft_ready: true, draft_review_token: id,

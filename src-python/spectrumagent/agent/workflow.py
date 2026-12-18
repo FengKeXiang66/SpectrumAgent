@@ -265,6 +265,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         return evaluate_task(state, {"run_status": run_status, "last_status": last_status,
                                      "batch_prepare_status": last_batch_status, "preprocess_batch":preprocess_batch})
 
+    def present_restart():
+        nonlocal row, turn_id
+        if row is None:
+            row = store.new_round(session_id, content, [], 'running')
+            turn_id = row['turn_id']
+        yield from single_receipt(single.receipt('experiments.inference_update', {}, turn_id, '', check_request))
+
     def reference_answer(answer, *, clarify=False):
         nonlocal row, creation_attempted
         if row is None:
@@ -493,10 +500,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if single:
                     single.bind(content, enabled_kits)
                     if single.restart_pending:
-                        if row is None:
-                            row = store.new_round(session_id, content, [], 'running')
-                            turn_id = row['turn_id']
-                        yield from single_receipt(single.receipt('experiments.inference_update', {}, turn_id, '', check_request))
+                        yield from present_restart()
                         return
                 active_kits = context_kits(state, active_regression) | enabled_kits
                 offered_tools = request_tools(tools, active_kits)
@@ -553,11 +557,20 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             raise DataError("TOOL_SEQUENCE_LIMIT", "工具序列超限")
                         if call.name not in offered_names:
                             machine.tools.resolve(call.name)  # work scope still rejects forged global/unknown calls
-                            kit = next(iter(sorted(tool_kits(call.name))), None)
-                            if call.name in available_names and kit and kit != 'core':
+                            kits = tool_kits(call.name)
+                            if call.name not in available_names or not kits:
+                                raise DataError("TOOL_NOT_FOUND", "工具未在当前会话中提供")
+                            # Shared history reads need only the lightweight results kit.
+                            kit = 'results' if 'results' in kits else min(kits)
+                            if not single or kit not in unified.KITS:
                                 raise DataError("TOOL_KIT_NOT_ENABLED",
                                                 f"请先调用 tools.enable_kit，kit={kit}，再在后续调用使用该工具", kit=kit)
-                            raise DataError("TOOL_NOT_FOUND", "工具未在当前会话中提供")
+                            enabled_kits.add(kit)
+                            offered_tools = request_tools(tools, active_kits | enabled_kits)
+                            offered_names = {tool['function']['name'] for tool in offered_tools}
+                            single.bind(content, enabled_kits)
+                            if single.restart_pending:
+                                break
                         arguments = machine.tools.validate(call.name, call.arguments_json).model_dump(
                             mode="json", exclude_unset=call.name == 'modeling.regression_plan_update'
                             or bool(single and call.name.startswith('experiments.')))
@@ -573,6 +586,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         rejected.append((call.name, {"_raw_sha256": sha256(raw).hexdigest(),
                             "_raw_bytes": len(raw)}, error,
                             (perf_counter_ns() - started) // 1_000_000))
+                if single and single.restart_pending:
+                    yield from present_restart()
+                    return
                 if row is not None:
                     store.round_status(row["id"], "done")
                 if hasattr(machine.tools, 'preflight_group'):

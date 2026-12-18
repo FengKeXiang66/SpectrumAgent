@@ -10,9 +10,14 @@ import ClassificationFields from './ClassificationPreprocessingFields';
 import { formCommand, recipeMemberStatus, validateClassification, type EditorKind, type EditorState, type ExperimentStep } from './preprocessing-form';
 import './preprocessing-editor.css';
 
-export default function PreprocessingEditorCard({ session, kind, onClose }: {
-  session: AssistantSession; kind: EditorKind; onClose(): void;
+export default function PreprocessingEditorCard({ session, kind, taskType, onClose }: {
+  session: AssistantSession; kind: EditorKind; taskType?: 'classification' | 'regression'; onClose(): void;
 }) {
+  const regression = taskType === 'regression';
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (kind === 'classification') panel.current?.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }, [kind]);
   const [data, setData] = useState<EditorState | null>(null);
   const [steps, setSteps] = useState<EditorState['steps']>([]);
   const [axisId, setAxisId] = useState(''), [recipeId, setRecipeId] = useState(''), [name, setName] = useState('');
@@ -90,8 +95,8 @@ export default function PreprocessingEditorCard({ session, kind, onClose }: {
     catch { if (live.current) setError('参考样品元数据读取失败。'); }
     finally { if (live.current) setBusy(false); }
   };
-  return <section className="preprocessing-editor" aria-label={kind === 'classification' ? '分类预处理参数表单' : '高级配方参数表单'}>
-    <header><strong>{kind === 'classification' ? '分类训练预处理' : '回归／高级配方'}</strong><button type="button" onClick={onClose}>关闭表单</button></header>
+  return <section ref={panel} className="preprocessing-editor" aria-label={kind === 'classification' ? (regression ? '回归预处理参数表单' : '分类预处理参数表单') : '高级配方参数表单'}>
+    <header><strong>{kind === 'classification' ? (regression ? '回归训练预处理' : '分类训练预处理') : '回归／高级配方'}</strong><button type="button" onClick={onClose}>关闭表单</button></header>
     {busy && <p role="status">正在同步草稿…</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {stale && <p role="status">方案可能已更新，当前填写内容已保留。提交仍会校验修订号；刷新会载入服务端最新内容。</p>}
@@ -115,7 +120,7 @@ export default function PreprocessingEditorCard({ session, kind, onClose }: {
       </>}
       <button type="submit" disabled={disabled || !dirty || !!data.busy}>提交参数到当前草稿</button>
       {kind === 'recipe' && <button type="button" disabled={disabled || dirty || !name.trim()} onClick={() => void submit('save')}>保存当前配方（不执行）</button>}
-    </form> : !busy && <p>{kind === 'classification' ? '当前还没有分类训练方案，请先在对话中选择已标注数据或配置训练来源。' : '请选择已有配方，或新建空白草稿。'}</p>}
+    </form> : !busy && <p>{kind === 'classification' ? (regression ? '当前还没有训练方案，请先在对话中配置训练来源。' : '当前还没有分类训练方案，请先在对话中选择已标注数据或配置训练来源。') : '请选择已有配方，或新建空白草稿。'}</p>}
     {kind === 'recipe' && <fieldset disabled={disabled}><legend>后续处理范围</legend>
       <p>选择要处理的样品，保存配方后可将请求填入对话；此处不会自动执行。</p>
       {session.records.map(row => <label key={row.id}><input type="checkbox" disabled={'available' in row && row.available === false} checked={scopeTargets.includes(row.id)} onChange={event =>

@@ -100,7 +100,7 @@ def generate(machine, payload):
             view = base.experiment_dialogue.update(sid, DraftUpdate.model_validate({
                 'expected_revision': command.expected_revision, 'preprocessing': command.steps}))
             summary['revision'] = view['revision']
-            answer = '分类预处理参数已写入当前训练方案。尚未执行训练；请审阅方案，再单独确认训练或发起 Study。'
+            answer = '预处理参数已写入当前训练方案。尚未执行训练；请审阅方案，再单独确认训练或发起 Study。'
         elif command.action == 'open':
             source = None
             if command.recipe_id:

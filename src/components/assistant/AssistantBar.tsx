@@ -301,8 +301,6 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     }}>
     {!state.entries.length && !session.loading && <ProjectWelcome session={session}
       onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
-    {editorOpen===editorOwner&&<PreprocessingEditorCard key={editorOwner} session={session}
-      kind="classification" onClose={()=>setEditorOpen(null)}/>}
     <button type="button" disabled={!enabled||session.loading} onClick={onHistory}>本项目历史与模型</button>
       {session.historyBefore!==null&&<button type="button" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
@@ -396,11 +394,16 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const outcome = entryBusiness(state.entries,state.entries.indexOf(entry));
             const actualText = entry.event==='done'&&outcome.hasTask?'超像素任务已受理，请查看任务卡片中的实时状态。':entry.event === 'done' && outcome.hasBatch
               ? outcome.batch ? batchExplanation(outcome.batch) : '本轮批量结果无法核验，未开启批量操作。' : entryText(entry);
+            const editorKey = editorOwner+':'+(entry.requestId??revision);
             const draftContent = inference
               ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&actionsEnabled} send={sendAction}/>
-              : card ? <DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
+              : card ? <><DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
                     canAct={currentDraft&&actionsEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
-                    onPreprocess={() => setEditorOpen(editorOwner)}/> : null;
+                    onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
+                  {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard key={editorKey} session={session}
+                    kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
+                    onClose={()=>setEditorOpen(null)}/>}
+                </> : null;
             const candidate=visible&&reply?deriveActiveDock(workflow,{
               train:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
               study:studyActive?study:undefined,
