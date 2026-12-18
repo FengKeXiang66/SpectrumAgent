@@ -149,10 +149,10 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
     return () => { stopped = true; clearTimeout(timer); };
   }, [id, running]);
 
-  const perform = async (action: () => Promise<PreparationJob>, started = false) => {
+  const perform = async (action: () => Promise<PreparationJob | undefined>, started = false) => {
     if (operation.current) return;
     operation.current = true; setWorking(true); setError(''); if(started)onStarting?.(true);
-    try { const value = await action(); if (mounted.current) receive(value, started); }
+    try { const value = await action(); if (mounted.current && value) receive(value, started); }
     catch (e) {
       if (mounted.current) {
         setError(describeAnnotationError(e));

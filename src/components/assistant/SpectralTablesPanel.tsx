@@ -102,8 +102,7 @@ export default function SpectralTablesPanel({session,onSampling,onConversation,o
     const result=await spectralTables.call<{dataset?:SpectralTable;operation_ref:string;draft_token?:string;review_token?:string;draft?:{question:string};task?:{status:string}}>('import',{...common,session_id});
     if(!mounted.current||!session.isCurrentEpoch(ticket))return;
     if(result.dataset){setTables(rows=>rows.some(r=>r.id===result.dataset!.id)?rows:[...rows,result.dataset!]);setTableId(result.dataset.id);setPreview(null);setPending(null);setNewImport(false);requestId.current=crypto.randomUUID();setStatus('已保存 CSV 权威数据集：'+result.dataset.data_relative);
-      window.dispatchEvent(new CustomEvent('spectrumagent:spectral-tables-changed',{detail:{projectId:session.projectId,id:result.dataset.id}}));
-      await session.refreshProjects();}
+      session.tableSaved(result.dataset.id);}
     else {setPending(result);setStatus(result.draft?.question||('原任务状态：'+result.task?.status+'；请查询或明确恢复原任务'));}
   }
   const mounted=useRef(true);

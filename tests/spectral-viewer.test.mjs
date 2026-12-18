@@ -38,6 +38,23 @@ test('spectral viewer in the project work panel',async t=>{
     'PE 均值','<svg','<path','清空选中行','均值 + 单谱叠加','上一组波段','下一组波段','上一页','下一页','900 nm','sv-selected'])
     assert.ok(html.includes(text),text);
   assert.match(render(h(SpectralContent,{data:{...data,curves:{series:[]}},change:assert.fail})),/没有可绘制/);
+  const content=patch=>render(h(SpectralContent,{data:{...data,...patch},change:assert.fail}));
+  const fields=[...data.fields,...['source_name','groups','region_id','cluster_id','cluster_size','custom'].map(name=>({name,shape:[40],dtype:'int64'})),
+    {name:'wavelengths_nm',shape:[100],dtype:'float64'},{name:'aux',shape:[3,2],dtype:'float32'},
+    {name:'extra',shape:[100],dtype:'float64'},{name:'raw',shape:[],dtype:'object',note:'不支持对象类型'}];
+  const archive=content({source:{format:'npz'},fields});
+  assert.match(archive,/<details open=""><summary>字段结构明细/);
+  for(const note of ['每行一条光谱','波段波长轴','标签或连续目标值','来源高光谱图像名称','分组标识','标注区域编号',
+    '区域聚类簇编号','对应聚类簇包含的像元数量','一维向量（与行数一致）','一维向量（与波段数一致）','二维数值矩阵','不支持对象类型'])
+    assert.ok(archive.includes(note),note);
+  assert.match(content({fields,selected:{...data.selected,sample_key:'custom'}}),/custom<\/td>.*?样品或观测编号/);
+  assert.doesNotMatch(await readFile('src/components/assistant/SpectralDataViewer.tsx','utf8'),/allow_pickle|np\.load/);
+  for(const format of ['csv','csv_v3','legacy_readonly']){
+    const csv=content({fields:[],selected:null,source:{format},stats:{...data.stats,wavelength_min:900,wavelength_max:1890},
+      table:{...data.table,meta_columns:['source_id','col','batch_id','y'].map(key=>({key,label:key}))}});
+    assert.match(csv,/<details><summary>列结构明细.*来源图标识.*像元列坐标.*采集批次标识.*标签或连续目标值.*光谱波段列.*100 列.*900–1890/s);
+    assert.doesNotMatch(csv,/区域聚类簇编号/);
+  }
   const card={spec:{name:'test',method:'stride'},status:'succeeded',table_id:'t',shape:[3,2],classes:[]};
   assert.match(render(h(Sampling,{card,onViewer:assert.fail})),/查看提取数据/);
   const panel=await readFile('src/components/assistant/SpectralTablesPanel.tsx','utf8');

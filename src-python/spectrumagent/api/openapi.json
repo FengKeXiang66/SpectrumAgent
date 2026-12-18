@@ -143,6 +143,84 @@
         }
       }
     },
+    "/api/v1/datasets/band-quality": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Band Quality",
+        "operationId": "band_quality_api_v1_datasets_band_quality_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/measurements": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Measurement Info",
+        "operationId": "measurement_info_api_v1_datasets_measurements_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeasurementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/relink": {
       "post": {
         "tags": [
@@ -1231,6 +1309,128 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/band-selection": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Select Band",
+        "operationId": "select_band_api_v1_datasets__identifier__annotations_band_selection_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Info"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Preview"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Apply"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Recommend"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Compare"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Reuse"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/datasets/{identifier}/annotations/scheme-preview": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Preview Scheme",
+        "operationId": "preview_scheme_api_v1_datasets__identifier__annotations_scheme_preview_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SchemePreview"
               }
             }
           }
@@ -6009,57 +6209,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Submit"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/datasets/{identifier}/annotations/scheme-preview": {
-      "post": {
-        "tags": [
-          "annotation labels"
-        ],
-        "summary": "Preview Scheme",
-        "operationId": "preview_scheme_api_v1_datasets__identifier__annotations_scheme_preview_post",
-        "parameters": [
-          {
-            "name": "identifier",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Identifier"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SchemePreview"
               }
             }
           }
@@ -13336,6 +13485,63 @@
         ],
         "title": "AppliedTree"
       },
+      "Apply": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "params": {
+            "$ref": "#/components/schemas/Parameters"
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/Origin"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Origins"
+          },
+          "action": {
+            "type": "string",
+            "const": "apply",
+            "title": "Action"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token"
+          },
+          "label_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Label Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "configuration",
+          "revision",
+          "params",
+          "action",
+          "token",
+          "label_id"
+        ],
+        "title": "Apply"
+      },
       "ApplyExplicitBandsAction": {
         "properties": {
           "kind": {
@@ -14195,6 +14401,71 @@
           "mode"
         ],
         "title": "BandAggregate"
+      },
+      "BandRequest": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Cube Ids"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
+          },
+          "diagnose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagnose"
+          },
+          "indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 8192
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "cube_ids"
+        ],
+        "title": "BandRequest"
       },
       "BandResponse": {
         "properties": {
@@ -15501,6 +15772,43 @@
         ],
         "title": "Commit"
       },
+      "Compare": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "compare",
+            "title": "Action"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          },
+          "representatives": {
+            "items": {
+              "$ref": "#/components/schemas/Representative"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 2,
+            "title": "Representatives"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "project_id",
+          "configuration",
+          "representatives"
+        ],
+        "title": "Compare"
+      },
       "ComparePlans": {
         "properties": {
           "card_id": {
@@ -16367,6 +16675,18 @@
       },
       "Decision": {
         "properties": {
+          "folder_batch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Batch"
+          },
           "reference_id": {
             "anyOf": [
               {
@@ -16415,6 +16735,80 @@
           "action"
         ],
         "title": "Decision"
+      },
+      "Declaration": {
+        "properties": {
+          "imaging": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "reflection",
+              "transmission",
+              "fluorescence",
+              "emission"
+            ],
+            "title": "Imaging",
+            "default": "unknown"
+          },
+          "quantity": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "dn",
+              "intensity",
+              "reflectance",
+              "transmittance",
+              "absorbance",
+              "radiance",
+              "percent"
+            ],
+            "title": "Quantity",
+            "default": "unknown"
+          },
+          "calibration": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "uncorrected",
+              "dark_only",
+              "white_dark",
+              "calibrated"
+            ],
+            "title": "Calibration",
+            "default": "unknown"
+          },
+          "processing": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "none",
+              "processed"
+            ],
+            "title": "Processing",
+            "default": "unknown"
+          },
+          "instrument": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Instrument",
+            "default": ""
+          },
+          "conditions": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Conditions",
+            "default": ""
+          },
+          "acquisition_batch": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Acquisition Batch",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Declaration"
       },
       "DeleteConfirmation": {
         "properties": {
@@ -18200,7 +18594,8 @@
             "type": "string",
             "enum": [
               "image",
-              "prefill"
+              "prefill",
+              "folder_spectral"
             ],
             "title": "Mode",
             "default": "image"
@@ -18271,7 +18666,8 @@
             "type": "string",
             "enum": [
               "image",
-              "prefill"
+              "prefill",
+              "folder_spectral"
             ],
             "title": "Mode",
             "default": "image"
@@ -18746,6 +19142,27 @@
           "kind"
         ],
         "title": "InferenceView"
+      },
+      "Info": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "info",
+            "title": "Action"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "project_id"
+        ],
+        "title": "Info"
       },
       "InputFacts": {
         "properties": {
@@ -19744,6 +20161,54 @@
         ],
         "title": "MeanSpectrum"
       },
+      "MeasurementRequest": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "cube_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Cube Ids"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
+          },
+          "declaration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Declaration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "cube_ids"
+        ],
+        "title": "MeasurementRequest"
+      },
       "MemberReceipt": {
         "properties": {
           "member_id": {
@@ -20086,6 +20551,27 @@
         ],
         "title": "OperationIdentity"
       },
+      "Origin": {
+        "properties": {
+          "cube_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Cube Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube_id",
+          "configuration"
+        ],
+        "title": "Origin"
+      },
       "OverviewRead": {
         "properties": {
           "cube_ids": {
@@ -20239,6 +20725,73 @@
           "action"
         ],
         "title": "PairingAction"
+      },
+      "Parameters": {
+        "properties": {
+          "band": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Band"
+          },
+          "polarity": {
+            "type": "string",
+            "enum": [
+              "bright",
+              "dark"
+            ],
+            "title": "Polarity"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "min_area": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Min Area"
+          },
+          "fill": {
+            "type": "boolean",
+            "title": "Fill"
+          },
+          "picks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "type": "array",
+            "maxItems": 512,
+            "title": "Picks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "band",
+          "polarity",
+          "threshold",
+          "min_area",
+          "fill",
+          "picks"
+        ],
+        "title": "Parameters"
       },
       "Permission": {
         "properties": {
@@ -20956,6 +21509,51 @@
         ],
         "title": "PreprocessVersionRequest"
       },
+      "Preview": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "params": {
+            "$ref": "#/components/schemas/Parameters"
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/Origin"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Origins"
+          },
+          "action": {
+            "type": "string",
+            "const": "preview",
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "configuration",
+          "revision",
+          "params",
+          "action"
+        ],
+        "title": "Preview"
+      },
       "PreviewResponse": {
         "properties": {
           "id": {
@@ -21510,6 +22108,65 @@
         ],
         "title": "RecipeUpdate"
       },
+      "Recommend": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "recommend",
+            "title": "Action"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          },
+          "runs": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array",
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "minItems": 1,
+            "title": "Runs"
+          },
+          "retained": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Retained"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "project_id",
+          "configuration",
+          "runs"
+        ],
+        "title": "Recommend"
+      },
       "ReferenceRequest": {
         "properties": {
           "action": {
@@ -21909,6 +22566,75 @@
           "directory"
         ],
         "title": "RelinkRequest"
+      },
+      "Representative": {
+        "properties": {
+          "cube_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Cube Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cube_id",
+          "configuration",
+          "token"
+        ],
+        "title": "Representative"
+      },
+      "Reuse": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "reuse",
+            "title": "Action"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "configuration": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Configuration"
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/Origin"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Origins"
+          },
+          "band": {
+            "type": "integer",
+            "title": "Band"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "project_id",
+          "configuration",
+          "origins",
+          "band"
+        ],
+        "title": "Reuse"
       },
       "RunBatchBody": {
         "properties": {
@@ -22887,8 +23613,8 @@
           },
           "schemes": {
             "items": {
-              "type": "object",
-              "additionalProperties": true
+              "additionalProperties": true,
+              "type": "object"
             },
             "type": "array",
             "maxItems": 8,
@@ -22919,15 +23645,15 @@
           },
           "edge_trim_radius": {
             "type": "integer",
-            "maximum": 10,
-            "minimum": 0,
+            "maximum": 10.0,
+            "minimum": 0.0,
             "title": "Edge Trim Radius",
             "default": 1
           },
           "min_pixels": {
             "type": "integer",
-            "maximum": 10000,
-            "minimum": 4,
+            "maximum": 10000.0,
+            "minimum": 4.0,
             "title": "Min Pixels",
             "default": 16
           },
@@ -22950,6 +23676,9 @@
                 "minItems": 3
               },
               "type": "array"
+            },
+            "propertyNames": {
+              "format": "uuid"
             },
             "type": "object",
             "maxProperties": 3,

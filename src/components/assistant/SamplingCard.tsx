@@ -30,6 +30,12 @@ function samplingStorage(id:string, field:'hidden'|'anchor', value?:string|null)
   return null;
 }
 
+export function notifySamplingSuccess(card:Card|undefined, notified:Set<string>, saved:(id:string)=>void){
+  if(card?.status!=='succeeded'||!card.table_id||notified.has(card.table_id))return;
+  notified.add(card.table_id);
+  saved(card.table_id);
+}
+
 export function useSampling(session:AssistantSession){
   const [current,setCurrent]=useState<{id:string;card:Card;hidden:boolean;buttonAfter?:string}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -38,6 +44,8 @@ export function useSampling(session:AssistantSession){
   const id=session.activeSessionId;
   const card=current?.id===id?current?.card:undefined;
   useEffect(()=>setActError(''),[session.selectionEpoch,card?.review_token]);
+  const notified=useRef(new Set<string>());
+  useEffect(()=>notifySamplingSuccess(card,notified.current,session.tableSaved),[card,session.tableSaved]);
   const status=session.active?.workflow_state?.sampling;
   useEffect(()=>{version.current++;setBusy(false);setError('');setCurrent(null);},[session.selectionEpoch]);
   useEffect(()=>{

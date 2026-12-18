@@ -28,6 +28,34 @@ test('running chats detach from the view without stopping or unlocking another r
         assert.equal(created,stage&&stage!=='empty'?1:0,stage);
       }
     });
+    await t.test('published tables refresh counts quietly once per sampling result or confirmed import',async t=>{
+      const {notifySamplingSuccess}=await server.ssrLoadModule('/src/components/assistant/SamplingCard.tsx');
+      const events=[],seen=new Set();
+      let session,reads=0;
+      agent.selectProject=async()=>({});
+      agent.listSessions=async()=>({sessions:[detail('A')],next_cursor:null});
+      agent.getSession=async()=>detail('A');
+      agent.listProjects=async()=>{reads++;return {projects:[]};};
+      function Probe(){session=useSession({enabled:true,generation:1,bootId:'boot'});return null;}
+      renderToStaticMarkup(createElement(Probe));
+      assert.ok(await session.changeProject('p'));
+      const previous=globalThis.window;
+      globalThis.window=new EventTarget();
+      t.after(()=>{if(previous===undefined)delete globalThis.window;else globalThis.window=previous;});
+      window.addEventListener('spectrumagent:spectral-tables-changed',e=>events.push(e.detail));
+      for(const status of ['running','failed','succeeded','succeeded'])
+        notifySamplingSuccess({status,table_id:'sample'},seen,session.tableSaved);
+      assert.equal(reads,1);
+      for(const stage of ['review','imported']){
+        const event={event:'step',data:{tool:'experiments.csv_import_presentation',status:'ok',result_summary:{stage,table_id:'csv'}}};
+        agent.sendMessage=async(id,body,receive)=>{receive(event);return {events:[event]};};
+        await session.sendAction({kind:'csv_import_confirm',operation_ref:'op',review_token:'token'});
+      }
+      assert.equal(reads,2);
+      assert.deepEqual(events,[{projectId:'p',id:'sample'},{projectId:'p',id:'csv'}]);
+      agent.listProjects=async()=>{throw Error('offline');};
+      await session.refreshProjectCounts();
+    });
     for(const create of [false,true])await t.test(create?'new session, old stream fails':'switch, old stream succeeds',async()=>{
       let session,stops=0,imports=0,archiveCalls=0;
       const streams=[],reads=[],history=[];

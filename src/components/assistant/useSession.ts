@@ -353,6 +353,21 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     } catch(error) {setProjectError(requestError(error));return false;}
     finally {setLoading(false);endSessionChange(operation);}
   };
+  const countsVersion = useRef(0);
+  const refreshProjectCounts = async () => {
+    const version = ++countsVersion.current;
+    const project = projectRef.current;
+    try {
+      const page = await agent.listProjects();
+      if (version === countsVersion.current && callbacks.current.enabled &&
+          callbacks.current.generation === generation && projectRef.current === project) setProjects(page.projects);
+    } catch { /* A failed count refresh must not interrupt the current task. */ }
+  };
+  const tableSaved = (id: string) => {
+    void refreshProjectCounts();
+    window.dispatchEvent(new CustomEvent('spectrumagent:spectral-tables-changed',
+      {detail:{projectId:projectRef.current,id}}));
+  };
   const refreshProjects = async () => {
     const operation=beginSessionChange();
     if(!operation) return;
@@ -607,6 +622,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const requestId = crypto.randomUUID();
     latestRequest.current = requestId;
     const requestGeneration = generation;
+    const requestProject = projectRef.current;
     inFlight.current = true;
     stopRequested.current=false;setStopping(false);setStopError(null);
     const displayedInput='content' in body&&/^设置API\s*KEY为/i.test(body.content.trim())?'设置 API KEY（内容已隐藏）':'content' in body?body.content:'';
@@ -675,7 +691,18 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
             setTaskCards(current=>[...new Map([...current,card].map(item=>[item.taskId,item])).values()]);
           }
         },()=>submitted.current.get(requestSessionId)===pending && !pending.stopped && callbacks.current.enabled && callbacks.current.generation===requestGeneration);
-      if (epoch.current !== requestEpoch || callbacks.current.generation !== requestGeneration) return;
+      if (callbacks.current.generation !== requestGeneration) return;
+      if ('ui_action' in body && body.ui_action.kind === 'csv_import_confirm' && requestProject === projectRef.current) {
+        for (const event of [...streamed,...result.events]) {
+          if (event.event !== 'step' || event.data.status !== 'ok' || event.data.tool !== 'experiments.csv_import_presentation') continue;
+          const {stage,table_id} = event.data.result_summary;
+          if (stage === 'imported' && typeof table_id === 'string' && table_id) {
+            tableSaved(table_id);
+            break;
+          }
+        }
+      }
+      if (epoch.current !== requestEpoch) return;
       const buffered=result.events;
       result.events=[...streamed,...buffered];
       if(result.events.some(event=>['done','clarify','human_check','plan'].includes(event.event)))options.onReply?.();
@@ -856,7 +883,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
     state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
-  return { projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
+  return { projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,

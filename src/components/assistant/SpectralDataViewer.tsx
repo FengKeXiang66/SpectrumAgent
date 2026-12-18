@@ -25,6 +25,42 @@ export function OpenSpectralFile({onOpen}:{onOpen:(target:Local)=>void}) {
     {error&&<span role="alert">无法打开文件选择窗口。</span>}</>;
 }
 
+const formats = {npz:'NPZ',mat_v5:'MAT v5',mat_v73:'MAT v7.3',csv:'CSV',csv_v3:'SA-CSV-3',legacy_readonly:'CSV'};
+const roles = {
+  matrix_key:'光谱矩阵（每行一条光谱，每列为一个波段）',
+  wavelength_key:'波段波长轴（与光谱列数逐一对应，按原文件数值显示，不自动推断未声明单位）',
+  label_key:'标签或连续目标值（与光谱行数逐一对应）',
+  sample_key:'样品或观测编号',
+};
+const descriptions = new Map(Object.entries({
+  x:roles.matrix_key,spectra:roles.matrix_key,wavelengths_nm:roles.wavelength_key,wavelengths:roles.wavelength_key,
+  y:roles.label_key,label:roles.label_key,labels:roles.label_key,target:roles.label_key,
+  source_name:'来源高光谱图像名称',source:'来源高光谱图像名称',source_id:'来源图标识',
+  groups:'分组标识（用于按来源图或样品分组切分）',group_id:'分组标识（用于按来源图或样品分组切分）',
+  sample_id:roles.sample_key,sample_ids:roles.sample_key,batch_id:'采集批次标识',region_id:'标注区域编号',
+  cluster_id:'区域聚类簇编号',cluster_size:'对应聚类簇包含的像元数量',
+  row:'像元行坐标',col:'像元列坐标',row_id:'数据行标识',
+}));
+
+function fieldNote(f:SpectralViewData['fields'][number],{selected,stats}:SpectralViewData){
+  if(f.note)return f.note;
+  for(const key of Object.keys(roles) as (keyof typeof roles)[]){
+    if(selected?.[key]===f.name)return roles[key];
+  }
+  const known=descriptions.get(f.name.toLowerCase());
+  if(known)return known;
+  const [n]=f.shape;
+  if(!f.shape.length)return '标量字段';
+  if(f.shape.length===1){
+    if(n===stats.n_rows && n===stats.n_bands)return '一维向量（与行数、波段数均一致）';
+    if(n===stats.n_rows)return '一维向量（与行数一致）';
+    if(n===stats.n_bands)return '一维向量（与波段数一致）';
+    return '一维向量';
+  }
+  if(f.shape.length===2)return /^(?:u?int|float|complex|double|single)/i.test(f.dtype)?'二维数值矩阵':'二维数组';
+  return f.shape.length+' 维数组';
+}
+
 function Quality({data}:{data:SpectralViewData}){
   const s=data.stats, t=s.target_summary;
   return <>
@@ -42,10 +78,19 @@ function Quality({data}:{data:SpectralViewData}){
         {t.counts.map(c=><span className="sv-chip" key={c.label}>{c.label} · {c.count}</span>)}</>
         :<>范围 {fmt(t.min)} – {fmt(t.max)} · 均值 {fmt(t.mean)} · 标准差 {fmt(t.std)}</>}
     </div>}
-    {!!data.fields.length&&<details><summary>字段结构明细（{data.fields.length}）</summary>
+    {data.fields.length?<details open><summary>字段结构明细（{data.fields.length}）</summary>
       <div className="spectral-preview"><table><thead><tr><th>键名</th><th>维度</th><th>类型</th><th>说明</th></tr></thead>
         <tbody>{data.fields.map(f=><tr key={f.name}><td>{f.name}</td><td>{f.shape.join(' × ')||'标量'}</td>
-          <td>{f.dtype}</td><td>{f.note||'—'}</td></tr>)}</tbody></table></div></details>}
+          <td>{f.dtype}</td><td>{fieldNote(f,data)}</td></tr>)}</tbody></table></div></details>
+      :<details><summary>列结构明细（{data.table.meta_columns.length} 个元数据列 · {s.n_bands} 个波段）</summary>
+        <div className="spectral-preview"><table><thead><tr><th>列名</th><th>说明</th></tr></thead>
+          <tbody>{data.table.meta_columns.map(({key,label})=><tr key={key}><td>{key}</td>
+            <td>{key===t.column?roles.label_key:descriptions.get(key.toLowerCase())??(label!==key?label:'元数据列')}</td></tr>)}
+            <tr><td>光谱波段列</td><td>{s.n_bands} 列
+              {s.n_bands>0&&<>（第 1–{s.n_bands} 波段）</>}
+              {s.wavelength_min!=null&&s.wavelength_max!=null&&<> · 波长范围 {fmt(s.wavelength_min)}–{fmt(s.wavelength_max)} {s.wavelength_unit_note}</>}
+            </td></tr>
+          </tbody></table></div></details>}
   </>;
 }
 
@@ -177,7 +222,7 @@ export default function SpectralDataViewer({target,onOpen}:{target:Target;onOpen
   return <section className="spectral-viewer" aria-busy={busy}>
     <div className="sv-tools">
       <strong>{data?.source.name??(local?target.path?.split(/[\\/]/).pop():target.name)}</strong>
-      {data&&<span className="sv-chip">{data.source.format.toUpperCase()}</span>}
+      {data&&<span className="sv-chip">{formats[data.source.format]}</span>}
       <OpenSpectralFile onOpen={onOpen}/>
       {local&&target.path?.toLowerCase().endsWith('.csv')&&<label>编码 <select value={query.encoding??'utf-8-sig'}
         onChange={e=>{setData(undefined);setQuery({encoding:e.target.value as Query['encoding']});}}>
