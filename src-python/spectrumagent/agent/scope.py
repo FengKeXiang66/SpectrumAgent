@@ -7,70 +7,7 @@ from spectrumagent.data import DataError
 from .state import _failure
 from . import context as memory
 from .open_access import OPEN_ACCESS
-
-
-# Explicit, closed catalogue. Never authorize by a prefix.
-POLICIES = {
-    'annotations.open': 'cube', 'tools.enable_kit':'public',
-    'workspace.current':'global', 'workspace.recipe_edit':'public', 'workspace.save_annotation':'cube', 'workspace.preprocess':'global',
-    'workspace.preflight':'global',
-    'datasets.list':'discovery', 'datasets.describe':'cube', 'datasets.resolve':'discovery',
-    'annotations.draft_get':'cube', 'annotations.draft_add_region':'cube',
-    'annotations.status_batch':'nested',
-    'annotations.draft_select_candidates':'cube',
-    'settings.llm_get':'public', 'annotations.context':'cube', 'annotations.prepare':'cube',
-    'annotations.prepare_batch':'batch', 'annotations.ensure_labels':'cube',
-    'annotations.propose':'cube', 'annotations.apply_candidate':'cube',
-    'annotations.reject_candidate':'cube', 'annotations.set_background':'cube',
-    'annotations.mark_region':'cube', 'annotations.edit_region':'cube', 'annotations.undo':'cube',
-    'preprocess.recipes':'public', 'preprocess.recipe_ensure':'public',
-    'preprocess.run_get':'run',
-    'modeling.training_task':'modeling_read',
-    'modeling.runs':'modeling_read', 'modeling.run':'modeling_read',
-    'modeling.registry':'modeling_read', 'modeling.coefficients':'modeling_read',
-    'modeling.inference':'modeling_read',
-    'modeling.metrics':'modeling_read',
-    'modeling.classification_result':'modeling_read',
-    'modeling.classification_infer':'modeling_write',
-    'modeling.classification_task':'modeling_write',
-    # Everything-operable layer. Import and deletion are cross-dataset, so they
-    # stay in global sessions; recipe composition and settings are not dataset-bound.
-    'sources.list':'public', 'sources.scan':'public', 'datasets.import':'global',
-    'datasets.delete_preview':'global', 'datasets.delete':'global',
-    'preprocess.recipe_create':'public',
-    'preprocess.run_export':'run',
-    'modeling.register':'modeling_write', 'modeling.set_stage':'modeling_write',
-    'modeling.infer':'modeling_write',
-    'settings.llm_set':'public', 'projects.paths_get':'public',
-    'preprocess.draft_get':'public','preprocess.draft_update':'public','preprocess.draft_save':'public',
-    'preprocess.recipe_delete':'public','preprocess.recipe_restore':'public',
-    'experiments.explain_result': 'global', 'experiments.pairing_preview': 'global',
-    'experiments.paired_training_prepare': 'global', 'experiments.group_split_preview': 'global',
-    'experiments.workspace_training_prepare': 'global',
-    'experiments.draft_cancel': 'global', 'experiments.tables_list': 'global', 'experiments.csv_training_prepare': 'global',
-    'experiments.draft_resume': 'global', 'experiments.study_cancel': 'global',
-    'experiments.study_result': 'global', 'experiments.study_adopt': 'global',
-    'experiments.session_summary': 'global',
-    'experiments.inference_cancel': 'global', 'experiments.data_profile': 'global',
-}
-
-POLICIES.update({
-    'experiments.sample_evaluation_get':'global', 'experiments.sample_evaluation_update':'global',
-    'modeling.regression_plan_get':'global', 'modeling.regression_plan_update':'global',
-    'modeling.regression_plan_review':'global', 'modeling.regression_plan_execute':'global',
-    'experiments.sampling_draft':'global', 'experiments.csv_probe':'global', 'experiments.csv_import_draft':'global',
-    'experiments.draft_get':'global', 'experiments.draft_update':'global', 'experiments.input_inspect':'global',
-    'experiments.workspace_split':'global', 'experiments.csv_split':'global', 'experiments.archive_split':'global', 'experiments.study_prepare':'global',
-    'experiments.history_list':'global', 'experiments.history_select':'global', 'experiments.history_compare':'global',
-    'experiments.inference_get':'global','experiments.inference_inspect':'global','experiments.inference_update':'global',
-    'preprocess.runs':'global', 'preprocess.operators':'public','projects.paths_set':'public',
-    'preprocess.recipe_select':'public','modeling.targets':'public','modeling.target_set':'cube',
-    'modeling.targets_import':'global','modeling.regress':'global','labels.create':'public',
-    'labels.update':'public','labels.continuous_create':'public','ui.show':'public',
-    'annotations.configure':'cube','annotations.task':'public',
-    'labels.delete':'public','labels.merge':'public','labels.samples':'public',
-    'annotations.review':'cube',
-})
+from .tool_catalog import POLICIES
 
 
 class ScopedToolRegistry:

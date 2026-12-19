@@ -10,6 +10,7 @@ from backend.database import connect_database
 from spectrumagent.agent import single_loop, workflow
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
 from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
+from spectrumagent.agent.tool_catalog import CATALOG, ToolSpec, index_tools
 from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, ToolInput, _parameters
 from spectrumagent.data import DataError
 
@@ -60,7 +61,13 @@ def test_core_and_hidden_compatibility_handlers(application):
 def check_live_catalog(registry):
     live = set(registry._tools)
     visible = names(registry.snapshot())
-    assert live == set(POLICIES)
+    assert live == set(POLICIES) == set(CATALOG)
+    for name, spec in CATALOG.items():
+        assert spec.scope == POLICIES[name]
+        assert (spec.access == 'read') == (name in workflow.READ_TOOLS)
+        assert set(spec.kits) == workflow.tool_kits(name)
+        assert (spec.exposure == 'hidden') == (name not in visible)
+        assert (spec.exposure in ('core', 'always')) == (name in workflow.CORE_TOOLS)
     assert set(POLICIES.values()) <= {'public', 'cube', 'modeling_write', 'run', 'global',
                                      'modeling_read', 'nested', 'batch', 'discovery'}
     assert live - visible == HIDDEN_CLASSIFICATION_TOOLS | {
@@ -79,6 +86,17 @@ def check_live_catalog(registry):
     assert not (workflow.CORE_TOOLS | writes) & (live - visible)
     # Only the frozen v1 catalogue can replay the old training-set queries.
     assert workflow.READ_TOOLS - live <= {'training_sets.list', 'training_sets.members', 'training_sets.candidates'}
+
+
+def test_catalog_rejects_ambiguous_or_incomplete_declarations():
+    from dataclasses import replace
+    spec = ToolSpec('experiments.example', 'global', 'read', ('experiment',))
+    for invalid in ({'scope': 'unknown'}, {'access': 'typo'}, {'kits': ()}, {'kits': ('typo',)},
+                    {'kits': ('results', 'results')}, {'exposure': 'typo'}):
+        with pytest.raises(ValueError):
+            index_tools([replace(spec, **invalid)])
+    with pytest.raises(ValueError):
+        index_tools([spec, replace(spec, scope='public')])
 
 
 def test_live_catalog_contract_and_counterexamples(application, monkeypatch):

@@ -15,6 +15,7 @@ from spectrumagent.projects import current as project_current
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, validation_error, PARAMETER_ERRORS
 from spectrumagent.preprocess.submissions import RESERVED_INPUT_FIELDS
+from ..tool_catalog import CATALOG, ENABLE_KIT, HIDDEN_NAMES, Kit
 from .annotations import draft_get, add_region, select_candidates
 
 
@@ -39,11 +40,8 @@ class NoArguments(ToolInput):
     pass
 
 
-ENABLE_KIT = "tools.enable_kit"
-
-
 class EnableKitArguments(ToolInput):
-    kit: Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference"]
+    kit: Kit
 
 
 class DescribeArguments(ToolInput):
@@ -391,11 +389,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
                       (lambda arguments: export(sessions, arguments)) if sessions is not None else None, estimate_ms=650)
     registry.register("settings.llm_get", NoArguments, "LLM 设置（无 key）", settings if database is not None else None)
     if catalogue_version == 2:
-        registry.hidden_names.update({
-            "annotations.draft_add_region", "annotations.draft_select_candidates",
-            "modeling.classification_infer", "modeling.classification_result", "modeling.classification_task",
-            "workspace.preflight",
-        })
+        registry.hidden_names.update(HIDDEN_NAMES)
         registry.register(ENABLE_KIT, EnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
                           lambda arguments: {"kit": arguments.kit, "enabled": True})
         from .workflows import register_workflows
@@ -434,4 +428,9 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         from spectrumagent.clarification import DraftService
         # Empty controlled registry. N03/N04/N05 register real fields in trusted startup code.
         registry.clarification_drafts = DraftService(database)
+    if catalogue_version == 2:
+        # Service-less registries may be partial. Validate after obsolete tools are removed.
+        unknown = registry._tools.keys() - CATALOG.keys()
+        if unknown:
+            raise ValueError(f'Undeclared tools: {sorted(unknown)}')
     return registry
