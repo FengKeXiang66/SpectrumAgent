@@ -36,6 +36,7 @@ class CsvTrainingPrepare(AdviceOnly):
 class StudyResultQuery(ToolInput):
     study_id: ExperimentId | None = None
     limit: Annotated[int, Field(ge=1, le=20)] = 10
+    show_card: bool = False
 
 
 class StudyAdoptDraft(AdviceOnly):
@@ -378,6 +379,17 @@ def study_prepare(dialogue, args):
     return {**card, 'study_reply': dialogue.redact(owner, reply)}
 
 
+def study_candidate_summary(row, target):
+    summary = {key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error')
+               if key in row}
+    if 'error' not in row and 'cv_f1' in row:
+        unit = '实物 pooled OOF' if target == 'sample' else '观测级 CV 折均值'
+        summary['metrics'] = f"{unit} Macro-F1 {row['cv_f1']:.2%}"
+        if row.get('cv_accuracy') is not None:
+            summary['metrics'] += f"，准确率 {row['cv_accuracy']:.2%}"
+    return summary
+
+
 def register_experiments(registry, dialogue):
     from ..llm import _json
 
@@ -447,6 +459,7 @@ def register_experiments(registry, dialogue):
         if not state:
             return {'status': 'unavailable', 'answer': '当前会话尚无寻优任务。'}
         summary = {key: state[key] for key in ('study_id', 'status')}
+        summary['show_card'] = args.show_card
         if state['status'] == 'succeeded':
             from ..single_loop import redact_values
             result = manager.result(owner, state['study_id'])
@@ -454,8 +467,7 @@ def register_experiments(registry, dialogue):
             if result.get('component_upper_reached'):
                 from spectrumagent.experiments.study import UPPER_BOUND_HINT
                 summary['component_hint'] = UPPER_BOUND_HINT
-            rows = [{key: row[key] for key in ('id', 'name', 'model_label', 'cv_f1', 'cv_accuracy', 'cv_rmse', 'cv_r2', 'error') if key in row}
-                    for row in result['candidates'][:args.limit]]
+            rows = [study_candidate_summary(row, result.get('evaluation_target')) for row in result['candidates'][:args.limit]]
             summary['candidates_json'] = _json(redact_values(rows, lambda value: dialogue.redact(owner, value)))
         return summary
 
@@ -497,7 +509,7 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_cancel', AdviceOnly,
                       '只取消本会话待确认的寻优预览。后台任务只能由用户在任务卡取消。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
-                      '只读查询寻优状态及按已保存排名排列的前 limit 个候选。省略 study_id 查询本会话最新任务。', study_result)
+                      '只读查询寻优状态及前 limit 个候选，不提供采纳记录。省略 study_id 查询本会话最新任务。仅用户明确要打开排行榜时设 show_card=true。', study_result)
     registry.register('experiments.study_adopt', StudyAdoptDraft,
                       '采用已评测候选并生成正式训练草稿。省略编号时取最近一次成功寻优的最高分候选，不启动训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation

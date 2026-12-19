@@ -413,6 +413,22 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     assert submitted and not manual.requests, finished
     assert wait(inference.service, identifier, submitted['inference_run_id'])['status'] == 'succeeded'
     previous = inference.read(sid)
+    if kind == 'envi':
+        inference.base.select(sid, identifier)  # Training archive now has focus.
+        def diagnose(messages, tools):
+            result = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
+            assert result['topic'] == 'inference'
+            assert all(k in result['answer'] for k in ('无真值', '覆盖率', '预测分布', '未分类原因', '亮度', '侧边'))
+            assert path.name not in result['answer'] and str(tmp_path) not in result['answer']
+            return say('已核对推理覆盖率。')
+
+        query = Model(enable('results'), tool('experiments.explain_result', {'topic':'inference'}), diagnose)
+        events = send(single_app, sid, '觉得之前那个推理结果一般，你帮我看看还有哪里可以调整。', query)
+        assert events[-1][1]['content'] == '已核对推理覆盖率。'
+        assert inference.base.focus(sid)[0] == 'experiment' and inference.read(sid) == previous
+        missing = Model(enable('results'), tool('experiments.explain_result', {'topic':'inference'}), say('请先打开推理结果。'))
+        other = send(single_app, owner(single_app), '上次推理效果如何？', missing)
+        assert '没有可定位' in card(other, 'experiments.explain_result')['answer']
     model = Model(enable('inference'), tool('experiments.inference_update', {
         'expected_revision': previous['revision'], 'reset': True}))
     events = send(single_app, sid, '修改已完成的推理参数', model)
@@ -462,6 +478,32 @@ def test_external_pairing_and_group_split_preview_through_model_tools(single_app
     assert preview and preview['split_ready'] and preview['split_id'], events
 
 
+def test_training_operator_discovery_uses_live_catalog_without_a_draft(single_app):
+    sid = owner(single_app)
+    def discover(messages, tools):
+        assert 'preprocess.operators' in names(tools)
+        assert 'preprocess.runs' not in names(tools)
+        return tool('preprocess.operators', {})  # The experiment kit defaults to the training catalog.
+
+    def detail(messages, tools):
+        result = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
+        operators = json.loads(result['operators_json'])
+        assert result['count'] == len(operators) == 11 and len(result['operators_json']) < 4000
+        assert {'snv','savgol','msc','band_aggregate','band_select','pca'} <= operators.keys()
+        assert {item['method'] for item in operators['band_select']['variants']} == {'vip','spa','explicit'}
+        assert 'window' in operators['savgol']['parameters']
+        return tool('preprocess.operators', {'adapter':'experiments.pipeline','op':'snv'})
+
+    model = Model(enable('experiment'), discover, detail, say('已核对训练算子和 SNV 参数。'))
+    events = send(single_app, sid, '介绍一下我们现有的能用的算子', model)
+    assert events[-1][0] == 'done', events
+    assert names(model.requests[0][1]) == CORE_TOOLS
+    assert 'preprocess.operators(adapter="experiments.pipeline")' in system_messages(model.requests[0][0])
+    assert json.loads(model.requests[-1][0][-1]['content'])['operator_1_default_ddof'] == 1
+    draft = single_app.state.agent_tools.experiment_dialogue._read(sid)
+    assert not draft['active'] and not draft['document'] and draft['revision'] == 0
+
+
 def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     base = single_app.state.agent_tools.experiment_dialogue
     identifier = base.service.run(ExperimentConfig.model_validate(config_for(tmp_path)))['experiment_id']
@@ -496,7 +538,17 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
         assert events[-1][0] == 'done', events
 
 
-@pytest.mark.parametrize('request_tool', [enable('results'), tool('experiments.history_list', {})])
+def test_public_operator_tool_does_not_silently_unlock_experiment_in_work_session(single_app, monkeypatch):
+    model = Model(tool('preprocess.operators', {}), say('请先展开工作台配方工具。'))
+    machine = machine_for(single_app, owner(single_app), model)
+    monkeypatch.setattr(machine.tools, 'work', True)
+    events = list(machine.message(content='有哪些工作台算子？'))
+    assert any(event == 'step' and data['result_summary'].get('error') == 'TOOL_KIT_NOT_ENABLED'
+               for event, data in events), events
+    assert all('preprocess.operators' not in names(tools) for _, tools in model.requests)
+
+
+@pytest.mark.parametrize('request_tool', [enable('results'), enable('experiment'), tool('experiments.history_list', {})])
 def test_results_kit_does_not_escape_work_session(single_app, monkeypatch, request_tool):
     sid = owner(single_app)
     machine = machine_for(single_app, sid, Model(request_tool, say('请进入全局会话。')))
@@ -857,6 +909,14 @@ def test_native_study_cancel_only_closes_preview(single_app, tmp_path, monkeypat
     assert not signal.is_set()
 
 
+def test_study_metric_labels_keep_f1_separate_from_accuracy():
+    from spectrumagent.agent.tools.experiments import study_candidate_summary
+    row = {'id':29, 'cv_f1':.9974, 'cv_accuracy':.9983}
+    assert study_candidate_summary(row, 'pixel')['metrics'] == '观测级 CV 折均值 Macro-F1 99.74%，准确率 99.83%'
+    assert study_candidate_summary(row, 'sample')['metrics'].startswith('实物 pooled OOF')
+    assert 'metrics' not in study_candidate_summary({'id':1,'cv_rmse':.32}, 'pixel')
+
+
 def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
     from test_experiment_study import until
 
@@ -874,12 +934,15 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
         candidates = json.loads(received['candidates_json'])
         assert [row['id'] for row in candidates] == [row['id'] for row in saved['candidates'][:3]]
         assert candidates[0]['cv_f1'] == saved['candidates'][0]['cv_f1']
+        assert 'Macro-F1' in candidates[0]['metrics'] and received['show_card'] is False
         assert str(tmp_path) not in received['candidates_json']
         return say('这三个候选已按归档成绩排序。')
 
     query = Model(enable('experiment'), tool('experiments.study_result', {'limit':3}), answer)
     events = send(single_app, sid, '刚才寻优排名前三的是哪几个？', query)
     assert events[-1][1]['content'] == '这三个候选已按归档成绩排序。'
+    show = Model(enable('experiment'), tool('experiments.study_result', {'show_card':True}), say('已展开排行榜。'))
+    assert card(send(single_app, sid, '打开排行榜', show), 'experiments.study_result')['show_card'] is True
     events = send(single_app, sid, '把刚才第一名装到正式方案里看看', Model(enable('experiment'),
         tool('experiments.study_adopt', {'advice':'留出测试分数须待正式训练后查看。'})))
     preview = card(events, 'experiments.draft_presentation')

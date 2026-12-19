@@ -96,16 +96,18 @@ def comparison_answer(summary):
     return '\n'.join(lines)
 
 
-def explain_result(dialogue, session, content, *, experiment_id=None):
+def explain_result(dialogue, session, content, *, experiment_id=None, inference_only=False):
     focus = dialogue.focus(session)
     if experiment_id:
         focus = ('experiment', experiment_id, None)
     elif identifier := re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b',content):
         focus = ('experiment', identifier[0], None)
-    if not focus:
+    if not focus or (inference_only and focus[0] != 'inference'):
         draft = dialogue.inference.read(session)
         if draft and draft['run_id']:
             focus = ('inference', draft['document']['model_id'], draft['run_id'])
+        elif inference_only:
+            return '当前会话没有可定位的推理记录，请先打开要分析的推理结果。'
     if focus and focus[0] == 'inference':
         _, model, run = focus
         state = dialogue.inference.service.status(model, run, owner=session)
@@ -117,9 +119,14 @@ def explain_result(dialogue, session, content, *, experiment_id=None):
         files = result['files']
         total, classified = sum(row['total'] for row in files), sum(row['classified'] for row in files)
         lines = [f'当前关联的是无真值推理，判断错分需要真值。已分类 {classified}/{total}。']
-        lines.append('预测分布：' + '、'.join(
-            f"{name} {sum(row['counts'].get(label, 0) for row in files)}/{classified}"
-            for label,name in result['classes'].items()))
+        if total:
+            lines.append(f'覆盖率 {classified / total:.2%}，不代表准确率。')
+        if classified:
+            lines.append('已分类预测分布：' + '、'.join(
+                f"{name} {sum(row['counts'].get(label, 0) for row in files)}/{classified}"
+                for label,name in result['classes'].items()))
+        else:
+            lines.append('没有已分类观测，无法计算类别占比。')
         reasons = {'brightness':'亮度', 'side_edges':'侧边', 'quality_or_neighborhood':'质量或邻域', 'image_boundary':'图像边界'}
         if any(row.get('exclusion_counts') for row in files):
             lines.append('未分类原因：' + '、'.join(f"{name} {sum(row.get('exclusion_counts', {}).get(key, 0) for row in files)}"

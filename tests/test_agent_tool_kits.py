@@ -72,7 +72,8 @@ def check_live_catalog(registry):
         assert workflow.tool_kits(name) and workflow.tool_kits(name) <= kits.keys(), name
     reads, writes = single_loop.READS, single_loop.WRITES
     assert not reads & writes
-    assert reads | writes == {name for name in visible if name.startswith('experiments.')} | {'datasets.list', 'datasets.resolve'}
+    assert reads | writes == {name for name in visible if name.startswith('experiments.')} | {
+        'datasets.list', 'datasets.resolve', 'preprocess.operators'}
     assert reads <= workflow.READ_TOOLS
     assert not writes & workflow.READ_TOOLS
     assert not (workflow.CORE_TOOLS | writes) & (live - visible)

@@ -414,7 +414,7 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
 
     entries = [
         ('preprocess.runs',RunPage,'查询固定提交的整批预处理结果并分页；未给提交时只读本会话最近一次实际提交；也可明确 run_ids 或 cube_id，unknown 不算失败，不重跑',runs,runner is not None),
-        ('preprocess.operators',OperatorDiscovery,'查询共用算子目录；空参数兼容影像开放清单，可指定adapter/op/version及参数和输入条件。分别报告执行、方案、完整结果、冻结重放和建模能力；未满足或未知条件不代表可执行，不授权、不拟合',lambda a:operator_summary(runner,a),runner is not None),
+        ('preprocess.operators',OperatorDiscovery,'训练算子目录用 adapter=experiments.pipeline，指定 op 查参数和适用条件。工作台配方默认查询影像算子。目录支持不代表当前数据满足条件，不授权、不拟合。',lambda a:operator_summary(runner,a),runner is not None),
         ('projects.paths_set',ProjectPaths,'登记数据源和输出根，复用设置界面路径验证及写守卫；返回配置状态',paths_set,paths is not None),
         ('preprocess.recipe_select',RecipeSelect,'项目选用或取消选用明确配方',select,runner is not None),
         ('modeling.targets',TargetQuery,'查询样品连续量目标及字段引用',targets,database is not None),
@@ -445,6 +445,19 @@ def operator_summary(runner, query=None):
                          version=query.version, context=query.context)]
     elif query and query.adapter:
         rows = catalog(query.adapter)
+        if query.adapter == 'experiments.pipeline':
+            # Each family already describes its variants. Keep detailed capability
+            # and parameter checks for queries that specify an individual op.
+            families = {}
+            for row in rows:
+                if row['implemented'] and row['publication']['agent']:
+                    families.setdefault(row['op'], {
+                        'parameters': [key for key in row['params_schema']['properties'] if key != 'op'],
+                        'variants': [item['selector'] for item in row['identities'] if item['selector']],
+                        'description': row['semantics']['mathematics'],
+                    })
+            return {'adapter': query.adapter, 'count': len(families),
+                    'operators_json': json.dumps(families, ensure_ascii=False, separators=(',', ':'))}
     else:
         rows = capabilities(runner.recipes.registry)
     out = {}

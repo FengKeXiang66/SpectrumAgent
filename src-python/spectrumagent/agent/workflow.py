@@ -298,6 +298,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         # what the model may actually call. Prompt and examples still come from the skill.
         tools = machine.tools.snapshot()
         available_names = {tool['function']['name'] for tool in tools}
+        # Shared public reads alone must not unlock a global kit in a work session.
+        unavailable_kits = {kit for kit, members in unified.KITS.items()
+                            if not any(name.startswith('experiments.') for name in members & available_names)}
         single = unified.SingleLoop(machine, tools, content) if getattr(machine.tools, 'experiment_dialogue', None) else None
         enabled_kits = set(single.kits) if single else set()
         active_regression = getattr(machine.tools, 'has_active_regression_plan', lambda: False)()
@@ -557,7 +560,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             raise DataError("TOOL_SEQUENCE_LIMIT", "工具序列超限")
                         if call.name not in offered_names:
                             machine.tools.resolve(call.name)  # work scope still rejects forged global/unknown calls
-                            kits = tool_kits(call.name)
+                            kits = tool_kits(call.name) - unavailable_kits
                             if call.name not in available_names or not kits:
                                 raise DataError("TOOL_NOT_FOUND", "工具未在当前会话中提供")
                             # Shared history reads need only the lightweight results kit.
@@ -574,9 +577,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         arguments = machine.tools.validate(call.name, call.arguments_json).model_dump(
                             mode="json", exclude_unset=call.name == 'modeling.regression_plan_update'
                             or bool(single and call.name.startswith('experiments.')))
-                        if single and call.name == ENABLE_KIT and arguments['kit'] in unified.KITS:
-                            if not unified.KITS[arguments['kit']].intersection(available_names):
-                                raise DataError('SESSION_SCOPE_MISMATCH', '当前工作会话不提供该套件，请进入全局会话。')
+                        if (call.name == 'preprocess.operators' and not arguments.get('adapter')
+                                and 'experiment' in enabled_kits and 'preprocess_recipe' not in active_kits):
+                            arguments['adapter'] = 'experiments.pipeline'
+                        if single and call.name == ENABLE_KIT and arguments['kit'] in unavailable_kits:
+                            raise DataError('SESSION_SCOPE_MISMATCH', '当前工作会话不提供该套件，请进入全局会话。')
                         if single and call.name.startswith('experiments.'):
                             single.validate_arguments(call.name, arguments, content)
                         arguments = memory.resolve_arguments(state, call.name, arguments)

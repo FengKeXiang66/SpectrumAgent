@@ -19,7 +19,7 @@ from .tools.experiments import ExperimentId
 
 EXPERIMENT_READS = frozenset({
     'experiments.tables_list', 'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
-    'experiments.study_result', 'experiments.data_profile',
+    'experiments.study_result', 'experiments.data_profile', 'preprocess.operators',
 })
 EXPERIMENT_WRITES = frozenset({
     'experiments.draft_cancel', 'experiments.csv_training_prepare',
@@ -75,6 +75,9 @@ CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差
 询问项目有哪些数据或使用已有 CSV、光谱表、采样表时，先用 experiments.tables_list 核对真实 table_id 和波段范围，原图另查 datasets.list。不要要求重传已导入的表。建方案用 experiments.csv_training_prepare(table_id=...)，推理用 experiments.inference_update(input={kind:'csv',table_ids:[...]})，体检用 experiments.data_profile(source_kind='project_csv',table_id=...)。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。未指定来源时优先体检活跃训练草稿的训练侧，工具返回 needs_source 时再请用户选择项目 CSV。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
+介绍可用预处理算子时，展开 experiment，用 preprocess.operators(adapter="experiments.pipeline") 查训练目录，追问具体算子再传 op。区分目录支持与当前数据适用性，不从配方名猜测。
+询问推理效果或调整建议时，先用 results 的 experiments.explain_result(topic="inference") 核对推理汇总，结合覆盖率、类别分布和排除原因回答。无真值不报准确率，不声称看过图像，不用训练测试成绩替代推理效果。
+查询待办时只列确实待处理的事项。完成的寻优、已关闭草稿、need_preprocess 都不代表待办。study_result 的 best 是最高排名，不能据此断定是否采纳。只在明确要求打开排行榜时传 show_card=true。引用指标照抄对应的指标名和数值，区分 Macro-F1 与准确率。
 已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
@@ -113,7 +116,7 @@ class GroupSplitPreview(ToolInput):
 
 class ExplainResult(ToolInput):
     experiment_id: ExperimentId | None = None
-    topic: Literal['result', 'coefficients'] = 'result'
+    topic: Literal['result', 'coefficients', 'inference'] = 'result'
 
 
 class WorkspaceTrainingPrepare(ToolInput):
@@ -233,6 +236,11 @@ def register_tools(registry, dialogue):
 
     def explain(args):
         owner = owner_session.get()
+        if args.topic == 'inference':
+            if args.experiment_id:
+                raise DataError('TOOL_ARGS_INVALID', '查询会话推理结果请省略训练实验编号。')
+            answer = explain_result(dialogue, owner, '', inference_only=True)
+            return {'topic': 'inference', 'answer': dialogue.redact(owner, answer)}
         focus = dialogue.focus(owner)
         if args.topic == 'coefficients':
             result = (dialogue.service.get(args.experiment_id) if args.experiment_id else
@@ -311,7 +319,7 @@ def register_tools(registry, dialogue):
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
-                      '读取当前项目的归档结果事实，解释混淆、推理分布或关键波段与模型权重。', explain)
+                      '解读实验指标或关键波段。推理诊断用 topic=inference，不传 experiment_id，仅读取当前会话聚焦或最近提交的推理汇总。', explain)
 
 
 class SingleLoop:

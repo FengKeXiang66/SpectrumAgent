@@ -279,15 +279,23 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       const reply = {event:'clarify',data:{question:'请核对并确认执行。'}};
       const prefix = [user('生成方案'), receipt('experiments.draft_presentation', review), reply,
         user('谢谢，我先看一下'), {event:'done',data:{content:'可以查看方案。'}}];
-      function render(entries, busy = false) {
+      function render(entries, busy = false, active = null) {
         function Probe() {
           const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
-          const value = { ...session, projectId: 'test-project', canSend: true, state: { ...session.state, entries, busy } };
+          const value = { ...session, active, projectId: 'test-project', canSend: true, state: { ...session.state, entries, busy } };
           return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
         }
         return renderToStaticMarkup(createElement(Probe));
       }
       const html = render(prefix);
+      const read = receipt('experiments.study_result', {study_id:id, show_card:false});
+      const open = receipt('experiments.study_result', {study_id:id, show_card:true});
+      const run = receipt('experiments.study', {study_id:id});
+      const studies = (...steps) => (render(steps,false,{id}).match(/aria-label="训练集寻优"/g)??[]).length;
+      assert.equal(studies(read),0);
+      assert.equal(studies(read,open),1);
+      assert.equal(studies(read,run,run,read),1);
+      assert.equal(studies(run,read,open),2);
       assert.match(html, /<button class="draft-primary">确认训练<\/button>/);
       assert.match(html, /编辑预处理参数/);
       assert.match(html, /<details class="draft-details"><summary>图片清单与编号<\/summary><pre>第 1 张/);

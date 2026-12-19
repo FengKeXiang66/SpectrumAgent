@@ -497,8 +497,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 <ExperimentResults sessionId={session.active.id} experimentId={entry.data.result_summary.archived_experiment_id} openSampleForm={entry.data.tool==='experiments.sample_evaluation_get'} enabled={enabled} onInfer={prepareInference} bandsDisabled={!session.canSend||!!state.pending} onAction={sendAction} onInferenceView={showInference}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.study_id==='string'&&session.active&&
-              !state.entries.slice(0,index).some(old=>old.event==='step'&&old.data.result_summary.study_id===entry.data.result_summary.study_id)&&
-              <li key={`study:${entry.data.result_summary.study_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
+              ((entry.data.tool==='experiments.study_result'&&entry.data.result_summary.show_card===true)||
+                (entry.data.tool==='experiments.study'&&!state.entries.slice(0,index).some(old=>
+                  old.event==='step'&&old.data.status==='ok'&&old.data.tool==='experiments.study'&&
+                  old.data.result_summary.study_id===entry.data.result_summary.study_id)))&&
+              <li key={`study:${index}:${entry.data.result_summary.study_id}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
                 <StudyCard sessionId={session.active.id} id={entry.data.result_summary.study_id} enabled={enabled&&!state.busy&&!state.pending} send={sendAction} onView={result=>onViewer({kind:'study',result})} onStatus={onTaskStatus}/>
               </div></li>,
             entry.event==='step'&&entry.data.result_summary.foreground_probe===true&&session.active&&
