@@ -15,6 +15,7 @@ class Confirmation(BaseModel):
 
 
 class TrainingDraft(BaseModel):
+    review_token: str | None = None
     task_type: Literal['classification','regression'] = 'classification'
     active: bool
     revision: int
@@ -36,6 +37,7 @@ class Study(BaseModel):
 
 
 class Inference(BaseModel):
+    review_token: str | None = None
     active: bool
     revision: int
     ready: bool
@@ -154,7 +156,7 @@ def _intake(db, sid, project_id):
                   paired_count=len(state['pairs']), missing_labels=[ABSOLUTE_FRAGMENT.sub('本地标签', s) for s in missing])
 
 
-def _stage(s):
+def _stage(s, *, interrupted_training=False):
     train, study, infer = s.training_draft, s.study, s.inference
     if train and train.run_status in ('queued', 'running'):
         return 'training_running'
@@ -168,6 +170,10 @@ def _stage(s):
         return 'study_preview'
     if infer and infer.active:
         return 'inference_draft_ready' if infer.ready else 'inference_draft_incomplete'
+    # An interrupted task can leave its original draft editable. A new revision
+    # or a fresh confirmation takes precedence over the focused inference again.
+    if interrupted_training and train and train.active and not train.ready and infer and infer.run_status == 'succeeded':
+        return 'inference_completed'
     if train and train.active and train.run_status == 'idle':
         return 'training_draft_ready' if train.ready else 'training_draft_incomplete'
     if s.csv_import and s.csv_import.pending:
@@ -187,6 +193,7 @@ def _stage(s):
 
 def snapshot(database, session_id, *, project_id, dialogue=None):
     s = WorkflowState()
+    interrupted_training = False
     sid = session_id
     with projects.bind(project_id), connect_database(database) as db:
         db.execute('BEGIN')
@@ -210,6 +217,7 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             task = db.execute('SELECT task_id,status FROM experiment_task WHERE session_id=? AND revision=?',
                               (sid, rev)).fetchone()
             status = task[1] if task else status
+            interrupted_training = status in ('cancelled', 'failed', 'interrupted')
             experiment = experiment if status == 'succeeded' and projects.owned(db, 'experiment', experiment) else None
             s.latest_experiment_id = s.latest_experiment_id or experiment
             if active and status not in ('queued', 'running'):
@@ -217,7 +225,7 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             ready = bool(active and status == 'idle' and reviewed == rev and confirmations.get('experiment') == ('experiment', rev, token))
             s.training_draft = TrainingDraft(task_type=task_type or 'classification', active=bool(active), revision=rev, ready=ready, has_preprocessing=bool(processing),
                 needs_test=test != 'object', input_kind='csv' if csv else kind, run_status=status,
-                experiment_id=experiment, task_id=task[0] if task else None)
+                experiment_id=experiment, task_id=task[0] if task else None, review_token=token if ready else None)
             if ready:
                 s.active_confirmation = Confirmation(kind='experiment', revision=rev, review_token=token)
         confirm = confirmations.get('study')
@@ -246,6 +254,7 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
             if ready and not (s.study and s.study.preview_pending):
                 s.active_confirmation = Confirmation(kind='inference', revision=rev, review_token=token)
             s.inference = Inference(active=bool(active and not run_id), revision=rev, ready=ready,
+                                    review_token=token if ready else None,
                                     run_status='idle' if active else 'closed', run_id=None, envi=kind=='envi')
         if focus and focus[0] == 'inference' and not (s.inference and s.inference.active):
             task = db.execute('SELECT status FROM experiment_inference_task WHERE session_id=? AND run_id=? AND model_id=?',
@@ -268,5 +277,5 @@ def snapshot(database, session_id, *, project_id, dialogue=None):
                     table_id=table, operation_ref=None if table else operation, review_token=None if table else token)
         if 'dataset_intake' in tables:
             s.data_intake = _intake(db, sid, project_id)
-        s.stage = _stage(s)
+        s.stage = _stage(s, interrupted_training=interrupted_training)
         return s.model_dump()

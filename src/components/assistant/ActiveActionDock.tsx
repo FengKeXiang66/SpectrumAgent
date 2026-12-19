@@ -7,6 +7,33 @@ import type {Scalars} from './sse';
 type Cards={train?:Scalars;infer?:InferenceDraft;study?:Scalars;csv?:Scalars;intake?:{id:string;stage:string}};
 type Dock={title:string;disabled:boolean;buttons:{label:string;action:UiAction}[]};
 
+// The message timeline locates a card. Only a current receipt may authorize it.
+export function draftAccess(s:WorkflowState|undefined, c:Cards) {
+  const review = c.train?.draft_ready === true || c.infer?.ready === true || !!c.study;
+  if (!s) return {current:true, confirm:review}; // historical sessions without a snapshot
+  if (s.stage === 'empty') return {current:false, confirm:false};
+  const auth = s.active_confirmation;
+  if (c.study) {
+    const id = c.study.study_preview_id;
+    const current = !!s.study?.preview_pending && typeof id === 'string' && s.study.study_id === id;
+    return {current, confirm:current && auth?.kind === 'study' && auth.review_token === id
+      && auth.revision === s.training_draft?.revision
+      && (c.study.training_revision === undefined || c.study.training_revision === auth.revision)};
+  }
+  const kind = c.infer ? 'inference' : 'experiment';
+  const draft = c.infer ? s.inference : s.training_draft;
+  const revision = c.infer ? c.infer.revision : c.train?.draft_revision;
+  const token = c.infer ? c.infer.review_token : c.train?.draft_review_token;
+  const current = !!draft?.active && draft.revision === revision && (!c.infer || c.infer.editable === true);
+  // Older snapshots only identify the primary confirmation. Never borrow it for a different flow.
+  const primary = auth?.kind === kind ? auth : undefined;
+  const expected = draft?.review_token === undefined ? primary?.review_token : draft.review_token;
+  const incomplete = s.stage === (c.infer ? 'inference_draft_incomplete' : 'training_draft_incomplete');
+  const confirm = current && review && draft.ready && !incomplete && !!expected && expected === token
+    && (!primary || (primary.revision === revision && primary.review_token === expected));
+  return {current, confirm};
+}
+
 export function samplingDock(status?:string):Dock|null {
   return status==='review'||status==='running'
     ? {title:status==='running'?'光谱采样 · 执行中':'光谱采样 · 待确认',buttons:[],disabled:false}:null;
@@ -14,25 +41,25 @@ export function samplingDock(status?:string):Dock|null {
 
 export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean):Dock|null {
   if(!s)return null;
-  const {stage,active_confirmation:auth,training_draft:t,inference:i}=s;
+  const {stage,training_draft:t,inference:i}=s;
+  const access=draftAccess(s,c);
   const buttons:Dock['buttons']=[];
   const dock=(title:string)=>({title,buttons,disabled:busy||stage.endsWith('_running')});
-  if(stage.startsWith('training_draft_')&&t?.active&&t.revision===c.train?.draft_revision){
-    if(stage==='training_draft_ready'&&t.ready&&c.train.draft_ready===true&&auth?.kind==='experiment'&&
-      auth.revision===t.revision&&auth.review_token&&auth.review_token===c.train.draft_review_token){
-      buttons.push({label:'确认训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:auth.review_token}});
+  if(stage.endsWith('_running'))return null;
+  if(c.train&&t&&access.current){
+    if(access.confirm){
+      buttons.push({label:'确认训练',action:{kind:'experiment_confirm',revision:t.revision,review_token:String(c.train.draft_review_token)}});
       if(t.has_preprocessing)buttons.push({label:'对比预处理前后分布',action:{kind:'data_profile_run',source_kind:'active_draft'}});
     }
     return dock('训练方案 · 修订 '+t.revision+(buttons.length?'（已就绪）':'（待核对）'));
   }
-  if(stage.startsWith('inference_draft_')&&i?.active&&i.revision===c.infer?.revision){
-    if(stage==='inference_draft_ready'&&i.ready&&c.infer.editable&&c.infer.ready&&auth?.kind==='inference'&&
-      auth.revision===i.revision&&auth.review_token&&auth.review_token===c.infer.review_token)
-      buttons.push({label:'确认推理',action:{kind:'inference_confirm',revision:i.revision,review_token:auth.review_token}});
+  if(c.infer&&i&&access.current){
+    if(access.confirm)
+      buttons.push({label:'确认推理',action:{kind:'inference_confirm',revision:i.revision,review_token:c.infer.review_token!}});
     return dock('推理方案 · '+(buttons.length?'待确认':'待核对'));
   }
-  if(stage==='study_preview'&&s.study?.preview_pending&&s.study.study_id===c.study?.study_preview_id){
-    if(auth?.kind==='study'&&auth.review_token===s.study.study_id&&auth.revision===t?.revision)
+  if(c.study&&s.study&&access.current){
+    if(access.confirm)
       buttons.push({label:s.study.exploratory?'确认探索性寻优':'确认寻优',action:{kind:'study_confirm',study_preview_id:s.study.study_id}});
     return dock('寻优方案 · 待确认');
   }

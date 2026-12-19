@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
-import ActiveActionDock, {deriveActiveDock,samplingDock} from './ActiveActionDock';
+import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
 import SplitDetailPanel, {type SplitDetail} from './SplitDetailPanel';
 import RichMessage from './RichMessage';
 import { composeOutgoingMessage, extractDisplayAttachments, isDropInside, mergeAttachments, type Attachment } from './chat-drop';
@@ -168,6 +168,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const [samplingTarget,setSamplingTarget]=useState<HTMLDivElement|null>(null);
   const samplingAction=sampling?.hidden?undefined:samplingDock(sampling?.card?.status);
   let dock:ReturnType<typeof deriveActiveDock>=null;
+  // More than one flow may qualify. Reattach to the last eligible message
+  // even when a newer draft disappears without remounting the older card.
+  const dockElement=useRef<HTMLLIElement|null>(null);
+  useLayoutEffect(()=>{setTarget(dockElement.current);});
   useLayoutEffect(()=>{
     replaceAttachments([]);
     setPickerError('');
@@ -368,7 +372,6 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const csvView = reply ? csv : undefined;
             const card = reply?draftCard:undefined;
             const inference = reply?inferCard:undefined;
-            const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft);
             const draftTitle = inference ? '推理方案' : '训练方案';
             const ready = inference?.ready ?? card?.draft_ready===true;
             const revision = inference?.revision ?? card?.draft_revision;
@@ -378,10 +381,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const retained = typeof retainedStudyId==='string'&&
               (study?.study_preview_id===undefined||study.study_preview_id===retainedStudyId);
             const workflow=session.active?.workflow_state;
-            const stillPending=workflow?.study?.preview_pending&&workflow.study.study_id===study?.study_preview_id;
-            const studyActive = studyIndex===latestStudyPreview&&(current||retained||stillPending);
+            const access=draftAccess(workflow,{train:card,infer:inference,study});
+            const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft)
+              && ((inference && !inference.editable) || (access.current && (!ready || access.confirm)));
+            const studyActive = studyIndex===latestStudyPreview && access.confirm && (!!workflow||current||retained);
             if(reply){csv=undefined;draftCard=undefined;inferCard=undefined;studyPreview=undefined;pairedPreview=undefined;draftIndex=-1;studyIndex=-1;}
             const actionsEnabled = enabled&&!state.busy&&!state.pending&&!session.loading;
+            const draftEnabled = actionsEnabled && session.canSend && !workflow?.stage.endsWith('_running');
             const canAct = current&&actionsEnabled;
             const visible=index!==pendingAnchor&&!['step','error','workspace','progress'].includes(entry.event);
             const choice=modeChoices.get(index);
@@ -396,9 +402,9 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               ? outcome.batch ? batchExplanation(outcome.batch) : '本轮批量结果无法核验，未开启批量操作。' : entryText(entry);
             const editorKey = editorOwner+':'+(entry.requestId??revision);
             const draftContent = inference
-              ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&actionsEnabled} send={sendAction}/>
+              ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&draftEnabled} send={sendAction}/>
               : card ? <><DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
-                    canAct={currentDraft&&actionsEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
+                    canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
                     onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
                   {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard key={editorKey} session={session}
                     kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
@@ -411,14 +417,14 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               intake:index===latestIntake&&entry.event==='done'?entry.data.data_intake:undefined
             },!actionsEnabled||!session.canSend):null;
             if(candidate)dock=candidate;
-            return [visible&&<li ref={candidate?setTarget:undefined} key={`message:${index}`} data-event={entry.event}
+            return [visible&&<li ref={candidate?node=>{if(candidate===dock)dockElement.current=node;}:undefined} key={`message:${index}`} data-event={entry.event}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
             <span className="agent-avatar" aria-hidden="true">{entry.event === 'user' ? '我' : 'AI'}</span>
             <div className="agent-bubble">
               {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
                 ? draftTitle+(inference && inference.editable !== true ? ' · 只读记录' : ready?' · 待确认':' · 待补充')
-                :study?'寻优方案 · 待确认':agentName(entry.event,outcome.label)}</div>}
+                :study?(studyActive?'寻优方案 · 待确认':'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
                   ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>
@@ -432,7 +438,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                         <p>{readableText(actualText,choices,records)}</p></details>
 
                       {studyActive&&<div className="work-actions">
-                        <button className="draft-primary" disabled={!actionsEnabled||typeof study.study_preview_id!=='string'}
+                        <button className="draft-primary" disabled={!draftEnabled||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>
                         <button type="button" disabled={!actionsEnabled} onClick={()=>sendAction({kind:'study_cancel'})}>取消寻优</button>
                         {study.task_type!=='regression'&&<>

@@ -108,6 +108,8 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         target_col_ref: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        target_kind: Option<CsvTargetKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         unlabeled_confirmed: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         wavelength_unit: Option<CsvWavelengthUnit>,
@@ -122,7 +124,7 @@ pub enum UiAction {
         operation_ref: String,
         review_token: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        next_intent: Option<String>,
+        next_intent: Option<CsvNextIntent>,
     },
     DataProfileRun {
         source_kind: DataProfileSource,
@@ -260,6 +262,13 @@ pub enum ForegroundAdjustment {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CsvTargetKind {
+    Classification,
+    Regression,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CsvWavelengthUnit {
     Nm,
     Um,
@@ -390,21 +399,20 @@ impl UiAction {
             }
             Self::SplitAction { split_id, .. } => optional_id(split_id.as_deref()),
             Self::CsvImportUpdate {
-                source_ref, expected_sha256, target_col_ref, unlabeled_confirmed, wavelength_unit,
+                source_ref, expected_sha256, target_col_ref, target_kind, unlabeled_confirmed, wavelength_unit,
                 values_stage, ordinary_without_complete_batches, next_intent,
             } => boundary(
                 numbered_ref(source_ref, 'S')
                     && expected_sha256.len() == 64
                     && expected_sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
                     && target_col_ref.as_deref().is_none_or(|value| numbered_ref(value, 'C'))
-                    && !(target_col_ref.is_some() && *unlabeled_confirmed == Some(true))
-                    && (target_col_ref.is_some() || unlabeled_confirmed.is_some() || wavelength_unit.is_some()
+                    && !((target_col_ref.is_some() || target_kind.is_some()) && *unlabeled_confirmed == Some(true))
+                    && (target_col_ref.is_some() || target_kind.is_some() || unlabeled_confirmed.is_some() || wavelength_unit.is_some()
                         || values_stage.is_some() || ordinary_without_complete_batches.is_some() || next_intent.is_some()),
             ),
-            Self::CsvImportConfirm { operation_ref, review_token, next_intent } => {
+            Self::CsvImportConfirm { operation_ref, review_token, .. } => {
                 canonical_id(operation_ref.strip_prefix("csv-ui:").ok_or_else(invalid_request)?)?;
-                canonical_id(review_token)?;
-                boundary(matches!(next_intent.as_deref(), None | Some("training" | "inference")))
+                canonical_id(review_token)
             }
             Self::DataProfileRun { source_kind, table_id } => {
                 optional_id(table_id.as_deref())?;
@@ -473,6 +481,15 @@ mod csv_action_tests {
         let base = json!({"kind":"csv_import_update","source_ref":"S1","expected_sha256":"a".repeat(64)});
         let valid = |body| serde_json::from_value::<UiAction>(body).is_ok_and(|action| action.validate().is_ok());
         assert!(!valid(base.clone()));
+        for kind in ["classification", "regression"] {
+            let mut update = base.clone();
+            update["target_kind"] = json!(kind);
+            let action: UiAction = serde_json::from_value(update.clone()).unwrap();
+            assert!(action.validate().is_ok());
+            assert_eq!(serde_json::to_value(action).unwrap(), update);
+            update["unlabeled_confirmed"] = json!(true);
+            assert!(!valid(update));
+        }
         let mut ready = base.clone();
         ready["wavelength_unit"] = json!("um");
         ready["values_stage"] = json!("preprocessed");
@@ -482,6 +499,7 @@ mod csv_action_tests {
         for (key, value) in [
             ("source_ref", json!("S01")), ("expected_sha256", json!("A".repeat(64))),
             ("target_col_ref", json!("C0")), ("wavelength_unit", json!("mm")),
+            ("target_kind", json!("unknown")),
             ("values_stage", json!("imagined")), ("next_intent", json!("execute")),
         ] {
             let mut broken = ready.clone();
@@ -498,12 +516,12 @@ mod csv_action_tests {
         let token = "43103baa-1c5d-4bcd-8263-27120be03fd0";
         let operation = format!("csv-ui:{token}");
         let accepted = json!({"kind":"csv_import_confirm","operation_ref":operation,"review_token":token,"next_intent":"training"});
-        let action = |body| serde_json::from_value::<UiAction>(body).unwrap().validate();
-        assert!(action(accepted.clone()).is_ok());
+        let valid = |body| serde_json::from_value::<UiAction>(body).is_ok_and(|action| action.validate().is_ok());
+        assert!(valid(accepted.clone()));
         for (key, value) in [("operation_ref", token), ("review_token", "../data.csv"), ("next_intent", "execute")] {
             let mut body = accepted.clone();
             body[key] = json!(value);
-            assert!(action(body).is_err());
+            assert!(!valid(body));
         }
     }
 

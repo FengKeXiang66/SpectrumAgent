@@ -210,8 +210,8 @@ class CsvImportUpdateAction(ToolInput):
     def valid_declarations(self):
         if not self.declarations():
             raise ValueError('请至少选择一项 CSV 声明。')
-        if self.target_col_ref is not None and self.unlabeled_confirmed is True:
-            raise ValueError('目标列与无标签声明只能选择一个。')
+        if (self.target_col_ref is not None or self.target_kind is not None) and self.unlabeled_confirmed is True:
+            raise ValueError('目标列、目标类型不能与无标签声明同时使用。')
         return self
 
 

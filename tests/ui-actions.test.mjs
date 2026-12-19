@@ -14,7 +14,7 @@ test('assistant transport forwards typed actions without turning them into text'
   const confirmation = {kind:'csv_import_confirm',operation_ref:'csv-ui:operation',review_token:'review',next_intent:'training'};
   assert.equal(actionLabel(confirmation), '确认导入 CSV');
   assert.deepEqual(requests.sendMessage('session',{ui_action:confirmation}).body,{ui_action:confirmation});
-  const update = {kind:'csv_import_update',source_ref:'S1',expected_sha256:'a'.repeat(64),wavelength_unit:'um'};
+  const update = {kind:'csv_import_update',source_ref:'S1',expected_sha256:'a'.repeat(64),wavelength_unit:'um',target_kind:'regression'};
   assert.equal(actionLabel(update), '更新 CSV 导入声明');
   assert.deepEqual(requests.sendMessage('session',{ui_action:update}).body,{ui_action:update});
   const fixed = {kind:'apply_explicit_bands',wavelengths_nm:[1100,1120],tolerance_nm:1};

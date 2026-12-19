@@ -18758,6 +18758,17 @@
       },
       "Inference": {
         "properties": {
+          "review_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Token"
+          },
           "active": {
             "type": "boolean",
             "title": "Active"
@@ -25389,6 +25400,17 @@
       },
       "TrainingDraft": {
         "properties": {
+          "review_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Token"
+          },
           "task_type": {
             "type": "string",
             "enum": [

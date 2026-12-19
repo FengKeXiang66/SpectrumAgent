@@ -7,10 +7,10 @@ from pydantic import Field, TypeAdapter, ValidationError
 
 from test_experiment_conversation import application, machine_for, tool, workspace
 from backend.database import connect_database
-from spectrumagent.agent import workflow
+from spectrumagent.agent import single_loop, workflow
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
-from spectrumagent.agent.scope import POLICIES
-from spectrumagent.agent.tools import ENABLE_KIT, ToolInput, _parameters
+from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
+from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, ToolInput, _parameters
 from spectrumagent.data import DataError
 
 
@@ -55,6 +55,54 @@ def test_core_and_hidden_compatibility_handlers(application):
     assert POLICIES.keys() == registry._tools.keys()
     with pytest.raises(DataError, match='工具未注册'):
         registry.resolve('training_sets.confirm')
+
+
+def check_live_catalog(registry):
+    live = set(registry._tools)
+    visible = names(registry.snapshot())
+    assert live == set(POLICIES)
+    assert set(POLICIES.values()) <= {'public', 'cube', 'modeling_write', 'run', 'global',
+                                     'modeling_read', 'nested', 'batch', 'discovery'}
+    assert live - visible == HIDDEN_CLASSIFICATION_TOOLS | {
+        'annotations.draft_add_region', 'annotations.draft_select_candidates'}
+    kits = single_loop.KITS | single_loop.WORKSPACE_ADDITIONS
+    assert set(EnableKitArguments.model_json_schema()['properties']['kit']['enum']) == set(kits)
+    assert set.union(set(workflow.CORE_TOOLS), *kits.values()) <= visible
+    for name in visible - workflow.CORE_TOOLS:
+        assert workflow.tool_kits(name) and workflow.tool_kits(name) <= kits.keys(), name
+    reads, writes = single_loop.READS, single_loop.WRITES
+    assert not reads & writes
+    assert reads | writes == {name for name in visible if name.startswith('experiments.')} | {'datasets.list', 'datasets.resolve'}
+    assert reads <= workflow.READ_TOOLS
+    assert not writes & workflow.READ_TOOLS
+    assert not (workflow.CORE_TOOLS | writes) & (live - visible)
+    # Only the frozen v1 catalogue can replay the old training-set queries.
+    assert workflow.READ_TOOLS - live <= {'training_sets.list', 'training_sets.members', 'training_sets.candidates'}
+
+
+def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
+    from types import SimpleNamespace
+    registry = application.state.agent_tools
+    check_live_catalog(registry)
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'})
+    work = ScopedToolRegistry(registry, service, 'work')
+    assert not work.allowed('unknown.tool')
+    assert names(work.snapshot()) == {n for n in names(registry.snapshot()) if POLICIES[n] != 'global'}
+    with monkeypatch.context() as patch:
+        patch.delitem(POLICIES, 'experiments.draft_update')
+        assert not work.allowed('experiments.draft_update')
+        with pytest.raises(AssertionError):
+            check_live_catalog(registry)
+    for field, invalid in [
+        ('READS', single_loop.READS | {'experiments.draft_update'}),
+        ('WRITES', single_loop.WRITES - {'experiments.draft_update'}),
+        ('KITS', {**single_loop.KITS, 'experiment': single_loop.KITS['experiment'] | {'experiments.deleted'}}),
+        ('KITS', {**single_loop.KITS, 'experiment': single_loop.KITS['experiment'] - {'experiments.draft_update'}}),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setattr(single_loop, field, invalid)
+            with pytest.raises(AssertionError):
+                check_live_catalog(registry)
 
 
 def test_seven_kits_offer_only_tools_for_the_selected_context(application):

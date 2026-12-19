@@ -74,6 +74,20 @@ def test_intake_action_replay_uses_server_label_and_does_not_duplicate_import(cl
         {'content': '按未标注直接导入'}]
 
 
+def test_csv_target_kind_contract():
+    from pydantic import ValidationError
+    from spectrumagent.agent.ui_actions import CsvImportUpdateAction
+
+    fields = dict(kind='csv_import_update', source_ref='S1', expected_sha256='a'*64)
+    for kind in ('classification', 'regression'):
+        update = CsvImportUpdateAction(**fields, target_kind=kind)
+        assert update.declarations() == {'target_kind': kind}
+        with pytest.raises(ValidationError):
+            CsvImportUpdateAction(**fields, target_kind=kind, unlabeled_confirmed=True)
+    with pytest.raises(ValidationError):
+        CsvImportUpdateAction(**fields, target_kind='unknown')
+
+
 def test_study_adopt_and_train_infer_actions_share_confirmation_guards(application, client, tmp_path, monkeypatch):
     no_llm(monkeypatch)
     base, sid, training, _ = grouped_draft(application, tmp_path)
@@ -121,6 +135,9 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert not base.tasks.active(sid)
     request = str(uuid4())
     fields = dict(revision=draft['draft_revision'], review_token=draft['draft_review_token'])
+    action(client, sid, 'experiment_confirm', revision=fields['revision']-1, review_token=fields['review_token'])
+    assert not base.tasks.latest(sid)
+    assert workflow('training_draft_ready')['training_draft']['review_token'] == fields['review_token']
     started = step(action(client, sid, 'experiment_confirm', request, **fields), 'experiments.run')
     task = wait_task(base.tasks, sid, started['experiment_task_id'])
     assert task['status'] == 'succeeded', task
@@ -141,6 +158,8 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert workflow('inference_draft_ready')['active_confirmation']['kind'] == 'inference'
     fields = {name: infer['presentation'][name] for name in ('revision', 'review_token')}
     action(client, sid, 'inference_confirm', revision=fields['revision']-1, review_token=fields['review_token'])
+    action(client, sid, 'inference_confirm', revision=fields['revision'], review_token=str(uuid4()))
+    assert workflow('inference_draft_ready')['inference']['review_token'] == fields['review_token']
     assert inference.read(sid)['run_id'] is None
     action(client, sid, 'inference_confirm', **fields)
     run = inference.read(sid)['run_id']
@@ -332,8 +351,13 @@ def test_parameterless_draft_actions_and_work_scope(application, client, tmp_pat
             with pytest.raises(DataError) as error:
                 dispatch(machine, {'kind':kind})
             assert error.value.code == 'SESSION_SCOPE_MISMATCH'
+    old_preview = base.confirmation(sid, 'study')[2]
     assert step(action(client,sid,'study_cancel'), 'experiments.study_preview_cancelled') == {}
     assert not base.study.draft_summary(sid)
+    with pytest.raises(DataError) as stale:
+        base.study.submit_action(sid, str(uuid4()), old_preview)
+    assert stale.value.code == 'STUDY_CONFIRMATION_REQUIRED'
+    assert not base.study.has_active(sid)
     assert step(action(client,sid,'inference_cancel'), 'experiments.inference_draft_cancelled') == {}
     assert not base.inference.read(sid)['active']
     base.study.prepare_structured(sid, str(uuid4()), dict(folds=2), structured=True)

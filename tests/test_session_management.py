@@ -178,6 +178,15 @@ def test_snapshot_uses_only_sqlite_and_tracks_live_tasks(application, tmp_path, 
     with connect_database(db_path) as db:
         record_task(db, dict(owner_session_id=sid, model_id=experiment, run_id=run, status='succeeded'))
     assert read()['stage'] == 'inference_completed'
+    retained = read()['training_draft']
+    assert retained['active'] and retained['run_status'] == 'idle' and not retained['ready']
+    assert retained['review_token'] is None
+    # Editing creates a new revision. The cancelled task no longer controls the guide.
+    with connect_database(db_path) as db:
+        db.execute("UPDATE experiment_dialogue SET revision=revision+1 WHERE session_id=?", (sid,))
+    edited = read()
+    assert edited['stage'] == 'training_draft_incomplete'
+    assert edited['inference']['run_id'] == run and edited['inference']['run_status'] == 'succeeded'
     with connect_database(db_path) as db:
         db.execute("UPDATE project_resource SET project_id=? WHERE resource_id=?", (other,experiment))
     assert read()['latest_experiment_id'] is None and read()['inference'] is None

@@ -1011,12 +1011,16 @@ def test_parallel_confirmations(single_app, tmp_path, action):
     train_token = base.confirmation(sid, 'experiment')
     infer_token = base.confirmation(sid, 'inference')
     assert train_token and infer_token and base.confirmation(sid) is None
+    assert state['training_draft']['review_token'] == train_token[2]
+    assert state['inference']['review_token'] == infer_token[2]
     if action == '寻优':
         base.study.prepare_structured(sid, str(uuid4()), {'folds': 2, 'profiles': ['raw'],
             'normalizations': ['none'], 'components_min': 1, 'components_max': 1})
         state = snapshot(base.database, sid, project_id=project)
         assert state['study']['preview_pending'] and state['inference']['ready']
         assert state['active_confirmation']['kind'] == 'study'
+        assert state['training_draft']['review_token'] is None
+        assert state['inference']['review_token'] == infer_token[2]
     for text in ('确认执行', '确认'):
         kind, reply = send(single_app, sid, text, Model())[-1]
         assert kind == 'clarify' and '确认推理' in reply['question']
@@ -1165,6 +1169,14 @@ def test_close_training_draft_preserves_archive_and_inference(single_app, tmp_pa
                                'review_sources_json': None}
     assert token and base.confirmation(sid) == token and base.inference.tool_view(sid)['ready']
     assert archived.read_bytes() == original and not base.cancel(sid)
+    with pytest.raises(DataError) as stale:
+        base.tasks.submit_action(sid, 'late', revision=before['revision'], review_token=before['review_turn'])
+    assert stale.value.code == 'EXPERIMENT_CONFIRMATION_REQUIRED'
+    assert base.inference.cancel_draft(sid)
+    with pytest.raises(DataError) as stale:
+        base.inference.confirm_action(sid, 'late', revision=token[1], review_token=token[2])
+    assert stale.value.code == 'INFERENCE_CONFIRMATION_REQUIRED'
+    assert not base.tasks.latest(sid) and not base.inference.read(sid)['run_id']
 
 
 def test_free_text_routes_to_main_agent(single_app):
