@@ -7,7 +7,7 @@ from spectrumagent.data import DataError
 from .state import _failure
 from . import context as memory
 from .open_access import OPEN_ACCESS
-from .tool_catalog import POLICIES
+from .tool_catalog import POLICIES, READ_TOOLS
 
 
 class ScopedToolRegistry:
@@ -222,7 +222,6 @@ class ScopedToolRegistry:
         """A plan is scheduling, not consent: verify the exact batch selection first."""
         from .tools.modeling import (ModelingProvenance, ModelingBindingArguments,
                                      NeedVersion, resolve_modeling_selection, resolve_modeling_binding)
-        from .workflow import READ_TOOLS
         writes = [c for c in calls if c['name'] not in READ_TOOLS]
         names = [c['name'] for c in writes]
         if names == ['modeling.preflight', 'modeling.classify']:

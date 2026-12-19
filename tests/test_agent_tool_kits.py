@@ -1,5 +1,7 @@
 """Model-visible kit boundaries, same-turn activation and schema reduction."""
 import json
+from itertools import combinations
+from types import SimpleNamespace
 from typing import Annotated
 
 import pytest
@@ -10,8 +12,8 @@ from backend.database import connect_database
 from spectrumagent.agent import single_loop, workflow
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
 from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
-from spectrumagent.agent.tool_catalog import CATALOG, ToolSpec, index_tools
-from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, ToolInput, _parameters
+from spectrumagent.agent.tool_catalog import CATALOG, WORKSPACE_KITS, ToolSpec, index_tools
+from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, NoArguments, ToolInput, _parameters, build_registry
 from spectrumagent.data import DataError
 
 
@@ -72,11 +74,11 @@ def check_live_catalog(registry):
                                      'modeling_read', 'nested', 'batch', 'discovery'}
     assert live - visible == HIDDEN_CLASSIFICATION_TOOLS | {
         'annotations.draft_add_region', 'annotations.draft_select_candidates'}
-    kits = single_loop.KITS | single_loop.WORKSPACE_ADDITIONS
+    kits = single_loop.KITS | WORKSPACE_KITS
     assert set(EnableKitArguments.model_json_schema()['properties']['kit']['enum']) == set(kits)
-    assert set.union(set(workflow.CORE_TOOLS), *kits.values()) <= visible
-    for name in visible - workflow.CORE_TOOLS:
-        assert workflow.tool_kits(name) and workflow.tool_kits(name) <= kits.keys(), name
+    for kit, members in kits.items():
+        assert members == {name for name in visible if kit in workflow.tool_kits(name)}, kit
+    assert set.union(set(workflow.CORE_TOOLS), *kits.values()) == visible
     reads, writes = single_loop.READS, single_loop.WRITES
     assert not reads & writes
     assert reads | writes == {name for name in visible if name.startswith('experiments.')} | {
@@ -100,7 +102,6 @@ def test_catalog_rejects_ambiguous_or_incomplete_declarations():
 
 
 def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
-    from types import SimpleNamespace
     registry = application.state.agent_tools
     check_live_catalog(registry)
     service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'})
@@ -122,6 +123,43 @@ def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
             patch.setattr(single_loop, field, invalid)
             with pytest.raises(AssertionError):
                 check_live_catalog(registry)
+
+
+def test_every_kit_combination_preserves_scope_and_order(application):
+    registry = application.state.agent_tools
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'})
+    kits = EnableKitArguments.model_json_schema()['properties']['kit']['enum']
+    focused = {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+    for view in (registry, ScopedToolRegistry(registry, service, 'work')):
+        snapshot = view.snapshot()
+        for size in range(len(kits) + 1):
+            for selection in combinations(kits, size):
+                active = set(selection)
+                core = focused if active and active <= {'experiment', 'results', 'inference'} else workflow.CORE_TOOLS
+                expected = [tool for tool in snapshot if (name := tool['function']['name']) in core
+                            or active.intersection(CATALOG[name].kits)]
+                assert workflow.request_tools(snapshot, active) == expected, selection
+
+
+def test_no_prefix_grants_kit_membership_and_v1_keeps_its_pinned_tools(monkeypatch):
+    from spectrumagent.agent.tools import current
+
+    v1 = build_registry().snapshot()
+    assert [t['function']['name'] for t in v1] == [
+        'datasets.list', 'datasets.describe', 'annotations.draft_get', 'annotations.draft_add_region',
+        'annotations.draft_select_candidates', 'settings.llm_get',
+    ]
+    for prefix in ('annotations', 'preprocess', 'modeling', 'experiments'):
+        assert not workflow.tool_kits(prefix + '.unknown')
+    register = current.register_current
+
+    def with_unknown(registry, sessions, runner):
+        register(registry, sessions, runner)
+        registry.register('annotations.unknown', NoArguments, 'unclassified')
+
+    monkeypatch.setattr(current, 'register_current', with_unknown)
+    with pytest.raises(ValueError, match='annotations.unknown'):
+        build_registry(catalogue_version=2)
 
 
 def test_seven_kits_offer_only_tools_for_the_selected_context(application):

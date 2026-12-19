@@ -11,21 +11,10 @@ from . import context as memory
 from .llm import _json, validate_tool_response
 from .open_access import OPEN_ACCESS
 from .execution import RequestCancelled, numerical_confirmation
-from .tools import ENABLE_KIT
+from .tool_catalog import CORE_TOOLS, ENABLE_KIT, FOCUSED_CORE, READ_TOOLS, WORKSPACE_KITS, tool_kits
 from . import single_loop as unified
 
 
-READ_TOOLS = {"datasets.list", "datasets.resolve", "datasets.describe", "annotations.context",
-              "annotations.status_batch",
-              "annotations.draft_get", "preprocess.recipes", "preprocess.run_get", "settings.llm_get",
-              "modeling.runs", "modeling.run", "modeling.registry", "modeling.coefficients", "modeling.inference", "modeling.metrics",
-              "sources.list", "sources.scan", "datasets.delete_preview", "training_sets.list",
-              "training_sets.members", "training_sets.candidates", "projects.paths_get"}
-READ_TOOLS.add('preprocess.draft_get')
-READ_TOOLS.update({'preprocess.runs','preprocess.operators','modeling.targets','ui.show'})
-READ_TOOLS.add('modeling.classification_result')
-READ_TOOLS.update({'modeling.regression_plan_get', ENABLE_KIT})
-READ_TOOLS.update(unified.READS)
 RECOVERABLE = {"DRAFT_REVISION_CONFLICT", "SUPERPIXELS_REQUIRED", "LABEL_NOT_FOUND", "LABEL_REMOVED", "GESTURE_NOT_FOUND",
                "GESTURE_EXPIRED", "GESTURE_NOT_CURRENT", "CANDIDATE_STALE", "SEGMENTATION_STALE", "CANDIDATE_NOT_FOUND", "ANNOTATION_VERSION_REQUIRED"}
 SOURCE_ERRORS = {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}
@@ -83,7 +72,7 @@ def _workspace(state):
 
 
 def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=None, active_kits=frozenset()):
-    compact = not unified.WORKSPACE_ADDITIONS.keys() & active_kits
+    compact = not WORKSPACE_KITS.keys() & active_kits
     result = [{"role": "system", "content": unified.CORE_PROMPT if compact else version["system_prompt"]},
               {"role": "system", "content": _json({"task_state": {
                   k: v for k, v in state.items() if k not in {'canvas_focus', 'operation_authorization','preprocess_selection'}
@@ -134,11 +123,6 @@ def workspace_intake_prompt():
                    '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。')
 
 
-CORE_TOOLS = frozenset({
-    'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', ENABLE_KIT,
-})
-
-
 def context_kits(state, active_regression):
     active = set()
     if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref')) or state.get('stage') == 'annotation':
@@ -150,24 +134,10 @@ def context_kits(state, active_regression):
     return active
 
 
-def tool_kits(name):
-    kits = {kit for kit, names in unified.KITS.items() if name in names}
-    kits.update(kit for kit, names in unified.WORKSPACE_ADDITIONS.items() if name in names)
-    if name.startswith('annotations.') or name == 'workspace.save_annotation':
-        kits.add('annotation')
-    if name.startswith('preprocess.') or name in {'workspace.recipe_edit', 'workspace.preprocess'}:
-        kits.add('preprocess_recipe')
-    if name.startswith('modeling.') or name == 'labels.continuous_create':
-        kits.add('regression')
-    if name in {'projects.paths_get', 'projects.paths_set', 'settings.llm_get', 'settings.llm_set'}:
-        kits.add('admin')
-    return kits
-
-
 def request_tools(tools, active_kits):
     """Select tools from the already scope-filtered live catalogue."""
-    focused = active_kits & unified.KITS.keys() and not active_kits & unified.WORKSPACE_ADDITIONS.keys()
-    core = {ENABLE_KIT, 'datasets.describe', 'workspace.current'} if focused else CORE_TOOLS
+    focused = active_kits & unified.KITS.keys() and not active_kits & WORKSPACE_KITS.keys()
+    core = FOCUSED_CORE if focused else CORE_TOOLS
     return [tool for tool in tools if (name := tool['function']['name']) in core
             or tool_kits(name) & active_kits]
 

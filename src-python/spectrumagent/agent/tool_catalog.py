@@ -165,3 +165,21 @@ CATALOG = index_tools((
 
 POLICIES = {name: spec.scope for name, spec in CATALOG.items()}
 HIDDEN_NAMES = frozenset(name for name, spec in CATALOG.items() if spec.exposure == 'hidden')
+
+CORE_TOOLS = frozenset(name for name, spec in CATALOG.items() if spec.exposure in ('core', 'always'))
+FOCUSED_CORE = frozenset(name for name, spec in CATALOG.items() if spec.exposure == 'always')
+# Frozen v1 session replay only. These names do not register handlers or grant access.
+_LEGACY_READS = frozenset({'training_sets.list', 'training_sets.members', 'training_sets.candidates'})
+READ_TOOLS = frozenset(name for name, spec in CATALOG.items() if spec.access == 'read') | _LEGACY_READS
+
+KIT_MEMBERS = {kit: frozenset(name for name, spec in CATALOG.items()
+                              if kit in spec.kits and name not in HIDDEN_NAMES)
+               for kit in get_args(Kit)}
+# Only these three kits can be silently enabled for a scoped, available tool.
+ANALYSIS_KITS = {kit: KIT_MEMBERS[kit] for kit in ('experiment', 'results', 'inference')}
+WORKSPACE_KITS = {kit: members for kit, members in KIT_MEMBERS.items() if kit not in ANALYSIS_KITS}
+
+
+def tool_kits(name):
+    spec = CATALOG.get(name)
+    return frozenset(spec.kits) if spec else frozenset()

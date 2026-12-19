@@ -12,6 +12,7 @@ from backend.identity import EngineIdentity
 from spectrumagent.agent import single_loop
 from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, ChatResult, _egress_blocked, _hide_user_paths
 from spectrumagent.agent.state import AgentStore
+from spectrumagent.agent.tool_catalog import WORKSPACE_KITS
 from spectrumagent.agent.tools.experiments import DraftUpdate
 from spectrumagent.agent.workflow import CORE_TOOLS
 from spectrumagent.app import create_app
@@ -558,7 +559,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     ):
         def continuation(messages, tools):
             assert name in names(tools)
-            assert single_loop.WORKSPACE_ADDITIONS[kit] <= names(tools)
+            assert WORKSPACE_KITS[kit] <= names(tools)
             assert 'SAM 2.1 Tiny' in system_messages(messages)
             return tool(name, {}) if kit != 'annotation' else say('标注工具已展开，请选择原图。')
 
@@ -905,7 +906,7 @@ def test_draft_resume_tool_restores_archive_for_editing(single_app, tmp_path):
 
     def restore(messages, tools):
         assert 'experiments.draft_resume' in names(tools)
-        assert not (single_loop.WORKSPACE_ADDITIONS['preprocess_recipe'] & names(tools))
+        assert WORKSPACE_KITS['preprocess_recipe'] & names(tools) == {'preprocess.operators'}
         return tool('experiments.draft_resume', {'advice': '可继续调整波长或模型。'})
 
     result = send(single_app, sid, '回到预处理那一步，要改', Model(enable('experiment'), restore))

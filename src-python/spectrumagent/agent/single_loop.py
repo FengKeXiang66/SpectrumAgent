@@ -14,48 +14,15 @@ from spectrumagent.experiments.conversation import PATHS, describe, saved_native
 from spectrumagent.experiments.inputs import split_check_text
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .session_summary import draft_status, workflow_state
+from .tool_catalog import ANALYSIS_KITS as KITS, READ_TOOLS
 from .tool_context import owner_session
 from .tools import NoArguments, Reference, ToolInput
 from .tools.experiments import ExperimentId
 
-EXPERIMENT_READS = frozenset({
-    'experiments.tables_list', 'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
-    'experiments.study_result', 'experiments.session_summary', 'experiments.data_profile', 'preprocess.operators',
-})
-EXPERIMENT_WRITES = frozenset({
-    'experiments.draft_cancel', 'experiments.csv_training_prepare',
-    'experiments.sampling_draft', 'experiments.csv_import_draft', 'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split',
-    'experiments.archive_split', 'experiments.study_prepare',
-    'experiments.pairing_preview', 'experiments.draft_resume', 'experiments.study_cancel', 'experiments.study_adopt',
-    'experiments.paired_training_prepare', 'experiments.group_split_preview', 'experiments.workspace_training_prepare',
-})
-RESULTS_READS = frozenset({
-    'experiments.history_list', 'experiments.history_select', 'experiments.history_compare',
-    'experiments.sample_evaluation_get', 'experiments.explain_result', 'experiments.session_summary',
-})
-RESULTS_WRITES = frozenset({'experiments.sample_evaluation_update'})
-INFERENCE_TOOLS = frozenset({
-    'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update', 'experiments.inference_cancel',
-    'experiments.history_list', 'experiments.tables_list', 'experiments.session_summary',
-})
-WRITES = EXPERIMENT_WRITES | RESULTS_WRITES | {'experiments.inference_update', 'experiments.inference_cancel'}
-READS = EXPERIMENT_READS | RESULTS_READS | (INFERENCE_TOOLS - WRITES)
-KITS = {
-    'experiment': EXPERIMENT_READS | EXPERIMENT_WRITES,
-    'results': RESULTS_READS | RESULTS_WRITES,
-    'inference': INFERENCE_TOOLS,
-}
-WORKSPACE_ADDITIONS = {
-    'annotation': frozenset({
-        'annotations.open', 'labels.create', 'labels.update', 'labels.delete', 'labels.merge',
-        'labels.samples', 'ui.show',
-    }),
-    'preprocess_recipe': frozenset({'ui.show'}),
-    'regression': frozenset({'ui.show'}),
-    'admin': frozenset({
-        'sources.list', 'sources.scan', 'datasets.import', 'datasets.delete_preview', 'datasets.delete',
-    }),
-}
+_ANALYSIS_TOOLS = frozenset.union(*KITS.values())
+READS = _ANALYSIS_TOOLS & READ_TOOLS
+WRITES = _ANALYSIS_TOOLS - READS
+
 
 def plain_csv_request(text, paths):
     """Match a CSV attachment for ordinary import, excluding explicit auxiliary requests."""
