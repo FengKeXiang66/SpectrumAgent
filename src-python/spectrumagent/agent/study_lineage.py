@@ -56,6 +56,7 @@ def inference_origin(dialogue, owner, model_id, run_id):
     facts = {'model_id': model_id, 'run_id': run_id, 'study_origin': '无法确认'}
     try:
         document = _archived_config(dialogue, model_id)
+        facts['training_method'] = training_method(document)
         selection = document.get('study_selection')
         study_id = selection.get('study_id') if isinstance(selection, dict) else None
         if isinstance(study_id, str) and str(UUID(study_id)) == study_id:
@@ -106,3 +107,30 @@ def study_lineage(dialogue, owner, study_id, result):
     return {'adopted_candidates_json': _json(sorted(choices)), 'lineage_json': _json(links),
             'archive_check_partial': incomplete,
             'evidence_note': '仅限本会话，未找到记录不能推断从未采用。模型及预处理一致也不代表数据划分相同。'}
+
+
+def training_method(config):
+    """Describe the archived pipeline without input paths, free-form notes or sample data."""
+    from spectrumagent.experiments.classifiers import MODEL_NAMES
+    from spectrumagent.experiments.inference_presentation import pipeline
+
+    train = config.get('train') or {}
+    model = config.get('model') or {}
+    kind = model.get('kind', 'plsda')
+    if not model or kind not in MODEL_NAMES or 'preprocessing' not in config:
+        return '归档缺少可核实的训练配置。'
+    source = {'roi_images':'已标注的 ENVI 区域', 'npz':'已保存的光谱样本'}.get(train.get('kind'), '未记录')
+    if train.get('members'):
+        source += f"（{len(train['members'])} 幅原图，采样步长 {train.get('sampling_stride', 1)}）"
+    if train.get('neighborhood', 1) > 1:
+        size = train['neighborhood']
+        source += f'（{size}×{size} 邻域均值）'
+    settings = {'n_components':'潜变量', 'kernel':'核函数', 'C':'C', 'n_estimators':'树数',
+                'max_depth':'最大深度', 'epochs':'训练轮数', 'learning_rate':'学习率'}
+    params = '，'.join(f'{label} {model[key]}' for key, label in settings.items() if model.get(key) is not None)
+    method = MODEL_NAMES[kind] + (f'（{params}）' if params else '')
+    steps = ' → '.join(f"固定选择 {len(step['wavelengths_nm'])} 个波段"
+                       if step['op'] == 'band_select' and step.get('method') == 'explicit'
+                       else pipeline([step]) for step in config['preprocessing'])
+    processing = '预处理为 ' + steps if steps else '无额外预处理'
+    return f'训练输入为{source}，{processing}，模型为 {method}。'

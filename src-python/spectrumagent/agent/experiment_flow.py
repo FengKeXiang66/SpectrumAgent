@@ -54,31 +54,53 @@ def number(value):
     return '未定义' if value is None else f'{value:.6f}'
 
 
-def result_answer(result):
-    if not result or result.get('status') != 'succeeded':
-        if result:
-            label = {'interrupted': '已中断', 'cancelled': '已取消', 'failed': '失败', 'running': '执行中'}.get(result.get('status'), '未完成')
-            return '实验 ' + result['experiment_id'] + '：' + label + '。已完成产物保留，不自动续训或宣称完整结果。'
-        return '尚无成功的实验结果。请先检查实验配置或已记录的失败信息。'
+def archive_summary(result):
+    """Keep the chat reply short when the complete archive card is already visible."""
+    from .study_lineage import training_method
+
+    if result['status'] != 'succeeded':
+        label = {'interrupted': '已中断', 'cancelled': '已取消', 'failed': '失败', 'running': '执行中'}.get(result['status'], '未完成')
+        return '实验 ' + result['experiment_id'] + '：' + label + '。已完成产物保留，不自动续训或宣称完整结果。'
+    score = result['metrics']['test']
+    unit = {'center_pixel': '中心像元', 'spectrum': '光谱样本'}.get(score['evaluation_unit'], '观测')
+    purpose = {'independent_test': '独立测试', 'development_regression': '开发复现核验'}.get(score['purpose'], '测试')
+    lines = [f"实验 {result['experiment_id'][:8]} 已持久归档。{training_method(result['config'])}"]
+    if 'rmse' in score:
+        values = '，'.join(f'{label} {number(score[key])}' for key, label in
+                          (('r2', 'R²'), ('rmse', 'RMSE'), ('mae', 'MAE')))
+        lines.append(f"{purpose}（{score['n']} 个{unit}）{values}。")
+    else:
+        lines.append(f"{purpose}按{unit}计，准确率 {score['accuracy']:.2%}（{score['correct']}/{score['n']}），"
+                     f"宏平均 F1 {score['macro_f1']:.4f}。")
+        names = {item['label']: item['name'] for item in score['per_class']}
+        labels = score['confusion_labels']
+        errors = [(count, names[actual], names[predicted]) for actual, row in zip(labels, score['confusion'])
+                  for predicted, count in zip(labels, row) if actual != predicted and count]
+        if errors:
+            errors.sort(key=lambda item: item[0], reverse=True)
+            lines.append('主要误判（真值 → 预测）为' + '、'.join(
+                f'{actual} → {predicted}（{count} 个）' for count, actual, predicted in errors[:2]) + '。')
+    checks = result.get('split_checks') or {}
+    if score['purpose'] == 'development_regression':
+        lines.append('本次仅用于开发复现，不能据此评估独立泛化能力。')
+    elif checks.get('physical_sample_independence', 'unknown') == 'unknown':
+        lines.append('实物独立性未知。')
+    if checks.get('conflicts') or checks.get('duplicate_test_spectra'):
+        lines.append('划分核验发现重叠，请先查看报告中的核验详情。')
+    return '\n\n'.join(lines)
+
+
+def regression_answer(result):
     lines = ['训练与测试已完成。实验编号：' + result['experiment_id']]
     for role, name in (('train', '训练集拟合'), ('test', '测试集')):
         metrics = result['metrics'][role]
-        if 'rmse' in metrics:
-            lines.append(name+' · '+ '，'.join(k+' '+number(metrics[k]) for k in ('r2','rmse','mae','bias','rpd')))
-            continue
-        lines.append(f"{name}：{metrics['correct']}/{metrics['n']}，准确率 {metrics['accuracy']:.2%}，宏平均F1 {metrics['macro_f1']:.6f}。")
-        for key in ('kappa', 'weighted_f1', 'balanced_accuracy'):
-            if key in metrics:
-                lines.append(f"{name} {key}：{number(metrics[key])}。")
-        for item in metrics['per_class']:
-            lines.append(f"{name} {item['name']}：样本 {item['support']}，precision {number(item['precision'])}，recall {number(item['recall'])}，F1 {number(item['f1'])}。")
+        lines.append(name+' · '+ '，'.join(k+' '+number(metrics[k]) for k in ('r2','rmse','mae','bias','rpd')))
     test = result['metrics']['test']
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
     lines.append('评价单位：' + test['evaluation_unit'] + '；测试用途：' + test['purpose'] + '。')
     if test['purpose'] == 'development_regression':
         lines.append('本次测试用于既有数据的开发复现核验，不能当作新的独立泛化成绩。')
-    lines.append('已保存回归模型、散点图、残差图、整体均值曲线和 HTML 报告。' if 'rmse' in test else
-                 '已保存模型、逐样本预测、混淆矩阵、各类别输入与处理后均值/标准差曲线，以及HTML报告。')
+    lines.append('已保存回归模型、散点图、残差图、整体均值曲线和 HTML 报告。')
     lines.append('实验与模型已持久归档，重启后可查询；模型编号：' + result.get('model_id', result['experiment_id']) + '（实验阶段）。')
     lines.append('下一步可查询报告、讨论新实验，或点击“使用此模型推理”并提供推理数据文件或目录。')
     return '\n'.join(lines)
@@ -143,7 +165,7 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         return '请先选择一项已完成的训练测试实验，或查询已完成的推理结果。'
     score = result['metrics']['test']
     if 'rmse' in score:
-        return result_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
+        return regression_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
     labels, matrix = score['confusion_labels'], score['confusion']
     names = {item['label']:item['name'] for item in score['per_class']}
     unit = {'center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])

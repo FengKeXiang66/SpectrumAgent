@@ -46,14 +46,14 @@ CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差
 介绍可用预处理算子时，展开 experiment，用 preprocess.operators(adapter="experiments.pipeline") 查训练目录，追问具体算子再传 op。区分目录支持与当前数据适用性，不从配方名猜测。
 询问推理效果或调整建议时，先用 results 的 experiments.explain_result(topic="inference") 核对推理汇总，结合覆盖率、类别分布和排除原因回答。无真值不报准确率，不声称看过图像，不用训练测试成绩替代推理效果。
 询问待办、草稿是否已取消时，先调用 experiments.session_summary（未展开时用 results）。只列本次 pending_json，空列表明确回答当前会话没有待办。running_json 单列运行中任务。历史消息和方案内容不能推翻实时状态。idle 仅表示未在运行，closed 表示已关闭，只有 awaiting_confirmation 才是待确认。已完成的寻优、已关闭草稿和 need_preprocess 不算待办。
-追溯寻优是否采用、训练或推理时，用 experiment 的 experiments.study_result 检查采纳记录。best 仅表示排名，缺少证据只能说无法确认。推理来源用 experiments.explain_result(topic="inference")。只在明确要求打开排行榜时传 show_card=true。引用指标照抄对应的指标名和数值，区分 Macro-F1 与准确率。
+追溯某次寻优是否采用时，用 experiment 的 experiments.study_result 检查采纳记录。best 仅表示排名，缺少证据只能说无法确认。问上次推理的模型是怎么训练出来的，直接用 results 的 experiments.explain_result(topic="inference")，省略 experiment_id，不调用 history_select。只在明确要求打开排行榜时传 show_card=true。引用指标照抄对应的指标名和数值，区分 Macro-F1 与准确率。
 已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
 用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；目标列用于回归须用户明确声明 target_kind=regression，连续列建议不等于用户确认。清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。已标注 ENVI 采样为 CSV/NPZ 是与训练并列的轻数据流程。用户想从已标注原图提取轻数据、采样或导出光谱表时，先展开 experiment，参数不全也直接调用 experiments.sampling_draft 打开交互式采样表单，不要长篇追问。未指定图片时默认使用全部已保存标注，方式、步长、块边长、簇数、上限和种子均有安全默认值，可传 {}。仅在用户明确挑选具体图名且编号未核对时先查 datasets.list。用户再次要求提取数据、采样或重新设置采样卡时，即使历史中已有表单，也必须调用 experiments.sampling_draft 重新弹出卡片。用户可能已隐藏旧卡片，不要只用文字让用户查找旧卡片。简短提醒用户在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，点击「确认执行采样」才会开始计算。
 分类训练、Study 寻优和分类推理没有供模型直接启动的工具，方案须由用户另行确认。若用户不确认或要求跳过确认直接运行，直接用文字拒绝并说明须由用户确认方案，不调用 tools.enable_kit 或任何工具。用户表示想启动待确认方案但本机未识别为确认时，提醒点击卡片主按钮或直接回复“确认训练”“确认寻优”“确认推理”。"""
 
-RESULTS_PROMPT = """通过 experiments.history_list 核对真实实验编号，再按需用 experiments.history_select 打开、experiments.history_compare 对比。上次指最近一次；多个实验匹配时请用户选择。比较时核对数据与评价口径。
+RESULTS_PROMPT = """推理模型溯源用 experiments.explain_result(topic="inference")，按该次推理的 model_id、training_method 与已核实的寻优候选解释训练过程，勿用最新实验或当前草稿替代。通过 experiments.history_list 核对历史编号，用户要求查看模型成绩总览或打开报告时用 experiments.history_select（展示报告和简短总结并结束本轮）。上次指最近一次；多个实验匹配时请用户选择。用 experiments.history_compare 比较时核对数据与评价口径。
 回答指标、过拟合或训练与测试差异时，用 experiments.explain_result(topic="result") 读取事实，直接针对用户问题作答，无需先调用 history_select 打开整张结果卡。回归比较 R²、RMSE、MAE、Bias 和 RPD，正 Bias 为平均高估。回归权重解读用 coefficients，RBF SVR 无逐波段线性权重。分类混淆行是真值，counts 按 labels 的预测类顺序排列。不能单凭分数推断原因。
 解读 PLS-DA 回归系数/VIP、随机森林波段重要性、线性 SVM 波段权重或 1D-CNN 均用 experiments.explain_result(topic="coefficients") 核对。1D-CNN 无直接线性波段权重，如实说明。
 解读当前刚完成的实验可省略 experiment_id 或使用 current_experiment_id。禁止把步骤日志中的 experiment_task_id 当作 experiment_id。
@@ -272,7 +272,7 @@ def register_tools(registry, dialogue):
         if not args.experiment_id and (focus is None or focus[0] == 'inference'):
             inference = dialogue.inference.read(owner) if focus is None else None
             if focus or inference and inference['run_id']:
-                return {'topic': 'result', 'answer': dialogue.redact(owner, explain_result(dialogue, owner, ''))}
+                return {'topic': 'result', 'answer': dialogue.redact(owner, explain_result(dialogue, owner, '', inference_only=True))}
         identifier = args.experiment_id or (focus[1] if focus else None)
         result = dialogue.service.get(identifier) if identifier else dialogue.result(owner)
         if not result or result.get('status') != 'succeeded':
@@ -291,7 +291,7 @@ def register_tools(registry, dialogue):
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
-                      '解读实验指标或关键波段。推理诊断用 topic=inference，不传 experiment_id，仅读取当前会话聚焦或最近提交的推理汇总。', explain)
+                      '解读实验指标或关键波段。推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)
 
 
 class SingleLoop:
@@ -526,7 +526,7 @@ class SingleLoop:
 
     def receipt(self, name, summary, turn, note, check):
         """Publish the existing desktop cards after a local tool completes."""
-        from .experiment_flow import result_answer
+        from .experiment_flow import archive_summary
 
         if name == 'experiments.draft_cancel':
             if summary['cancelled_draft']:
@@ -604,7 +604,7 @@ class SingleLoop:
             return None, {}, report_reply(summary, saved=name == 'experiments.sample_evaluation_update'), False
         if name == 'experiments.history_select':
             result = self.dialogue.result(self.owner)
-            return None, {}, result_answer(result), result['status'] != 'succeeded'
+            return None, {}, archive_summary(result), result['status'] != 'succeeded'
         if name == 'experiments.history_compare':
             from .experiment_flow import comparison_answer
             return None, {}, comparison_answer(summary), False

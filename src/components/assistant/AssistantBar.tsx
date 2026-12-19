@@ -555,7 +555,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             </div>
           </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
           {pendingAnchor<0&&pendingMessage}
-          {samplingAnchor<0&&sampling?.buttonAfter!==''&&samplingItem}
+          {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
         </ol>
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
           <summary>执行日志（{logs.length}）</summary>

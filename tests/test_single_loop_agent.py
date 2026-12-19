@@ -443,6 +443,27 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     assert wait(inference.service, identifier, submitted['inference_run_id'])['status'] == 'succeeded'
     previous = inference.read(sid)
     if kind == 'envi':
+        question = '我上一次推理使用的模型，是怎么训练出来的？'
+        opened = send(single_app, sid, question, Model(enable('results'),
+                      tool('experiments.history_select', {'experiment_id': identifier})))
+        assert card(opened, 'experiments.history_select')['archived_experiment_id'] == identifier
+        assert '标准化' in opened[-1][1]['content'] and 'PLS-DA' in opened[-1][1]['content']
+
+        def explain_training(messages, tools):
+            assert '不调用 history_select' in system_messages(messages)
+            answer = json.loads(messages[-1]['content'])['answer']
+            assert all(part in answer for part in (identifier, previous['run_id'], '标准化', 'PLS-DA', '潜变量 2'))
+            assert not any(part in answer for part in ('train.npz', 'test.npz', path.name, str(tmp_path)))
+            return say('该模型使用标准化和 PLS-DA。')
+
+        (tmp_path / 'newer').mkdir()
+        other_id, _ = train(single_app, tmp_path / 'newer')
+        inference.base.select(sid, other_id)
+        traced = send(single_app, sid, question, Model(enable('results'),
+                      tool('experiments.explain_result', {'topic':'inference'}), explain_training))
+        assert traced[-1][1]['content'] == '该模型使用标准化和 PLS-DA。'
+        assert not card(traced, 'experiments.history_select')
+        assert inference.base.focus(sid)[1] == other_id
         inference.base.select(sid, identifier)  # Training archive now has focus.
         def diagnose(messages, tools):
             result = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')

@@ -36,6 +36,11 @@ export function notifySamplingSuccess(card:Card|undefined, notified:Set<string>,
   saved(card.table_id);
 }
 
+// A completed table stays in the project. Only finish a live poll in this view.
+export function shouldReadSampling(status:Card['status']|null|undefined,current?:Card['status']){
+  return current==='running'||!!status&&status!=='succeeded';
+}
+
 export function useSampling(session:AssistantSession){
   const [current,setCurrent]=useState<{id:string;card:Card;hidden:boolean;buttonAfter?:string}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -49,7 +54,7 @@ export function useSampling(session:AssistantSession){
   const status=session.active?.workflow_state?.sampling;
   useEffect(()=>{version.current++;setBusy(false);setError('');setCurrent(null);},[session.selectionEpoch]);
   useEffect(()=>{
-    if(!id||busy||!session.enabled||(!status&&card?.status!=='running'))return;
+    if(!id||busy||!session.enabled||!shouldReadSampling(status,card?.status))return;
     const ticket=++version.current;
     let timer:ReturnType<typeof setTimeout>;
     const read=async()=>{
@@ -58,13 +63,18 @@ export function useSampling(session:AssistantSession){
         if(ticket!==version.current||!session.isCurrentEpoch(session.selectionEpoch))return;
         const next=result.card;
         const anchor=samplingStorage(id,'anchor')?.split(':');
+        let buttonAfter=anchor?.[0]===next?.review_token?anchor?.[1]:undefined;
+        if(next?.status==='succeeded'&&buttonAfter===undefined&&
+          !session.state.entries.some(row=>row.event==='step'&&row.data.tool==='experiments.sampling_presentation')){
+          buttonAfter=session.state.entries.at(-1)?.requestId??'';
+        }
         const hidden=samplingStorage(id,'hidden');
         if(next && hidden && hidden!==next.review_token)samplingStorage(id,'hidden',null);
         setCurrent(previous=>next?{
           id,card:next,
           hidden:next.status!=='running' && (hidden===next.review_token ||
             (previous?.id===id && previous.card.review_token===next.review_token && previous.hidden)),
-          buttonAfter:anchor?.[0]===next.review_token?anchor[1]:undefined,
+          buttonAfter,
         }:null);
         setError('');
         if(result.card?.status==='running')timer=setTimeout(read,1000);

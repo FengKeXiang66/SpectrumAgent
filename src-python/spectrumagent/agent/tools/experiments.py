@@ -527,7 +527,7 @@ def register_experiments(registry, dialogue):
                       '分页列出跨应用重启保留的显式训练测试实验；仅返回编号、状态与指标摘要，无路径和谱值',
                       lambda args: dialogue.history_list(args.offset, args.limit))
     registry.register('experiments.history_select', SelectExperiment,
-                      '根据已列出的真实实验编号，在本会话选中历史实验并展示原始保存结果；不启动训练或推理',
+                      '查看模型成绩总览或打开历史报告，按真实实验编号切换焦点、展示整卡与简短总结并结束本轮。解释推理模型训练过程请用 experiments.explain_result(topic="inference")。',
                       lambda args: dialogue.select(owner_session.get(), args.experiment_id))
     registry.register('experiments.history_compare', CompareExperiments,
                       '并列核对两个成功实验的指标和输入、划分、评价单位一致性；口径不同不可直接判断优劣，不自动选参',

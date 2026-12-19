@@ -111,7 +111,9 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
     model = ScriptedModel(tool('experiments.history_select', {'experiment_id': identifier}))
     events = list(machine_for(fresh, owner, model).message(content='查询实验结果'))
     assert events[-1][1]['task_result'] == 'succeeded' and len(model.requests) == 1
-    assert '持久归档' in events[-1][1]['content']
+    reply = events[-1][1]['content']
+    assert '持久归档' in reply and '准确率' in reply and '宏平均 F1' in reply
+    assert '训练集拟合' not in reply and 'precision' not in reply and 'independent_test' not in reply
     import sklearn
     with monkeypatch.context() as versions:
         versions.setattr(sklearn, '__version__', 'incompatible')
@@ -135,6 +137,32 @@ def test_archive_survives_session_cleanup_and_reuses_original_model(archived_app
     with pytest.raises(DataError) as caught:
         service.archive.load_model(identifier)
     assert caught.value.code == 'EXPERIMENT_ARTIFACT_CHANGED'
+
+
+def test_history_summary_uses_test_counts_and_keeps_evaluation_boundaries():
+    from spectrumagent.agent.experiment_flow import archive_summary
+
+    score = dict(purpose='independent_test', evaluation_unit='center_pixel', n=768, correct=701,
+                 accuracy=701/768, macro_f1=.893194, confusion_labels=[3, 1, 2],
+                 confusion=[[445, 46, 1], [0, 151, 2], [0, 18, 105]],
+                 per_class=[dict(label=1, name='PP'), dict(label=2, name='PE'), dict(label=3, name='PET')])
+    config = dict(train=dict(kind='roi_images'), preprocessing=[dict(op='l2'), dict(op='center')],
+                  model=dict(n_components=15))
+    result = dict(experiment_id='0527a1c7', status='succeeded', config=config, metrics={'test': score},
+                  split_checks={'physical_sample_independence': 'unknown'})
+    reply = archive_summary(result)
+    assert all(text in reply for text in ('L2 归一化 → 中心化', '潜变量 15', '独立测试', '中心像元',
+                                          '91.28%', '701/768', '宏平均 F1 0.8932', '实物独立性未知'))
+    assert reply.index('PET → PP（46') < reply.index('PE → PP（18')
+    assert 'PET → PE' not in reply and 'PP → PE' not in reply
+    score.update(confusion=[[1, 0, 0], [0, 1, 0], [0, 0, 1]], n=3, correct=3, accuracy=1, macro_f1=1)
+    assert '误判' not in archive_summary(result)
+    result['metrics']['test'] = dict(purpose='development_regression', evaluation_unit='spectrum',
+                                     n=12, r2=None, rmse=.25, mae=.2)
+    config['model'] = dict(kind='plsr', n_components=2)
+    reply = archive_summary(result)
+    assert all(text in reply for text in ('开发复现', '光谱样本', 'PLSR', 'R² 未定义', 'RMSE 0.25', 'MAE 0.2'))
+    assert '准确率' not in reply and '独立测试' not in reply
 
 
 def test_running_archive_becomes_interrupted_without_claiming_model_ready(archived_app, tmp_path):

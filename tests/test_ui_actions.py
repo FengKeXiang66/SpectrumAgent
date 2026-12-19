@@ -180,6 +180,7 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert link['successful_inferences'] == 1 and link['inference_run_ids'] == [run]
     origin = lookup('experiments.explain_result', {'topic':'inference'})['answer']
     assert all(value in origin for value in (study_id, task['experiment_id'], run, '已找到来源'))
+    assert 'training_method' in origin and 'PLS-DA' in origin
     assert str(tmp_path) not in origin and training.name not in origin
     assert not lookup('experiments.session_summary', {})['pending_count']
     with connect_database(base.database) as db:

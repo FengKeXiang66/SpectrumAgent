@@ -9,7 +9,7 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   t.after(()=>server.close());
   const root='/src/components/assistant/';
-  const {default:Card,samplingMode,validSpec,saveSamplingTable}=await server.ssrLoadModule(root+'SamplingCard.tsx');
+  const {default:Card,samplingMode,validSpec,saveSamplingTable,shouldReadSampling}=await server.ssrLoadModule(root+'SamplingCard.tsx');
   const spec={name:'光谱',step:1,patch_size:3,seed:42,max_per_class:null,max_per_region:null,
     finite_spectrum:false,radius:1,minimum_retained_pixels:1,n_clusters:2,metric:'cosine',representative:'mean'};
   function view(method,more={}){
@@ -59,6 +59,14 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.doesNotMatch(chat({hidden:true}),/data-event="sampling"|光谱采样方案/);
   assert.match(chat({buttonAfter:''}),/data-event="sampling".*核对采样/s);
   assert.match(chat({buttonAfter:'B'}),/继续训练.*data-event="sampling"/s);
+  const completed={...card,status:'succeeded',table_id:'table',shape:[185,200]};
+  assert.match(chat({card:completed}),/核对采样.*光谱采样 · 已完成.*继续训练/s);
+  assert.doesNotMatch(chat({card:completed,buttonAfter:'expired'}),/data-event="sampling"/);
+  assert.match(chat({card:{...card,status:'running'},buttonAfter:'expired'}),/光谱采样 · 执行中/);
+  assert.equal(shouldReadSampling('succeeded'),false); // Restored session, no live task.
+  assert.equal(shouldReadSampling('succeeded','running'),true);
+  assert.equal(shouldReadSampling('succeeded','succeeded'),false);
+  for(const status of ['review','running','failed'])assert.equal(shouldReadSampling(status),true);
   assert.ok(validSpec(spec));
   for(const bad of [{patch_size:4},{seed:-1},{n_clusters:1},{max_per_class:0},{name:' '}]){
     assert.equal(validSpec({...spec,...bad}),false);
