@@ -131,6 +131,11 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     query = card(ask(application, sid, '查询寻优结果', Model(tool('experiments.study_result', {}),
                  say('已完成。'))), 'experiments.study_result')
     assert query['status'] == 'succeeded' and query['study_id'] == study_id
+    assert json.loads(query['adopted_candidates_json']) == [result['best']]
+    link, = json.loads(query['lineage_json'])
+    assert link['draft_revision'] == draft['draft_revision'] and link['draft_active']
+    assert link['candidate_id'] == result['best'] and link['model_and_preprocessing'] == '一致'
+    assert 'experiment_id' not in link and draft['draft_review_token'] not in str(query)
     action(client, sid, 'experiment_confirm', revision=draft['draft_revision'], review_token=str(uuid4()))
     assert not base.tasks.active(sid)
     request = str(uuid4())
@@ -165,6 +170,18 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     run = inference.read(sid)['run_id']
     assert run and wait(inference.service, task['experiment_id'], run)['status'] == 'succeeded'
     assert workflow('inference_completed')['inference']['run_id'] == run
+    def lookup(name, arguments):
+        events = ask(application, sid, '上次寻优采用后做过推理吗？', Model(tool(name, arguments), say('已核对。')))
+        return card(events, name)
+    query = lookup('experiments.study_result', {'study_id':study_id})
+    link, = json.loads(query['lineage_json'])
+    assert link['candidate_id'] == result['best'] and link['experiment_id'] == task['experiment_id']
+    assert link['model_and_preprocessing'] == '一致'
+    assert link['successful_inferences'] == 1 and link['inference_run_ids'] == [run]
+    origin = lookup('experiments.explain_result', {'topic':'inference'})['answer']
+    assert all(value in origin for value in (study_id, task['experiment_id'], run, '已找到来源'))
+    assert str(tmp_path) not in origin and training.name not in origin
+    assert not lookup('experiments.session_summary', {})['pending_count']
     with connect_database(base.database) as db:
         db.execute('DELETE FROM experiment_inference_task WHERE run_id=?',(run,))
     inference.service.recover()

@@ -1137,7 +1137,10 @@ class StudyService:
         if 'sample_specification' in plan:
             if plan['sample_specification'] is not None: document['sample_evaluation']=plan['sample_specification']
             else: document.pop('sample_evaluation',None)
-        if plan['config'].get('study_selection'): document['study_selection']=plan['config']['study_selection']
+        if selection := plan['config'].get('study_selection'):
+            document['study_selection'] = {**selection, 'candidate_id': choice}
+        else:
+            document.pop('study_selection', None)
         params = candidate.get('model_params')
         if params is None:
             params = {**plan['config']['model'], 'n_components':candidate['n_components']}

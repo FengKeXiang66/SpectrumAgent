@@ -418,6 +418,7 @@ class SampleDefinition(InputModel):
 
 class StudySelection(InputModel):
     study_id: str
+    candidate_id: Annotated[int, Field(ge=1)] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluation_target: Literal['pixel', 'sample']
     grouping: Literal['sample', 'image', 'batch', 'npz_group', 'exploratory']
     scoring: Literal['fold_mean_rmse','fold_mean_macro_f1', 'pooled_oof_sample_macro_f1', 'pooled_oof_sample_macro_f1_fixed_cohort_v2']

@@ -279,6 +279,34 @@ def test_workspace_training_uses_native_tool(single_app, tmp_path, command):
     assert len(model.requests) == 1
 
 
+def test_closed_draft_is_not_a_pending_task_even_after_followups(single_app, tmp_path):
+    from spectrumagent.agent.session_summary import session_summary
+    sid, base, _, _ = seeded(single_app, tmp_path)
+    assert session_summary(base, sid)['training_draft_state'] == 'editing'
+    assert base.presented(sid, 'private-token')['can_run']
+    assert session_summary(base, sid)['training_draft_state'] == 'awaiting_confirmation'
+    assert base.cancel(sid)
+    before = base._read(sid)
+    assert before['document'] and before['run_status'] == 'idle'
+    for question in ('我现在手上还有哪些没处理完的事情？', '这份草稿不是取消了吗？'):
+        model = Model(enable('results'), tool('experiments.session_summary', {}), say('训练草稿已关闭，无待办。'))
+        events = send(single_app, sid, question, model)
+        result = card(events, 'experiments.session_summary')
+        assert result['pending_count'] == 0 and json.loads(result['pending_json']) == []
+        assert result['training_draft_state'] == 'closed' and result['running_json'] == '[]'
+        assert names(model.requests[0][1]) == CORE_TOOLS
+        assert 'experiments.session_summary' in names(model.requests[1][1])
+        wire = next(json.loads(m['content']) for m in reversed(model.requests[-1][0]) if m['role'] == 'tool')
+        assert wire['training_draft_state'] == 'closed' and wire['pending_json'] == '[]'
+        assert 'private-token' not in str(model.requests) and str(tmp_path) not in str(model.requests)
+    read = Model(enable('experiment'), tool('experiments.draft_get', {}), say('已关闭。'))
+    draft = card(send(single_app, sid, '再核对一次草稿', read), 'experiments.draft_get')
+    assert not draft['active'] and not draft['ready'] and draft['state'] == 'closed'
+    assert draft['revision'] == before['revision'] and base._read(sid) == before
+    assert not base.confirmation(sid, 'experiment')
+    assert session_summary(base, owner(single_app))['training_draft_state'] == 'absent'
+
+
 def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypatch):
     from builtins import open as file_open
     from io import open as io_open
@@ -426,6 +454,8 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
         events = send(single_app, sid, '觉得之前那个推理结果一般，你帮我看看还有哪里可以调整。', query)
         assert events[-1][1]['content'] == '已核对推理覆盖率。'
         assert inference.base.focus(sid)[0] == 'experiment' and inference.read(sid) == previous
+        from spectrumagent.agent.session_summary import session_summary
+        assert session_summary(inference.base, sid)['inference_state'] == 'succeeded'
         missing = Model(enable('results'), tool('experiments.explain_result', {'topic':'inference'}), say('请先打开推理结果。'))
         other = send(single_app, owner(single_app), '上次推理效果如何？', missing)
         assert '没有可定位' in card(other, 'experiments.explain_result')['answer']
@@ -548,7 +578,8 @@ def test_public_operator_tool_does_not_silently_unlock_experiment_in_work_sessio
     assert all('preprocess.operators' not in names(tools) for _, tools in model.requests)
 
 
-@pytest.mark.parametrize('request_tool', [enable('results'), enable('experiment'), tool('experiments.history_list', {})])
+@pytest.mark.parametrize('request_tool', [enable('results'), enable('experiment'), tool('experiments.history_list', {}),
+                                          tool('experiments.session_summary', {})])
 def test_results_kit_does_not_escape_work_session(single_app, monkeypatch, request_tool):
     sid = owner(single_app)
     machine = machine_for(single_app, sid, Model(request_tool, say('请进入全局会话。')))
@@ -931,6 +962,7 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
     def answer(messages, tools):
         received = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
         assert received['best'] == saved['best'] and received['evaluation_target'] == saved['evaluation_target']
+        assert received['adopted_candidates_json'] == '[]' and received['lineage_json'] == '[]'
         candidates = json.loads(received['candidates_json'])
         assert [row['id'] for row in candidates] == [row['id'] for row in saved['candidates'][:3]]
         assert candidates[0]['cv_f1'] == saved['candidates'][0]['cv_f1']
@@ -949,6 +981,21 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
     assert preview['draft_ready'] and '留出测试' in preview['draft_advice']
     assert base.confirmation(sid)[0] == 'experiment' and base.tasks.latest(sid) is None
     assert base._read(sid)['document']['model'] == saved['candidates'][0]['model_params']
+    assert card(events, 'experiments.study_adopt')['adopted_candidate_id'] == saved['best']
+    base.cancel(sid)
+    queried = send(single_app, sid, '上次的最高分采用过吗？',
+                   Model(tool('experiments.study_result', {}), say('已采用，草稿已关闭。')))
+    evidence = card(queried, 'experiments.study_result')
+    assert json.loads(evidence['adopted_candidates_json']) == [saved['best']]
+    assert not json.loads(evidence['lineage_json'])[0]['draft_active']
+    assert base.tasks.latest(sid) is None and not base._read(sid)['active']
+    # Replacing the current draft must not erase a successful adoption receipt.
+    base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'], reset=True, name='新实验'))
+    queried = send(single_app, sid, '刚刚用过哪一个候选？',
+                   Model(tool('experiments.study_result', {}), say('已核对采纳记录。')))
+    evidence = card(queried, 'experiments.study_result')
+    assert json.loads(evidence['adopted_candidates_json']) == [saved['best']]
+    assert json.loads(evidence['lineage_json']) == []
 
 
 def test_inference_cancel_tool_never_cancels_background_work(single_app, tmp_path, monkeypatch):
@@ -1076,6 +1123,10 @@ def test_parallel_confirmations(single_app, tmp_path, action):
     assert train_token and infer_token and base.confirmation(sid) is None
     assert state['training_draft']['review_token'] == train_token[2]
     assert state['inference']['review_token'] == infer_token[2]
+    from spectrumagent.agent.session_summary import session_summary
+    summary = session_summary(base, sid)
+    assert summary['pending_count'] == 2 and all(label in summary['pending_json'] for label in ('训练','推理'))
+    assert 'review_token' not in str(summary) and infer_token[2] not in str(summary)
     if action == '寻优':
         base.study.prepare_structured(sid, str(uuid4()), {'folds': 2, 'profiles': ['raw'],
             'normalizations': ['none'], 'components_min': 1, 'components_max': 1})
@@ -1139,6 +1190,10 @@ def test_pending_cards_survive_interruption_and_claim_by_reference(single_app, f
     else:
         check_id, plan_id = human(), plan()
     pending = store.pending(sid)
+    from spectrumagent.agent.session_summary import session_summary
+    summary = session_summary(single_app.state.agent_tools.experiment_dialogue, sid)
+    assert sorted(json.loads(summary['pending_json'])) == sorted(['操作审批', '计划审批'])
+    assert check_id not in str(summary) and plan_id not in str(summary)
     events = send(single_app, sid, '光谱角的原理是什么？', Model(say('比较光谱方向。')))
     assert events[-1][0] == 'done' and events[-1][1]['content'] == '比较光谱方向。'
     assert store.pending(sid) == pending

@@ -24612,6 +24612,18 @@
             "type": "string",
             "title": "Study Id"
           },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
           "evaluation_target": {
             "type": "string",
             "enum": [

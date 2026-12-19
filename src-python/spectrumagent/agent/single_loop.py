@@ -13,13 +13,14 @@ from spectrumagent.experiments.classifiers import MODEL_NAMES
 from spectrumagent.experiments.conversation import PATHS, describe, saved_native_wavelengths_nm
 from spectrumagent.experiments.inputs import split_check_text
 from .llm import ABSOLUTE_FRAGMENT, _json
+from .session_summary import draft_status, workflow_state
 from .tool_context import owner_session
 from .tools import NoArguments, Reference, ToolInput
 from .tools.experiments import ExperimentId
 
 EXPERIMENT_READS = frozenset({
     'experiments.tables_list', 'experiments.csv_probe', 'experiments.draft_get', 'experiments.input_inspect', 'experiments.history_list', 'datasets.list', 'datasets.resolve',
-    'experiments.study_result', 'experiments.data_profile', 'preprocess.operators',
+    'experiments.study_result', 'experiments.session_summary', 'experiments.data_profile', 'preprocess.operators',
 })
 EXPERIMENT_WRITES = frozenset({
     'experiments.draft_cancel', 'experiments.csv_training_prepare',
@@ -30,12 +31,12 @@ EXPERIMENT_WRITES = frozenset({
 })
 RESULTS_READS = frozenset({
     'experiments.history_list', 'experiments.history_select', 'experiments.history_compare',
-    'experiments.sample_evaluation_get', 'experiments.explain_result',
+    'experiments.sample_evaluation_get', 'experiments.explain_result', 'experiments.session_summary',
 })
 RESULTS_WRITES = frozenset({'experiments.sample_evaluation_update'})
 INFERENCE_TOOLS = frozenset({
     'experiments.inference_get', 'experiments.inference_inspect', 'experiments.inference_update', 'experiments.inference_cancel',
-    'experiments.history_list', 'experiments.tables_list',
+    'experiments.history_list', 'experiments.tables_list', 'experiments.session_summary',
 })
 WRITES = EXPERIMENT_WRITES | RESULTS_WRITES | {'experiments.inference_update', 'experiments.inference_cancel'}
 READS = EXPERIMENT_READS | RESULTS_READS | (INFERENCE_TOOLS - WRITES)
@@ -77,7 +78,8 @@ CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 介绍可用预处理算子时，展开 experiment，用 preprocess.operators(adapter="experiments.pipeline") 查训练目录，追问具体算子再传 op。区分目录支持与当前数据适用性，不从配方名猜测。
 询问推理效果或调整建议时，先用 results 的 experiments.explain_result(topic="inference") 核对推理汇总，结合覆盖率、类别分布和排除原因回答。无真值不报准确率，不声称看过图像，不用训练测试成绩替代推理效果。
-查询待办时只列确实待处理的事项。完成的寻优、已关闭草稿、need_preprocess 都不代表待办。study_result 的 best 是最高排名，不能据此断定是否采纳。只在明确要求打开排行榜时传 show_card=true。引用指标照抄对应的指标名和数值，区分 Macro-F1 与准确率。
+询问待办、草稿是否已取消时，先调用 experiments.session_summary（未展开时用 results）。只列本次 pending_json，空列表明确回答当前会话没有待办。running_json 单列运行中任务。历史消息和方案内容不能推翻实时状态。idle 仅表示未在运行，closed 表示已关闭，只有 awaiting_confirmation 才是待确认。已完成的寻优、已关闭草稿和 need_preprocess 不算待办。
+追溯寻优是否采用、训练或推理时，用 experiment 的 experiments.study_result 检查采纳记录。best 仅表示排名，缺少证据只能说无法确认。推理来源用 experiments.explain_result(topic="inference")。只在明确要求打开排行榜时传 show_card=true。引用指标照抄对应的指标名和数值，区分 Macro-F1 与准确率。
 已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台 need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案，无需先运行旧版工作台预处理配方。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
@@ -131,7 +133,10 @@ def draft_metadata(dialogue, owner):
         # Class and grouping names may be literal CSV cells. Keep display values local.
         labels = {row['name']: f"类别{row['label']}" for row in document['classes']}
         document = {**document, 'classes': [dict(row, name=labels[row['name']]) for row in document['classes']]}
-    summary = {'revision': draft.get('revision', 0), 'run_status': draft.get('run_status', 'idle'),
+    train = workflow_state(dialogue, owner)['training_draft']
+    summary = {'revision': draft.get('revision', 0), 'run_status': train['run_status'] if train else 'idle',
+               'active': bool(train and train['active']), 'ready': bool(train and train['ready']),
+               'state': draft_status(train),
                'plan': describe(document),
                **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'classes', 'test_usage') if key in document}}
     if csv:
@@ -416,7 +421,9 @@ class SingleLoop:
         if 'experiment' in kits and 'experiments.draft_get' in self.names:
             draft = self.dialogue._read(self.owner) or {}
             view = draft_metadata(self.dialogue, self.owner)
-            if selection := self.dialogue.workspace_selection(self.owner) if draft else None:
+            if view['state'] == 'closed':
+                view = {key: view[key] for key in ('revision', 'active', 'ready', 'state', 'run_status')}
+            elif selection := self.dialogue.workspace_selection(self.owner) if draft else None:
                 view['workspace_selection'] = selection
             context = {'experiment_draft': view, 'input_sources': self.dialogue.source_summary(self.owner) if draft else {}}
             focus = self.dialogue.focus(self.owner)

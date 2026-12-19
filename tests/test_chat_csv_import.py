@@ -219,7 +219,10 @@ def test_new_csv_in_session_with_archived_experiment(csv_env,tmp_path):
 
 
 def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path):
+    from spectrumagent.agent.session_summary import session_summary
     app,worker,caller = csv_env
+    def summary():
+        return session_summary(app.state.agent_tools.experiment_dialogue, caller.session_id)
     path,names,rows = fixture_csv(tmp_path)
     model = ScriptedModel(tool(PROBE,{'source_ref':'S1'}),
                           tool(DRAFT,{'source_ref':'S1','next_intent':'training'}),
@@ -233,6 +236,7 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         assert state()['stage'] == 'empty'
         first = step(send(client,caller,content=f'导入 "{path}"，文件叫 {path.name}'),CARD)
         assert state()['stage'] == 'csv_review' and not state()['csv_import']['ready']
+        assert json.loads(summary()['pending_json']) == ['CSV 导入 · 待补充']
         assert path.name not in str(state()) and str(rows[0][0]) not in str(state())
         assert not first['ready'] and 'review_token' not in first
         assert {'target_column','wavelength_unit'} <= set(json.loads(first['needs_confirmation_json']))
@@ -243,6 +247,8 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         assert DRAFT in {item['function']['name'] for item in model.requests[continuation][1]}
         assert second['ready'], second
         assert state()['csv_import']['review_token'] == second['review_token']
+        assert json.loads(summary()['pending_json']) == ['CSV 导入 · 待确认']
+        assert all(value not in str(summary()) for value in (second['review_token'], second['operation_ref'], path.name))
         assert second['target_col_name']=='人工判定' and second['next_intent']=='training'
         assert second['sample_col_ref']=='C1' and second['feature_count']==13
         preview = client.post(f'{URL}/spectral-tables/probe-preview',json={
@@ -255,6 +261,7 @@ def test_chat_csv_two_turn_mapping_commit_privacy_and_training(csv_env,tmp_path)
         imported = step(send(client,caller,ui_action=action(second)),CARD)
         assert not app.state.agent_tools.experiment_dialogue.csv_import.has_pending(caller.session_id)
         assert state()['stage'] == 'csv_imported' and state()['csv_import']['table_id'] == imported['table_id']
+        assert summary()['pending_count'] == 0
         assert state()['csv_import']['review_token'] is None
         assert imported['stage']=='imported' and imported['has_target'] and imported['next_intent']=='training'
         assert imported==step(send(client,caller,ui_action=action(second)),CARD)

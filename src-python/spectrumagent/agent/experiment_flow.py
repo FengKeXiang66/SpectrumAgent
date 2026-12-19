@@ -4,6 +4,7 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from .execution import RequestCancelled
+from .llm import _json
 from spectrumagent.experiments.conversation import CONFIRM, PARAMETER_EDIT, PATHS
 from spectrumagent.experiments.inputs import split_check_text
 
@@ -114,11 +115,15 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         if state['status'] != 'succeeded':
             return '当前推理尚无已完成的结果。请在任务卡查看状态。'
         result = dialogue.inference.service.result(model, run)
+        source = ''
+        if inference_only:
+            from .study_lineage import inference_origin
+            source = '推理来源：' + _json(inference_origin(dialogue, session, model, run)) + '\n'
         if result.get('task_type') == 'regression':
-            return result['note']+'。预测分布：'+str(result['distribution'])
+            return source+result['note']+'。预测分布：'+str(result['distribution'])
         files = result['files']
         total, classified = sum(row['total'] for row in files), sum(row['classified'] for row in files)
-        lines = [f'当前关联的是无真值推理，判断错分需要真值。已分类 {classified}/{total}。']
+        lines = [source + f'当前关联的是无真值推理，判断错分需要真值。已分类 {classified}/{total}。']
         if total:
             lines.append(f'覆盖率 {classified / total:.2%}，不代表准确率。')
         if classified:
@@ -221,8 +226,10 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         retained = yield from retain_study()
         yield from finish(dialogue.redact(session, message) + retained, clarify=True)
 
-    def draft_reply(view, title, *, study_invalidated=False):
+    def draft_reply(view, title, *, study_invalidated=False, adoption=None):
         card = dialogue.draft_presentation(session, view, check)
+        if adoption:
+            card.update(adoption)
         if study_invalidated:
             card['study_preview_invalidated'] = True
         if facts:
@@ -237,9 +244,9 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             answer = facts + '\n\n' + answer
         yield from finish(answer, clarify=True)
 
-    def present():
+    def present(*, adoption=None):
         view = dialogue.presented(session, row['turn_id'], check=check)
-        yield from draft_reply(view, f"当前实验方案（修订 {view['revision']}）：\n")
+        yield from draft_reply(view, f"当前实验方案（修订 {view['revision']}）：\n", adoption=adoption)
 
     def confirm_training():
         yield 'progress', {'phase': 'tool', 'tool': 'experiments.run'}
@@ -370,7 +377,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                         facts += '\n寻优训练缓存各类抽样数／合格数为 ' + '、'.join(
                             f'{classes[label]} {count["selected"]}/{count["eligible"]}'
                             for label,count in result['sampling']['class_counts'].items()) + '。'
-                    yield from present()
+                    yield from present(adoption={'adopted_study_id': identifier, 'adopted_candidate_id': choice})
                     return
                 elif kind == 'study_confirm':
                     state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'])

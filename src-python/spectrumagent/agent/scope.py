@@ -50,6 +50,7 @@ POLICIES = {
     'experiments.draft_cancel': 'global', 'experiments.tables_list': 'global', 'experiments.csv_training_prepare': 'global',
     'experiments.draft_resume': 'global', 'experiments.study_cancel': 'global',
     'experiments.study_result': 'global', 'experiments.study_adopt': 'global',
+    'experiments.session_summary': 'global',
     'experiments.inference_cancel': 'global', 'experiments.data_profile': 'global',
 }
 

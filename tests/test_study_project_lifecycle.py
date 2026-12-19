@@ -10,6 +10,8 @@ from test_experiment_study import chat, until
 from test_study_sample_scoring import image_draft
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.session_summary import session_summary
+from spectrumagent.agent.study_lineage import inference_origin, origin, study_lineage
 from spectrumagent.data import DataError
 from spectrumagent.app import create_app
 from spectrumagent.experiments.study import StudyService
@@ -38,6 +40,7 @@ def test_draft_ownership_is_committed_before_confirmation(application, tmp_path)
     database = dialogue.database
     with projects.bind(project), connect_database(database) as db:
         projects.check_document(db, {'study_id': draft['id']})
+        assert '寻优 · 待确认' in json.loads(session_summary(dialogue, owner)['pending_json'])
         assert db.execute("SELECT project_id FROM project_resource WHERE kind='study' AND resource_id=?",
                           (draft['id'],)).fetchone()[0] == project
     assert dialogue.study.latest(owner) is None  # Review does not run a numerical job.
@@ -45,9 +48,36 @@ def test_draft_ownership_is_committed_before_confirmation(application, tmp_path)
     with connect_database(database) as db, projects.bind(default):
         with pytest.raises(DataError):
             projects.require(db, 'study', draft['id'])
+        with pytest.raises(DataError):
+            session_summary(dialogue, owner)
+        with pytest.raises(DataError):
+            study_lineage(dialogue, owner, draft['id'], {})
 
 
-def test_non_default_project_confirmation_runs_with_desktop_on_default(application, tmp_path):
+def test_adoption_evidence_requires_a_real_candidate_and_distinguishes_later_edits():
+    study = str(uuid4())
+    model = dict(kind='plsda', n_components=2, scale=False, max_iter=1000)
+    result = {'candidates': [dict(id=29, preprocessing=[{'op': 'l2'}], model_params=model),
+                             dict(id=30, error='failed')]}
+    note = f'参数来自训练集内寻优 {study}，候选 29。'
+    config = dict(preprocessing=[{'op': 'l2', 'epsilon': 1e-12}], model=model, notes=note)
+    assert origin(config, study, result) is None
+    config['study_selection'] = {'study_id': study}
+    assert origin(config, study, result)['model_and_preprocessing'] == '一致'
+    assert origin(config, str(uuid4()), result) is None
+    assert origin(dict(config, notes=''), study, result) is None
+    assert origin(dict(config, model=dict(model, n_components=3)), study, result)['model_and_preprocessing'] == '有改动'
+    assert origin(dict(config, preprocessing=[]), study, result)['model_and_preprocessing'] == '有改动'
+    config['notes'] += '\n' + note.replace('候选 29', '候选 30')
+    assert origin(config, study, result) is None
+    for candidate in (30, 31, True):
+        config['study_selection']['candidate_id'] = candidate
+        assert origin(config, study, result) is None
+    config['study_selection']['candidate_id'] = 29
+    assert origin(config, study, result)['evidence'] == '结构化采纳记录'
+
+
+def test_non_default_project_confirmation_runs_with_desktop_on_default(application, tmp_path, monkeypatch):
     project, owner, dialogue, draft = proposal(application, tmp_path)
     # chat binds the immutable session project, not the selected desktop project.
     events = chat(application, owner, '确认探索性寻优')
@@ -74,6 +104,21 @@ def test_non_default_project_confirmation_runs_with_desktop_on_default(applicati
         assert task_id, submitted
         trained = wait_task(dialogue.tasks, owner, task_id)
         assert trained['status'] == 'succeeded', trained
+        model_id = trained['experiment_id']
+        archive = dialogue.service.artifact(model_id, 'config.json')
+        before = archive.read_bytes()
+        link, = json.loads(study_lineage(dialogue, owner, draft['id'], result)['lineage_json'])
+        assert link['experiment_id'] == model_id and link['successful_inferences'] == 0
+        assert archive.read_bytes() == before
+
+        def missing(*args):
+            raise FileNotFoundError('private-source')
+
+        monkeypatch.setattr(dialogue.service, 'artifact', missing)
+        unavailable = study_lineage(dialogue, owner, draft['id'], result)
+        assert unavailable['archive_check_partial'] and not json.loads(unavailable['lineage_json'])
+        assert 'private-source' not in str(unavailable)
+        assert inference_origin(dialogue, owner, model_id, 'run')['study_origin'] == '无法确认'
 
 
 def test_ambiguous_or_invalid_legacy_drafts_are_not_claimed(application):

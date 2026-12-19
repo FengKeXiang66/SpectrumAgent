@@ -392,6 +392,7 @@ def study_candidate_summary(row, target):
 
 def register_experiments(registry, dialogue):
     from ..llm import _json
+    from ..session_summary import session_summary
 
     def tables_list(_):
         import json
@@ -462,7 +463,9 @@ def register_experiments(registry, dialogue):
         summary['show_card'] = args.show_card
         if state['status'] == 'succeeded':
             from ..single_loop import redact_values
+            from ..study_lineage import study_lineage
             result = manager.result(owner, state['study_id'])
+            summary.update(study_lineage(dialogue, owner, state['study_id'], result))
             summary.update({key: result.get(key) for key in ('evaluation_target', 'scoring', 'best', 'recommended')})
             if result.get('component_upper_reached'):
                 from spectrumagent.experiments.study import UPPER_BOUND_HINT
@@ -485,7 +488,8 @@ def register_experiments(registry, dialogue):
         if choice is None:
             raise DataError('STUDY_CHOICE_INVALID', '本次寻优没有有效候选可供采用。')
         manager.adopt(owner, identifier, choice)
-        return {'draft_notice': f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。',
+        return {'adopted_study_id': identifier, 'adopted_candidate_id': choice,
+                'draft_notice': f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。',
                 'draft_advice': args.advice}
 
     def data_profile(args):
@@ -494,6 +498,9 @@ def register_experiments(registry, dialogue):
                                           check=control.check if control else lambda: None)
 
     registry.experiment_dialogue = dialogue
+    registry.register('experiments.session_summary', NoArguments,
+                      '只读核对本会话真实待办、运行中任务、草稿状态和最近寻优。已关闭草稿不属于待办。',
+                      lambda _: session_summary(dialogue, owner_session.get()))
     registry.register('experiments.data_profile', DataProfileQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
                       '用户指定项目 CSV 时传 table_id。未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
@@ -509,7 +516,7 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.study_cancel', AdviceOnly,
                       '只取消本会话待确认的寻优预览。后台任务只能由用户在任务卡取消。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
-                      '只读查询寻优状态及前 limit 个候选，不提供采纳记录。省略 study_id 查询本会话最新任务。仅用户明确要打开排行榜时设 show_card=true。', study_result)
+                      '只读查询寻优、候选排名和本会话采纳记录，区分采纳、训练与成功推理。省略 study_id 查本会话最新任务。仅明确要求打开排行榜时传 show_card=true。', study_result)
     registry.register('experiments.study_adopt', StudyAdoptDraft,
                       '采用已评测候选并生成正式训练草稿。省略编号时取最近一次成功寻优的最高分候选，不启动训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation

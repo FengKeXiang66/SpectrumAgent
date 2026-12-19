@@ -80,6 +80,7 @@ def test_blank_session_does_not_load_sampling(application):
 
 def test_sampling_review_enables_experiment_on_reopen(saved):
     from spectrumagent.agent.single_loop import CORE_PROMPT
+    from spectrumagent.agent.session_summary import session_summary
 
     app, service, caller, *_ = saved
     name = 'experiments.sampling_draft'
@@ -89,6 +90,9 @@ def test_sampling_review_enables_experiment_on_reopen(saved):
     assert name not in cold
     initial = service.sampling.read(caller)['card']
     assert initial['status'] == 'review'
+    summary = session_summary(app.state.agent_tools.experiment_dialogue, caller.session_id)
+    assert summary['pending_count'] == 1 and '采样 · 待确认' in summary['pending_json']
+    assert initial['review_token'] not in str(summary)
     assert '必须调用 experiments.sampling_draft 重新弹出卡片' in CORE_PROMPT
 
     again = ScriptedModel(tool(name, {}))
