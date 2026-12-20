@@ -5,7 +5,6 @@ accept operations; neither spectral similarity nor an LLM supplies material trut
 """
 from copy import deepcopy
 from spectrumagent.preprocess.recipes import pipeline_identity
-from spectrumagent.preprocess.capabilities import AI_OPERATORS
 from contextlib import nullcontext
 from functools import wraps
 import hashlib
@@ -727,16 +726,13 @@ class Workflows:
 
     def recipes(self, arguments):
         items = self.runner.recipes.list()
-        result = {"recipe_count": len(items), "truncated": len(items) > LIMIT,
-                  'ai_operators': ', '.join(name+'@1' for name in AI_OPERATORS),
-                  'sg_parameter_rules': 'window 为正奇数；polyorder 非负且严格小于 window；order 为 1 或 2',
-                  'sg_data_conditions': 'interp 窗口不得超过该步骤输入的有效波段数',
-                  'baseline': '零附加步骤合法；反射率转换由运行前置，禁止加入配方'}
+        result = {"recipe_count": len(items), "truncated": len(items) > LIMIT}
         for i, recipe in enumerate(items[:LIMIT], 1):
             version = recipe["versions"][-1]
             if recipe["code"] == BUILTIN_CODE:
                 version = next((item for item in reversed(recipe["versions"]) if pipeline_identity(item["pipeline"])[0] == pipeline_identity(BUILTIN_PIPELINE)[0]), version)
             result.update({f"recipe_{i}_id": recipe["id"], f"recipe_{i}_code": recipe["code"],
+                f"recipe_{i}_source": "系统内置" if recipe["builtin"] else "用户自建",
                 f"recipe_{i}_name": safe_name(recipe["name"]), f"recipe_{i}_version_id": version["id"],
                 f"recipe_{i}_version_no": version["version_no"], f"recipe_{i}_is_default": recipe["code"] == BUILTIN_CODE})
             for j, step in enumerate(version["pipeline"]["steps"][:30], 1):

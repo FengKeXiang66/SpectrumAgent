@@ -69,6 +69,7 @@ def test_direct_uuid_bypasses_and_import_conflicts_fail_before_side_effects(divi
         for operation in [
             lambda: tools.invoke('datasets.resolve', {'query': rows[b]['cubes'][0]}),
             lambda: tools.invoke('datasets.describe', {'dataset_id': rows[b]['cubes'][0]}),
+            lambda: tools.invoke('preprocess.runs', {'cube_id': rows[b]['cubes'][0]}),
             lambda: tools.invoke('workspace.preprocess', {'cube_ids': rows[a]['cubes'], 'recipe_id': rows[b]['recipe']['id']}),
             lambda: app.state.dataset_registry.get(rows[b]['cubes'][0]),
             lambda: app.state.annotation_sessions.working(rows[b]['cubes'][0]),

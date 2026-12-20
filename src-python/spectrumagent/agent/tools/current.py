@@ -40,7 +40,7 @@ def register_current(registry, sessions, runner):
             del registry._tools[name]
     # Descriptions of retained editing tools describe the current-state contract.
     for name, description in {
-        'preprocess.recipes':'列出当前配方定义；内部关联标识不是历史版本选择',
+        'preprocess.recipes':'列出工作台配方的名称、来源和步骤。',
         'preprocess.recipe_create':'新建独立配方；修改已有配方使用共享草稿保存当前定义',
         'preprocess.draft_get':'读取或新建共享配方编辑草稿，revision仅用于防止并发覆盖',
         'preprocess.draft_save':'保存当前配方定义；给recipe_id覆盖该配方，不给时新建配方，不产生历史版本',
@@ -53,15 +53,22 @@ def register_current(registry, sessions, runner):
     workspace = CurrentWorkspace(sessions, runner)
 
     def state(args):
-        value = workspace.state()
+        members = workspace.members()
+        annotated = sum(row['status'] in ('need_preprocess', 'ready') for row in members)
         end = args.offset + args.limit
-        out = {'sample_count':len(value['members']), 'recipe_count':len(value['recipes']), 'offset':args.offset,
-               'truncated':end < max(len(value['members']), len(value['recipes'])), 'next_offset':end}
-        for i,row in enumerate(value['members'][args.offset:end],1):
-            for key in ('cube_id','status','run_id'):
-                out[f'sample_{i}_{key}'] = row[key] or ''
-        for i,row in enumerate(value['recipes'][args.offset:end],1):
-            out.update({f'recipe_{i}_id':row['id'],f'recipe_{i}_name':row['name']})
+        out = dict(sample_count=len(members), annotated_count=annotated,
+                   current_recipe_result_count=sum(row['status'] == 'ready' for row in members),
+                   result_scope='仅统计与当前标注及配方匹配的有效结果，不代表执行历史',
+                   requires_recipe_before_training=False,
+                   training_entry=('可配置分类训练，建方案时核验标注和前景类别；回归需采样并关联连续目标'
+                                   if annotated else '当前没有已确认标注的工作台样品'),
+                   offset=args.offset, truncated=end < len(members),
+                   next_offset=end if end < len(members) else None)
+        for i, row in enumerate(members[args.offset:end], 1):
+            out[f'sample_{i}_cube_id'] = row['cube_id']
+            out[f'sample_{i}_status'] = row['status']
+            if row['run_id']:
+                out[f'sample_{i}_run_id'] = row['run_id']
         return out
 
     def save(args):
@@ -114,7 +121,7 @@ def register_current(registry, sessions, runner):
         result = registry.modeling.training.preflight(**body)
         return registry.modeling.training_summary(result['run_id'],result)
 
-    registry.register('workspace.current',CurrentPage,'分页查询当前样品处理状态和可用配方；不需要版本或冻结训练集，truncated时按next_offset继续',state)
+    registry.register('workspace.current',CurrentPage,'查询本项目样品标注、当前有效结果及训练前提。统计覆盖全项目，样品按 next_offset 翻页。',state)
     registry.register('workspace.save_annotation',CubeArguments,'提示返回标注工作台核查，不能代为保存',save)
     registry.register('workspace.recipe_edit',EditCurrentRecipe,'按配方ID读取当前定义到共享编辑草稿；随后draft_update编辑、draft_save以同一recipe_id保存',edit_recipe)
     registry.register('workspace.preprocess',ProcessCurrent,'用指定配方处理选中的样品，只使用已确认保存的标注；每次最多32项',process)

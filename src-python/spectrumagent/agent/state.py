@@ -13,6 +13,7 @@ from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer
 from .llm import LLMClient, OpenAICompatibleClient, _json, redact_reasoning
 from .skill import _write, active_skill
+from .conversation import model_tool_content
 from . import context as memory
 from .execution import RequestCancelled, numerical_confirmation
 from .open_access import MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
@@ -507,7 +508,8 @@ class StateMachine:
         messages = []
         if pairs:
             messages.append(self._assistant_tool_message((call for call, _ in pairs), reasoning_content))
-            messages.extend({"role": "tool", "tool_call_id": call["id"], "content": step["result_summary"]}
+            messages.extend({"role": "tool", "tool_call_id": call["id"],
+                             "content": model_tool_content(call["name"], step["result_summary"])}
                             for call, step in pairs)
         rejected = [{"tool": step["tool"], **json.loads(step["result_summary"])} for step in remaining if step["status"] == "rejected"]
         if rejected:

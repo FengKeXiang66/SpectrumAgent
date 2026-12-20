@@ -13,6 +13,8 @@ test('old preprocessing navigation preserves input, targets one sample and has n
   assert.equal('s06' in SCREEN_TITLE, false);
   assert.match(preprocessingPrompt('sample-id', ''), /sample-id/);
   assert.match(preprocessingPrompt('sample-id', ''), /分类训练.*回归/);
+  assert.match(preprocessingPrompt('sample-id', ''), /统一训练方案/);
+  assert.doesNotMatch(preprocessingPrompt('sample-id', ''), /配方/);
   assert.equal(preprocessingPrompt('other-sample', '保留原输入'), '保留原输入');
 });
 
@@ -41,6 +43,7 @@ test('conversation retains parameter forms without parallel workflow entries and
     const { default: PipelineEditor } = await server.ssrLoadModule('/src/components/preprocess/PipelineEditor.tsx');
     const { agentClient } = await server.ssrLoadModule('/src/components/assistant/api.ts');
     const { default: AssistantBar } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+    const { default: Editor } = await server.ssrLoadModule('/src/components/assistant/PreprocessingEditorCard.tsx');
     const { default: useSession } = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const calls = [];
     const client = agentClient(async (command, body) => { calls.push([command, body]); return { kind: 'recipe' }; });
@@ -53,11 +56,15 @@ test('conversation retains parameter forms without parallel workflow entries and
     const recipe = renderToStaticMarkup(createElement(PipelineEditor, { steps: [{ op: 'sg_derivative', version: 1,
       params: { window: 5, polyorder: 2, order: 1 } }], initialAxis: [1, 2, 3, 4, 5], bands: 5, onChange() {} }));
     assert.match(recipe, /sg_derivative/); assert.match(recipe, /order/);
-    function Probe() {
+    function Probe({ recipeEditor }) {
       const session = useSession({ enabled: true, generation: 1 });
       const value = {...session, projectId:'test-project', canSend:true};
+      if (recipeEditor) return createElement(Editor, {session:value, kind:'recipe', onClose() {}});
       return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
     }
+    const editor = renderToStaticMarkup(createElement(Probe, {recipeEditor:true}));
+    assert.match(editor, /工作台高级配方/);
+    assert.doesNotMatch(editor, /回归／高级配方/);
     const html = renderToStaticMarkup(createElement(Probe));
     assert.doesNotMatch(html, /分类预处理参数|回归／高级配方参数|主输入框用途/);
     assert.doesNotMatch(html, /当前阶段：/);

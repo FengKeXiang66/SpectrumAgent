@@ -213,7 +213,7 @@ def test_path_redaction_preserves_prose_separators():
 def test_core_prompt_explains_saved_annotations_and_confirmation(single_app):
     def answer(messages, tools):
         prompt = system_messages(messages)
-        assert 'need_preprocess 表示已保存区域标注，可直接新建统一分类训练方案' in prompt
+        assert '统一训练方案' in prompt and 'need_preprocess' not in prompt
         assert all(word in prompt for word in ('卡片主按钮', '确认训练', '确认寻优', '确认推理'))
         return say('可以使用已保存的标注。')
 
@@ -554,6 +554,73 @@ def test_training_operator_discovery_uses_live_catalog_without_a_draft(single_ap
     assert json.loads(model.requests[-1][0][-1]['content'])['operator_1_default_ddof'] == 1
     draft = single_app.state.agent_tools.experiment_dialogue._read(sid)
     assert not draft['active'] and not draft['document'] and draft['revision'] == 0
+
+
+def test_training_catalog_stays_default_alongside_workbench_recipes(single_app):
+    sid = owner(single_app)
+    def query(messages, tools):
+        prompt = system_messages(messages)
+        assert '优先使用 modeling.regression_plan_get' not in prompt
+        assert '按配方预处理并训练' not in prompt
+        assert '分类和回归共用训练方案' in prompt and 'preprocess.image_run' in prompt
+        return tool('preprocess.operators', {})
+
+    def check_default(messages, tools):
+        result = json.loads(messages[-1]['content'])
+        assert result['adapter'] == 'experiments.pipeline'
+        assert 'band_select' in json.loads(result['operators_json'])
+        return tool('preprocess.operators', {'adapter': 'preprocess.image_run'})
+
+    def check_workbench(messages, tools):
+        result = json.loads(messages[-1]['content'])
+        assert result['adapter'] == 'preprocess.image_run'
+        catalog = json.loads(result['operators_json'])
+        assert 'sg_derivative' in catalog and 'band_select' not in catalog
+        assert 'operator_1_conditions' not in result
+        return tool('preprocess.operators', {'adapter': 'preprocess.image_run', 'op': 'snv'})
+
+    model = Model(enable('preprocess_recipe'), enable('experiment'), query, check_default, check_workbench,
+                  say('已核对两个目录。'))
+    events = send(single_app, sid, '先介绍训练算子，再查工作台高级配方中的 SNV。', model)
+    assert events[-1][0] == 'done', events
+    assert json.loads(model.requests[-1][0][-1]['content'])['operator_1_adapter'] == 'preprocess.image_run.snv'
+
+
+def test_workspace_reports_current_facts_without_recipe_catalog(single_app, tmp_path):
+    sid, _, _ = imported(single_app, tmp_path, 2, prepare_training=False)
+    model = Model(tool('workspace.current', {'limit': 1}), say('已标注，可配置训练。'))
+    events = send(single_app, sid, 'ROI 都画完了，还要先跑预处理吗？', model)
+    local = card(events, 'workspace.current')
+    assert local['sample_count'] == local['annotated_count'] == 2
+    assert local['current_recipe_result_count'] == 0 and local['requires_recipe_before_training'] is False
+    assert local['truncated'] and local['next_offset'] == 1
+    assert local['sample_1_status'] == 'need_preprocess'
+    data = json.loads(model.requests[-1][0][-1]['content'])
+    assert data['sample_1_status'] == '已标注，可配置训练'
+    assert 'sample_1_run_id' not in data and 'sample_2_status' not in data
+    assert not any(key.startswith('recipe_') for key in data)
+    assert '塑料 SNV' not in str(data)
+    assert '类别' in data['training_entry']
+    followup = Model(tool('datasets.list', {}), say('已核对。'))
+    send(single_app, sid, '这些样品现在是什么状态？', followup)
+    replies = [json.loads(m['content']) for m in followup.requests[-1][0] if m['role'] == 'tool']
+    assert replies[-1]['dataset_1_workflow_status'] == '已标注，可配置训练'
+    assert 'need_preprocess' not in str(replies)
+
+
+def test_explicit_recipe_query_keeps_builtin_and_history_separate_from_training(single_app):
+    sid = owner(single_app)
+    model = Model(enable('preprocess_recipe'), tool('preprocess.recipes', {}),
+                  tool('workspace.current', {}), tool('preprocess.runs', {}), say('已核对。'))
+    events = send(single_app, sid, '查看当前有哪些高级预处理配方和历史运行记录', model)
+    assert card(events, 'preprocess.recipes')['recipe_1_is_default']
+    recipes, current, history = [json.loads(m['content']) for m in model.requests[-1][0] if m['role'] == 'tool'][-3:]
+    assert recipes['recipe_1_source'] == '系统内置' and recipes['recipe_1_step_1_op'] == 'snv'
+    assert not {'ai_operators', 'sg_parameter_rules', 'sg_data_conditions', 'baseline'} & recipes.keys()
+    assert 'recipe_1_version_id' not in recipes and card(events, 'preprocess.recipes')['recipe_1_version_id']
+    assert current['annotated_count'] == 0 and not current['truncated']
+    assert 'recipe_1_name' not in current
+    assert history['total'] == 0 and history['query_scope'] == '本会话最近一次预处理提交'
 
 
 def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):

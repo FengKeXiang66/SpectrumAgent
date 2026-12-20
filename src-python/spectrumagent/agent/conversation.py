@@ -13,6 +13,40 @@ from .llm import _egress_blocked, _json
 HISTORY_CHAR_BUDGET = 48000
 
 
+_SAMPLE_STATUS = {'need_annotation': '待保存标注', 'need_preprocess': '已标注，可配置训练',
+                  'ready': '已标注，有当前有效配方结果'}
+
+
+def _workbench_summary(tool, result):
+    """Project both live and legacy receipts without rewriting the local approval evidence."""
+    if tool == 'preprocess.recipes':
+        summary = {}
+        for key, value in result.items():
+            if key.endswith('_is_default'):
+                if value:
+                    summary.setdefault(key.removesuffix('_is_default') + '_source', '系统内置')
+            elif key not in {'ai_operators', 'sg_parameter_rules', 'sg_data_conditions', 'baseline'} and not (
+                    key.startswith('recipe_') and key.endswith(('_code', '_version_id', '_version_no', '_version'))):
+                summary[key] = value
+        return summary
+    if tool == 'workspace.current':
+        result = {k: v for k, v in result.items() if not k.startswith('recipe_')
+                  and not (k.endswith('_run_id') and not v)}
+        prefix, suffix = 'sample_', '_status'
+    elif tool == 'datasets.list':
+        prefix, suffix = 'dataset_', '_workflow_status'
+    else:
+        return result
+    return {k: _SAMPLE_STATUS.get(v, v) if k.startswith(prefix) and k.endswith(suffix) else v
+            for k, v in result.items()}
+
+
+def model_tool_content(tool, raw):
+    if tool not in {'workspace.current', 'datasets.list', 'preprocess.recipes'}:
+        return raw
+    return _json(_workbench_summary(tool, json.loads(raw)))
+
+
 def _scalar_summary(value):
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
@@ -28,7 +62,7 @@ def _message(kind, payload):
     elif kind == 'step':
         return {'role': 'system', 'content': _json({'recorded_tool_result': {
             'tool': payload.get('tool'), 'status': payload.get('status'),
-            'summary': _scalar_summary(payload.get('result_summary') or {})}})}
+            'summary': _scalar_summary(_workbench_summary(payload.get('tool'), payload.get('result_summary') or {}))}})}
     elif kind in {'error', 'decision', 'human_check', 'plan'}:
         summary = _scalar_summary(payload)
         if kind == 'error':

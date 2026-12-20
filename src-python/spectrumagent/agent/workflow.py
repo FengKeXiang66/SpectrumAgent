@@ -78,7 +78,12 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
                   k: v for k, v in state.items() if k not in {'canvas_focus', 'operation_authorization','preprocess_selection'}
               }})}]
     if not compact:
+        from .skill import RECIPE_PROMPT, LEGACY_REGRESSION_PROMPT
         result.append({'role': 'system', 'content': workspace_intake_prompt()})
+        if 'preprocess_recipe' in active_kits:
+            result.append({'role': 'system', 'content': RECIPE_PROMPT})
+        if 'regression' in active_kits:
+            result.append({'role': 'system', 'content': LEGACY_REGRESSION_PROMPT})
         result.append({'role': 'system', 'content': unified.CORE_PROMPT})
     if state.get('preprocess_selection'):
         result.append({'role':'system','content':_json({'confirmed_preprocess_inputs':state['preprocess_selection']['inputs'],
@@ -107,7 +112,7 @@ def workspace_intake_prompt():
                    '1. 用户泛泛咨询用本地高光谱数据训练分类模型且尚未说明数据形态时，先简明说明以下两条路线，'
                    '再问用户手头是已有配套标注或 NPZ，还是只有未标注原图。不要把去设置页登记数据源当成默认第一步。\n'
                    '2. 通用导入使用数据接入卡片：未说明标注情况时让用户选择尚未标注或已有标注；已说明时沿用，不重复询问。'
-                   '已有标注只先收集原图和标注位置，配对后接入工作台可直接预处理，不要求用户重做超像素。'
+                   '已有标注只先收集原图和标注位置，配对后接入工作台可直接配置训练方案，不要求用户重做超像素。'
                    '不要在导入或查看数据时强制要求训练原图、训练标注、测试原图、测试标注四类用途；只有用户明确要求已有训练测试实验时才收集。'
                    '已有 ENVI 原图和外部 ROI 标注 JSON，或已有训练和测试 NPZ，也可直接走本机实验流程。'
                    '无需到设置页登记数据源，无需调用 sources.scan 或 datasets.import 导入工作台，'
@@ -117,7 +122,7 @@ def workspace_intake_prompt():
                    '3. 路线 B：只有未标注原图，且需要在软件画布上人工点选时，走工作台流程。'
                    '工作台已有导入数据时，不要自造 A、B 划分或预处理问卷。核验仅有一个前景类时，说明分类至少需要两个不同的已标注前景类，'
                    '引导补标并保存，再通过“配置预处理与训练”进入统一方案。'
-                   '用户提供路径后可直接使用数据接入卡片导入，随后建标签、做超像素画布标注、按配方预处理并训练。'
+                   '用户提供路径后可直接使用数据接入卡片导入，按需建标签、做物体标注或超像素画布标注，保存后在统一训练方案中配置预处理并审阅。'
                    'sources.scan 和 datasets.import 仍可用于已登记的数据源，但不能要求路径导入用户先去设置页。\n'
                    '4. 前后一致地说明当前路线的入口。工作台已导入数据集为 0 只描述工作台状态，不能据此要求路线 A 先登记。'
                    '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。')
@@ -548,7 +553,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             mode="json", exclude_unset=call.name == 'modeling.regression_plan_update'
                             or bool(single and call.name.startswith('experiments.')))
                         if (call.name == 'preprocess.operators' and not arguments.get('adapter')
-                                and 'experiment' in enabled_kits and 'preprocess_recipe' not in active_kits):
+                                and single and 'experiment' not in unavailable_kits):
                             arguments['adapter'] = 'experiments.pipeline'
                         if single and call.name == ENABLE_KIT and arguments['kit'] in unavailable_kits:
                             raise DataError('SESSION_SCOPE_MISMATCH', '当前工作会话不提供该套件，请进入全局会话。')

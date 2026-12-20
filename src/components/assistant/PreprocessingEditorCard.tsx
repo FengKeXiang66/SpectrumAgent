@@ -96,7 +96,7 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
     finally { if (live.current) setBusy(false); }
   };
   return <section ref={panel} className="preprocessing-editor" aria-label={kind === 'classification' ? (regression ? '回归预处理参数表单' : '分类预处理参数表单') : '高级配方参数表单'}>
-    <header><strong>{kind === 'classification' ? (regression ? '回归训练预处理' : '分类训练预处理') : '回归／高级配方'}</strong><button type="button" onClick={onClose}>关闭表单</button></header>
+    <header><strong>{kind === 'classification' ? (regression ? '回归训练预处理' : '分类训练预处理') : '工作台高级配方'}</strong><button type="button" onClick={onClose}>关闭表单</button></header>
     {busy && <p role="status">正在同步草稿…</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {stale && <p role="status">方案可能已更新，当前填写内容已保留。提交仍会校验修订号；刷新会载入服务端最新内容。</p>}

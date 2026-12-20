@@ -205,19 +205,25 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
         return out
 
     def runs(args):
-        reference = args.submission_reference
+        reference = None
         owner = owner_session.get()
         records = None
         retry_source=None
         with connect_database(database) as db:
             db.row_factory = __import__('sqlite3').Row
             if args.run_ids is not None:
+                scope = '指定运行编号'
                 if len(set(args.run_ids)) != len(args.run_ids):
                     raise DataError('INVALID_REQUEST', '运行引用不能重复')
                 ids = args.run_ids
             elif args.cube_id:
+                from spectrumagent import projects
+                scope = '指定样品的预处理记录'
+                projects.require(db, 'cube', args.cube_id)
                 ids = [r[0] for r in db.execute('SELECT id FROM preprocess_run WHERE cube_id=? ORDER BY created_at,id', (args.cube_id,))]
             else:
+                reference = args.submission_reference
+                scope = '本会话最近一次预处理提交' if reference is None else '本会话指定预处理提交'
                 if reference is None:
                     row = db.execute("SELECT submission_ref FROM business_operation WHERE owner_session_id=? AND kind IN ('preprocess.run','preprocess.run_batch') ORDER BY created_at DESC,operation_id DESC LIMIT 1",(owner,)).fetchone()
                     reference = row[0] if row else None
@@ -253,7 +259,7 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
                 if reference and not records:
                     raise DataError('OPERATION_NOT_FOUND', '该提交不属于当前会话或没有预处理操作')
             names=datasets.display_names() if datasets else {}
-            out = dict(total=len(ids), count=0, offset=args.offset,
+            out = dict(query_scope=scope, total=len(ids), count=0, offset=args.offset,
                        truncated=args.offset+args.limit<len(ids), submission_ref=reference,
                        unknown_count=0, view_kind='preprocess_batch')
             if retry_source:out['retry_of_submission']=retry_source
@@ -414,7 +420,7 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
 
     entries = [
         ('preprocess.runs',RunPage,'查询固定提交的整批预处理结果并分页；未给提交时只读本会话最近一次实际提交；也可明确 run_ids 或 cube_id，unknown 不算失败，不重跑',runs,runner is not None),
-        ('preprocess.operators',OperatorDiscovery,'训练算子目录用 adapter=experiments.pipeline，指定 op 查参数和适用条件。工作台配方默认查询影像算子。目录支持不代表当前数据满足条件，不授权、不拟合。',lambda a:operator_summary(runner,a),runner is not None),
+        ('preprocess.operators',OperatorDiscovery,'分类和回归训练算子用 adapter=experiments.pipeline，指定 op 查参数和适用条件。仅明确查询工作台配方算子时用 adapter=preprocess.image_run。目录支持不代表当前数据满足条件，不授权、不拟合。',lambda a:operator_summary(runner,a),runner is not None),
         ('projects.paths_set',ProjectPaths,'登记数据源和输出根，复用设置界面路径验证及写守卫；返回配置状态',paths_set,paths is not None),
         ('preprocess.recipe_select',RecipeSelect,'项目选用或取消选用明确配方',select,runner is not None),
         ('modeling.targets',TargetQuery,'查询样品连续量目标及字段引用',targets,database is not None),
@@ -445,7 +451,7 @@ def operator_summary(runner, query=None):
                          version=query.version, context=query.context)]
     elif query and query.adapter:
         rows = catalog(query.adapter)
-        if query.adapter == 'experiments.pipeline':
+        if query.adapter in ('experiments.pipeline', 'preprocess.image_run'):
             # Each family already describes its variants. Keep detailed capability
             # and parameter checks for queries that specify an individual op.
             families = {}
@@ -460,7 +466,7 @@ def operator_summary(runner, query=None):
                     'operators_json': json.dumps(families, ensure_ascii=False, separators=(',', ':'))}
     else:
         rows = capabilities(runner.recipes.registry)
-    out = {}
+    out = {'adapter': query.adapter if query and query.adapter else 'preprocess.image_run'}
     for i, row in enumerate(rows,1):
         out[f'operator_{i}_name'] = row['op']
         out[f'operator_{i}_version'] = row['version']

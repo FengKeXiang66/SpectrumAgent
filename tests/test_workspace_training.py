@@ -56,13 +56,15 @@ def test_workspace_training_tool_and_d_numbers_beyond_first_hundred(application,
     def choose(messages):
         page = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
         assert page['dataset_count'] == 145 and page['dataset_131_name'] == 'PE_01'
-        assert page['dataset_142_name'] == 'PP_04' and page['dataset_142_workflow_status'] == 'need_preprocess'
+        assert page['dataset_142_name'] == 'PP_04' and page['dataset_142_workflow_status'] == '已标注，可配置训练'
         return tool('experiments.workspace_training_prepare',
                     {'cube_ids': [page[f'dataset_{i}_ref'] for i in range(131, 143)], 'no_defaults': True})
 
     model = ScriptedModel(tool('datasets.list', {'offset':100}), choose)
     events = list(machine_for(application, sid, model).message(content='用 PE_01 到 PP_04 这 12 张已标注图新建训练方案'))
     assert events[-1][0] == 'clarify' and pages[-1] == 100, events
+    local = next(row['result_summary'] for event, row in events if event == 'step' and row['tool'] == 'datasets.list')
+    assert local['dataset_142_workflow_status'] == 'need_preprocess'
     result = base._read(sid)['document']
     assert [row['cube_id'] for row in result['workspace_selection']] == desired and not result['model']
     assert base.tasks.latest(sid) is None and base.study.latest(sid) is None

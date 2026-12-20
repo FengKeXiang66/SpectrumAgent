@@ -63,6 +63,11 @@ def test_current_data_flows_through_processing_training_and_prediction(workspace
         with submissions.execution_context(submissions.explicit_submission(source='test')):
             batch = app.state.agent_tools.invoke('workspace.preprocess',{'cube_ids':cubes[:2],'recipe_id':recipe['id']})
         assert batch['succeeded'] == 2 and batch['failed'] == 0, batch
+        tools = app.state.agent_tools
+        assert tools.invoke('workspace.current', {})['current_recipe_result_count'] == 6
+        recipes = tools.invoke('preprocess.recipes', {})
+        assert any(recipes[f'recipe_{i}_source'] == '用户自建' and recipes[f'recipe_{i}_id'] == recipe['id']
+                   for i in range(1, recipes['recipe_count'] + 1))
         members = {row['cube_id']:row for row in client.get('/api/v1/preprocess/current').json()['members']}
         assert all(row['status'] == 'ready' for row in members.values())
         annotation = members[cubes[0]]['annotation_id']
@@ -180,6 +185,13 @@ def test_current_data_flows_through_processing_training_and_prediction(workspace
             assert response.status_code == 200, response.text
             if pipeline['steps']:
                 assert all(row['status'] == 'need_preprocess' for row in response.json()['members'])
+                state = tools.invoke('workspace.current', {})
+                assert state['annotated_count'] == 6 and state['current_recipe_result_count'] == 0
+                history = tools.invoke('preprocess.runs', {'cube_id': cubes[0], 'limit': 1})
+                assert history['query_scope'] == '指定样品的预处理记录'
+                assert history['total'] > history['count'] == 1 and history['truncated']
+                exact = tools.invoke('preprocess.runs', {'run_ids': [history['item_1_run_id']]})
+                assert exact['query_scope'] == '指定运行编号' and exact['item_1_status'] == 'succeeded'
                 processed = current.process(cubes[0],recipe['id'])
                 predicted_again = app.state.inference_runs.create(regression_model['id'],cubes[0],processed['id'],annotation)
                 assert predicted_again['status'] == 'succeeded'

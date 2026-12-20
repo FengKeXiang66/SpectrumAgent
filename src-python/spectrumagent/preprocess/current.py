@@ -44,7 +44,7 @@ class CurrentWorkspace:
         self.database = runner.database
         initialize(self.database)
 
-    def state(self):
+    def members(self):
         with connect_database(self.database) as db:
             db.row_factory = sqlite3.Row
             members = []
@@ -62,6 +62,10 @@ class CurrentWorkspace:
                         recipe = db.execute('SELECT recipe_id FROM preprocess_recipe_version WHERE id=?', (run['recipe_version_id'],)).fetchone()
                         member.update(run_id=run['id'], recipe_id=recipe[0], recipe_input_id=run['recipe_version_id'], status='ready')
                 members.append(member)
+        return members
+
+    def state(self):
+        members = self.members()
         recipes = []
         for recipe in self.runner.recipes.list():
             definition = recipe['versions'][-1]

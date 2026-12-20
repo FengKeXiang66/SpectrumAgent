@@ -26,10 +26,41 @@ def test_general_dialogue_prompt_distinguishes_local_experiment_from_canvas(prio
                                       '「选择目录」', '「选择文件」', '脱敏为内部引用'))
     assert all(text in a for text in ('数据接入卡片', '尚未标注或已有标注', '不要求用户重做超像素', '不要在导入或查看数据时强制要求'))
     assert all(text in b for text in ('未标注原图', '不能要求路径导入用户先去设置页', 'sources.scan 和 datasets.import', '超像素画布标注'))
+    assert '统一训练方案' in b and '按配方预处理并训练' not in b
     assert '不能据此要求路线 A 先登记' in consistency
     assert messages[0]['content']==version['system_prompt']
     assert all(row in messages for row in prior)
 
+
+def test_workbench_history_keeps_references_local_and_formats_only_status_fields():
+    import json
+    from spectrumagent.agent.conversation import _message
+
+    def replay(tool, data):
+        message = _message('step', {'tool': tool, 'status': 'ok', 'result_summary': data})
+        return json.loads(message['content'])['recorded_tool_result']['summary']
+
+    saved = {'sample_1_status': 'ready', 'sample_1_run_id': 'previous', 'recipe_1_name': '旧模板',
+             'sample_2_status': 'need_preprocess', 'sample_2_run_id': '', 'recipe_count': 1}
+    assert replay('workspace.current', saved) == {
+        'sample_1_status': '已标注，有当前有效配方结果', 'sample_1_run_id': 'previous',
+        'sample_2_status': '已标注，可配置训练'}
+    assert saved['sample_2_status'] == 'need_preprocess'
+    assert replay('preprocess.recipes', {'recipe_1_is_default': True, 'ai_operators': 'snv',
+                                         'recipe_1_version_id': 'version'}) == {'recipe_1_source': '系统内置'}
+    assert workflow._readable('字段 need_preprocess、need_preprocess.hdr', {}) == '字段 need_preprocess、need_preprocess.hdr'
+
+
+def test_legacy_workbench_instructions_only_follow_their_own_kits():
+    from spectrumagent.agent.skill import WORKFLOW_PROMPT
+
+    machine = SimpleNamespace(_history_messages=lambda version, **kwargs: [])
+    version = {'system_prompt': WORKFLOW_PROMPT, 'examples_json': '[]'}
+    for kit in ('annotation', 'experiment', 'preprocess_recipe', 'regression'):
+        messages = workflow._messages(machine, version, {}, '如何配置预处理？', None, active_kits={kit})
+        prompt = '\n'.join(row['content'] for row in messages if row['role'] == 'system')
+        assert ('workspace.recipe_edit' in prompt) == (kit == 'preprocess_recipe')
+        assert ('modeling.regression_plan_get' in prompt) == (kit == 'regression')
 
 
 def test_crop_text_reaches_normal_npz_edit(application):
