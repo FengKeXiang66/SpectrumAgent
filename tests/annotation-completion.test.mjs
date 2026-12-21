@@ -14,6 +14,9 @@ const nav=find(source,n=>ts.isJsxElement(n)&&n.openingElement.tagName.getText(so
 const app=ts.createSourceFile('App.tsx',readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const returnCallback=find(app,n=>ts.isJsxAttribute(n)&&n.name.getText(app)==='onReturnToAssistant').initializer.expression.getText(app);
 const production=ts.transpileModule(`
+  const taskRecords=${initializer('taskRecords')};
+  const pendingSelection=${initializer('pendingSelection')};
+  const reviewScope=${initializer('reviewScope')};
   const navigationRecords=${initializer('navigationRecords')};
   const imageOptions=${initializer('imageOptions')};
   const position=${initializer('position')};
@@ -37,9 +40,11 @@ function workbench(options={}){
     const onSaved=options.onSaved;
     const records=[{id:'first',display_name:'第一张',workflow_status:options.firstStatus},{id:'last',display_name:'最后一张'}];
     const id=options.id??'last',record=records.find(r=>r.id===id),batch=options.batch;
+    const reviewQueue=options.reviewQueue;
     let busy=!!options.busy,ready=options.ready??true,synchronized=true;
     const awaitingReview=!!options.awaitingReview;
     const hasLabels=options.hasLabels??true,draft=options.draft??null,note=options.note??'';
+    const selectingBand=!!options.selectingBand,inlineReady=!!options.inline;
     const alive={current:true},busyRef={current:busy},postSave={current:null},events=[],errors=[];
     let release,screen='s05';
     const setScreen=value=>{events.push('assistant');screen=value;};
@@ -66,7 +71,7 @@ function workbench(options={}){
     };
     ${production}
     const confirm=async()=>{
-      if(!intent)return;
+      if(!intent&&!inlineReady)return;
       try{
         const saved=await api.save();
         await completeSave([{cube_id:id,saved}],saved.export.ok);
@@ -89,6 +94,8 @@ test('last image shows one Finish action; earlier images keep Next and Save-and-
   // The last image is the end of the actual annotation scope, including a single ready image.
   const one=renderToStaticMarkup(workbench({id:'first',batch:{readyCubeIds:['first']}}).renderNavigation());
   assert.match(one,/>完成<\/button>/);
+  const filtered=workbench({id:'first',reviewQueue:{filtered:true,scope:['first']}});
+  assert.match(renderToStaticMarkup(filtered.renderNavigation()),/>完成<\/button>/);
 });
 
 test('canceling the summary never saves or navigates',async()=>{
@@ -131,8 +138,19 @@ test('failed save, failed readback or failed JSON projection stays on the last i
 });
 
 test('earlier images still save and move forward without returning to the assistant',async()=>{
-  const ui=workbench({id:'first'});ui.saveAndNavigate(1);assert.deepEqual(ui.events,[]);await ui.confirm();await settle();
+  const ui=workbench({id:'first'});ui.saveAndNavigate();assert.deepEqual(ui.events,[]);await ui.confirm();await settle();
   assert.deepEqual(ui.events,['save','released','navigate:last']);assert.equal(ui.screen,'s05');
+});
+
+test('inline save advances after successful readback only and stops at the last image',async()=>{
+  const first=workbench({inline:true,id:'first',hasLabels:false});
+  await first.confirm();
+  assert.deepEqual(first.events,['save','released','navigate:last']);
+  for(const options of [{id:'last'},{fail:true},{readFailure:true},{projectionFailure:true}]){
+    const ui=workbench({inline:true,id:'first',...options});
+    await ui.confirm();
+    assert.deepEqual(ui.events,['save']);
+  }
 });
 
 test('unfinished, busy, unread or unlabeled images cannot complete or create empty versions',async()=>{

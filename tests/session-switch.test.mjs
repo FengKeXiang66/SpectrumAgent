@@ -10,6 +10,10 @@ test('running chats detach from the view without stopping or unlocking another r
     const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {default:Sidebar}=await server.ssrLoadModule('/src/components/assistant/AssistantSidebar.tsx');
     const {agent}=await server.ssrLoadModule('/src/components/assistant/api.ts');
+    agent.activateSession = async id => {
+      assert.ok(id);
+      return {session_id: id};
+    };
     const detail=id=>({id,title:id,scope:{kind:'global'},boot_id:'boot',project_id:'p',
       created_at:'',updated_at:'',history_watermark:0,pending:null,request:null});
     await t.test('ordinary replies leave earlier approval cards in place until session readback',async()=>{

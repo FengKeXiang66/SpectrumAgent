@@ -141,6 +141,7 @@ def migrate(db):
         ("agent_session", "context_json", "TEXT NOT NULL DEFAULT '{}'"),
         ("agent_round", "turn_id", "TEXT"),
         ("agent_round", "assistant_content", "TEXT"),
+        ("agent_round", "draft_bindings_json", "TEXT"),
         ("agent_step", "tool_call_id", "TEXT"),
     ):
         if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:

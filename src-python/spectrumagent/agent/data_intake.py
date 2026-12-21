@@ -9,6 +9,7 @@ from hashlib import sha256 as content_digest
 import os
 from pathlib import Path
 import re
+import sqlite3
 from uuid import uuid4
 
 import numpy as np
@@ -24,6 +25,7 @@ from spectrumagent.experiments.pairing import resolve_annotation_header
 from .llm import ABSOLUTE_FRAGMENT
 
 
+IMPORT_PREVIEW = 50
 COMMAND = re.compile(r'^(选择导入方式|检查同目录标注|使用已配对标注|调整标注路径|进入预处理|配置预处理与训练|进入人工标注|查看导入异常|取消数据导入)\s+([0-9a-f-]{36})(?:\s+(未标注|已有标注))?[。！!\s]*$')
 UNLABELED = re.compile(r'未标注|尚未标注|没有标注|不带标注|不含标注|无标注|没有标签|不带标签')
 LABELED = re.compile(r'已有标注|带有标注|带标注|有标注|标注好|已标注|带标签|有标签')
@@ -114,10 +116,26 @@ class DatasetIntake:
                 and re.fullmatch(r'(?:接下来|下一步|然后)?(?:请|帮我)?(?:对(?:这批)?数据)?(?:进行|开始)?预处理', text)):
             return self.generate(machine, content, '统一训练', state)
         label_command = LABEL_COMMAND.fullmatch(content.strip())
+        planning = getattr(machine, 'allow_annotation_planning', False)
         label_names = LABEL_NAMES.fullmatch(content.strip())
+        # Opening an empty label form is local even when a planner is configured.
+        if planning and label_names and label_names[1].strip():
+            label_names = None
+        from .mapping_tools import INTENT
+        if (label_names and state and state['stage']=='imported' and state['mode']=='unlabeled'
+                and re.search('按|依据|根据|对应表', label_names[1]) and INTENT.search(text)):
+            return self.generate(machine,content,'mapping',state)
         if label_command:
-            return self.generate(machine, content, 'create_labels', state,
-                                 label_payload=label_command[2], expected_id=label_command[1])
+            from .annotation_dialogue import generate
+            from .ui_actions import IntakeLabels
+            if not state or state['id'] != label_command[1] or state['stage'] == 'cancelled':
+                return self.generate(machine, content, 'stale_labels', state)
+            try:
+                action = IntakeLabels(kind='intake_create_labels', intake_id=label_command[1],
+                                      names=json.loads(label_command[2]))
+            except ValueError:
+                return self.generate(machine, content, 'invalid_labels', state, expected_id=label_command[1])
+            return generate(machine, content, explicit_labels=action.names, expected_intake=action.intake_id)
         if label_names and not re.search(r'^(?:需要|怎么|如何|能否|是否|有什么|是什么意思)|[?？]$', label_names[1].strip()):
             if not state or state['stage'] not in {'imported', 'labels'}:
                 # Labels can be prepared before importing images. Use a real
@@ -135,7 +153,10 @@ class DatasetIntake:
                     state = dict(id=str(uuid4()), stage='labels', mode=None, images=[], annotations=[], created_at=now(),
                         issues=[], pairs=[], imported_ids=[], ready_ids=[], label_project_id=project)
             names = [name.strip().strip('"“”\'‘’') for name in re.split(r'[、,，;；\r\n]+', label_names[1].strip().rstrip('。！!')) if name.strip()]
-            return self.generate(machine, content, 'create_labels' if names else 'open_labels', state, label_payload=json.dumps(names))
+            if names:
+                from .annotation_dialogue import generate
+                return generate(machine,content,explicit_labels=names)
+            return self.generate(machine,content,'open_labels',state)
         if VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
         explicit_experiment = bool(re.search(r'采样|提取.*(?:光谱|CSV|NPZ)',text,re.I) or workspace_training_requested(text)
@@ -152,8 +173,16 @@ class DatasetIntake:
             choice = None
         if command:
             return self.generate(machine, content, command[1], state, command=command)
-        if state and state['imported_ids'] and text in {'开始预处理', '进入标注', '下一步进入标注',
-                '进入人工标注', '开始人工标注', '开始数据标注', '下一步进入人工标注', '下一步：超像素人工标注'}:
+        if state and state['stage']=='imported' and not paths and not new_request and re.search(
+                r'错放|放错|多材质|多种材质|异常.*集中|还.*(?:未|没).*标注|更像|(?:未|没有)核验|不能批量保存|优先核查|先检查哪些|'
+                r'^(?:请|帮我|请帮我)?(?:查询|统计|查看|列出|显示|筛选).*(?:图片|张数|多少张|源文件|核验|冲突)',text):
+            return None
+        if (not planning and state and state['stage']=='imported' and state['mode']=='unlabeled' and state['imported_ids']
+                and not paths and not new_request and not explicit_experiment and not discussion and INTENT.search(text)):
+            return self.generate(machine, content, 'mapping', state)
+        if state and state['imported_ids'] and (text in {
+                '开始预处理', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}
+                or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
             return self.generate(machine, content, '进入预处理' if '预处理' in text else '进入人工标注', state)
         if csv_request:
             return None  # Let the main loop inspect the CSV.
@@ -198,7 +227,8 @@ class DatasetIntake:
                 missing = missing_labels(db, state['label_project_id'], state['pairs'])
         return {key: state[key] for key in ('id', 'stage', 'mode')} | {
             'missing_labels': missing,
-            'image_names': [Path(path).name for path in state['images']],
+            'image_names': [Path(path).name for path in state['images'][:20]],
+            'mapping_revision': state.get('mapping_revision'),
             'annotation_names': [Path(path).name for path in state['annotations']],
             'image_count': len(state.get('headers', [])), 'paired_count': len(state['pairs']),
             'missing_count': len(state.get('unused', [])), 'issue_count': len(state['issues']),
@@ -370,12 +400,19 @@ class DatasetIntake:
 
     def remember(self, machine, records, round_id):
         from . import context as memory
-        context = json.loads(machine.store.session(machine.session_id)['context_json'] or '{}')
-        listing = {'dataset_count': len(records)}
-        for index, record in enumerate(records, 1):
+        context = machine.store.context(machine.session_id)
+        # Never leave a previous batch's IDs, or a partial list masquerading
+        # as the full batch. Annotation and training read dataset_intake.
+        context.pop('last_imported_cube_ids', None)
+        context.pop('current_datasets', None)  # Rebuilt from the registry on the next turn.
+        if len(records) <= IMPORT_PREVIEW:
+            context['last_imported_cube_ids'] = [str(record.id) for record in records]
+        listing = {'dataset_count': len(records), 'page_count': min(len(records), IMPORT_PREVIEW)}
+        for index, record in enumerate(records[:IMPORT_PREVIEW], 1):
             listing.update({f'dataset_{index}_id': str(record.id), f'dataset_{index}_name': record.display_name})
         context = memory.observe(context, 'datasets.list', {}, listing, round_id=round_id)
-        context['last_imported_cube_ids'] = [str(record.id) for record in records]
+        if not context.get('dataset_catalog'):
+            context.pop('last_imported_cube_ids', None)
         machine.store.save_context(machine.session_id, context)
 
     def apply_pair(self, pair, record, state):
@@ -419,7 +456,7 @@ class DatasetIntake:
                        'source_path=excluded.source_path,source_sha256=excluded.source_sha256,header_sha256=excluded.header_sha256',
                        (cube, pair['annotation'], pair['annotation_sha256'], pair['header_sha256']))
 
-    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, label_payload=None, expected_id=None, label_names=None, completed_cube_ids=None):
+    def generate(self, machine, content, action, state, *, paths=None, choice=None, command=None, expected_id=None, completed_cube_ids=None):
         from spectrumagent.projects import session_project
         sid, store = machine.session_id, machine.store
         if state:
@@ -432,11 +469,18 @@ class DatasetIntake:
             nonlocal step_count
             step_count += 1
             return machine._step_event(store.add_step(row, tool, {}, 'ok', summary, 0))
-        def finish(answer, *, card=True):
+        def finish(answer, *, card=True, imported=None):
             answer = PATHS.sub('本地文件', answer)
             if state and card:
                 self.refresh_annotations(state)
                 self.save(sid, state)
+            if imported is not None:
+                # The durable batch is already complete. A cache failure must
+                # never send the user back to the mode picker.
+                try:
+                    self.remember(machine, imported, row['id'])
+                except (DataError, sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+                    answer += '本次登记已保存，但会话中的数据目录未更新。无需重新导入，可回复“查看已导入的数据”刷新目录。'
             store.save_answer(row['id'], answer)
             store.round_status(row['id'], 'done')
             return 'done', dict(content=answer, step_count=step_count, request_status='finished', reply_status='replied',
@@ -543,21 +587,20 @@ class DatasetIntake:
                 yield finish(f"已核对保存的区域标注：{len(ready)}/{len(state['imported_ids'])} 张。" + unsaved + guidance)
                 return
             if action == 'list':
-                ids = []
+                from . import context as memory
                 lines = []
                 listing = {}
                 titles = {'need_annotation': '待标注', 'need_preprocess': '已标注，可配置训练', 'ready': '已标注，有配方结果'}
                 for index, record in enumerate(self.catalog_rows(), 1):
-                    ids.append(record['id'])
-                    listing.update({f'dataset_{index}_id': record['id'], f'dataset_{index}_name': record['display_name']})
+                    if index <= memory.DATASET_PREVIEW_LIMIT:
+                        listing.update({f'dataset_{index}_id': record['id'], f'dataset_{index}_name': record['display_name']})
                     lines.append(f"D{index} · {record['display_name']} · {titles.get(record.get('workflow_status'), '待标注')}")
-                listing['count'] = len(ids)
-                from . import context as memory
-                context = json.loads(store.session(sid)['context_json'] or '{}')
+                listing.update(count=len(lines), truncated=len(lines) > memory.DATASET_PREVIEW_LIMIT)
+                context = store.context(sid)
                 context = memory.observe(context, 'datasets.list', {}, listing, round_id=row['id'])
                 store.save_context(sid, context)
                 yield step('datasets.list', listing)
-                yield finish(f'已登记 {len(ids)} 个数据集。\n'+'\n'.join(lines), card=False)
+                yield finish(f'已登记 {len(lines)} 个数据集。\n'+'\n'.join(lines), card=False)
                 return
             if not state or command and command[2] != state['id'] or expected_id and expected_id != state['id']:
                 yield finish('这张导入卡片已失效，请使用当前会话最新的导入卡片。', card=False)
@@ -576,46 +619,25 @@ class DatasetIntake:
             if state['stage'] == 'cancelled':
                 yield finish('本次导入已经取消，请重新发起导入。', card=False)
                 return
+            if action == 'mapping':
+                from .mapping_tools import propose
+                answer = yield from propose(machine,state,content,check,step)
+                yield finish(answer)
+                return
+            if action == 'stale_labels':
+                yield finish('这张导入卡片已失效，请使用最新的导入卡片。', card=False)
+                return
+            if action == 'invalid_labels':
+                state = self.read(sid)
+                if not state or state['id'] != expected_id or state['stage'] == 'cancelled':
+                    yield finish('这张导入卡片已失效，请使用最新的导入卡片。', card=False)
+                else:
+                    state['label_form_open'] = True
+                    yield finish('标签创建未完成，请检查名称和格式后重新预览。')
+                return
             if action == 'open_labels':
                 state['label_form_open'] = True
-                yield finish('请在下方表单填写标签名称，提交后我会创建并保存。同名标签会复用。')
-                return
-            if action == 'create_labels':
-                state['label_form_open'] = True
-                if state['stage'] not in {'imported', 'labels', 'review', 'need_annotations', 'need_images', 'choose_mode'}:
-                    yield finish('请先完成本次数据导入，再创建标注标签。')
-                    return
-                # Resolve the target from the session-owned batch, never from a
-                # model-generated project ID or whichever project sorts first.
-                with connect_database(self.database) as db:
-                    projects = {state['label_project_id']} if state.get('label_project_id') else set()
-                    for cube in state['imported_ids']:
-                        project = db.execute('SELECT project_id FROM dataset_registry WHERE id=?', (cube,)).fetchone()
-                        if project:
-                            projects.add(project[0])
-                if len(projects) != 1:
-                    yield finish('无法确定标签所属的单一项目，请先在标注界面选择项目后创建标签。')
-                    return
-                names = label_names if label_names is not None else json.loads(label_payload)
-                if isinstance(names, list) and len(names) <= 100 and all(isinstance(name, str) and len(name) <= 100 for name in names):
-                    state['label_draft'] = names
-                labels = LabelStore(self.database).ensure_names(projects.pop(), names)
-                state['labels'] = labels
-                state['label_form_open'] = False
-                state.pop('label_draft', None)
-                created = sum(not label['existing'] for label in labels)
-                yield step('labels.create_many', {'created_count': created, 'existing_count': len(labels)-created,
-                    **{f'label_{i}_name': label['name'] for i, label in enumerate(labels, 1)}})
-                if state['imported_ids']:
-                    remaining = len(state['imported_ids']) - len(state['ready_ids'])
-                    next_step = (f'标签类别已就绪，尚有 {remaining} 个样品未保存区域标注。点击“开始数据标注”进入工作台，'
-                                 '点「开始自动标注」，核对区域与类别后确认保存。' if remaining else
-                                 '本批样品已有可用区域标注，下一步可在对话中配置预处理与训练；也可调整区域。')
-                else:
-                    next_step = ('请核对配对结果，点击使用已配对的标注。' if state['stage'] == 'review' else '导入图片后即可使用这些标签进行标注。')
-                if state.get('annotation_retry'):
-                    next_step = '请点击“重新接入标注”，把 ROI 类别匹配到这些已有标签；导入不会再创建标签。'
-                yield finish(f"标签已就绪：{'、'.join(label['name'] for label in labels)}（新增 {created} 个，复用 {len(labels)-created} 个）。{next_step}")
+                yield finish('请填写标签名称，先预览新增与复用情况，再确认创建。')
                 return
             if action == '进入人工标注':
                 targets = state['imported_ids']
@@ -629,9 +651,8 @@ class DatasetIntake:
                 store.save_context(sid, context)
                 state['stage'] = 'imported'
                 state['label_form_open'] = False
-                answer = finish(f'开始数据标注，本次范围为已导入的 {len(targets)} 个样品。'
-                    '多图默认优先选择剩余未标注图片。核对「处理范围」和「类别来源」后，点「开始自动标注」。'
-                    '创建标签本身不会产生区域标注，请核对区域与类别后确认保存。')
+                answer = finish(f'本批共 {len(targets)} 张图片。请进入工作台点选或编辑区域，核对类别后保存。'
+                    '如需批量生成轮廓，也可以在对话里预览自动标注方案。')
                 yield answer[0], {**answer[1], 'annotation_target_cube_ids': targets,
                                   'reply_status': 'needs_input', 'task_result': 'needs_input'}
                 return
@@ -659,7 +680,6 @@ class DatasetIntake:
                             or snapshot(pair['data_path']) != pair['data_snapshot']):
                         raise DataError('SOURCE_CHANGED', '配对预览后来源发生变化，请重新检查标注路径')
                 records = self.import_images(state, check, lambda: self.save(sid, state))
-                self.remember(machine, records, row['id'])
                 self.save(sid, state)
                 yield step('datasets.import', {'status': 'imported', 'dataset_count': len(records)})
                 indexed = {os.path.normcase(str(Path(r.dataset.header_path).resolve())): r for r in records}
@@ -684,7 +704,7 @@ class DatasetIntake:
                 state['stage'] = 'imported'
                 yield finish(f"已登记 {len(state['imported_ids'])} 个数据集，其中 {len(state['ready_ids'])} 个具备可用标注。"
                     + ('请查看接入异常，按提示补齐标签或修正原图后点击“重新接入标注”。' if state['annotation_retry'] else
-                       '可在对话中配置预处理与训练。其余样品可补充标注。'))
+                       '可在对话中配置预处理与训练。其余样品可补充标注。'), imported=records)
                 return
             if action == '选择导入方式':
                 mode = choice if command is None else {'未标注': 'unlabeled', '已有标注': 'labeled'}.get(command[3])
@@ -700,6 +720,10 @@ class DatasetIntake:
                 choice = mode
             if choice:
                 state['mode'] = choice
+            from .mapping_tools import INTENT
+            intent = PATHS.sub(' ', content).strip()
+            if INTENT.search(intent):
+                state['mapping_intent'] = intent[:1000]
             if paths:
                 # Bind every path to the nearest explicit field. A path-only
                 # reply belongs to the field currently being requested.
@@ -731,12 +755,15 @@ class DatasetIntake:
                 yield finish('已收到原图位置，请选择这批数据尚未标注还是已有标注。')
             elif state['mode'] == 'unlabeled':
                 records = self.import_images(state, check, lambda: self.save(sid, state))
-                self.remember(machine, records, row['id'])
                 state['headers'] = [r.dataset.header_path for r in records]
                 state['stage'] = 'imported'
                 self.save(sid, state)
                 yield step('datasets.import', {'status': 'imported', 'dataset_count': len(records)})
-                yield finish(f"已登记 {len(records)} 个数据集，异常 {len(state['issues'])} 条。下一步请提供标签名称，再选择超像素分割范围并人工点选标注。")
+                from .mapping_tools import propose
+                note = yield from propose(machine,state,state.pop('mapping_intent',''),check,step)
+                yield finish(f"已登记 {len(records)} 个数据集，异常 {len(state['issues'])} 条。"+
+                             (note or '可按文件夹设置标签或手动创建标签，再开始自动标注。'),
+                             imported=records)
             elif not state['annotations']:
                 state['stage'] = 'need_annotations'
                 yield finish('请选择或输入对应的标注目录或 JSON 文件路径，也可以选择“与原图同目录”。无需先指定训练和测试用途。')
@@ -751,14 +778,13 @@ class DatasetIntake:
                     detail += '。请在画布补标不同的前景类并保存，再点击“配置预处理与训练”'
                 yield finish('暂无法建立训练方案：'+detail+'。', card=bool(state and state['imported_ids']))
                 return
-            if action == 'create_labels':
-                if isinstance(error, DataError) and error.code == 'INVALID_LABEL':
-                    detail = '；'.join(field['message'] for field in error.payload.context.get('fields', [])) or detail
-                yield finish('标签创建未完成：'+detail.rstrip('。 \t\r\n')+'。请调整名称后再提交。')
-                return
             # This local reply is rendered directly; never included in a model
             # prompt. Redact paths nevertheless to keep history summaries safe.
             detail = PATHS.sub('本地文件', detail).rstrip('。 \t\r\n')
-            if state and state['imported_ids']:
-                yield step('datasets.import', {'status': 'imported', 'dataset_count': len(state['imported_ids'])})
+            if action == 'list':
+                yield finish(f"未能刷新数据目录：{detail}。已登记的样品保留。", card=False)
+                return
+            if action == '进入人工标注' and state and state['imported_ids']:
+                yield finish(f"已登记 {len(state['imported_ids'])} 个数据集，未能进入人工标注：{detail}。无需重新导入。")
+                return
             yield finish('数据接入未完成：'+detail+'。请调整路径或重新检查；已完成的样品保留。')

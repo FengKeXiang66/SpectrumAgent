@@ -12,6 +12,7 @@ from test_experiment_conversation import application, machine_for, ScriptedModel
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.agent.state import AgentStore
+from spectrumagent.data import DataError
 from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.preprocess.current import CurrentWorkspace
 
@@ -42,6 +43,136 @@ def session(app):
         assert not model.requests
         return events[-1][1], events
     return sid, send
+
+
+def confirm_project_labels(app, sid, **payload):
+    """Use the active, offline preview and an independent live user message."""
+    from unittest.mock import patch
+    from spectrumagent.agent.annotation_dialogue import live
+
+    service = app.state.agent_sessions
+    service.activate(sid)
+    client = TestClient(app, headers={'Authorization': 'Bearer '+app.state.testing_identity.token})
+
+    def post(body):
+        response = client.post(f'/api/v1/agent/sessions/{sid}/messages',
+                               json={**body, 'request_id': str(uuid4())})
+        assert response.status_code == 200, response.text
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+        assert events[-1]['reply_status'] == 'replied', events
+        return events
+
+    def labels():
+        with connect_database(service.database) as db:
+            return db.execute('SELECT id,name FROM label ORDER BY id').fetchall()
+
+    with patch.object(app.state, 'agent_llm_factory', lambda owner: None):
+        before = labels()
+        post(payload)
+        preview = live(service, sid)['annotation_card']
+        assert preview and preview['kind'] == 'labels' and before == labels()
+        events = post({'content': '确认创建标签 #'+preview['review_ref']})
+        assert any(row.get('tool') == 'annotation.review' and row['status'] == 'ok'
+                   and row['result_summary']['stage'] == 'completed' for row in events), events
+        return events
+
+
+def seed_roi_labels(app):
+    from spectrumagent.annotation.labels import LabelStore
+    database = app.state.experiments.paths.database
+    with connect_database(database) as db:
+        project = projects.current(db)
+    assert len(LabelStore(database).ensure_names(project, ['pe', 'pet'])) == 2
+
+
+def test_large_unlabeled_intake_lists_and_opens_entire_batch(application, tmp_path):
+    images, _ = source(tmp_path, 551)
+    sid, send = session(application)
+    store = AgentStore(application.state.experiments.paths.database)
+    reply, _ = send(f'导入 "{images}"')
+    choice = f'选择导入方式 {reply["data_intake"]["id"]} 未标注'
+    store.save_context(sid, {'last_imported_cube_ids': [str(uuid4())]})
+    reply, _ = send(choice)
+    assert reply['data_intake']['stage'] == 'imported', reply['content']
+    assert reply['data_intake']['imported_count'] == 551
+    state = application.state.agent_tools.data_intake.read(sid)
+    assert len(set(state['imported_ids'])) == 551 and not state['issues']
+    context = store.context(sid)
+    assert 'last_imported_cube_ids' not in context
+    assert context['catalogs']['dataset']['count'] == 551
+    assert context['catalogs']['dataset']['truncated']
+    assert '目录未更新' not in reply['content']
+    assert [s['tool'] for s in store.steps(sid)] == ['datasets.import']
+    send(choice)
+    assert [s['tool'] for s in store.steps(sid)] == ['datasets.import']
+    reply, _ = send('查看已导入的数据')
+    assert '已登记 551 个数据集' in reply['content'] and 'D551 · ' in reply['content']
+    reply, _ = send('进入人工标注')
+    assert reply['annotation_target_cube_ids'] == state['imported_ids']
+    assert store.context(sid)['annotation_pending_target']['member_count'] == 551
+    assert len(store.session(sid)['context_json'].encode()) <= 65536
+
+    # Old releases persisted every successful ID but failed before setting
+    # headers or stage. The existing session can use those IDs without a rescan.
+    restored, resume = session(application)
+    state.pop('headers')
+    state['stage'] = 'choose_mode'
+    application.state.agent_tools.data_intake.save(restored, state)
+    reply, _ = resume('进入人工标注')
+    assert reply['data_intake']['stage'] == 'imported'
+    assert reply['annotation_target_cube_ids'] == state['imported_ids']
+    assert not store.steps(restored)
+
+
+@pytest.mark.parametrize('labeled', [False, True])
+def test_context_failure_after_registration_preserves_completion(application, tmp_path, monkeypatch, labeled):
+    images, annotations = source(tmp_path)
+    sid, send = session(application)
+    intake = application.state.agent_tools.data_intake
+    store = AgentStore(intake.database)
+    if labeled:
+        seed_roi_labels(application)
+        reply, _ = send(f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"')
+        command = f'使用已配对标注 {reply["data_intake"]["id"]}'
+    else:
+        command = f'导入未标注原图 "{images}"'
+
+    def unavailable(*args):
+        raise DataError('AGENT_CONTEXT_LIMIT', '任务上下文过大')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AgentStore, 'save_context', unavailable)
+        reply, _ = send(command)
+        assert '目录未更新' in reply['content'] and '数据接入未完成' not in reply['content']
+        assert reply['data_intake']['stage'] == intake.read(sid)['stage'] == 'imported'
+        assert reply['data_intake']['ready_count'] == (2 if labeled else 0)
+        reply, _ = send('进入人工标注')
+        assert '未能进入人工标注' in reply['content']
+    assert [s['tool'] for s in store.steps(sid)].count('datasets.import') == 1
+    reply, _ = send('进入人工标注')
+    assert reply['annotation_target_cube_ids'] == intake.read(sid)['imported_ids']
+
+
+def test_catalog_pages_bound_multibyte_names_and_preserve_other_context(application):
+    from spectrumagent.agent import context as memory
+    sid, _ = session(application)
+    store = AgentStore(application.state.experiments.paths.database)
+    prior = {'recipe_version_id': str(uuid4()), 'notes': '原有内容' * 3000}
+    state = prior.copy()
+    for offset in range(0, 600, 100):
+        page = dict(dataset_count=600, offset=offset, page_count=100)
+        for i in range(offset + 1, offset + 101):
+            page.update({f'dataset_{i}_id': str(uuid4()), f'dataset_{i}_name': '样品' * 75 + str(i)})
+        state = memory.observe(state, 'datasets.list', {}, page, round_id=str(uuid4()))
+        store.save_context(sid, state)
+        state = store.context(sid)
+        assert prior.items() <= state.items()
+        rows = state['dataset_catalog']
+        assert rows[0]['ref'] == f'D{offset + 1}'
+        assert [r['id'] for r in rows] == [r['id'] for r in state['catalogs']['dataset']['items']]
+    with pytest.raises(DataError) as error:
+        store.save_context(sid, {'notes': '大' * 22000})
+    assert error.value.code == 'AGENT_CONTEXT_LIMIT'
 
 
 def test_single_raw_data_directory_opens_intake_choice(application, tmp_path):
@@ -180,7 +311,7 @@ def test_training_prerequisite_keeps_failed_intake_out_of_reply(application, tmp
 def test_external_annotations_reach_preprocessing_without_superpixels(application, tmp_path, monkeypatch):
     images, annotations = source(tmp_path)
     sid, send = session(application)
-    send('创建标签：pe、pet')
+    seed_roi_labels(application)
     reply, _ = send(f'导入带标注的数据，原图 "{images}"')
     assert reply['data_intake']['stage'] == 'need_annotations'
     assert '训练原图' not in reply['content']
@@ -239,7 +370,7 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     duplicate = json.loads((annotations / 'plastic1.json').read_text())
     (annotations / 'duplicate.json').write_text(json.dumps(duplicate))
     _, send = session(application)
-    send('创建标签：pe、pet')
+    seed_roi_labels(application)
     reply, _ = send(f'导入 "{images}"')
     intake = reply['data_intake']['id']
     send(f'选择导入方式 {intake} 已有标注')
@@ -264,7 +395,7 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
 def test_source_changes_and_existing_manual_edits_are_not_overwritten(application, tmp_path):
     images, annotations = source(tmp_path, 1)
     _, send = session(application)
-    send('创建标签：pe、pet')
+    seed_roi_labels(application)
     reply, _ = send(f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"')
     intake = reply['data_intake']['id']
     annotation = annotations / 'plastic0.json'
@@ -353,7 +484,7 @@ def test_labelme_relocation_and_annotation_dimension_errors(application, tmp_pat
     doc = json.loads(bad.read_text()); doc['imageWidth'] = 123
     bad.write_text(json.dumps(doc))
     _, send = session(application)
-    send('创建标签：pe、pet')
+    seed_roi_labels(application)
     reply, _ = send(f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"')
     card = reply['data_intake']
     assert card['paired_count'] == 1 and card['issue_count'] == 1
@@ -365,7 +496,7 @@ def test_bad_unmatched_header_does_not_block_valid_pairs_or_widen_preview(applic
     images, annotations = source(tmp_path, 2)
     (images / 'plastic1.hdr').write_text('not an ENVI header')
     _, send = session(application)
-    send('创建标签：pe、pet')
+    seed_roi_labels(application)
     reply, _ = send(f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"')
     card = reply['data_intake']
     assert card['paired_count'] == 1 and card['issue_count'] == 1
@@ -387,8 +518,8 @@ def test_roi_requires_chat_labels_and_retry_matches_case(application, tmp_path):
     with connect_database(application.state.experiments.paths.database) as db:
         assert db.execute('SELECT count(*) FROM label').fetchone()[0] == 0
         assert db.execute('SELECT count(*) FROM annotation_version').fetchone()[0] == 0
-    reply, _ = send('创建标签：PE、PET')
-    assert len(reply['data_intake']['labels']) == 2
+    confirm_project_labels(application, owner, content='创建标签：PE、PET')
+    assert len(application.state.agent_tools.data_intake.read(owner)['labels']) == 2
     reply, _ = send(f'使用已配对标注 {intake}')
     assert reply['data_intake']['ready_count'] == 2, application.state.agent_tools.data_intake.read(owner)['issues']
     assert not reply['data_intake']['annotation_retry']
@@ -399,13 +530,14 @@ def test_roi_requires_chat_labels_and_retry_matches_case(application, tmp_path):
 
 def test_create_labels_preserves_roi_preview(application, tmp_path):
     images, annotations = source(tmp_path, 2)
-    _, send = session(application)
+    sid, send = session(application)
     reply, _ = send(f'导入已有标注的数据，原图 "{images}"，标注 "{annotations}"')
     intake = reply['data_intake']['id']
-    reply, _ = send('创建标签：PE、PET')
-    assert reply['data_intake']['id'] == intake
-    assert reply['data_intake']['stage'] == 'review'
-    assert reply['data_intake']['paired_count'] == 2
+    confirm_project_labels(application, sid, content='创建标签：PE、PET')
+    service = application.state.agent_tools.data_intake
+    card = service.card(service.read(sid))
+    assert card['id'] == intake and card['stage'] == 'review'
+    assert card['paired_count'] == 2
     assert application.state.dataset_registry.catalog()['total'] == 0
     reply, _ = send(f'使用已配对标注 {intake}')
     assert reply['data_intake']['ready_count'] == 2
@@ -441,9 +573,10 @@ def test_review_registration_retry_and_explicit_label_button(application, tmp_pa
     assert '登记错误' not in report and '缺少项目标签' in report
     assert '未配对原图' in issue_summary({'issues': [], 'unused':[str(images/'missing.hdr')]})
     def create(names):
-        events = list(machine_for(application, sid, ScriptedModel()).message(ui_action={
-            'kind':'intake_create_labels','intake_id':card['id'],'names':names}))
-        return events[-1][1]['data_intake']
+        confirm_project_labels(application, sid, ui_action={
+            'kind':'intake_create_labels','intake_id':card['id'],'names':names})
+        service = application.state.agent_tools.data_intake
+        return service.card(service.read(sid))
     assert create(['PE', 'PET'])['missing_labels'] == []
     done = send(command)[0]['data_intake']
     assert done['ready_count'] == 6 and not done['issue_count'] and not done['annotation_retry']
@@ -459,7 +592,7 @@ def test_pending_annotation_excluded_from_sampling_and_counts(application, tmp_p
     from spectrumagent.experiments.session_state import _intake
     images, annotations = source(tmp_path)
     sid, send = session(application)
-    send('创建标签：pe、pet')
+    seed_roi_labels(application)
     send(f'导入带标注的数据，原图 "{images}"')
     reply, _ = send(f'标注位置为 "{annotations}"')
     send(f'使用已配对标注 {reply["data_intake"]["id"]}')

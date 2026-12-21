@@ -8,6 +8,7 @@ from uuid import uuid4
 from pydantic import Field, ValidationError
 
 from backend.database import connect_database
+from spectrumagent import projects
 from spectrumagent.projects import current as project_current
 from spectrumagent.data import DataError
 from spectrumagent.modeling.dataset import build_sample_training_set
@@ -16,6 +17,7 @@ from spectrumagent.modeling.regression import PROTOCOL
 from spectrumagent.preprocess.fitted import TRAINING_OPERATORS
 from .tools import ToolInput, Reference, NoArguments
 from .tool_context import owner_session
+from . import regression_admission as admission, step_plan
 
 PREFIX = '提交回归训练方案 '
 TEMPLATE = dict(split_strategy='ks', test_ratio=1/3, cv_strategy='kfold', cv_folds=5,
@@ -25,6 +27,12 @@ FIELDS = ('preprocess_run_ids', 'target_schema_id', *TEMPLATE)
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(',', ':'))
+
+
+def _schema(db, identifier):
+    row = db.execute("SELECT name,unit,project_id,tree_path,config FROM label_schema WHERE id=? AND field_type='continuous'",
+                     (identifier,)).fetchone()
+    return tuple(row) if row else None
 
 
 class PlanPatch(ToolInput):
@@ -68,36 +76,97 @@ class RegressionPlans:
                 revision INTEGER NOT NULL, document TEXT NOT NULL,
                 status TEXT NOT NULL, review TEXT, digest TEXT, run_id TEXT, boot_id TEXT, error TEXT)''')
 
-    def has_editable(self, sid):
+    def has_active(self, sid, *, editable_only=False):
         with connect_database(self.database) as db:
-            return db.execute(
-                "SELECT 1 FROM agent_regression_plan WHERE session_id=? "
-                "AND status IN ('draft','reviewed')", (sid,),
-            ).fetchone() is not None
+            row = db.execute(
+                "SELECT status FROM agent_regression_plan WHERE session_id=? "
+                "AND status IN ('draft','reviewed','running','failed','interrupted')", (sid,),
+            ).fetchone()
+            return row is not None and (not editable_only or row[0] in ('draft', 'reviewed'))
 
-    def _read(self, sid):
+    def claimed_run(self, sid):
+        """Read a receipt identity without triggering recovery or loading a model."""
         with connect_database(self.database) as db:
-            db.row_factory = sqlite3.Row
-            row = db.execute('SELECT * FROM agent_regression_plan WHERE session_id=?', (sid,)).fetchone()
+            row = db.execute("SELECT run_id FROM agent_regression_plan WHERE session_id=? "
+                             "AND status IN ('running','succeeded')", (sid,)).fetchone()
+            return row[0] if row else None
+
+    @staticmethod
+    def _load(db, sid):
+        db.row_factory = sqlite3.Row
+        row = db.execute('SELECT * FROM agent_regression_plan WHERE session_id=?', (sid,)).fetchone()
         if not row:
             return dict(revision=0, document={}, status='draft', review=None, digest=None, run_id=None, error=None)
         row = dict(row)
         row['document'] = json.loads(row['document'])
         row['review'] = json.loads(row['review']) if row['review'] else None
-        if row['status'] == 'running':
-            with connect_database(self.database) as db:
-                result = db.execute('SELECT status FROM training_run WHERE id=?', (row['run_id'],)).fetchone()
-                status = result[0] if result and result[0] in ('succeeded', 'failed') else None
-                if status is None and row['boot_id'] != self.boot_id:
-                    status = 'interrupted'
-                if status:
-                    db.execute('UPDATE agent_regression_plan SET status=? WHERE session_id=? AND revision=? AND status=\'running\'',
-                               (status, sid, row['revision']))
-                    row['status'] = status
+        return row
+
+    @staticmethod
+    def _evidence(row):
+        return dict(session_id=row['session_id'], revision=row['revision'], review_digest=row['digest'],
+                    document=row['document'], review=row['review'])
+
+    def _run_status(self, db, row):
+        run = db.execute("""SELECT status,task,target_schema_id,preprocess_run_ids,cube_ids,model_params
+                            FROM training_run WHERE id=?""", (row['run_id'],)).fetchone()
+        if not run:
+            return None
+        projects.require(db, 'training', row['run_id'])
+        try:
+            params = json.loads(run['model_params'])
+            matches = (run['task'] == 'regression' and params['training_protocol'] == PROTOCOL
+                       and params['reviewed_plan'] == self._evidence(row)
+                       and run['target_schema_id'] == row['document']['target_schema_id']
+                       and json.loads(run['preprocess_run_ids']) == row['document']['preprocess_run_ids']
+                       and json.loads(run['cube_ids']) == [m['cube_id'] for m in row['review']['values']])
+        except (KeyError, ValueError, TypeError):
+            matches = False
+        if not matches:
+            raise DataError('REGRESSION_PLAN_CONFLICT', '运行记录与本次审阅不一致，请核对原运行。')
+        return run['status']
+
+    def _resolved_status(self, db, row, failure=None):
+        """Project a single claim without mutating the ledger during preflight."""
+        status = row['status']
+        if status in ('draft', 'reviewed'):
+            return status
+        actual = self._run_status(db, row)
+        if status == 'succeeded' and actual != 'succeeded':
+            raise DataError('REGRESSION_PLAN_CONFLICT', '无法核实原成功运行，请核对执行记录。')
+        if actual in ('succeeded', 'failed'):
+            return actual
+        if actual == 'cancelled':
+            return 'interrupted'
+        if actual is None and failure is not None:
+            # This synchronous call has returned without ever inserting a run.
+            return 'failed'
+        if actual is None and status == 'failed':
+            return status
+        return 'interrupted' if row['boot_id'] != self.boot_id else 'running'
+
+    def _reconcile(self, db, row, failure=None):
+        status = self._resolved_status(db, row, failure)
+        if status != row['status']:
+            db.execute("""UPDATE agent_regression_plan SET status=?,error=?
+                       WHERE session_id=? AND revision=? AND digest=? AND run_id=? AND status=?""",
+                       (status, failure if status == 'failed' else None, row['session_id'],
+                        row['revision'], row['digest'], row['run_id'], row['status']))
+            row = self._load(db, row['session_id'])
+        return row
+
+    def _read(self, sid):
+        with connect_database(self.database) as db:
+            row = self._load(db, sid)
+            if self._resolved_status(db, row) != row['status']:
+                db.execute('BEGIN IMMEDIATE')
+                row = self._reconcile(db, self._load(db, sid))
         return row
 
     def summary(self, sid):
-        row = self._read(sid)
+        return self._summary(self._read(sid))
+
+    def _summary(self, row):
         out = dict(regression_plan=True, revision=row['revision'], plan_status=row['status'],
                    member_count=len(row['document'].get('preprocess_run_ids') or []),
                    training_protocol=PROTOCOL, review_digest=row['digest'], run_id=row['run_id'])
@@ -183,7 +252,9 @@ class RegressionPlans:
         if maximum < 1 or args.n_components is not None and args.n_components > maximum:
             raise DataError('INVALID_LV', 'LV 超出内层训练样品数或原始特征数，请调小上限或固定 LV')
         with connect_database(self.database) as db:
-            schema = db.execute('SELECT name,unit,project_id,tree_path,config FROM label_schema WHERE id=?', (args.target_schema_id,)).fetchone()
+            schema = _schema(db, args.target_schema_id)
+            if not schema:
+                raise DataError('REGRESSION_INPUT_CHANGED', '连续量字段已变化，请重新审阅')
         evidence = dict(document=document, raw=data['X_raw'].tolist(), y=data['y'].tolist(),
                         wavelengths=data['wavelengths'].tolist(), members=data['meta']['cubes'], pipeline=pipeline, schema=list(schema))
         digest = hashlib.sha256(encode(evidence).encode()).hexdigest()
@@ -208,41 +279,128 @@ class RegressionPlans:
             raise DataError('REGRESSION_PLAN_CONFLICT', '审阅过程中方案已变化，请刷新')
         return self.summary(sid)
 
-    def execute(self, sid, args):
-        row = self._read(sid)
+    def preflight_in(self, db, sid, args, *, numerical=None, expected=admission.UNBOUND):
+        request = admission.require_session(db, sid)
+        if numerical is not None:
+            admission.require_numerical(db, sid, request, numerical, args)
+        row = self._load(db, sid)
         if row['revision'] != args.expected_revision or row['digest'] != args.review_digest:
             raise DataError('REGRESSION_PLAN_CONFLICT', '确认不属于当前方案，请重新审阅')
-        if row['status'] in ('running', 'succeeded'):
-            return self.summary(sid)
-        if row['status'] != 'reviewed':
+        row['status'] = self._resolved_status(db, row)
+        if row['status'] not in ('reviewed', 'running', 'succeeded') or not row['review']:
             raise DataError('REGRESSION_REVIEW_REQUIRED', '请先重新审阅当前方案，再确认执行')
-        try:
-            parameters, data, digest, review = self._prepare(row['document'])
-        except DataError:
-            with connect_database(self.database) as db:
-                db.execute("UPDATE agent_regression_plan SET status='draft',review=NULL,digest=NULL WHERE session_id=? AND revision=? AND status='reviewed'", (sid, args.expected_revision))
-            raise
-        if digest != args.review_digest:
-            with connect_database(self.database) as db:
-                db.execute("UPDATE agent_regression_plan SET status='draft',review=NULL,digest=NULL WHERE session_id=? AND revision=? AND status='reviewed'", (sid, args.expected_revision))
-            raise DataError('REGRESSION_INPUT_CHANGED', '数据、标注、配方或测量值已变化，请重新审阅')
-        identifier = str(uuid4())
+        if row['status'] != 'reviewed':
+            if not row['run_id']:
+                raise DataError('REGRESSION_PLAN_CONFLICT', '请核对当前方案的执行记录')
+            return row, None, None
+        record = admission.released_step(db, sid, request, expected)
+        projects.check_document(db, row['document'])
+        return row, record, _schema(db, row['document']['target_schema_id'])
+
+    def preflight(self, sid, args, *, numerical=None):
         with connect_database(self.database) as db:
-            changed = db.execute("UPDATE agent_regression_plan SET status='running',run_id=?,boot_id=?,error=NULL WHERE session_id=? AND revision=? AND status='reviewed' AND digest=?",
-                                 (identifier, self.boot_id, sid, args.expected_revision, digest)).rowcount
-        if not changed:
-            # Another submission already claimed this exact revision.
-            return self.summary(sid)
+            db.execute('BEGIN')
+            return self.preflight_in(db, sid, args, numerical=numerical)
+
+    @staticmethod
+    def _inputs_current(db, document, data, schema):
+        # Recheck mutable SQLite facts only. Spectra and files were verified
+        # outside the write transaction and the fit uses that exact snapshot.
+        from spectrumagent.preprocess.current import is_current_run
+        if not schema or _schema(db, document['target_schema_id']) != schema:
+            return False
+        project = project_current(db)
+        for identifier, member, value in zip(data['preprocess_run_ids'], data['meta']['cubes'], data['y']):
+            run = db.execute('SELECT * FROM preprocess_run WHERE id=?', (identifier,)).fetchone()
+            if (not run or run['status'] != 'succeeded' or not is_current_run(db, run)
+                    or any(run[k] != member[k] for k in ('cube_id', 'annotation_version_id', 'recipe_version_id', 'input_fingerprint'))):
+                return False
+            target = db.execute('SELECT value FROM sample_target WHERE cube_id=? AND schema_id=? AND project_id=?',
+                                (member['cube_id'], document['target_schema_id'], project)).fetchone()
+            if not target or target[0] != value:
+                return False
+        return True
+
+    def _claim(self, sid, args, snapshot, prepared, *, numerical=None):
+        row, record, schema = snapshot
+        with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            current, _, _ = self.preflight_in(db, sid, args, numerical=numerical, expected=record)
+            if current['status'] != 'reviewed':
+                return current['run_id'], False
+            if current != row:
+                raise DataError('REGRESSION_PLAN_CONFLICT', '审阅内容已变化，请重新核对')
+            if isinstance(prepared, DataError):
+                invalid = prepared
+            else:
+                _, data, digest, review = prepared
+                invalid = None
+                if (digest != args.review_digest or review != row['review']
+                        or not self._inputs_current(db, row['document'], data, schema)):
+                    invalid = DataError('REGRESSION_INPUT_CHANGED', '数据、标注、配方或测量值已变化，请重新审阅')
+            if invalid is None:
+                identifier = str(uuid4())
+                changed = db.execute("UPDATE agent_regression_plan SET status='running',run_id=?,boot_id=?,error=NULL "
+                                     "WHERE session_id=? AND revision=? AND status='reviewed' AND digest=?",
+                                     (identifier, self.boot_id, sid, args.expected_revision, args.review_digest)).rowcount
+                if not changed:
+                    raise DataError('REGRESSION_PLAN_CONFLICT', '未能领取本次审阅，请刷新后核对。')
+                return identifier, True
+            db.execute("UPDATE agent_regression_plan SET status='draft',review=NULL,digest=NULL WHERE session_id=?",
+                       (sid,))
+        # Commit only an actual input invalidation. Plan conflicts never clear a review.
+        raise invalid
+
+    def execute(self, sid, args, *, numerical=None):
+        snapshot = self.preflight(sid, args, numerical=numerical)
+        row = snapshot[0]
+        if row['status'] != 'reviewed':
+            return self._receipt(sid, args, row['run_id'])
         try:
-            evidence = dict(session_id=sid, revision=args.expected_revision, review_digest=digest,
-                            document=row['document'], review=review)
-            self.training.regress(**parameters.model_dump(), _prepared_data=data, _run_id=identifier, _plan_evidence=evidence)
+            prepared = self._prepare(row['document'])
+        except DataError as error:
+            if error.code == 'PLAN_STEP_BOUNDARY':
+                raise
+            prepared = error
+        identifier, acquired = self._claim(sid, args, snapshot, prepared, numerical=numerical)
+        if not acquired:
+            return self._receipt(sid, args, identifier)
+        parameters, data, _, _ = prepared
+        try:
+            self.training.regress(**parameters.model_dump(), _prepared_data=data, _run_id=identifier,
+                                  _plan_evidence=self._evidence(row))
         except BaseException as error:
             detail = error.payload.detail if isinstance(error, DataError) else '训练未完成，请核对运行记录后重新审阅'
-            with connect_database(self.database) as db:
-                db.execute("UPDATE agent_regression_plan SET status='failed',error=? WHERE session_id=? AND run_id=?", (detail, sid, identifier))
+            try:
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    current = self._load(db, sid)
+                    if (current['status'] == 'running' and current['run_id'] == identifier
+                            and current['revision'] == args.expected_revision and current['digest'] == args.review_digest):
+                        self._reconcile(db, current, detail)
+            except (sqlite3.Error, DataError):
+                # Leave an unverifiable claim for the next read. Preserve the
+                # original exception, including cooperative cancellation.
+                pass
             raise
-        return self.summary(sid)
+        result = self._receipt(sid, args, identifier)
+        request = step_plan.current_request(sid)
+        if request is not None and result['run_id'] == identifier and result['plan_status'] == 'succeeded':
+            request.completed_run = identifier
+        return result
+
+    def _receipt(self, sid, args, identifier):
+        with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            admission.require_session(db, sid)
+            row = self._load(db, sid)
+            if (row['revision'] != args.expected_revision or row['digest'] != args.review_digest
+                    or not row['review'] or row['run_id'] != identifier):
+                raise DataError('REGRESSION_PLAN_CONFLICT', '原确认对应的执行记录已变化，请重新核对')
+            row = self._reconcile(db, row)
+        if row['status'] not in ('running', 'succeeded'):
+            raise DataError('REGRESSION_PLAN_CONFLICT', '未找到该确认对应的执行记录，请重新核对')
+        return self._summary(row)
 
 
 def register(tools, **services):
@@ -254,10 +412,12 @@ def register(tools, **services):
         ('modeling.regression_plan_review', PlanReview, '核对完整方案及实际样品、测量值、配方和划分，不拟合；返回确认摘要的指纹', plans.review),
         ('modeling.regression_plan_execute', PlanExecute, '执行已审阅的当前回归方案；需要用户确认，变化时拒绝，重复提交复用已有运行', plans.execute),
     ):
-        def handler(args, method=method):
+        def handler(args, method=method, name=name):
             sid = owner_session.get()
             if not sid:
                 raise DataError('DRAFT_OWNER_REQUIRED', '需要当前会话')
+            if name == admission.EXECUTE:
+                return method(sid, args, numerical=name)
             return method(sid, args)
         tools.register(name, schema, description, handler)
 
@@ -271,6 +431,15 @@ def route(machine, content):
 def generate(machine, payload):
     sid, store = machine.session_id, machine.store
     row = store.new_round(sid, '在对话中配置或确认回归训练方案', [], 'running')
+    try:
+        yield from _form(machine, row, payload)
+    except BaseException:
+        store.cancel_running(row['id'])
+        raise
+
+
+def _form(machine, row, payload):
+    sid, store = machine.session_id, machine.store
     command = None
     try:
         if len(payload.encode()) > 65536:
@@ -298,7 +467,10 @@ def generate(machine, payload):
             args = PlanExecute(expected_revision=command.expected_revision, review_digest=command.review_digest)
             # This exact command is emitted by the explicit review/confirm button;
             # model-originated executions instead use the ordinary numerical check.
-            result = plans.execute(sid, args)
+            try:
+                result = plans.execute(sid, args)
+            except (OSError, RuntimeError, sqlite3.Error) as error:
+                raise DataError('REGRESSION_RECEIPT_UNAVAILABLE', '请刷新方案卡核对原运行状态，不会自动重训。') from error
             answer = '回归训练已完成，报告如下。可继续在对话中登记模型并进行推理。' if result['plan_status'] == 'succeeded' else '本方案已受理，请刷新方案卡核对运行状态。'
         result['form_id'] = command.form_id
         event = store.add_step(row, 'modeling.regression_form', {}, 'ok', result, 0)

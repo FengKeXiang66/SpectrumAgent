@@ -592,25 +592,31 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def local_exchange(session_id: UUIDText, body: LocalExchange, request: Request):
         queries(request, set())
         session_service.scope(session_id)
-        import re
-        from spectrumagent.agent.sessions import canonical
+        from spectrumagent.agent.llm import sensitive
+        from spectrumagent.agent.sessions import canonical, digest
         from spectrumagent.agent.state import _now
-        label = '设置 API KEY（内容已隐藏）' if re.match(r'^设置API\s*KEY为', body.user_input.strip(), re.I) else body.user_input
+        private = sensitive(body.user_input)
+        label = '本地设置（内容已隐藏）' if private else body.user_input
+        hidden = private or sensitive(body.answer)
+        answer = '本地命令内容已隐藏。' if hidden else body.answer
         with connect_database(database) as db:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (session_id,)).fetchone():
                 raise _failure('SESSION_ARCHIVED', '会话已从列表移除', 404)
             user = {'content': label}
             source = 'local:' + body.request_id
-            old = db.execute('SELECT payload_json FROM agent_session_event WHERE session_id=? AND source_key=?', (session_id, source+':user')).fetchone()
-            if old and old[0] != canonical(user):
+            # Different local commands can have the same redacted label.
+            key = source + ':user' + (':' + digest(body.model_dump()) if hidden else '')
+            old = db.execute('SELECT payload_json,source_key FROM agent_session_event WHERE session_id=? AND request_id=? AND kind=?',
+                             (session_id, body.request_id, 'user')).fetchone()
+            if old and (old[0] != canonical(user) or old[1] != key):
                 raise _failure('REQUEST_ID_CONFLICT', '请求编号已用于不同消息', 409)
-            history._append(db, session_id, 'user', user, body.request_id, source_key=source+':user')
+            history._append(db, session_id, 'user', user, body.request_id, source_key=key)
             if body.view_kind:
                 history._append(db, session_id, 'step', {'seq': 1, 'tool': 'ui.local', 'status': 'ok',
                     'result_summary': {'view_kind': body.view_kind}}, body.request_id, source_key=source+':step')
-            payload = {'code': 'LOCAL_COMMAND_FAILED', 'detail': body.answer} if body.failed else {
-                'content': body.answer, 'step_count': 0, 'request_status': 'finished', 'reply_status': 'replied'}
+            payload = {'code': 'LOCAL_COMMAND_FAILED', 'detail': answer} if body.failed else {
+                'content': answer, 'step_count': 0, 'request_status': 'finished', 'reply_status': 'replied'}
             history._append(db, session_id, 'error' if body.failed else 'done', payload, body.request_id, source_key=source+':answer')
             db.execute('UPDATE agent_session SET updated_at=? WHERE id=?', (_now(), session_id))
             db.execute("UPDATE agent_session SET title=? WHERE id=? AND title=''", (label[:80], session_id))
@@ -642,17 +648,39 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         queries(request, {'kind','dataset_version_id','limit','cursor'})
         return session_service.list(kind=kind,dataset_version_id=dataset_version_id,limit=limit,cursor=cursor)
 
+    def session_projection(session_id,result):
+        from spectrumagent.agent.annotation_dialogue import live
+        result.update(live(session_service,session_id))
+        intake = getattr(tools(),'data_intake',None)
+        if intake and session_service.active_session == session_id:
+            state = intake.read(session_id)
+            if state:
+                result['current_intake'] = intake.card(state)
+        result['effective_tool_count']=len(scoped(session_id).snapshot())
+        return result
+
     @router.get('/sessions/{session_id}', responses={200: {'model': SessionWorkflowResponse}})
     def get_session(session_id: UUIDText, request: Request):
         queries(request,set())
-        result=session_service.detail(session_id)
-        result['effective_tool_count']=len(scoped(session_id).snapshot())
-        return result
+        return session_projection(session_id,session_service.detail(session_id))
+
+    @router.get('/sessions/{session_id}/automatic')
+    def automatic_progress(session_id: UUIDText, request: Request):
+        from spectrumagent.agent.automatic_dialogue import progress
+        queries(request,set())
+        session_service.scope(session_id)
+        return {'automatic_task': progress(session_service,session_id)}
 
     def experiment_active(session_id):
         dialogue = getattr(tools(), 'experiment_dialogue', None)
         return bool(dialogue and (dialogue.tasks.active(session_id) or dialogue.study.has_active(session_id)
                                   or dialogue.inference.service.has_active(session_id)))
+
+    @router.post('/sessions/{session_id}/activate')
+    def activate_session(session_id: UUIDText, request: Request):
+        queries(request,set())
+        session_service.activate(session_id)
+        return {'session_id': session_id}
 
     @router.post('/sessions/{session_id}/archive')
     def archive_session(session_id: UUIDText, request: Request):
@@ -673,9 +701,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     @router.patch('/sessions/{session_id}/selection')
     def select_cube(session_id: UUIDText, body: SessionSelection, request: Request):
         queries(request,set())
-        result=session_service.select(session_id,body.cube_id)
-        result['effective_tool_count']=len(scoped(session_id).snapshot())
-        return result
+        return session_projection(session_id,session_service.select(session_id,body.cube_id))
 
     @router.get('/sessions/{session_id}/requests/{request_id}')
     def request_state(session_id: UUIDText, request_id: UUIDText, request: Request):

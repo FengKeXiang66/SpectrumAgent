@@ -23,6 +23,7 @@ const exportButton=element('导出上次已保存标注');
 const disabled=exportButton.openingElement.attributes.properties.find(attr=>attr.name?.text==='disabled').initializer.expression;
 const hint=element('将导出上次保存的快照').parent;
 const actual=ts.transpileModule(`
+  const pendingSelection=${callback('pendingSelection')};
   const save=${callback('save')};
   const cancelSave=${callback('cancelSave')};
   const completeSave=${callback('completeSave')};
@@ -37,7 +38,8 @@ function workbench({failSave=false}={}){
     let hasSaved=false,busy=false,exportStale=true,path='';
     let intent=null;
     const busyRef={current:false},setIntent=v=>{intent=v},setReviewEpoch=()=>{};
-    const draft=null,onSaved=undefined;
+    const draft=null,selectingBand=false,onSaved=undefined;
+    const canNavigate=()=>false; // This fixture contains a single image.
     const events=[],errors=[],id='cube',hasLabels=true,ready=true,note='',exportFormat='npz';
     const alive={current:true},postSave={current:null};
     const setHasSaved=value=>{hasSaved=value;};
@@ -62,8 +64,10 @@ function workbench({failSave=false}={}){
     ${actual}
     const confirm=async()=>{
       if(!await save())return false;
-      try{const saved=await api.save();await completeSave([{cube_id:id,saved}],true);return true;}
-      catch{return false;}
+      let saved;
+      try{saved=await api.save();}catch(error){if(!failSave)throw error;return false;}
+      await completeSave([{cube_id:id,saved}],true);
+      return true;
     };
     return {save:confirm,undo,exportData,exportDisabled,snapshotHint,events,errors,
       get hasSaved(){return hasSaved;},get path(){return path;}};

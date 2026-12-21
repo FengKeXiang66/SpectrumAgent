@@ -8,6 +8,7 @@ import pytest
 from test_experiment_conversation import AgentStore, application, enable_kit, machine_for, ScriptedModel, tool, wait_task, workspace
 from backend.database import connect_database
 from spectrumagent.agent.tools.experiments import DraftUpdate
+from spectrumagent.annotation.labels import LabelStore
 from spectrumagent.data import DataError
 from spectrumagent.experiments.inputs import image_samples
 from spectrumagent.experiments.study import group_kind
@@ -20,7 +21,13 @@ from test_experiment_study import chat, until
 def imported(app, tmp_path, count=6, *, prepare_training=True):
     images, annotations = source(tmp_path, count)
     owner, send = session(app)
-    send('创建标签：pe、pet')
+    # Training starts from confirmed project labels. Live planning and confirmation
+    # require an active session and a user event, outside this offline fixture.
+    database = app.state.experiments.paths.database
+    with connect_database(database) as db:
+        project = projects.current(db)
+    labels = LabelStore(database).ensure_names(project, ['pe', 'pet'])
+    assert {row['name'] for row in labels} == {'pe', 'pet'}
     reply, _ = send(f'导入 "{images}"')
     intake = reply['data_intake']['id']
     send(f'选择导入方式 {intake} 已有标注')

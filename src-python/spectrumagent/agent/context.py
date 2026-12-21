@@ -6,6 +6,12 @@ the existing local services; this module never derives scientific results.
 from hashlib import sha256
 import re
 
+from .llm import _json
+
+
+CONTEXT_BYTES = 64 * 1024
+DATASET_PREVIEW_LIMIT = 200
+
 
 CANVAS_ANNOTATION_TOOLS = frozenset({
     "annotations.prepare", "annotations.propose", "annotations.apply_candidate",
@@ -44,6 +50,44 @@ def _catalog(state, kind, items, source, round_id):
     entry = {"snapshot_id": digest, "source": source, "round_id": round_id, "items": items}
     history = (history + [{**entry, "items": [dict(item) for item in items]}])[-4:]
     state["catalogs"] = {**state.get("catalogs", {}), kind: {**entry, "history": history}}
+
+
+def _dataset_page(state, rows, count, offset, round_id):
+    """Cache references, never the authoritative membership of an import."""
+    page = rows
+    if offset and rows:
+        previous = {row['index']: row for row in state.get('dataset_catalog', []) if row['index'] <= count}
+        previous.update({row['index']: row for row in rows})
+        rows = sorted(previous.values(), key=lambda row: row['index'])
+
+    # Account for both reference formats, history, and multibyte display names.
+    # Leave space for the next turn's live project summary and annotation target.
+    def fits(catalog):
+        return (len(_json([catalog, state['dataset_catalog']]).encode()) <= CONTEXT_BYTES // 2
+                and len(_json(state).encode()) <= CONTEXT_BYTES - 4096)
+
+    while True:
+        state['dataset_catalog'] = rows
+        _catalog(state, 'dataset', [
+            dict(ordinal=r['index'], id=r['id'], ref=r['ref'], display=r['name'], version=None)
+            for r in rows
+        ], 'datasets.list', round_id)
+        catalog = state['catalogs']['dataset']
+        catalog.update(count=count, truncated=len(rows) < count)
+        if fits(catalog):
+            return
+        catalog['history'] = []
+        if fits(catalog):
+            return
+        if not rows:
+            break
+        # Evict earlier pages before shortening this one. Never renumber D refs.
+        rows = page if len(rows) > len(page) else rows[:len(rows) // 2]
+
+    state.pop('dataset_catalog', None)
+    state['catalogs'].pop('dataset')
+    if not state['catalogs']:
+        state.pop('catalogs')
 
 
 def upgrade_context(state):
@@ -143,7 +187,8 @@ def resolve_reference(state, content, last_tool, *, recent_round_ids=None):
         if not items:                                         # ③ 刚列过且确实为空
             return kind, None, {"reason": "not_found"}
         item = next((item for item in items if item["ordinal"] == index), None)
-        return (kind, item, None) if item else (kind, None, {"reason": "only_one" if len(items) == 1 else "not_found"})
+        only_one = len(items) == 1 and not catalog.get('truncated')
+        return (kind, item, None) if item else (kind, None, {"reason": "only_one" if only_one else "not_found"})
     explicit = _UUID.search(content)
     prefix = re.search(r"前缀[：:\s]*([a-fA-F0-9]{3,36})", content) or _SHORT_ID.search(content)
     value = explicit[0] if explicit else prefix[1] if prefix else None
@@ -377,11 +422,32 @@ def remember_user(state, content, workspace=None, last_tool=None, *, recent_roun
 def observe(state, tool, arguments, result, round_id=None):
     """Only validated service results advance business state."""
     state = dict(state)
-    if tool == 'workspace.save_annotation' and result.get('status') == 'saved':
-        state['annotation_id'] = result['annotation_id']
-        state['next_action'] = 'preprocess'
-        state['stages_done'] = sorted(set(state.get('stages_done') or ()) | {'annotation','save'})
-        state.pop('save_requested',None)
+    if tool in ('automatic.task','annotation.review') and result.get('kind')=='automatic' and result.get('receipt_ref'):
+        state['automatic_task'] = {k:result[k] for k in ('stage','receipt_ref','total','ready','failed','empty') if k in result}
+        if result['stage']=='submitted':
+            state.pop('annotation_review',None)
+        return state
+    elif tool in ('mapping.plan','labels.plan','references.catalog','references.plan','references.round','automatic.plan','automatic.task',
+                'annotation.review'):
+        state['annotation_review'] = {k:result[k] for k in
+            ('stage','kind','total','matched','pending','objects','basis_name','receipt_ref','review_ref')
+            if k in result}
+        return state
+    if tool == 'annotations.status_batch' and (arguments.get('scope') or arguments.get('selection_ref')):
+        state.pop('annotation_selection', None)
+        if arguments.get('select') or not state.get('annotation_chosen'):
+            state.pop('annotation_chosen', None)
+            state['annotation_scope_expired'] = True
+        if result.get('selection_ref'):
+            summary = {key:result[key] for key in (
+                'selection_ref','scope','description','total_count','page','page_size','page_count','choice','ambiguous')}
+            state['annotation_selection'] = summary
+            if summary['choice'] and summary['total_count'] and not result.get('browse_only'):
+                state.pop('annotation_scope_expired',None)
+                state['annotation_chosen'] = summary
+        return state
+    if tool == 'workspace.save_annotation':
+        # This tool only opens review. Even a stale receipt cannot grant processing.
         return state
     if tool == 'workspace.preprocess':
         state.pop('recipe_editing',None)
@@ -399,7 +465,8 @@ def observe(state, tool, arguments, result, round_id=None):
         state.pop('recipe_editing',None)
     if tool.startswith('modeling.'):
         # Historical reads/preflight never advance the current training or canvas.
-        if tool in {'modeling.classify','modeling.regress','modeling.training_task'}:
+        if tool in {'modeling.classify','modeling.regress'} or (
+                tool == 'modeling.training_task' and arguments.get('action') == 'continue'):
             state["modeling_status"] = result.get('status', 'unknown') if not result.get('error') else 'failed'
             if result.get('error'):
                 state["last_error"] = result['error']
@@ -436,9 +503,9 @@ def observe(state, tool, arguments, result, round_id=None):
             state['stage'] = 'annotation'
         return state
     if tool == "datasets.list":
-        count = result.get("dataset_count", result.get("count", 0))
+        count = int(result.get("dataset_count", result.get("count", 0)))
         offset = int(result.get('offset', 0))
-        page_count = int(result.get('page_count', min(int(count), 200)))
+        page_count = int(result.get('page_count', min(count, DATASET_PREVIEW_LIMIT)))
         rows = []
         for i in range(offset+1, offset+page_count+1):
             identifier = result.get(f"dataset_{i}_id")
@@ -446,14 +513,8 @@ def observe(state, tool, arguments, result, round_id=None):
                 rows.append({"index": i, "id": identifier,
                              "name": result.get(f"dataset_{i}_name", f"数据 {i}"),
                              "ref": result.get(f"dataset_{i}_ref", f"D{i}")})
-        if offset and rows:
-            previous = {row['index']: row for row in state.get('dataset_catalog', []) if row['index'] <= count}
-            previous.update({row['index']: row for row in rows})
-            rows = sorted(previous.values(), key=lambda row: row['index'])
         if rows or count == 0 or 'offset' in result and offset == 0:
-            state["dataset_catalog"] = rows
-            _catalog(state, "dataset", [{"ordinal": row["index"], "id": row["id"], "ref": row["ref"],
-                     "display": row["name"], "version": None} for row in rows], tool, round_id)
+            _dataset_page(state, rows, count, offset, round_id)
     cube_id = result.get("cube_id") or result.get("dataset_id")
     if tool in {'annotations.context', 'datasets.describe', 'annotations.draft_get'} and not state.get('selected_cube_id'):
         return state  # Inspecting data is not choosing a conversational target.

@@ -11,6 +11,10 @@ test('project creation is outside the current project and deletion requires a re
     const {default: Scope} = await server.ssrLoadModule('/src/components/assistant/SessionScope.tsx');
     const {default: Manager, ProjectDeletionReview} = await server.ssrLoadModule('/src/components/assistant/ProjectManager.tsx');
     const {agent, agentClient} = await server.ssrLoadModule('/src/components/assistant/api.ts');
+    agent.activateSession = async id => {
+      assert.ok(id);
+      return {session_id: id};
+    };
     let session;
     function Probe() {session = useSession({enabled: true, generation: 1}); return null;}
     renderToStaticMarkup(createElement(Probe));
@@ -63,6 +67,10 @@ test('deleting the last project clears chat scope and requires a new project', a
   try {
     const {default: useSession} = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {agent} = await server.ssrLoadModule('/src/components/assistant/api.ts');
+    agent.activateSession = async id => {
+      assert.ok(id);
+      return {session_id: id};
+    };
     const transitions = [];
     let session;
     function Probe() {session = useSession({enabled: true, generation: 1}); return null;}

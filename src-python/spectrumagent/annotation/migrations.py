@@ -171,6 +171,13 @@ def migrate(db):
         PRIMARY KEY(batch_id,cube_id))""")
     db.execute("CREATE INDEX IF NOT EXISTS folder_by_image ON folder_item(cube_id)")
     db.execute("CREATE INDEX IF NOT EXISTS folder_by_label ON folder_item(label_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS folder_mapping(
+        batch_id TEXT PRIMARY KEY REFERENCES folder_batch(id) ON DELETE CASCADE,
+        intake_id TEXT NOT NULL, config TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS folder_expectation(
+        batch_id TEXT NOT NULL REFERENCES folder_mapping(batch_id) ON DELETE CASCADE,
+        cube_id TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(batch_id,cube_id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS expectation_by_cube ON folder_expectation(cube_id)")
     db.execute('''CREATE TRIGGER IF NOT EXISTS folder_label_renamed
         AFTER UPDATE OF name,code ON label WHEN NEW.name<>OLD.name OR NEW.code<>OLD.code BEGIN
         UPDATE folder_item SET same_class=0 WHERE label_id=OLD.id;

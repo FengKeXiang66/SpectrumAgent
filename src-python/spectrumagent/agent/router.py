@@ -2,9 +2,38 @@
 import re
 from spectrumagent.experiments import group_split, pairing, pairing_intake, study, wavelength_proposal
 from spectrumagent.experiments.conversation import PATHS, CONFIRM
+from spectrumagent.experiments.confirmation import TextConfirmation
 from spectrumagent.experiments import inference_dialogue as infer
 from .experiment_flow import generate as experiment
 from .inference_flow import generate as inference
+
+
+def confirmation_command(content):
+    return any(pattern.fullmatch(content.strip()) for pattern in (CONFIRM, infer.CONFIRM, study.CONFIRM))
+
+
+def _confirm(machine, dialogue, content, flow, target, *, implicit=False):
+    # Capture before returning a lazy stream. An empty selection can only
+    # look up a receipt which already existed when the user asked.
+    receipt = dialogue.tasks.reviewed_task(machine.session_id) if flow == 'experiment' and target is None else None
+    selection = TextConfirmation(target, machine.store.pending_candidates if implicit else None, receipt)
+    return _confirmed_stream(machine, dialogue, content, flow, selection)
+
+
+def _confirmed_stream(machine, dialogue, content, flow, selection):
+    # The stream can start much later than direct(). Never resolve the text
+    # against a replacement preview. Each domain also checks its token at claim.
+    owner = machine.session_id
+    if (dialogue.confirmation(owner, flow) != selection.target or
+            selection.pending_candidates and (selection.pending_candidates(owner)
+                                              or dialogue.confirmations(owner) != [selection.target])):
+        from .state import _choose_card
+        yield from _choose_card()
+        return
+    if flow == 'inference':
+        yield from inference(machine, content, confirmation=selection)
+    else:
+        yield from experiment(machine, content, study=flow == 'study', confirmation=selection)
 
 
 def direct(machine, dialogue, content):
@@ -15,11 +44,14 @@ def direct(machine, dialogue, content):
             or wavelength_proposal.CROP.fullmatch(text) and dialogue.can_crop_wavelength(owner)):
         return experiment(machine,content,wavelength_action=True)
     if study.CONFIRM.fullmatch(text):
-        return experiment(machine,content,study=True)
+        return _confirm(machine, dialogue, content, 'study', dialogue.confirmation(owner, 'study'))
     if bare == pairing.TRAIN_COMMAND:
         return experiment(machine,content,paired_training='load')
     train_confirmation, infer_confirmation = CONFIRM.fullmatch(text), infer.CONFIRM.fullmatch(text)
     if (train_confirmation and infer_confirmation) or bare == '确认':
+        if machine.store.pending_candidates(owner):
+            from .state import _choose_card
+            return _choose_card()
         pending = dialogue.confirmations(owner)
         if len(pending) > 1:
             labels = {'experiment': '训练', 'inference': '推理', 'study': '寻优'}
@@ -32,15 +64,11 @@ def direct(machine, dialogue, content):
         if not pending:
             return experiment(machine, content, confirmation_question='当前没有有效的待确认方案。请重新展示要执行的训练或推理方案。')
         target = pending[0]
-        if target[0] == 'inference':
-            return inference(machine,content,confirmation=target)
-        if target[0] == 'study':
-            return experiment(machine,content,study=True)
-        return experiment(machine,content,confirmation=target)
+        return _confirm(machine, dialogue, content, target[0], target, implicit=True)
     if infer_confirmation:
-        return inference(machine, content)
+        return _confirm(machine, dialogue, content, 'inference', dialogue.confirmation(owner, 'inference'))
     if train_confirmation:
-        return experiment(machine,content)
+        return _confirm(machine, dialogue, content, 'experiment', dialogue.confirmation(owner, 'experiment'))
     if pairing.PAGE.fullmatch(text) or pairing.REPLAY.match(text) or bare == pairing.PREPARE_REPLAY:
         return experiment(machine,content,pairing=True)
     if bare.startswith('配对预览') and PATHS.search(text):

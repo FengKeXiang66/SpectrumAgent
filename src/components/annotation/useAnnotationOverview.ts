@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { preparation, preparationRunning, type PreparationJob } from './preparation-api.ts';
 import { describeAnnotationError } from './types.ts';
 import { preparationChanges, readSummaries, type Summary } from './overview.ts';
+import type { CatalogRecord } from '../datasets/types.ts';
 
 export function useAnnotationOverview(ids: string[], detail: string | undefined, paused: boolean,
-    versions: Record<string, number>, refresh: number) {
+    versions: Record<string, number>, refresh: number, records: CatalogRecord[]) {
   const [rows, setRows] = useState<Map<string, Summary>>(new Map());
   const [job, setJob] = useState<PreparationJob | null>(null);
   const [error, setError] = useState('');
@@ -13,6 +14,7 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
   const previous = useRef<PreparationJob | null>(null);
   const dirty = useRef(new Set<string>());
   const known = useRef(new Map<string, number>());
+  const sources = useRef(new Map<string, string>());
   const spectral = useRef(new Set<string>());
   const generation = useRef(refresh);
   const [changes, setChanges] = useState(0);
@@ -32,7 +34,7 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
 
   const anchor = ids[0];
   useEffect(() => {
-    if (!anchor || detail || paused) return;
+    if (!anchor || paused) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
@@ -55,18 +57,20 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
   // page can be read, so do not cancel the whole scan on each progress tick.
   const flush = useRef<() => void>(() => {});
   useEffect(() => {
-    if (detail) {
-      dirty.current.add(detail);
-      // The opened image may be a reference used by other pending images.
-      // Refresh their cheap ledger stamps on return, preserving the tile cache.
-      for (const id of spectral.current) dirty.current.add(id);
-      return;
-    }
+    if (detail) dirty.current.add(detail);
+    else for (const id of spectral.current) dirty.current.add(id);
     if (generation.current !== refresh) {
       known.current.clear();
       generation.current = refresh;
     }
     const scope = new Set(ids);
+    const nextSources = new Map<string,string>();
+    for (const record of records) {
+      const key = JSON.stringify([record.source_path,record.available,record.availability_reason]);
+      nextSources.set(record.id,key);
+      if (sources.current.get(record.id)!==key) dirty.current.add(record.id);
+    }
+    sources.current = nextSources;
     for (const id of ids) {
       if (known.current.get(id) !== (versions[id] ?? 0)) dirty.current.add(id);
     }
@@ -126,7 +130,7 @@ export function useAnnotationOverview(ids: string[], detail: string | undefined,
       // The in-flight page may already have been removed from dirty.
       for (const id of inFlight) dirty.current.add(id);
     };
-  }, [ids, detail, versions, refresh]);
+  }, [ids, detail, versions, refresh, records]);
   useEffect(() => { flush.current(); }, [changes]);
   return { rows, job, receive, loading, error: error || progressError };
 }

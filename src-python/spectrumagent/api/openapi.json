@@ -2143,6 +2143,45 @@
         }
       }
     },
+    "/api/v1/labels/import-tree/mapping": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Folder Mapping",
+        "operationId": "folder_mapping_api_v1_labels_import_tree_mapping_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MappingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/labels/import-tree/preview": {
       "post": {
         "tags": [
@@ -11147,6 +11186,88 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/automatic": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Automatic Progress",
+        "operationId": "automatic_progress_api_v1_agent_sessions__session_id__automatic_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/activate": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Activate Session",
+        "operationId": "activate_session_api_v1_agent_sessions__session_id__activate_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/archive": {
       "post": {
         "tags": [
@@ -13445,6 +13566,9 @@
               },
               {
                 "$ref": "#/components/schemas/PolygonGeometry"
+              },
+              {
+                "$ref": "#/components/schemas/EraserGeometry"
               }
             ],
             "title": "Geometry"
@@ -16730,7 +16854,8 @@
               "adopt",
               "checked",
               "no_target",
-              "discard"
+              "discard",
+              "erase"
             ],
             "title": "Action"
           },
@@ -16741,6 +16866,57 @@
             "type": "array",
             "maxItems": 128,
             "title": "Candidates"
+          },
+          "erase_box": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Erase Box"
+          },
+          "erase_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Erase Key"
+          },
+          "erase_runs": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0.0
+                  },
+                  "type": "array",
+                  "maxItems": 3,
+                  "minItems": 3
+                },
+                "type": "array",
+                "maxItems": 5000,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Erase Runs"
           }
         },
         "additionalProperties": false,
@@ -17422,6 +17598,37 @@
         "additionalProperties": false,
         "type": "object",
         "title": "EmptyTrainingAction"
+      },
+      "EraserGeometry": {
+        "properties": {
+          "erase_runs": {
+            "items": {
+              "items": {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              "type": "array",
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Erase Runs"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "erase_runs",
+          "revision"
+        ],
+        "title": "EraserGeometry"
       },
       "EvaluationRequest": {
         "properties": {
@@ -20175,6 +20382,92 @@
         ],
         "title": "Mapping"
       },
+      "MappingRequest": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "intake_id": {
+            "type": "string",
+            "title": "Intake Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "discover",
+              "suggest",
+              "preview",
+              "edit",
+              "apply"
+            ],
+            "title": "Action"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table"
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet",
+            "default": ""
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": ""
+          },
+          "preview_token": {
+            "type": "string",
+            "title": "Preview Token",
+            "default": ""
+          },
+          "confirm_changes": {
+            "type": "boolean",
+            "title": "Confirm Changes",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "session_id",
+          "intake_id",
+          "action"
+        ],
+        "title": "MappingRequest"
+      },
       "MeanSpectrum": {
         "properties": {
           "id": {
@@ -21339,13 +21632,32 @@
             "anyOf": [
               {
                 "type": "string",
-                "const": "folder_spectral"
+                "enum": [
+                  "folder_spectral",
+                  "expected"
+                ]
               },
               {
                 "type": "null"
               }
             ],
             "title": "Mode"
+          },
+          "material_check": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "check",
+                  "independent"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material Check"
           },
           "request_id": {
             "type": "string",
@@ -22302,7 +22614,8 @@
                 "type": "string",
                 "enum": [
                   "spectral",
-                  "sam"
+                  "sam",
+                  "purify"
                 ]
               },
               {
@@ -23710,6 +24023,18 @@
             "title": "References Available",
             "default": false
           },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
           "single_object": {
             "type": "boolean",
             "title": "Single Object",
@@ -23894,6 +24219,18 @@
             "type": "boolean",
             "title": "Include Suggestions",
             "default": false
+          },
+          "directory_confirmation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Directory Confirmation"
           },
           "batch_ref": {
             "anyOf": [

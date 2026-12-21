@@ -3,9 +3,10 @@
 No draft or MAT implementation lives here. Their schemas are frozen into v1
 now; a missing handler raises TOOL_NOT_IMPLEMENTED after argument validation.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import json
+from types import MappingProxyType
 from typing import Annotated, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -15,7 +16,8 @@ from spectrumagent.projects import current as project_current
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, validation_error, PARAMETER_ERRORS
 from spectrumagent.preprocess.submissions import RESERVED_INPUT_FIELDS
-from ..tool_catalog import CATALOG, ENABLE_KIT, HIDDEN_NAMES, Kit
+from ..local_admin import require_agent_access
+from ..tool_policy import ENABLE_KIT, HIDDEN_NAMES, V2_POLICIES, Kit, ToolPolicy, is_retired
 from .annotations import draft_get, add_region, select_candidates
 
 
@@ -212,6 +214,7 @@ class RegisteredTool:
     human_check: bool = False
     gpu: bool = False
     estimate_ms: int | None = None
+    policy: ToolPolicy | None = None
 
     @property
     def ready(self):
@@ -221,24 +224,54 @@ class RegisteredTool:
 class ToolRegistry:
     def __init__(self):
         self._tools = {}
+        self._assembling = False
         # Compatibility handlers can remain executable for frozen old sessions
         # while absent from every new model-facing catalogue.
         self.hidden_names = set()
 
     def register(self, name, arguments, description, handler=None, *, human_check=False, gpu=False, estimate_ms=None):
+        require_agent_access((name,))
+        if not self._assembling and is_retired(name):
+            raise ValueError(f"retired tool: {name}")
+        if isinstance(self._tools, MappingProxyType):
+            raise ValueError(f"published v2 catalogue is closed: {name}")
         if name in self._tools:
-            raise ValueError("duplicate tool")
+            raise ValueError(f"duplicate tool: {name}")
         adapter = TypeAdapter(arguments)
         validate_schema(adapter.json_schema())
         self._tools[name] = RegisteredTool(name, description, adapter, handler, human_check, gpu, estimate_ms)
 
+    def _bind_v2(self, *, complete, require_ready):
+        """Bind only the final registrations. Partial builds may omit whole services."""
+        missing = self._tools.keys() - V2_POLICIES.keys()
+        orphaned = V2_POLICIES.keys() - self._tools.keys() if complete else set()
+        if missing or orphaned:
+            raise ValueError(f"v2 missing policies: {sorted(missing)}, orphan policies: {sorted(orphaned)}")
+        bound = {}
+        for name, tool in self._tools.items():
+            policy = V2_POLICIES[name]
+            if name != tool.name or name != policy.name:
+                raise ValueError(f"v2 tool identity mismatch: {name}")
+            if require_ready and not callable(tool.handler):
+                raise ValueError(f"v2 handler unavailable: {name}")
+            if tool.human_check and not policy.human_check:
+                raise ValueError(f"undeclared human check: {name}")
+            bound[name] = replace(tool, policy=policy, human_check=policy.human_check)
+        self._tools = MappingProxyType(bound)
+        self.hidden_names = HIDDEN_NAMES
+
     def resolve(self, name):
+        require_agent_access((name,))
+        if self._assembling:
+            raise RuntimeError("tool catalogue is still being assembled")
         try:
             return self._tools[name]
         except KeyError:
             raise DataError("TOOL_NOT_FOUND", "工具未注册") from None
 
     def snapshot(self):
+        if self._assembling:
+            raise RuntimeError("tool catalogue is still being assembled")
         return [{"type": "function", "function": {"name": tool.name, "description": tool.description,
                  "parameters": _parameters(tool.adapter)}} for tool in self._tools.values()
                 if tool.name not in self.hidden_names]
@@ -320,13 +353,17 @@ def check_run_error(row,completed_count=0):
 
 
 def build_registry(*, datasets=None, runner=None, comparison=None, database=None, sessions=None, diffusion=None, catalogue_version=1, batch_prepare=None,
+                   require_complete_v2=False,
                    training=None, models=None, inferences=None, versions=None, engine=None,
                    recycle=None, training_sets=None, paths=None, experiments=None):
     """Bind available services without constructing engines or making requests."""
     registry = ToolRegistry()
     if catalogue_version not in (1, 2):
         raise ValueError("unsupported tool catalogue version")
+    if require_complete_v2 and catalogue_version != 2:
+        raise ValueError("application requires the v2 tool catalogue")
     registry.catalogue_version = catalogue_version
+    registry._assembling = True
 
     def list_datasets(arguments):
         with connect_database(datasets.database) as db:
@@ -389,7 +426,6 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
                       (lambda arguments: export(sessions, arguments)) if sessions is not None else None, estimate_ms=650)
     registry.register("settings.llm_get", NoArguments, "LLM 设置（无 key）", settings if database is not None else None)
     if catalogue_version == 2:
-        registry.hidden_names.update(HIDDEN_NAMES)
         registry.register(ENABLE_KIT, EnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
                           lambda arguments: {"kit": arguments.kit, "enabled": True})
         from .workflows import register_workflows
@@ -400,8 +436,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         from .modeling import register_modeling_tools
         register_modeling_tools(registry, training=training, models=models, inferences=inferences,
                                 versions=versions, database=database, datasets=datasets, engine=engine)
-        # Everything-operable layer: import, deletion, recipe composition, modeling
-        # writes, training sets, settings. Paths and secrets stay server-side.
+        # Import, deletion impact preview, recipe composition and modeling.
         from .operations import register_operations
         register_operations(registry, datasets=datasets, recycle=recycle, runner=runner, models=models,
                             inferences=inferences, training_sets=training_sets, paths=paths, database=database)
@@ -429,8 +464,10 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         # Empty controlled registry. N03/N04/N05 register real fields in trusted startup code.
         registry.clarification_drafts = DraftService(database)
     if catalogue_version == 2:
-        # Service-less registries may be partial. Validate after obsolete tools are removed.
-        unknown = registry._tools.keys() - CATALOG.keys()
-        if unknown:
-            raise ValueError(f'Undeclared tools: {sorted(unknown)}')
+        # These dependencies determine which registration blocks run. Optional
+        # runtime services can affect readiness without changing membership.
+        complete = all(service is not None for service in
+                       (experiments, sessions, runner, datasets, paths, training))
+        registry._bind_v2(complete=require_complete_v2 or complete, require_ready=require_complete_v2)
+    registry._assembling = False
     return registry

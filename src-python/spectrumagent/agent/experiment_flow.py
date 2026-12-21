@@ -263,11 +263,15 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         started = perf_counter_ns()
         try:
             if kind == 'experiment_confirm':
-                result = dialogue.tasks.submit_action(session, row['turn_id'], revision=ui_action.get('revision'),
+                result = dialogue.tasks.submit_action(session, row['turn_id'], confirmation=confirmation,
+                                                      revision=ui_action.get('revision'),
                                                       review_token=ui_action.get('review_token'))
             else:
                 result = dialogue.tasks.submit(session, content, row['turn_id'], confirmation=confirmation)
         except Exception as error:
+            if isinstance(error, DataError) and error.code == 'CONFIRMATION_AMBIGUOUS':
+                yield from finish(error.payload.detail, clarify=True)
+                return
             summary = {'error': error.code if isinstance(error, DataError) else 'EXPERIMENT_FAILED'}
             step = store.add_step(row, 'experiments.run', {}, 'error', summary, (perf_counter_ns() - started) // 1_000_000)
             yield machine._step_event(step)
@@ -379,9 +383,10 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                     yield from present(adoption)
                     return
                 elif kind == 'study_confirm':
-                    state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'])
+                    state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'],
+                                                  confirmation=confirmation)
                 elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
-                    state = manager.submit(session,row['turn_id'],text)
+                    state = manager.submit(session, row['turn_id'], text, confirmation=confirmation)
                 elif ui_action:
                     if kind == 'study_auto_start':
                         record = dialogue._read(session)
@@ -417,6 +422,8 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                         reply += '\n' + UPPER_BOUND_HINT
                 yield from finish(reply,outcome='succeeded' if state['status']=='succeeded' else 'working')
             except (ValueError,OSError,KeyError,TypeError,DataError) as error:
+                if isinstance(error, DataError) and error.code == 'PLAN_STEP_BOUNDARY':
+                    raise
                 message = error.payload.detail if isinstance(error,DataError) else str(error)
                 yield from study_clarification('寻优 · ' + message)
             return

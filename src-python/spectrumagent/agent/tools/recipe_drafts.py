@@ -5,7 +5,7 @@ from pydantic import Field, model_validator
 
 from spectrumagent.data import DataError
 from spectrumagent.preprocess import submissions
-from ..tool_context import owner_session
+from ..tool_context import draft_binding, owner_session
 from spectrumagent.operator_catalog import ai_operators
 from . import Reference, ToolInput
 
@@ -139,9 +139,21 @@ def summary(draft):
 
 def register_draft_operations(registry,runner):
     def get(args):
-        row = runner.drafts.get(_owner(),args.draft_id) if args.draft_id else runner.drafts.create(
-            _owner(),args.source_recipe_version_id,new_plan=args.new_plan)
-        return summary(row)
+        binding = draft_binding.get()
+        if args.draft_id:
+            row = runner.drafts.get(_owner(), args.draft_id)
+        elif binding and binding.reuse_id:
+            # Pin the verified target, even if another client changed the pointer.
+            row = runner.drafts.get(_owner(), binding.reuse_id)
+            if args.source_recipe_version_id and row['source_recipe_version_id'] != args.source_recipe_version_id:
+                raise DataError('DRAFT_BINDING_CHANGED', '草稿来源已变化，请重新核对')
+        else:
+            row = runner.drafts.create(_owner(), args.source_recipe_version_id, new_plan=args.new_plan,
+                                       require_creation=binding is not None)
+        try:
+            return summary(row)
+        except Exception:
+            raise DataError('TOOL_RESULT_INVALID', '草稿已处理，无法生成摘要，请核对当前草稿') from None
 
     def update(args):
         pipeline = None if args.steps is None else {'steps':[

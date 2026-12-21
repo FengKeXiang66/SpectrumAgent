@@ -12,6 +12,7 @@ from spectrumagent.data import DataError
 from . import context as memory
 from .skill import active_skill
 from .state import AgentStore, _failure, _now, _rows
+from .local_admin import local_hint
 
 
 def canonical(value):
@@ -44,7 +45,72 @@ class SessionService:
         self.availability_cache = {}
         self.authorization_records = {}  # Engine lifetime only; never model-owned state.
         self.annotation_targets = {}  # Pending member snapshots confer no operation permission.
+        from .annotation_selection import SelectionStore
+        self.selections = SelectionStore(boot_id, clock)
         self.flow_requests = {}
+        self.active_session = None
+        self.annotation_epoch = 0
+        self.annotation_dialogue = {}
+
+    def require_active(self, sid, epoch=None):
+        if self.active_session != sid or epoch is not None and epoch != self.annotation_epoch:
+            raise DataError('SESSION_REFERENCE_INVALID', '会话已切换，请回到当前会话重新选择并预览')
+
+    def activate(self, sid):
+        from spectrumagent.annotation.mapping_store import preview_lock
+        with preview_lock:
+            if sid:
+                self.scope(sid)
+                with connect_database(self.database) as db:
+                    if not db.execute('''SELECT 1 FROM desktop_project p JOIN agent_session s
+                            ON s.project_id=p.project_id WHERE p.singleton=1 AND s.id=?''',(sid,)).fetchone():
+                        raise DataError('SESSION_SCOPE_MISMATCH','请先切换到会话所属项目')
+            if self.active_session == sid:
+                return
+            if self.active_session:
+                self.retire_annotation(self.active_session)
+            if sid:
+                # Nothing persisted in a journal or a previous boot grants
+                # authority on entry. Same-session refresh returned above.
+                state = self.store.context(sid)
+                with connect_database(self.database) as db:
+                    previous_intake = db.execute("""SELECT 1 FROM dataset_intake WHERE session_id=?
+                        AND json_extract(document_json,'$.stage')='imported'""",(sid,)).fetchone()
+                if previous_intake or any(state.get(k) for k in ('annotation_selection','annotation_chosen',
+                        'annotation_review','annotation_pending_target','operation_authorization')):
+                    self.retire_annotation(sid)
+            self.annotation_epoch += 1
+            self.active_session = sid
+
+    def retire_annotation(self, sid):
+        from spectrumagent.annotation.mapping_store import discard_previews, preview_lock
+        with preview_lock:
+            self.selections.discard_session(sid)
+            discard_previews(self.database,sid)
+            self.annotation_targets.pop(sid,None)
+            self.annotation_dialogue.pop(sid,None)
+            for grant in list(self.authorization_records.values()):
+                if grant.get('session_id') == sid and grant.get('status') in ('active','pending_verification'):
+                    grant['status'] = 'revoked'
+            with connect_database(self.database) as db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT context_json FROM agent_session WHERE id=?',(sid,)).fetchone()
+                if row:
+                    state = json.loads(row[0])
+                    for key in ('annotation_selection','annotation_chosen','annotation_pending_target',
+                                'operation_authorization','annotation_review','task_target',
+                                'accepted_candidate_ref','save_requested'):
+                        state.pop(key,None)
+                    state['annotation_scope_expired'] = True
+                    db.execute('UPDATE agent_session SET context_json=? WHERE id=?',(canonical(state),sid))
+                    for rid,raw in db.execute("""SELECT id,calls_json FROM agent_round
+                            WHERE session_id=? AND status IN ('human_check','plan_check')""",(sid,)).fetchall():
+                        calls = json.loads(raw)
+                        if any(c['name'].startswith(('annotations.','labels.','references.','mapping.'))
+                               or c['name']=='workspace.save_annotation' for c in calls):
+                            db.execute("""UPDATE agent_step SET status='rejected' WHERE round_id=?
+                                          AND status='human_check_pending'""",(rid,))
+                            db.execute("UPDATE agent_round SET status='done' WHERE id=?",(rid,))
 
     def _sign(self, data):
         body = base64.urlsafe_b64encode(canonical(data).encode()).decode().rstrip('=')
@@ -77,15 +143,7 @@ class SessionService:
         if self.registry is None:
             return {'available': False, 'reason': 'MEMBER_UNAVAILABLE'}
         try:
-            dataset, _ = self.registry.readable(cube)
-            # Readers may defer mmap access. Open the actual registered source,
-            # not a guessed ENVI sibling. This is O(1) I/O, never a content hash.
-            with open(dataset.data_path, 'rb') as stream:
-                if not stream.read(1):
-                    raise OSError()
-                stream.seek(-1, 2)
-                if not stream.read(1):
-                    raise OSError()
+            self.registry.source_baseline(cube)
             return {'available': True, 'reason': None}
         except (DataError, OSError, ValueError):
             return {'available': False, 'reason': 'MEMBER_UNAVAILABLE'}
@@ -220,6 +278,9 @@ class SessionService:
             return None
         row, check = pending
         def checked_view(value, references):
+            for call in json.loads(row['calls_json']):
+                if hint := local_hint(call['name']):
+                    return dict(value, blocked=True, reason='请拒绝这张旧卡。' + hint)
             from spectrumagent.projects import bind, check_document, session_project
             try:
                 with bind(session_project(self.database,row['session_id'])), connect_database(self.database) as db:
@@ -267,6 +328,10 @@ class SessionService:
                     db.execute("SELECT 1 FROM agent_session_request WHERE session_id=? AND status='running'", (sid,)).fetchone()):
                 raise _failure('SESSION_BUSY', '请先结束当前执行再移除会话', 409)
             db.execute('INSERT OR IGNORE INTO agent_session_archive(session_id,archived_at) VALUES(?,?)', (sid, _now()))
+        if self.active_session == sid:
+            self.activate(None)
+        else:
+            self.retire_annotation(sid)
         return {'session_id': sid, 'archived': True}
 
     def list(self, *, kind=None, dataset_version_id=None, limit=20, cursor=None, project_id=None):

@@ -5,12 +5,20 @@ Only scalar tool summaries cross this boundary; geometry and capability tokens
 remain local. Recent request groups are retained whole, including interruptions.
 """
 import json
+import re
 
 from backend.database import connect_database
 from .llm import _egress_blocked, _json
+from .local_admin import private_history
 
 
 HISTORY_CHAR_BUDGET = 48000
+
+
+def reference_message(text):
+    # Only the deterministic resolver needs the exact sample handles.
+    return re.sub(r'(?<![a-z0-9])R[a-f0-9]{10}(?:[、,，\s]+R[a-f0-9]{10})*(?![a-z0-9])',
+                  '所选参考区域', text, flags=re.I)
 
 
 _SAMPLE_STATUS = {'need_annotation': '待保存标注', 'need_preprocess': '已标注，可配置训练',
@@ -48,9 +56,14 @@ def model_tool_content(tool, raw):
 
 
 def _scalar_summary(value):
+    if value.get('selection_ref'):
+        # Old pages must not accumulate into a second member catalogue.
+        value = {k:v for k,v in value.items() if k in {
+            'selection_ref','scope','description','choice','ambiguous','total_count',
+            'page','page_count','page_size','has_more','empty','expires_at'}}
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'draft_images', 'draft_summary', 'path', 'filename', 'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref', 'draft_token', 'expected_sha256', 'geometry', 'spectra'}
+            and key not in {'review_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename', 'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref', 'draft_token', 'expected_sha256', 'geometry', 'spectra'}
             and not _egress_blocked({key: item})}
 
 
@@ -58,8 +71,12 @@ def _message(kind, payload):
     if kind in {'user', 'done', 'clarify'}:
         content = payload.get('question' if kind == 'clarify' else 'content')
         if isinstance(content, str) and content:
+            if kind=='user':
+                content = reference_message(re.sub(r' #[0-9a-f]{32}$','',content))
             return {'role': 'user' if kind == 'user' else 'assistant', 'content': content}
     elif kind == 'step':
+        if private_history(payload.get('tool'), payload.get('result_summary') or {}):
+            return None
         return {'role': 'system', 'content': _json({'recorded_tool_result': {
             'tool': payload.get('tool'), 'status': payload.get('status'),
             'summary': _scalar_summary(_workbench_summary(payload.get('tool'), payload.get('result_summary') or {}))}})}
@@ -79,7 +96,8 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             return None
         cursor = db.execute('SELECT e.request_id,e.kind,e.payload_json,r.status FROM agent_session_event e '
                             'LEFT JOIN agent_session_request r ON r.session_id=e.session_id AND r.request_id=e.request_id '
-                            'WHERE e.session_id=? AND (? IS NULL OR e.request_id IS NULL OR e.request_id<>?) '
+                            "WHERE e.session_id=? AND e.source_key NOT LIKE 'local:%' "
+                            'AND (? IS NULL OR e.request_id IS NULL OR e.request_id<>?) '
                             'ORDER BY e.seq DESC', (session_id, current_request, current_request))
         for request, kind, raw, status in cursor:
             found = True

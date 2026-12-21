@@ -52,6 +52,16 @@ def decode_rle(runs, shape):
     return mask
 
 
+def erase_mask(runs, shape):
+    """Only accept sorted, disjoint, positive-length scanlines from the brush."""
+    last_row, last_stop = -1, 0
+    for row, start, stop in _checked_runs(runs, shape):
+        if row < last_row or (row == last_row and start <= last_stop):
+            raise DataError('INVALID_REGION', '橡皮笔迹包含重复或乱序的像素区间')
+        last_row, last_stop = row, stop
+    return decode_rle(runs, shape)
+
+
 def rle_window(runs, shape):
     """Return a view index and local mask, with the same bounds checks as decode_rle."""
     if not len(runs):

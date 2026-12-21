@@ -7,9 +7,10 @@ import { orderedLabels } from './working.ts';
 import { DEFAULT_LUT } from './display/display.ts';
 import { Icon, Sheet } from './WorkbenchControls.tsx';
 import BatchPreparation from './BatchPreparation.tsx';
+import SaveDialog from './SaveDialog.tsx';
 import ProjectLabels from './ProjectLabels.tsx';
 import { preparationRunning, type PreparationJob } from './preparation-api.ts';
-import { createCardLoader, statuses, type CardLoader, type CardOverlay, type Status, type Summary } from './overview.ts';
+import { createCardLoader, statuses, riskNames, type CardLoader, type CardOverlay, type Status, type Summary, type ReviewQueue } from './overview.ts';
 import { useAnnotationOverview } from './useAnnotationOverview.ts';
 import './annotation.css';
 import './annotation-skin.css';
@@ -22,9 +23,11 @@ type Props = {
   versions: Record<string, number>; restricted: boolean;
   catalogError?: string | null; onReload():void;
   onProject(id:string):void; onOpen(id:string):void; onData():void; onGuard(value:boolean):void;
+  onReviewQueue(value:ReviewQueue):void;
+  onSaved(ids:string[]):void;
 };
 type Card = {
-  record: CatalogRecord; directory: string; folder: Summary['folder']; summary?: Summary;
+  record: CatalogRecord; directory: string; path:string; folder: Summary['folder']; summary?: Summary;
   status?: Status; error?: string;
 };
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
@@ -68,7 +71,8 @@ const Picture = memo(function Picture({ card, loader, disabled, open }: {
         {status === 'pending' && (pending ? ' '+pending : ' · 整图')}</span>
     </span>
     <strong>{record.display_name}</strong>
-    <span className="ao-location">{directory} · {folder?.name ?? (summary?.mixed ? '混合目录' : '未分组')}</span>
+    <span className="ao-location" title={summary?.reason}>{summary?.risk && status===summary.status ? riskNames[summary.risk]+' · ' : ''}
+      {summary?.incomplete && '范围不完整 · '}{summary?.deferred && '稍后 · '}{directory} · {folder?.name ?? (summary?.mixed ? '混合目录' : '未分组')}</span>
     <span className="ao-counts">
       {current?.legend.map(item => <span key={item.color+item.name}>
         <i style={{backgroundColor:item.color}}/>{item.name} × {item.count}
@@ -114,20 +118,32 @@ function PreparationSheet({ records, loader, projectId, onClose, onJob, onOpen, 
         invalidate();
         setLabels(orderedLabels(await annotations.labels(projectId)));
       }}
-      onJob={onJob} onNavigate={id => { onClose(); onOpen(id); }}/>}
+      onReferencesChanged={invalidate} onJob={onJob} onNavigate={id => { onClose(); onOpen(id); }}/>}
   </Sheet>;
 }
 
 export default function AnnotationOverview({records, datasets, detail, disabled, projectId, projects, switchDisabled,
-    versions, restricted, onProject, onOpen, onData, onGuard, catalogError, onReload}: Props) {
+    versions, restricted, onProject, onOpen, onData, onGuard, onSaved, onReviewQueue, catalogError, onReload}: Props) {
   const [refresh, setRefresh] = useState(0);
   const [batch, setBatch] = useState<CatalogRecord[]>();
+  const [saveScope, setSaveScope] = useState<{images:{id:string; name:string}[]; batchRef?:string}>();
+  const [saveNotice, setSaveNotice] = useState('');
+  const savedCount = useRef(0);
+  const guard = useRef(onGuard);
+  guard.current = onGuard;
+  useLayoutEffect(() => {
+    if (!saveScope) return;
+    guard.current(true);
+    return () => guard.current(false);
+  }, [saveScope]);
   const [flat, setFlat] = useState(false);
   const [status, setStatus] = useState('');
   const [category, setCategory] = useState('');
   const [search, setSearch] = useState('');
   const [scope, setScope] = useState('all');
-  const [sort, setSort] = useState('original');
+  const [sort, setSort] = useState('priority');
+  const [risk,setRisk] = useState('');
+  const [directoryFilter,setDirectoryFilter]=useState('');
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const scroll = useRef<HTMLDivElement>(null);
   const scrollTop = useRef(0);
@@ -140,12 +156,12 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
       setVisited(true);
       scroll.current.scrollTop = scrollTop.current;
     }
-    if (detail) setBatch(undefined);
+    if (detail) { setBatch(undefined); setSaveScope(undefined); setSaveNotice(''); }
   }, [detail]);
   const ids = useMemo(() => records.map(r => r.id), [records]);
   const enqueue = useMemo(() => createPreviewQueue(), []);
   const loader = useMemo(() => createCardLoader(datasets, enqueue), [datasets, enqueue, refresh]);
-  const { rows, job, receive, loading, error } = useAnnotationOverview(ids, detail, !!batch, versions, refresh);
+  const { rows, job, receive, loading, error } = useAnnotationOverview(ids, detail, !!batch || !!saveScope, versions, refresh, records);
   const running = preparationRunning(job);
   const openRef = useRef(onOpen);
   openRef.current = onOpen;
@@ -156,55 +172,82 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
   useEffect(() => {
     scrollTop.current = 0;
     scroll.current?.scrollTo(0, 0);
-  }, [status, category, scope, query, sort, flat]);
+  }, [status, category, scope, query, sort, flat, risk, directoryFilter]);
   const cards = useMemo(() => {
-    if (!mountGrid) return [];
+    // Keep the filtered review queue live even on a direct workbench entry.
     const tasks = new Map(job?.items.map(item => [item.cube_id, item]));
-    const directories = new Map<string, Set<string>>();
     const items: Card[] = [];
     for (const record of records) {
       const summary = rows.get(record.id);
       const task = tasks.get(record.id);
-      const directory = record.source_path.replaceAll('\\','/').split('/').slice(0,-1).join('/');
+      const directory = summary?.directory ?? '读取中';
       const folder = summary?.folder ?? null;
-      if (folder) {
-        if (!directories.has(directory)) directories.set(directory, new Set());
-        directories.get(directory)!.add(folder.id);
-      }
       if (scope === 'batch' && !task) continue;
-      let state = summary?.status;
-      let issue = summary?.error;
-      if (running && (task?.status === 'processing' || task?.status === 'pending')) state = 'processing';
-      else if (task?.status === 'failed' || (['failed','interrupted'].includes(job?.status ?? '') &&
-          (task?.status === 'processing' || task?.status === 'pending'))) {
-        if (!state || state === 'new' || state === 'processing' || state === 'empty') state = 'failed';
-        issue = task?.error?.detail ?? job?.error?.detail ?? issue;
-      }
-      if (!record.available) {
-        state = 'failed';
-        issue = '源文件不可用，请在数据页重新定位。';
-      }
-      items.push({record, directory, folder, summary, status:state, error:issue});
-    }
-    for (const item of items) {
-      if ((directories.get(item.directory)?.size ?? 0) > 1) item.folder = null;
-      item.directory = item.directory.split('/').pop() || '根目录';
+      const available = summary?.available ?? record.available;
+      const issue = !available ? '源文件不可用 · '+(summary?.availability_reason ?? record.availability_reason ?? '请在数据页重新定位')
+        : summary?.error || (summary?.status==='failed' ? task?.error?.detail ?? job?.error?.detail : undefined);
+      items.push({record: available===record.available ? record : {...record,available},
+        directory, path:summary?.directory_ref ?? '', folder, summary, status:summary?.status, error:issue});
     }
     return items;
-  }, [records, rows, job, running, scope, mountGrid]);
+  }, [records, rows, job, scope]);
+  const paths = useMemo(()=>{
+    const names = new Map(cards.filter(card=>card.path).map(card=>[card.path,card.directory]));
+    const used = new Set<string>(), repeated = new Set<string>();
+    for(const name of names.values()){
+      if(used.has(name))repeated.add(name);
+      used.add(name);
+    }
+    return Array.from(names,([path,name])=>[path,repeated.has(name)?name+' · '+path.slice(0,9):name] as const);
+  },[cards]);
   const categories = useMemo(() => new Map(cards.map(card =>
     [card.folder?.id ?? 'mixed', card.folder?.name ?? ungrouped])), [cards]);
-  const unavailable = useMemo(() => records.filter(record => !record.available).length, [records]);
-  const matches = useMemo(() => {
-    const result = cards.filter(card => (!status || card.status === status) &&
+  const filtered = useMemo(() => {
+    const result = cards.filter(card => (!status || card.status === status ||
+        status==='unavailable' && !card.record.available ||
+        status==='incomplete' && card.summary?.incomplete && card.status===card.summary.status) &&
+      (!directoryFilter || card.path===directoryFilter) &&
       (!category || (card.folder?.id ?? 'mixed') === category) &&
       (!query || [card.record.display_name, card.directory, card.folder?.name].join(' ').toLocaleLowerCase().includes(query)));
+    if(sort==='priority') result.sort((a,b)=>(a.summary?.priority??99)-(b.summary?.priority??99));
     if (sort === 'name') result.sort((a,b) => collator.compare(a.record.display_name,b.record.display_name));
     if (sort === 'pending') result.sort((a,b) => (b.summary?.pending ?? 0) - (a.summary?.pending ?? 0));
     return result;
-  }, [cards, query, status, category, sort]);
+  }, [cards, query, status, category, sort, directoryFilter]);
+  const filters = useMemo(()=>Object.entries({'':'全部',review:'待核查',...riskNames,saved:'已保存'}).map(([key,name])=>{
+    const items = !key ? filtered : filtered.filter(c=> key==='saved' ? c.status==='saved' :
+      c.status===c.summary?.status && (key==='review' ? c.summary?.needs_review : c.summary?.risk===key));
+    return {key,name,items};
+  }),[filtered]);
+  const matches = filters.find(f=>f.key===risk)!.items;
+  const unavailable = matches.filter(card=>!card.record.available).length;
+  const queue = useMemo(()=>{
+    const pending = matches.filter(c=>c.record.available && c.summary?.needs_review && c.status===c.summary.status);
+    const index = pending.findIndex(c=>c.record.id===detail);
+    // Rotate ties after the current picture. Deferred items keep their lower priority.
+    return pending.slice(index+1).concat(pending.slice(0,index+1))
+      .sort((a,b)=>a.summary!.priority-b.summary!.priority).map(c=>c.record.id);
+  },[matches,detail]);
+  const updating = loading || searching || !!error || cards.some(c=>!c.summary);
+  const narrowed = !!(status || category || query || directoryFilter || risk || scope==='batch');
+  useLayoutEffect(()=>onReviewQueue({ids:queue,scope:matches.filter(c=>c.record.available).map(c=>c.record.id),
+    loading:updating,filtered:narrowed,receive}),[onReviewQueue,queue,matches,updating,narrowed,receive]);
   const targets = useMemo(() => matches.filter(card => card.record.available).map(card => card.record), [matches]);
+  // Freeze the visible scope on open. Successful receipts refresh the gallery
+  // without removing rows from an in-progress retry.
+  const pendingSave = useMemo(() => {
+    const ready = new Map(job?.method === 'sam' ? job.items.filter(item => item.status === 'ready' && item.auto_job_ref)
+      .map(item => [item.cube_id, item.auto_job_ref]) : []);
+    const inBatch = (card: Card) => !!card.summary?.job_ref && ready.get(card.record.id) === card.summary.job_ref;
+    const pending = matches.filter(card => card.record.available && ['pending','checked','whole','draft','legacy','stale'].includes(card.status??'')
+      && (scope !== 'batch' || job?.method !== 'sam' || inBatch(card)));
+    return {
+      images: pending.map(({record}) => ({id:record.id, name:record.display_name})),
+      batchRef: pending.every(inBatch) ? job?.job_ref ?? undefined : undefined,
+    };
+  }, [matches, job, scope]);
   const grid = useMemo(() => {
+    if(!mountGrid)return null;
     const groups = new Map<string, Card[]>();
     for (const card of matches) {
       const key = flat ? 'all' : card.folder?.id ?? 'mixed';
@@ -223,7 +266,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
           <Icon name={folded ? 'next' : 'down'}/>
           <i style={{backgroundColor:items[0].folder?.color ?? '#94a3b8'}}/>
           <strong>{categories.get(key)}</strong><span>{items.length} 张</span>
-          <span>待核对 {count('pending')}</span><span>已保存 {count('saved')}</span>
+          <span>待核查 {items.filter(c=>c.summary?.needs_review && c.status===c.summary.status).length}</span><span>已保存 {count('saved')}</span>
           <span>未检出 {count('empty')}</span><span>失败 {count('failed')}</span>
         </button>}
         {!folded && key === 'mixed' && <p>混合、多类或尚未关联的目录不指定类别。可在数据页核对目录关联。</p>}
@@ -231,7 +274,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
           <Picture key={card.record.id} card={card} loader={loader} disabled={disabled} open={open}/>)}</div>}
       </section>;
     });
-  }, [matches, flat, categories, collapsed, loader, disabled, open]);
+  }, [matches, flat, categories, collapsed, loader, disabled, open, mountGrid]);
   const invalidate = () => setRefresh(n => n+1);
   return <section className="annotation-workbench ui-page aw-workspace ao-overview" aria-label="标注总览"
     style={detail ? {display:'none'} : undefined}>
@@ -247,15 +290,31 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
           <option value="batch" disabled={!job?.job_ref}>最近批次</option>
         </select>
         <button className="ao-refresh" onClick={()=>{invalidate();onReload();}} disabled={disabled && !catalogError}>刷新</button>
-        <button className="annotation-primary" disabled={disabled || searching ||
-          (!running && !targets.length) || unavailable === records.length}
-          onClick={()=>setBatch(targets.length ? targets : records.filter(record => record.available))}>
+        <button disabled={disabled || updating || running || !pendingSave.images.length}
+          title="核对当前筛选范围内待核对和已核查待保存的图片"
+          onClick={()=>{savedCount.current=0; setSaveNotice(''); setSaveScope(pendingSave);}}>
+          <Icon name="save"/>批量保存{pendingSave.images.length > 0 && ' · '+pendingSave.images.length+' 张'}
+        </button>
+        <button className="annotation-primary" disabled={disabled || updating || !targets.length}
+          onClick={()=>{setSaveNotice(''); setBatch(targets);}}>
           {running ? '查看批量进度' : '开始自动标注'}</button>
       </header>
+      <div className="ao-filters" aria-label="图片级核查统计">
+        {filters.map(f=><button key={f.key} aria-pressed={risk===f.key} onClick={()=>setRisk(f.key)}>
+          {f.name} {f.items.length}</button>)}
+        <button disabled={disabled||updating||!queue.length} onClick={()=>open(queue[0])}>下一张待核查</button>
+        {!updating && !queue.length && <small>当前筛选下没有待核查图片</small>}
+      </div>
       <div className="ao-filters">
+        <select aria-label="文件夹" value={directoryFilter} onChange={e=>setDirectoryFilter(e.target.value)}>
+          <option value="">全部文件夹</option>
+          {directoryFilter && !paths.some(([path])=>path===directoryFilter) && <option value={directoryFilter}>所选目录（0）</option>}
+          {paths.map(([path,name])=><option key={path} value={path}>{name}</option>)}
+        </select>
         <input type="search" aria-label="搜索图片或文件夹" placeholder="搜索图片、文件夹或类别" value={search} onChange={e=>setSearch(e.target.value)}/>
         <select aria-label="标注状态" value={status} onChange={e=>setStatus(e.target.value)}>
-          <option value="">全部状态</option>
+          <option value="">全部状态</option><option value="incomplete">核查范围不完整</option>
+          <option value="unavailable">源文件不可用</option>
           {Object.entries(statuses).map(([key,name])=><option key={key} value={key}>{name}</option>)}
         </select>
         <select aria-label="文件夹类别" value={category} onChange={e=>setCategory(e.target.value)}>
@@ -264,7 +323,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
           {Array.from(categories, ([key,name])=><option key={key} value={key}>{name}</option>)}
         </select>
         <select aria-label="排序" value={sort} onChange={e=>setSort(e.target.value)}>
-          <option value="original">目录顺序</option><option value="name">图片名称</option><option value="pending">待核对数优先</option>
+          <option value="priority">异常优先</option><option value="original">目录顺序</option><option value="name">图片名称</option><option value="pending">待核对数优先</option>
         </select>
         <div className="ao-toggle">
           <button aria-pressed={!flat} onClick={()=>setFlat(false)}>按类别分组</button>
@@ -275,6 +334,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
         <progress value={job.processed_count ?? 0} max={job.total || 1}/>正在准备 {job.processed_count ?? 0} / {job.total} 张
       </div>}
       {loading && <small role="status">正在更新标注状态…</small>}
+      {saveNotice && <small role="status">{saveNotice}</small>}
       {unavailable > 0 && <small>{unavailable} 张源文件不可用，已从自动标注中排除。<button onClick={onData}>前往数据页</button></small>}
       {(catalogError || error) && <div role="alert" className="ao-error">{catalogError || error}</div>}
     </div>
@@ -283,9 +343,19 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
       {grid}
       {!records.length && !restricted && !disabled ? <ProjectLabels records={records} onOpenData={onData} /> :
       !matches.length && !loading && <div className="ao-empty">{records.length ?
-        <><p>当前筛选下没有图片</p><button onClick={()=>{setScope('all');setSearch('');setCategory('');setStatus('');}}>清除筛选</button></> :
+        <><p>当前筛选下没有图片</p><button onClick={()=>{setScope('all');setSearch('');setCategory('');setStatus('');setRisk('');setDirectoryFilter('');}}>清除筛选</button></> :
         <><p>当前范围没有可用图片</p><button onClick={onData}>前往数据页</button></>}</div>}
     </div>
+    {saveScope && !detail && <SaveDialog id={saveScope.images[0].id} intent="batch" images={saveScope.images}
+      initialIds={saveScope.images.slice(0,1000).map(image=>image.id)} batchRef={saveScope.batchRef}
+      note="" includeSuggestions disabled={disabled} cancel={()=>setSaveScope(undefined)}
+      complete={async (results, done)=>{
+        const saved = results.filter(row=>row.saved?.export.ok).map(row=>row.cube_id);
+        onSaved(saved);
+        savedCount.current += saved.length;
+        setSaveNotice('本次已保存 '+savedCount.current+' 张'+(done ? '。' : '，另有 '+(results.length-saved.length)+' 张保存失败。'));
+        if (done) setSaveScope(undefined);
+      }}/>}
     {batch && !detail && <PreparationSheet records={batch} loader={loader} projectId={projectId} onGuard={onGuard}
       onClose={()=>setBatch(undefined)} onOpen={onOpen} onJob={receive} invalidate={invalidate}/>}
   </section>;

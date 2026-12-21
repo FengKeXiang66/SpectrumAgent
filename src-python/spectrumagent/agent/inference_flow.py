@@ -111,12 +111,12 @@ def generate(machine, content, *, confirmation=None, ui_action=None):
             started = perf_counter_ns()
             try:
                 if kind == 'inference_confirm':
-                    result = dialogue.confirm_action(owner, row['turn_id'], revision=revision,
+                    result = dialogue.confirm_action(owner, row['turn_id'], confirmation=confirmation, revision=revision,
                                                      review_token=ui_action.get('review_token'))
                 else:
                     result = dialogue.confirm(owner, content, row['turn_id'], confirmation=confirmation)
             except DataError as error:
-                if error.code != 'INFERENCE_CONFIRMATION_REQUIRED':
+                if error.code not in {'INFERENCE_CONFIRMATION_REQUIRED', 'CONFIRMATION_AMBIGUOUS'}:
                     raise
                 yield from finish(error.payload.detail,True)
                 return

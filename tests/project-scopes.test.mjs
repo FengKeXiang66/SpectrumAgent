@@ -9,6 +9,10 @@ test('project switching clears old context and new sessions carry the chosen pro
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
     const {agent,agentClient}=await server.ssrLoadModule('/src/components/assistant/api.ts');
+    agent.activateSession = async id => {
+      assert.ok(id);
+      return {session_id: id};
+    };
     const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const {default:SessionScope}=await server.ssrLoadModule('/src/components/assistant/SessionScope.tsx');
     const calls=[];

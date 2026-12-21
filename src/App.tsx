@@ -60,6 +60,7 @@ export default function App() {
   const [catalogController] = useState(() => createCatalogController(datasets, next => { setRecords(next.records); setCatalog(next); }));
   const [refreshVersions, setRefreshVersions] = useState<Record<string, number>>({});
   const [overviewVersions, setOverviewVersions] = useState<Record<string, number>>({});
+  const [reviewQueue,setReviewQueue]=useState<import('./components/annotation/overview.ts').ReviewQueue>({ids:[],scope:[],loading:true});
   const overviewChanges = useMemo(() => {
     const result = {...refreshVersions};
     for (const [id, version] of Object.entries(overviewVersions)) result[id] = (result[id] ?? 0) + version;
@@ -74,12 +75,13 @@ export default function App() {
     readyCubeIds: annotationBatch.result.readyMembers.map(item => item.cubeId),
     onDemand: annotationBatch.onDemand,
   } : undefined, [annotationBatch]);
-  const annotationRecords = useMemo(() => {
-    if (batch) return recordsInOrder(availableRecords, annotationBatch?.targetCubeIds ?? batch.readyCubeIds);
-    if (!annotationTargets) return availableRecords;
+  const overviewRecords = useMemo(() => {
+    if (batch) return recordsInOrder(records, annotationBatch?.targetCubeIds ?? batch.readyCubeIds);
+    if (!annotationTargets) return records;
     const targets = new Set(annotationTargets);
-    return availableRecords.filter(row => targets.has(row.id));
-  }, [availableRecords, annotationBatch, batch, annotationTargets]);
+    return records.filter(row => targets.has(row.id));
+  }, [records, annotationBatch, batch, annotationTargets]);
+  const annotationRecords = useMemo(() => overviewRecords.filter(row=>row.available), [overviewRecords]);
   const [annotationMethod, setAnnotationMethod] = useState<import('./components/annotation/annotationLevels.ts').AnnotationMode>('automatic');
   const annotationBatchRef = useRef<BatchScope | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
@@ -123,6 +125,10 @@ export default function App() {
       annotationBatchRef.current = null; setAnnotationBatch(null); setAnnotationTargets(null); setNavigation(selection);
     },
     onBatchReset: () => { annotationBatchRef.current = null; setAnnotationBatch(null); },
+    onAnnotationOverview: () => {
+      if (annotationNavigationBlocked.current) { setNavigationError('请先完成或清除当前未提交区域。'); return; }
+      openScreen('s05');
+    },
     onAnnotationOpen: (cubeIds, method) => {
       if (annotationNavigationBlocked.current) { setNavigationError('请先完成或清除当前未提交区域。'); return; }
       annotationBatchRef.current = null; setAnnotationBatch(null);
@@ -300,7 +306,7 @@ export default function App() {
       if (screen === 's01' || !event.ctrlKey || status.phase !== 'Ready') return;
       if (event.target instanceof Element && event.target.closest('.composer')) return;
       if (event.key.toLowerCase() === 'k') { event.preventDefault(); composerInput.current?.focus(); }
-      if (event.key === 'Enter') { event.preventDefault(); void session.request({ content: session.content }); }
+      if (event.key === 'Enter') { event.preventDefault(); void session.submitComposer(session.content); }
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
@@ -345,6 +351,15 @@ export default function App() {
     && navigationGeneration === statusRef.current.generation_id && sessionRef.current.isCurrentEpoch(navigationEpoch);
   const datasetScopeCurrent = () => navigationGeneration === statusRef.current.generation_id
     && statusRef.current.phase === 'Ready' && session.projectId === sessionRef.current.projectId;
+  const annotationsSaved = (ids: string[]) => {
+    if (!ids.length || !datasetScopeCurrent()) return;
+    catalogController.updateWorkflow(new Map(ids.map(id => [id, 'need_preprocess' as const])));
+    setOverviewVersions(old => {
+      const next = {...old};
+      for (const id of ids) next[id] = (next[id] ?? 0) + 1;
+      return next;
+    });
+  };
   const openScreen = (next: Screen, record?: DatasetReference, run?: string, tab: 'guide' | 'tables' = 'guide') => {
     if (!navigationCurrent()) return;
     if(annotationNavigationBlocked.current){setNavigationError('请等待标注提交完成，并确认或清除未提交的区域后再切换。');return;}
@@ -407,8 +422,8 @@ export default function App() {
         : <section aria-label="S04 数据查看器"><p>请先在数据屏选择数据集。</p><button onClick={() => setScreen('s03')}>返回数据屏</button></section>;
       case 's05': return <>
         <AnnotationOverview key={session.projectId} projectId={session.projectId} projects={session.projects}
-          detail={selected?.id} records={batch || annotationTargets ? annotationRecords : records}
-          datasets={datasets} versions={overviewChanges}
+          detail={selected?.id} records={overviewRecords}
+          datasets={datasets} onReviewQueue={setReviewQueue} versions={overviewChanges} onSaved={annotationsSaved}
           catalogError={catalog.error || session.projectError} onReload={()=>void catalogController.load()}
           restricted={!!batch || !!annotationTargets} onGuard={blocked=>{annotationNavigationBlocked.current=blocked;}}
           disabled={opening || session.loading || session.state.busy || openingProject!==null || catalog.phase!=='ready'}
@@ -420,7 +435,8 @@ export default function App() {
             void openDataset(id,'s05');
           }}/>
         {selected && <AnnotationWorkbench key={selected.id} record={selected}
-        overviewAction={returnToOverview}
+        overviewAction={returnToOverview} reviewQueue={reviewQueue}
+        onReviewChange={id=>setOverviewVersions(old=>({...old,[id]:(old[id]??0)+1}))}
         onFolderChange={()=>{
           if (!datasetScopeCurrent()) return;
           setOverviewVersions(old=>{
@@ -434,12 +450,7 @@ export default function App() {
           openingTicket.current++; setOpening(false); setNavigation(null); setNavigationError(''); setSelected(null);
         }}
         initialMethod={annotationMethod}
-        onSaved={id => {
-          if (datasetScopeCurrent()) {
-            catalogController.updateWorkflow(new Map([[id, 'need_preprocess']]));
-            setOverviewVersions(old=>({...old,[id]:(old[id] ?? 0)+1}));
-          }
-        }}
+        onSaved={id => annotationsSaved([id])}
         records={annotationRecords} projectRecords={availableRecords} datasets={datasets} batch={batch}
         prepareOnDemand={annotationBatch?.onDemand ? id=>session.prepareCube(id,annotationBatch.authorizationId) : undefined}
         onCanvasFocus={(id,focused)=>session.focusCanvas(id,focused)}

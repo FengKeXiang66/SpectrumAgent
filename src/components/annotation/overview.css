@@ -21,6 +21,7 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+.ao-filters button[aria-pressed="true"] { background:#e5f3ee; color:#10654e; border-color:#75b89e; }
 .ao-tools h2 { font-size: 19px; margin: 0; letter-spacing: .02em; }
 .ao-tools header > span, .ao-group p, .ao-location, .ao-overview small, .ao-heading span {
   color: var(--aw-muted);

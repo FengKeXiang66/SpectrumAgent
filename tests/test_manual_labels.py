@@ -44,8 +44,9 @@ def test_import_does_not_create_or_assign_labels(workspace, tmp_path, entry):
                 assert response.status_code == 200, response.text
             else:
                 tools = app.state.agent_tools
-                tools.invoke('projects.paths_set', {'project_id': project,
-                             'source_path': str(source), 'output_root': str(workspace.root)})
+                configured = client.put(f'/api/v1/settings/projects/{project}/paths', json={
+                    'source_path': str(source), 'output_root': str(workspace.root)})
+                assert configured.status_code == 200
                 sources = tools.invoke('sources.list', {})
                 result = tools.invoke('datasets.import', {'source_ref': sources['source_1_ref']})
                 assert result['status'] == 'imported', result
@@ -61,8 +62,16 @@ def test_import_does_not_create_or_assign_labels(workspace, tmp_path, entry):
         assert label.status_code == 201, label.text
         import_data()  # Re-import must not append categories or relabel samples.
         assert [row['name'] for row in palette()] == ['手动材料']
-        app.state.agent_tools.invoke('annotations.ensure_labels',
-                                    {'project_id': project, 'class_names': ['第二类']})
+        from spectrumagent.data import DataError
+        from test_data_intake import confirm_project_labels
+        with pytest.raises(DataError) as removed:
+            app.state.agent_tools.invoke('annotations.ensure_labels',
+                                         {'project_id': project, 'class_names': ['第二类']})
+        assert removed.value.code == 'TOOL_NOT_FOUND'
+        assert [row['name'] for row in palette()] == ['手动材料']
+        app.state.testing_identity = identity
+        sid = app.state.agent_sessions.create()['id']
+        confirm_project_labels(app, sid, content='创建标签：第二类')
         assert [row['name'] for row in palette()] == ['手动材料', '第二类']
         with connect_database(workspace.database) as db:
             assert db.execute('SELECT count(*) FROM sample_label').fetchone()[0] == 0

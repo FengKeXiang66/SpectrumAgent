@@ -11,7 +11,10 @@ from . import context as memory
 from .llm import _json, validate_tool_response
 from .open_access import OPEN_ACCESS
 from .execution import RequestCancelled, numerical_confirmation
-from .tool_catalog import CORE_TOOLS, ENABLE_KIT, FOCUSED_CORE, READ_TOOLS, WORKSPACE_KITS, tool_kits
+from .tool_policy import CORE_TOOLS, ENABLE_KIT, FOCUSED_CORE, READ_TOOLS, V2_POLICIES, Effect
+from .local_admin import require_agent_access
+from .tool_catalog import WORKSPACE_KITS, tool_kits
+from .effects import check_repeat, decide_group, prior_effect
 from . import single_loop as unified
 
 
@@ -123,7 +126,8 @@ def workspace_intake_prompt():
                    '3. 路线 B：只有未标注原图，且需要在软件画布上人工点选时，走工作台流程。'
                    '工作台已有导入数据时，不要自造 A、B 划分或预处理问卷。核验仅有一个前景类时，说明分类至少需要两个不同的已标注前景类，'
                    '引导补标并保存，再通过“配置预处理与训练”进入统一方案。'
-                   '用户提供路径后可直接使用数据接入卡片导入，按需建标签、做物体标注或超像素画布标注，保存后在统一训练方案中配置预处理并审阅。'
+                   '导入后可设置标签并在对话里预览自动标注，用户确认后启动。仅在明确要求人工操作时提供画布入口。'
+                   '明确要求人工操作时可做物体标注或超像素画布标注。保存后在统一训练方案中配置预处理并审阅。'
                    'sources.scan 和 datasets.import 仍可用于已登记的数据源，但不能要求路径导入用户先去设置页。\n'
                    '4. 前后一致地说明当前路线的入口。工作台已导入数据集为 0 只描述工作台状态，不能据此要求路线 A 先登记。'
                    '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。')
@@ -131,7 +135,7 @@ def workspace_intake_prompt():
 
 def context_kits(state):
     active = set()
-    if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref')) or state.get('stage') == 'annotation':
+    if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref', 'annotation_selection')) or state.get('stage') == 'annotation':
         active.add('annotation')
     return active
 
@@ -151,7 +155,7 @@ def _editor_followup(tools, state, steps, recent_ids):
                 return 'preprocess_recipe'
     if name in {'modeling.regression_plan_get', 'modeling.regression_plan_update',
                 'modeling.regression_plan_review', 'modeling.regression_form'}:
-        if getattr(tools, 'has_editable_regression_plan', lambda: False)():
+        if getattr(tools, 'has_active_regression_plan', lambda **kw: False)(editable_only=True):
             return 'regression'
     return None
 
@@ -160,8 +164,9 @@ def request_tools(tools, active_kits):
     """Select tools from the already scope-filtered live catalogue."""
     focused = active_kits & unified.KITS.keys() and not active_kits & WORKSPACE_KITS.keys()
     core = FOCUSED_CORE if focused else CORE_TOOLS
-    return [tool for tool in tools if (name := tool['function']['name']) in core
-            or tool_kits(name) & active_kits]
+    return [tool for tool in tools
+            if (policy := V2_POLICIES.get(tool['function']['name'])) and not policy.hidden
+            and (policy.name in core or not active_kits.isdisjoint(policy.kits))]
 
 
 def draft_parameter_stall(machine, turn_id, step, result):
@@ -181,7 +186,18 @@ def draft_parameter_stall(machine, turn_id, step, result):
     return None
 
 
-def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None):
+def _check_group(group, single):
+    calls, effects = group.calls, group.effects
+    if single and any(c["name"] in unified.WRITES for c in calls):
+        if calls[-1]["name"] not in unified.WRITES or any(e is not Effect.READ for e in effects[:-1]):
+            raise DataError('EXPERIMENT_TOOL_PROTOCOL', '请先查询输入，最后只调用一个方案写入工具。')
+    if any(e.writes for e in effects) and any(
+            c['name'] == 'annotations.status_batch' and
+            (c['arguments'].get('scope') or c['arguments'].get('selection_ref')) for c in calls):
+        raise DataError('OPERATION_NOT_AUTHORIZED', '请单独查询图片范围，本组未执行任何操作')
+
+
+def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None, guard=None):
     from backend.database import connect_database
     from .state import State, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS, RAW_BYTES
     from .task import evaluate_task
@@ -196,6 +212,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     model_note = ''
     control = getattr(machine, 'control', None)
     check_request = control.check if control else None
+    correction, correction_used, write_attempted = None, False, False
+    retried_revisions = set()
 
     def single_receipt(receipt):
         tool, summary, answer, clarify = receipt
@@ -306,6 +324,22 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         recent_ids = {r["id"] for r in prior_rounds if (r.get("turn_id") or r["id"]) == latest_turn}
         followup_kit = _editor_followup(machine.tools, state, prior_steps, recent_ids) if continuation is None else None
         if continuation is None:
+            selection = state.get('annotation_selection')
+            if (selection and not selection.get('choice') and re.search(r'这些|这批|刚才那些',content)
+                    and re.search(r'采用|采纳|接受|改类|排除|保存|标注|撤销',content)
+                    and not re.search(r'查看|查询|多少|哪些|是否|[?？]',content)):
+                if not selection['total_count']:
+                    yield from reference_answer('刚才的范围没有匹配图片，未执行操作。')
+                    return
+                if selection['ambiguous'] and not re.search(r'当前页|本页|这一页|全部匹配|全部结果|所有结果|全选',content):
+                    if selection.get('asked'):
+                        yield from reference_answer('仍未明确范围，已保留查询结果，未执行操作。')
+                    else:
+                        selection['asked'] = True
+                        yield from reference_answer(
+                            f"请选择当前页 {selection['page_count']} 张、全部匹配的 {selection['total_count']} 张或指定图片。选择范围不会执行修改。",
+                            clarify=True)
+                    return
             from .authorization import annotation_mode
             mode = annotation_mode(content)
             if mode and hasattr(machine.tools, 'start_annotation_mode'):
@@ -413,28 +447,51 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             resumed, pending = continuation
             if hasattr(machine.tools, 'user_content'):
                 machine.tools.user_content = resumed['user_message']
-            if hasattr(machine.tools, 'preflight_group') and decision != 'reject' and (plan is None or plan[0] != 'reject'):
-                saved_calls, _ = store.effective_calls(resumed['id'])
-                try:
-                    machine.tools.preflight_group(saved_calls)
-                except DataError as stale:
-                    if pending is not None:
-                        store.finish_step(pending,'error',{'error':stale.code,'stale_pending':True},0)
-                    store.round_status(resumed['id'],'error')
+            try:
+                rejecting = decision == 'reject' or (plan is not None and plan[0] == 'reject')
+                if not rejecting:
+                    # Check the immutable original before resolving even the first
+                    # call, including custom registries and skipped plan slots.
+                    require_agent_access(c["name"] for c in json.loads(resumed["calls_json"]))
+                    saved_calls, action_info = store.effective_calls(resumed['id'], plan=plan)
+                    start = (action_info['rolled_back_from'] or 1) - 1
+                    prefix = store.steps(session_id, resumed['id']) if pending else ()
+                    group = decide_group(machine.tools, saved_calls, resumed=resumed, start=start, steps=prefix)
+                    _check_group(group, single)
+                def claim_guard(db):
+                    if guard:
+                        guard(db)
+                    if not rejecting and hasattr(machine.tools, 'recheck_confirmation'):
+                        machine.tools.recheck_confirmation(db, saved_calls)
+
+                offset = store.claim_confirmation(session_id, continuation, claim_guard, reject=rejecting)
+            except DataError:
+                if guard is None:
                     raise
-            if plan is not None:
-                store.claim_plan(resumed["id"])
-            else:
-                store.claim(resumed["id"])
+                from .state import _choose_card
+                yield from _choose_card()
+                return
             row = resumed
             turn_id = row.get("turn_id") or row["id"]
             content = row["user_message"]
-            enabled_kits.update(
-                json.loads(step['arguments_json'])['kit']
-                for batch in store.turn_rounds(session_id, turn_id)
-                for step in store.steps(session_id, batch['id'])
-                if step['tool'] == ENABLE_KIT and step['status'] == 'ok'
-            )
+            for batch in store.turn_rounds(session_id, turn_id):
+                steps = store.steps(session_id, batch['id'])
+                for step in steps:
+                    result = json.loads(step['result_summary'])
+                    if step['status'] == 'rejected':
+                        correction_used |= result.get('error') in ('TOOL_ARGS_INVALID', 'TOOL_KIT_NOT_ENABLED')
+                    if step['status'] not in {'ok', 'error'}:
+                        continue
+                    if step['tool'] == ENABLE_KIT and step['status'] == 'ok':
+                        enabled_kits.add(json.loads(step['arguments_json'])['kit'])
+                    if result.get('error') in REVISION_CONFLICTS:
+                        retried_revisions.add(step['tool'])
+                    previous = prior_effect(batch, step, steps)
+                    write_attempted |= previous.writes
+                    if step['tool'] == 'annotations.prepare_batch':
+                        last_batch_status = result.get('status')
+                    elif previous.writes and step['status'] == 'ok':
+                        last_batch_status = None
             if plan is not None:
                 action, step_ref, reason = plan
                 if action != "approve":
@@ -444,24 +501,26 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     store.round_status(row["id"], "done")
                     yield "done", {"content": "计划已拒绝、未执行", "step_count": 0}
                     return
-                calls, _ = store.effective_calls(row["id"])
-                offset = 0
+                calls, offset = group.calls, 0
             else:
-                calls, _ = store.effective_calls(row["id"])
                 if decision == "reject":
                     step = store.finish_step(pending, "rejected", {"error": "HUMAN_REJECTED"}, 0)
                     store.save_answer(row["id"], "已拒绝、未执行后续操作")
                     yield machine._step_event(step)
                     yield "done", {"content": "已拒绝、未执行后续操作", "step_count": len(store.steps(session_id, row["id"]))}
                     return
+                calls = group.calls
                 completed = [step for step in store.steps(session_id, row["id"]) if step["status"] != "rejected"]
-                offset = len(completed)
-                call = calls[offset - 1]
+                call, effect = calls[offset - 1], group.effects[offset - 1]
+                check_repeat(machine, turn_id, call, effect)
                 if call['name']=='sessions.create_work' and hasattr(machine.tools,'approve_partial'):
                     machine.tools.approve_partial(call['arguments'], json.loads(pending['result_summary']))
                 if getattr(machine, 'control', None) is not None:
                     yield 'progress', {'phase': 'tool', 'tool': call['name']}
-                step, error = machine._execute(row, call, pending)
+                write_attempted |= effect.writes
+                step, error = machine._execute(row, call, pending, binding=group.binding(offset - 1, completed))
+                if effect.writes and not error:
+                    last_batch_status = None
                 canvas_touched = not error and call['name'] in memory.CANVAS_ANNOTATION_TOOLS
                 result = json.loads(step["result_summary"])
                 if canvas_touched and result.get('cube_id') and result.get('status') not in {'accepted','need_seed','failed'}:
@@ -480,8 +539,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if error:
                     raise error
-        correction, correction_used, write_attempted = None, False, bool(turn_id)
-        retried_revisions = set()
         explanation = ''
         while True:
             visible = current_workspace()
@@ -511,6 +568,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 reply = machine._chat(messages, offered_tools, available_names=available_names)
                 correction = None
                 validate_tool_response(reply)
+                require_agent_access(call.name for call in reply.tool_calls)
                 model_note = (reply.content or '').strip()
                 if not reply.tool_calls:
                     if row is None:
@@ -541,11 +599,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 step_count = sum(len(store.steps(session_id, batch["id"])) for batch in batches)
                 if len(batches) >= MAX_WORKFLOW_BATCHES or step_count >= MAX_WORKFLOW_STEPS:
                     raise DataError("AGENT_BUDGET_EXCEEDED", "本次任务达到连续执行上限，已保留进度，请检查执行记录后继续")
-                if single:
-                    names = [call.name for call in reply.tool_calls]
-                    if unified.WRITES.intersection(names) and (names[-1] not in unified.WRITES
-                            or any(name not in READ_TOOLS for name in names[:-1])):
-                        raise DataError('EXPERIMENT_TOOL_PROTOCOL', '请先查询输入，最后只调用一个方案写入工具。')
+                names = [call.name for call in reply.tool_calls]
                 calls, rejected = [], []
                 for index, call in enumerate(reply.tool_calls):
                     started = perf_counter_ns()
@@ -590,27 +644,29 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     return
                 if row is not None:
                     store.round_status(row["id"], "done")
-                if hasattr(machine.tools, 'preflight_group'):
-                    if any(error.code=='SESSION_SCOPE_MISMATCH' for _,_,error,_ in rejected):
-                        raise DataError('SESSION_SCOPE_MISMATCH','本组包含范围外操作，整组未执行')
-                    if not any(error.code in PARAMETER_ERRORS or error.code == 'TOOL_KIT_NOT_ENABLED' for _,_,error,_ in rejected):
-                        machine.tools.preflight_group(calls)
+                if any(error.code == 'SESSION_SCOPE_MISMATCH' for _, _, error, _ in rejected):
+                    raise DataError('SESSION_SCOPE_MISMATCH','本组包含范围外操作，整组未执行')
                 if single and any(name.startswith('experiments.') and error.code == 'TOOL_NOT_FOUND'
                                   for name, _, error, _ in rejected):
                     raise DataError('EXPERIMENT_TOOL_PROTOCOL', '该实验工具不可用，请使用已展开的工具。')
                 retryable_parameter = next((error for name, _, error, _ in rejected
                                       if single and (error.code in ('TOOL_ARGS_INVALID','TOOL_KIT_NOT_ENABLED')
                                           or error.code == 'STUDY_PREPARE_INVALID' and name in unified.WRITES)), None)
-                if retryable_parameter:
+                if rejected:
+                    # No partial operation on an invalid group. Kit activation is
+                    # the only permitted continuation on a missing-kit response.
                     calls = [c for c in calls if c['name'] == ENABLE_KIT and
                              all(err.code == 'TOOL_KIT_NOT_ENABLED' for _,_,err,_ in rejected)]
-                needs_plan = not OPEN_ACCESS and len([call for call in calls if call["name"] not in READ_TOOLS]) >= 2 and not _authorized(state)
+                group = decide_group(machine.tools, calls)
+                _check_group(group, single)
+                needs_plan = not OPEN_ACCESS and sum(e.writes for e in group.effects) >= 2 and not _authorized(state)
                 if needs_plan and hasattr(machine.tools, 'authorizes_modeling_plan'):
-                    needs_plan = not machine.tools.authorizes_modeling_plan(content, calls)
+                    needs_plan = not machine.tools.authorizes_modeling_plan(content, calls, group.effects)
                 if needs_plan and hasattr(machine.tools,'authorizes_recipe_plan'):
                     needs_plan = not machine.tools.authorizes_recipe_plan(content,calls)
                 creation_attempted = True
-                row = store.new_round(session_id, content, calls, "plan_check" if needs_plan else "running", turn_id=turn_id)
+                row = store.new_round(session_id, content, calls, "plan_check" if needs_plan else "running",
+                                      turn_id=turn_id, draft_bindings=group.bindings)
                 turn_id = row["turn_id"]
                 if reply.reasoning_content is not None:
                     reasoning_by_round[row["id"]] = reply.reasoning_content
@@ -641,13 +697,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                               if error.code == 'INFERENCE_DRAFT_READ_ONLY'), None)
                     invalid = invalid or DataError('EXPERIMENT_TOOL_PROTOCOL', '方案未修改，请先完成工具启用和输入核对。')
                 if invalid is not None:
-                    if needs_plan:
-                        store.claim_plan(row['id'])
                     if single and invalid.code == 'INFERENCE_DRAFT_READ_ONLY':
                         yield from single_receipt(single.receipt('experiments.inference_update', {}, turn_id, '', check_request))
                     else:
                         yield from parameter_reply(invalid)
                     return
+                if rejected and not retryable_parameter:
+                    raise rejected[0][2]
                 if needs_plan:
                     machine.state = State.PLAN_CHECK
                     yield "plan", {"plan_id": row["id"], "steps": [
@@ -658,7 +714,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         for i, call in enumerate(calls, 1)], "reason": (mapping + "\n" if mapping else "") + "执行计划待确认"}
                     return
                 offset = 0
-            for call in calls[offset:]:
+            for index in range(offset, len(calls)):
+                call, effect = calls[index], group.effects[index]
                 call_cube = call["arguments"].get("cube_id")
                 # 2026-11-13 ruling: no target-equality check against the
                 # visible workspace. A global session may act on any registered
@@ -701,6 +758,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     yield "clarify", {"question": answer, "task_result": task_result()}
                     return
                 tool = machine.tools.resolve(call["name"])
+                check_repeat(machine, turn_id, call, effect)
                 forced = (machine.tools.requires_confirmation(call['name'],call['arguments'])
                           if hasattr(machine.tools,'requires_confirmation') else None)
                 save_authorized = (call["name"] == "annotations.draft_confirm" and call_cube
@@ -728,18 +786,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     yield "human_check", {"check_id": step["id"], "tool": call["name"], "summary": public_summary,
                                           "reason":(mapping+"\n" if mapping else "")+reason}
                     return
-                previous = [step for batch in store.turn_rounds(session_id, turn_id)
-                            for step in store.steps(session_id, batch["id"])
-                            if step["status"] in {"ok", "error"} and step["tool"] == call["name"]
-                            and json.loads(step["arguments_json"]) == call["arguments"]]
-                repeat_limit = machine.tools.explicit_repeat_limit(call['name']) if hasattr(machine.tools,'explicit_repeat_limit') else 1
-                if previous and (call["name"] not in READ_TOOLS and len(previous) >= repeat_limit or call['name'] in READ_TOOLS and len(previous) >= 2):
-                    raise DataError("AGENT_NO_PROGRESS", "助手重复了相同操作，已停止重复执行并保留进度")
                 machine.state = State.CALL_TOOL
                 if getattr(machine, 'control', None) is not None:
                     yield 'progress', {'phase': 'tool', 'tool': call['name']}
-                write_attempted |= call['name'] not in READ_TOOLS
-                step, error = machine._execute(row, call)
+                write_attempted |= effect.writes
+                binding = group.binding(index, store.steps(session_id, row['id'])) if group.bindings else None
+                step, error = machine._execute(row, call, binding=binding)
                 if followup_kit and not error and followup_kit not in tool_kits(call['name']):
                     followup_kit = None
                 if call['name'] == ENABLE_KIT and not error:
@@ -753,7 +805,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         **{k:result[k] for k in ('revision','display_name') if result.get(k) is not None}}
                 if call['name'] == 'annotations.prepare_batch':
                     last_batch_status = result.get('status')
-                elif call['name'] not in READ_TOOLS and not error:
+                elif effect.writes and not error:
                     last_batch_status = None
                 last_status = result.get("status")
                 last_tool = call["name"]
@@ -762,6 +814,22 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     state.pop("save_requested", None)
                 store.save_context(session_id, state)
                 yield machine._step_event(step)
+                if call['name']=='annotations.status_batch' and (
+                        call['arguments'].get('scope') or call['arguments'].get('selection_ref')):
+                    if error:
+                        yield from reference_answer((result.get('detail') or '无法核对图片范围，请重新查询')
+                                                    + '。已停止，未改用其他范围。')
+                        return
+                    if result.get('clarification'):
+                        options = [f"{result[f'directory_{n}']}（{result[f'directory_{n}_count']} 张，{result[f'directory_{n}_ref']}）"
+                                   for n in range(1,result['page_count']+1)]
+                        if result['has_more']:
+                            options.append('下一页同名目录')
+                        yield from reference_answer(result['clarification']+'。\n'+'\n'.join(options),clarify=True)
+                        return
+                    if result.get('empty'):
+                        yield from reference_answer(result['scope']+'匹配 0 张图片，未执行其他操作。')
+                        return
                 if error and error.code in REVISION_CONFLICTS:
                     if call['name'] in retried_revisions:
                         raise error
@@ -771,7 +839,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         correction = (f"{call['name']} 未应用。最新 expected_revision 为 {revision}。"
                                       "仅重试一次，仍只提交用户要求的修改。")
                     break
-                if error and error.code in SOURCE_ERRORS and call['name'] in READ_TOOLS:
+                if error and error.code in SOURCE_ERRORS and effect is Effect.READ:
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if single and call['name'].startswith('experiments.'):
                     if error and error.code == 'STUDY_PREPARE_INVALID':
@@ -822,7 +890,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     yield 'done', {'content': answer, 'step_count': sum(len(store.steps(session_id, batch['id']))
                         for batch in store.turn_rounds(session_id, turn_id)), 'task_result': task_result()}
                     return
-                if error and error.code not in RECOVERABLE:
+                if error and (error.code not in RECOVERABLE or effect.writes and error.code != "DRAFT_REVISION_CONFLICT"):
                     raise error
             calls = None
     except (GeneratorExit, RequestCancelled):

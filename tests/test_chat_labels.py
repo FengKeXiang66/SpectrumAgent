@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from test_data_intake import application, source, session, workspace
+from test_data_intake import application, confirm_project_labels, source, session, workspace
 from test_experiment_conversation import ScriptedModel
 from backend.database import connect_database
 from spectrumagent.annotation.labels import LabelStore, SimpleLabelRequest
@@ -26,32 +26,34 @@ def rows(app):
 ])
 def test_chat_creates_explicit_names_without_model_or_pixel_assignment(application, tmp_path, text):
     images, _ = source(tmp_path, 1)
-    _, send = session(application)
+    sid, send = session(application)
     reply, _ = send(f'导入未标注的数据 "{images}"')
     assert reply['data_intake']['imported_count'] == 1
-    reply, events = send(text)
+    events = confirm_project_labels(application, sid, content=text)
+    reply = events[-1]
     assert [r[2] for r in rows(application)] == ['PE', 'PET', 'PP'], reply
     assert len({r[3] for r in rows(application)}) == 3
     assert not any(r[4] for r in rows(application))
     assert '新增 3 个' in reply['content']
-    assert any(kind == 'step' and data['tool'] == 'labels.create_many' for kind, data in events)
+    assert any(row.get('tool') == 'annotation.review' and row['result_summary']['created'] == 3
+               for row in events)
     with connect_database(application.state.experiments.paths.database) as db:
         assert db.execute('SELECT count(*) FROM sample_label').fetchone()[0] == 0
         assert db.execute('SELECT count(*) FROM annotation_version').fetchone()[0] == 0
 
 
 def test_chat_opens_form_before_import_and_form_submit_reuses_names(application):
-    _, send = session(application)
+    sid, send = session(application)
     reply, _ = send('请帮我创建标签')
     card = reply['data_intake']
     assert card['stage'] == 'labels' and card['label_form_open']
     assert not rows(application)
     command = f'创建导入标签 {card["id"]} '+json.dumps(['PE', 'PET', 'PP', 'PE'])
-    reply, _ = send(command)
+    reply = confirm_project_labels(application, sid, content=command)[-1]
     assert len(rows(application)) == 3 and len(reply['data_intake']['labels']) == 3
     ids = [r[0] for r in rows(application)]
-    reply, _ = send(command)
-    assert '新增 0 个，复用 3 个' in reply['content']
+    reply = confirm_project_labels(application, sid, content=command)[-1]
+    assert '新增 0 个项目标签，复用 3 个' in reply['content']
     assert [r[0] for r in rows(application)] == ids
 
 
@@ -83,6 +85,31 @@ def test_old_form_cannot_create_labels_for_a_new_batch(application, tmp_path):
     assert '失效' in reply['content'] and not rows(application)
 
 
+@pytest.mark.parametrize('entry', ['text', 'button'])
+def test_delayed_label_form_does_not_bind_to_replacement_batch(application, entry):
+    from spectrumagent.agent.annotation_dialogue import live
+    from spectrumagent.agent.ui_actions import dispatch
+    from test_experiment_conversation import machine_for
+
+    sid, send = session(application)
+    service = application.state.agent_sessions
+    service.activate(sid)
+    card = send('创建标签')[0]['data_intake']
+    model = ScriptedModel()
+    machine = machine_for(application, sid, model)
+    intake = machine.tools.data_intake
+    if entry == 'text':
+        pending = intake.route(machine, f'创建导入标签 {card["id"]} ["PE"]')
+    else:
+        pending = dispatch(machine, dict(kind='intake_create_labels', intake_id=card['id'], names=['PE']))
+    replaced = dict(intake.read(sid), id=str(uuid4()))
+    intake.save(sid, replaced)
+    assert '失效' in list(pending)[-1][1]['content']
+    assert not live(service, sid).get('annotation_card')
+    assert intake.read(sid) == replaced
+    assert not rows(application) and not model.requests
+
+
 def test_batch_rolls_back_on_mid_write_failure_and_concurrent_requests_reuse(application, monkeypatch):
     import spectrumagent.annotation.labels as labels_module
     database = application.state.experiments.paths.database
@@ -104,10 +131,12 @@ def test_batch_rolls_back_on_mid_write_failure_and_concurrent_requests_reuse(app
 
 
 def test_http_form_submission_and_history_work_with_an_offline_model(application):
+    from spectrumagent.agent.annotation_dialogue import live
     application.state.agent_llm_factory = lambda sid: ScriptedModel()
     identity = application.state.testing_identity
     with TestClient(application, headers={'Authorization': 'Bearer '+identity.token}) as client:
         sid = client.post('/api/v1/agent/sessions', json={'scope': {'kind': 'global'}}).json()['id']
+        application.state.agent_sessions.activate(sid)
         endpoint = f'/api/v1/agent/sessions/{sid}/messages'
         def post(body):
             response = client.post(endpoint, json=body)
@@ -115,8 +144,13 @@ def test_http_form_submission_and_history_work_with_an_offline_model(application
             return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')][-1]
         card = post({'content': '创建标签', 'request_id': str(uuid4())})['data_intake']
         body = {'content': f'创建导入标签 {card["id"]} ["PE","PET","PP"]', 'request_id': str(uuid4())}
-        created = post(body)
-        repeated = post(body)
+        preview = post(body)
+        ref = live(application.state.agent_sessions, sid)['annotation_card']['review_ref']
+        assert post(body) == preview and not rows(application)
+        assert live(application.state.agent_sessions, sid)['annotation_card']['review_ref'] == ref
+        confirmation = {'content':'确认创建标签 #'+ref, 'request_id':str(uuid4())}
+        created = post(confirmation)
+        repeated = post(confirmation)
         assert created == repeated and len(rows(application)) == 3
         history = client.get(f'/api/v1/agent/sessions/{sid}/history').json()['events']
         assert any(e['kind'] == 'done' and len(e['payload'].get('data_intake', {}).get('labels', [])) == 3 for e in history)
@@ -153,7 +187,7 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         # question. It must not block a project-level label operation either.
         context['pending_clarify'] = {'kind': 'dataset', 'reason': 'not_found', 'asked': False}
         store.save_context(sid, context)
-        result = post('创建标签：PE、PET、PP')
+        result = confirm_project_labels(application, sid, content='创建标签：PE、PET、PP')[-1]
         assert result['reply_status'] == 'replied', result
         assert result['data_intake']['id'] == card['id']
         assert [label['name'] for label in result['data_intake']['labels']] == ['PE', 'PET', 'PP']
@@ -162,14 +196,14 @@ def test_http_eleven_image_import_then_named_labels_without_selecting_a_cube(app
         assert not model.requests
         assert len(application.state.dataset_registry.catalog()['datasets']) == 11
         assert result['data_intake']['ready_count'] == 0
-        assert '11 个样品未保存区域标注' in result['content']
-        assert '开始数据标注' in result['content']
+        assert result['data_intake']['imported_count'] - result['data_intake']['ready_count'] == 11
+        assert '预览自动标注方案' in result['content'] and '手动标注' in result['content']
         # The entry resolves the exact scope without starting segmentation.
         selected = post(f'进入人工标注 {card["id"]}')
         targets = selected['annotation_target_cube_ids']
         assert targets == context['last_imported_cube_ids']
-        assert '开始数据标注' in selected['content'] and '开始自动标注' in selected['content']
-        assert '剩余未标注图片' in selected['content'] and '类别来源' in selected['content'] and '标注等级' not in selected['content']
+        assert '11 张图片' in selected['content'] and '预览自动标注方案' in selected['content']
+        assert '工作台' in selected['content'] and '保存' in selected['content'] and '标注等级' not in selected['content']
         assert '逐张' not in selected['content'] and '提前生成全部超像素' not in selected['content']
         assert not selected.get('annotation_task_id')
         assert not application.state.agent_sessions.annotation_tasks.receipts
@@ -203,7 +237,7 @@ def test_manual_saved_annotations_refresh_intake_count_and_path_detour_can_retur
     sid, send = session(application)
     imported, _ = send(f'导入未标注的数据 "{images}"')
     intake_id = imported['data_intake']['id']
-    created, _ = send('创建标签：PE、PET、PP')
+    created = confirm_project_labels(application, sid, content='创建标签：PE、PET、PP')[-1]
     label = created['data_intake']['labels'][0]['id']
     with connect_database(application.state.experiments.paths.database) as db:
         cube = db.execute('SELECT id FROM dataset_registry ORDER BY rowid LIMIT 1').fetchone()[0]
@@ -259,10 +293,10 @@ def test_duplicate_live_names_abort_and_deleted_name_gets_new_identity(applicati
 
 
 def test_case_variants_reuse_chat_labels(application):
-    _, send = session(application)
-    send('创建标签：PE、PET、PP、pe')
+    sid, _ = session(application)
+    confirm_project_labels(application, sid, content='创建标签：PE、PET、PP、pe')
     before = rows(application)
     assert [r[2] for r in before] == ['PE', 'PET', 'PP']
-    reply, _ = send('创建标签：pe、pet、pp')
-    assert '新增 0 个，复用 3 个' in reply['content']
+    reply = confirm_project_labels(application, sid, content='创建标签：pe、pet、pp')[-1]
+    assert '新增 0 个项目标签，复用 3 个' in reply['content']
     assert rows(application) == before

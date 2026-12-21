@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { parseSuperpixelView } from './types.ts';
 import type { AnnotationApi, AnnotationRequest, DiffuseOptions, EditAction, Geometry, LabelBody, SaveOptions, Seed, SuperpixelOptions } from './types.ts';
-import type { AssignSamples, ImportTreeScope, ImportTreeApply, LabelPatch, MergeLabels } from './types.ts';
+import type { AssignSamples, ImportTreeScope, ImportTreeApply, LabelPatch, MergeLabels, MappingRequest, MappingResponse } from './types.ts';
 
 // Explicit projections: view-only state (including time estimates) cannot leak
 // into IPC even if a caller passes an object with additional runtime properties.
@@ -66,6 +66,7 @@ function promptBody(seed: Seed): Seed {
   return { doodle: seed.doodle.map(([line, sample]) => [line, sample]) };
 }
 function geometryBody(geometry: Geometry): Geometry {
+  if ('erase_runs' in geometry) return { erase_runs: geometry.erase_runs.map(([row,col,n])=>[row,col,n]), revision:geometry.revision };
   return 'superpixels' in geometry ? { superpixels: [...geometry.superpixels] } : { polygon: geometry.polygon.map(([line, sample]) => [line, sample]) };
 }
 
@@ -99,6 +100,7 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
     patchLabel: (id, body) => forward(requests.patchLabel(id, body)), deleteLabel: (id, onlyUnused) => forward(requests.deleteLabel(id, onlyUnused)),
     mergeLabels: body => forward(requests.mergeLabels(body)), importTreePreview: body => forward(requests.importTreePreview(body)),
     folderContext: project => forward(requests.folderContext(project)),
+    folderMapping: <T extends MappingRequest>(body:T) => forward<MappingResponse<T>>({op:'folder_mapping',body}),
     folderUndo: (project,batch) => forward(requests.folderUndo(project,batch)),
     importTreeApply: body => forward(requests.importTreeApply(body)), assignSamples: body => forward(requests.assignSamples(body)),
     sampleLabels: id => forward(requests.sampleLabels(id)),
@@ -106,13 +108,14 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
 }
 export const annotations = annotationClient();
 
-export type SummaryItem = { cube_id: string; filename: string; issues: string[]; revision: number; spectral_warning?:string;
+export type SummaryItem = { directory_suggestion?:string; directory_offer?:boolean; cube_id: string; filename: string; issues: string[]; revision: number; spectral_warning?:string;
   overwrite: boolean; classes: Record<string, number>; regions: number; ignored: string[]; uncertain: number };
-export type SaveSummary = { operation: string | null; items: SummaryItem[] };
+export type SaveSummary = { directory_token?:string|null; operation: string | null; items: SummaryItem[] };
 export type SaveReceipt = { cube_id: string; saved?: import('./types.ts').Saved; error?: string };
 export const publication = {
-  summary: (id: string, cube_ids: string[], note: string, includeSuggestions = false, batchRef?: string) => invoke<SaveSummary>('annotations_forward',
+  summary: (id: string, cube_ids: string[], note: string, includeSuggestions = false, batchRef?: string, directoryConfirmation?:string) => invoke<SaveSummary>('annotations_forward',
     { request: { op: 'auto_summary', id, body: { cube_ids, note: note || null,
+      ...(directoryConfirmation ? {directory_confirmation:directoryConfirmation} : {}),
       ...(includeSuggestions ? {include_suggestions:true} : {}), ...(batchRef ? {batch_ref:batchRef} : {}) } } }),
   cancel: (id: string, cancel_operation: string) => invoke('annotations_forward',
     { request: { op: 'auto_summary', id, body: { cancel_operation } } }),

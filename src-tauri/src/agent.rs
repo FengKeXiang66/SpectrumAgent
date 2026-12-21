@@ -293,6 +293,8 @@ pub enum AgentRequest {
         #[serde(default)]
         query: SessionQuery,
     },
+    ActivateSession { id: String },
+    AutomaticProgress { id: String },
     GetSession {
         id: String,
     },
@@ -589,7 +591,8 @@ impl AgentRequest {
                 page_limit(&query.limit, 50)?;
                 bounded_text(&query.cursor, 4096)
             }
-            Self::GetSteps { id } | Self::GetSession { id } => uuid(id),
+            Self::GetSteps { id } | Self::GetSession { id } | Self::ActivateSession { id }
+            | Self::AutomaticProgress { id } => uuid(id),
             Self::ListMembers { id, limit, .. } => {
                 uuid(id)?;
                 page_limit(limit, 100)
@@ -817,6 +820,8 @@ impl AgentRequest {
             Self::GetRequest { id, request_id } => (
                 format!("/api/v1/agent/sessions/{id}/requests/{request_id}"), Method::GET, None),
             Self::GetSession { id } => (format!("/api/v1/agent/sessions/{id}"), Method::GET, None),
+            Self::AutomaticProgress { id } => (format!("/api/v1/agent/sessions/{id}/automatic"), Method::GET, None),
+            Self::ActivateSession { id } => (format!("/api/v1/agent/sessions/{id}/activate"), Method::POST, None),
             Self::ListMembers { id, .. } => (
                 format!("/api/v1/agent/sessions/{id}/members"),
                 Method::GET,

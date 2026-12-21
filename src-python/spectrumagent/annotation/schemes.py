@@ -72,6 +72,13 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
 
 
+class Purification(Contract):
+    source: Literal['interior', 'brush', 'samples']
+    cube_id: str | None = Field(default=None, max_length=64)
+    configuration: str | None = Field(default=None, pattern='^[a-f0-9]{64}$')
+    runs: list[list[int]] = Field(default_factory=list, max_length=2048)
+
+
 class Step(Contract):
     id: str
     version: str
@@ -187,6 +194,8 @@ _CAPABILITIES = (
     Capability('sam_amg', 'segment', 'points', 'sam_masks', _sam_masks,
                requires_sam=True, cpu='high', gpu='optional'),
     Capability('sam_filter', 'refine', 'sam_masks', 'candidates', _filter_masks),
+    Capability('sam_purify', 'refine', 'sam_masks', 'candidates', _filter_masks, Purification,
+               requires_sam=True, cpu='medium'),
     Capability('spectral_index_threshold', 'propose', 'image', 'index_mask',
                spectral_index.propose, spectral_index.IndexParameters, version=spectral_index.VERSION, cpu='medium'),
     Capability('connected_components', 'segment', 'index_mask', 'components', spectral_index.segment,
@@ -230,6 +239,11 @@ def freeze(scheme: dict, class_source: str) -> dict:
             port = cap.produces
         if value['class_source'] != class_source or value['steps'][3]['id'] != class_source:
             raise DataError('SCHEME_INVALID', '类别来源与方案不一致，请重新确认')
+        if params := purification(value):
+            if class_source != 'folder_spectral':
+                raise DataError('SCHEME_INVALID', 'SAM 光谱提纯需要按文件夹赋类')
+            if params['source'] != 'brush' and (params['cube_id'] or params['runs'] or params['configuration']):
+                raise DataError('SCHEME_INVALID', '仅目标笔画模式可指定取样区域')
         return value
     except ValidationError as exc:
         issue = exc.errors(include_input=False, include_url=False)[0]
@@ -261,6 +275,7 @@ def template(source, *, key='sam_default', name='SAM 自动选区', params=None)
 
 
 def preset(source='folder'):
+    """Resolve the legacy inner_dark flag when reading older requests."""
     scheme = template(source, key=EGG_ID, name=TRANSMISSION_EGG['name'], params=TRANSMISSION_EGG_V1)
     return freeze({**scheme, **TRANSMISSION_EGG}, source)
 
@@ -270,7 +285,42 @@ def catalog():
     for key, name in [('single', '单波段阈值'), ('ratio', '波段比值'), ('normalized_difference', '归一化差值')]:
         params = dict(operator=key, unit='index', bands=[0] if key == 'single' else [0, 1], min_area=16)
         plans.append(template('folder', key=key, name=name, params=params))
-    return dict(capabilities=[c.describe() for c in _CAPABILITIES], schemes=[*plans, preset()])
+    return dict(capabilities=[c.describe() for c in _CAPABILITIES], schemes=plans)
+
+
+def purification(scheme):
+    if scheme and scheme['steps'][2]['id'] == 'sam_purify':
+        return scheme['steps'][2]['params']
+    return None
+
+
+def target_mask(scheme, shape):
+    params = purification(scheme)
+    if params and params['source'] == 'brush':
+        from .raster import decode_rle
+        return decode_rle(params['runs'], shape)
+    return None
+
+
+def check_brush_context(db, sessions, project, cube, params):
+    if params and params['source'] == 'brush':
+        from types import SimpleNamespace
+        from spectrumagent.api.band_selection import BandSelection
+        _, info = BandSelection(sessions).context(db, cube, SimpleNamespace(project_id=project))
+        if params['configuration'] != info['configuration']:
+            raise DataError('SCHEME_CHANGED', '目标笔画对应的图片或波段已变化，请重新取样')
+
+
+def check_brush(params, cube, shape):
+    if not params or params['source'] != 'brush':
+        return
+    h, w = shape[:2]
+    runs = params['runs']
+    if (params['cube_id'] != str(cube) or not runs
+            or any(len(r) != 3 or not 0 <= r[0] < h or r[1] < 0 or r[2] <= 0 or r[1]+r[2] > w for r in runs)
+            or not 4 <= sum(r[2] for r in runs) <= 65536
+            or any(y < py or y == py and x < px+n for (py, px, n), (y, x, _) in zip(runs, runs[1:]))):
+        raise DataError('SCHEME_INVALID', '请在当前图片重新绘制目标笔画，取样 4 至 65536 像素')
 
 
 def uses_index(scheme):
@@ -290,7 +340,18 @@ def check(scheme, profile, ds, *, sam_available, references_available):
     caps = [capability(scheme, i) for i in range(4)]
     if not sam_available and any(c.requires_sam for c in caps):
         raise DataError('SAM_NOT_INSTALLED', '此方案需要 SAM 运行库和模型权重')
-    if not references_available and any(c.requires_reference for c in caps):
+    params = purification(scheme)
+    if params:
+        if params['source'] == 'samples' and not references_available:
+            raise DataError('REFERENCE_INVALID', '请选择已确认的人工前景样本')
+        bad = set(profile.bad_indices)
+        indices = [i for i in profile.valid_indices if i not in bad]
+        if len(indices) < 2 or np.dtype(profile.dtype).kind == 'c':
+            raise DataError('SCHEME_INVALID', '光谱提纯需要至少两个有效实数波段')
+        return indices
+    # The directory step can emit unassigned material candidates. Preparation
+    # separately validates the frozen round whenever a reference is supplied.
+    if not references_available and any(c.requires_reference and c.id != 'folder_spectral' for c in caps):
         raise DataError('REFERENCE_INVALID', '此方案需要有效的参考谱')
     if not uses_index(scheme):
         return []
@@ -305,18 +366,27 @@ def check(scheme, profile, ds, *, sam_available, references_available):
 
 def bind(db, cube, ds, source, scheme, references_available):
     info = profile(db, cube, ds, source)
-    indices = check(scheme, info, ds, sam_available=False, references_available=references_available)
-    return dict(profile_hash=digest(info.model_dump(mode='json')), indices=indices,
-                revisions=[info.measurement_revision, info.selection_revision])
+    check_brush(purification(scheme), cube, info.shape)
+    indices = check(scheme, info, ds, sam_available=bool(purification(scheme)), references_available=references_available)
+    binding = dict(profile_hash=digest(info.model_dump(mode='json')), indices=indices,
+                   revisions=[info.measurement_revision, info.selection_revision])
+    if purification(scheme):
+        from pathlib import Path
+        binding['source_stamp'] = [[s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+                                   for s in (Path(ds.header_path).stat(), Path(ds.data_path).stat())]
+    return binding
 
 
 def geometry(scheme):
     # Reassigning a class must not change a segmentation. Each stage of
     # geometry, including its frozen parameters, participates in cache identity.
-    return digest([scheme['version'], scheme['steps'][:3]]) if uses_index(scheme) else None
+    return digest([scheme['version'], scheme['steps'][:3]]) if uses_index(scheme) or purification(scheme) else None
 
 
 def generator(plan, sam_version, legacy):
+    if purification(plan):
+        from .purification import VERSION
+        return sam_version + '+' + VERSION
     if not uses_index(plan):
         return sam_version
     return EGG_ID if legacy else 'spectral-index-v' + plan['steps'][0]['version']

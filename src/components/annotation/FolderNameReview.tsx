@@ -8,12 +8,13 @@ type Props = {
   labels: Label[];
   disabled: boolean;
   showExtra?: boolean;
+  previewOnly?: boolean;
   confirm(names: string[]): Promise<void>;
 };
 
 const pageSize = 20;
 
-export default function FolderNameReview({ records, labels, disabled, confirm, showExtra = true }: Props) {
+export default function FolderNameReview({ records, labels, disabled, confirm, showExtra = true,previewOnly }: Props) {
   const [depth, setDepth] = useState(0);
   const [page, setPage] = useState(0);
   const [open, setOpen] = useState<boolean>();
@@ -39,7 +40,7 @@ export default function FolderNameReview({ records, labels, disabled, confirm, s
     setPending(true); setError(''); setMessage('');
     try {
       await confirm(additions);
-      setMessage('已确认 ' + additions.length + ' 个项目标签，同一项目的图片均可使用。');
+      setMessage(previewOnly?'请查看对话中的标签预览。':'已确认 ' + additions.length + ' 个项目标签，同一项目的图片均可使用。');
       setExtra(''); setOpen(false); setPage(0); setDrafts(new Map());
     } catch (failure) { setError(describeAnnotationError(failure)); }
     finally { setPending(false); }
@@ -77,7 +78,7 @@ export default function FolderNameReview({ records, labels, disabled, confirm, s
       <div className="folder-name-actions">
         {showExtra && <input type="text" aria-label="补充项目标签" placeholder="也可手动输入类别" value={extra} maxLength={100} onChange={e => setExtra(e.target.value)}/>}
         <button type="button" disabled={invalid || !additions.length} onClick={() => void submit()}>
-          {pending ? '正在创建…' : '确认创建' + (missing.length > pageSize ? '本页' : '') + ' ' + additions.length + ' 个标签'}
+          {pending ? '正在处理…' : (previewOnly?'预览创建':'确认创建') + (missing.length > pageSize ? '本页' : '') + ' ' + additions.length + ' 个标签'}
         </button>
       </div>
       {invalid && <p role="alert">请填写 1 至 100 个字符的标签名，或取消勾选。</p>}

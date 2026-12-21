@@ -62,7 +62,10 @@ test('card handlers issue actions and keep separate draft composer affordances',
   const assistant = await readFile(new URL('../src/components/assistant/AssistantBar.tsx', import.meta.url),'utf8');
   assert.match(assistant,/editDraft\('使用模型 '/);
   assert.match(assistant,/event\.preventDefault\(\); void submit\(\)/);
-  assert.match(assistant,/if\(!pendingAttachments\.length\)return request\(\{content\}\)/);
+  assert.match(assistant,/if\(!pendingAttachments\.length\)return session\.submitComposer\(content\)/);
+  const sessionHook = await readFile(new URL('../src/components/assistant/useSession.ts', import.meta.url),'utf8');
+  assert.match(sessionHook,/submitComposer: \(text: string\) => request\(\{content:text\}, \{fromComposer:true\}\)/);
+  assert.match(sessionHook,/!options\.fromComposer \|\| typedInput\.current !== body\.content \|\| body\.operator_prompt/);
   assert.match(assistant,/composeOutgoingMessage\(content,pendingAttachments\)[\s\S]*await request\(\{content:outgoing\}/);
   assert.match(assistant,/!accepted&&session\.isCurrentEpoch\(ticket\)/);
   assert.match(assistant,/experiments\.csv_import_presentation/);

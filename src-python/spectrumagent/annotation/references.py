@@ -15,6 +15,7 @@ from spectrumagent.exports import snapshots
 from spectrumagent.exports.common import digest as file_digest
 from spectrumagent.experiments.workspace_training import confirmed_cube_ids
 from spectrumagent.extraction import kernel
+from .purification import VERSION as PURIFICATION
 from . import spectral_quality as quality
 from .draft import Input
 from .spectral_units import bandwidths, length_unit
@@ -52,8 +53,8 @@ class ReferenceRequest(Input):
     grouping: Literal['object', 'batch'] = 'object'
     remaining_only: StrictBool = False
     cross_acquisition: StrictBool = False
-    # Geometry only. Both choices use the same reference quality checks.
-    edge_mode: Literal['spectral', 'sam'] | None = None
+    # Geometry only. Use the same reference quality and permission checks.
+    edge_mode: Literal['spectral', 'sam', 'purify'] | None = None
     angle_limit: float | None = Field(default=None, strict=True, gt=0, le=90)
     standard_id: Token | None = None
     preview: Token | None = None
@@ -281,7 +282,7 @@ class _RegionQualityError(DataError):
     """A single unusable region, distinct from an invalid dataset or snapshot."""
 
 
-def pixels(ds, coords, check, result=None, *, reflectance):
+def pixels(ds, coords, check, result=None, *, reflectance, positions=None):
     bands = ds.shape[2]
     step = max(1, _BLOCK_VALUES // bands)
     source = _RegionSpectra(ds, coords, check)
@@ -315,7 +316,10 @@ def pixels(ds, coords, check, result=None, *, reflectance):
             f'（{100*valid/max(len(coords),1):.0f}%）'
             + (f'；无效原因：{causes}' if causes else '')
             + '。请收缩或重画该区域，避开暗背景、过曝和坏像素；若作为参考样本，请先取消勾选该区域')
-    values = cache[:valid] if cache is not None else _RegionSpectra(ds, coords[keep], check)
+    filtered = coords[keep] if cache is None or positions is not None else None
+    if positions is not None:
+        positions.append(filtered)
+    values = cache[:valid] if cache is not None else _RegionSpectra(ds, filtered, check)
     # Each band sees every valid pixel. Combining medians of spatial chunks
     # would change both the reference and the angle of a candidate.
     width = max(1, _BLOCK_VALUES // valid)
@@ -493,7 +497,7 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
     return result, spec
 
 
-def catalog(service, db, project, selected=None):
+def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=lambda: None):
     usage = permissions(db, project)
     labels = {key:(code, name, bg) for key,code,name,bg in db.execute(
         'SELECT id,code,name,is_background FROM label WHERE project_id=? AND deleted_at IS NULL',(project,))}
@@ -504,7 +508,8 @@ def catalog(service, db, project, selected=None):
     for cube, op, source, parts in db.execute("""SELECT d.id,p.operation,p.source_hash,p.parts
         FROM dataset_registry d LEFT JOIN annotation_reference_proof p ON p.cube_id=d.id
         WHERE d.project_id=? ORDER BY d.rowid""", (project,)):
-        if wanted is not None and cube not in wanted:
+        check()
+        if allowed_cubes is not None and cube not in allowed_cubes or wanted is not None and cube not in wanted:
             continue
         try:
             if cube not in confirmed:
@@ -625,6 +630,8 @@ def quick_state(service, db, cube):
     if job['status'] in ('queued', 'running', 'canceling'):
         return 'busy'
     if (job.get('history') or job.get('image_review') or job.get('covered_count')
+            or any(c.get('material', {}).get('status')=='conflict'
+                   or c.get('material', {}).get('review_required') for c in job['candidates'])
             or any(c['status'] != 'pending' or c.get('parent_ref') for c in job['candidates'])):
         return 'review'
     # A failed first search can leave a review-open marker without any work
@@ -645,6 +652,38 @@ def quick_state(service, db, cube):
 
 def quick_target(service, db, cube):
     return quick_state(service, db, cube) in ('new', 'pending')
+
+
+def skipped_members(db, project, ids):
+    """An independent reference grant cannot undo an explicit scope exclusion."""
+    return {cube for (cube,) in db.execute("""
+        SELECT e.cube_id FROM folder_expectation e JOIN folder_batch b ON b.id=e.batch_id
+        WHERE b.project_id=? AND b.undone IS NULL AND e.cube_id IN (SELECT value FROM json_each(?))
+          AND e.rowid=(SELECT max(rowid) FROM folder_expectation WHERE cube_id=e.cube_id)
+          AND json_extract(e.detail,'$.handling')='skip'""", (project, json.dumps(list(ids))))}
+
+
+def manual_source(row):
+    return row['origin'] in ('manual', 'manual_l2', 'reclassified', 'sam_manual', 'algorithm')
+
+
+def material_sample(row):
+    # The old quick form generated a unique placeholder *per region*. It
+    # cannot establish leave-object-out independence across acquisitions.
+    import re
+    return bool(group_id(row['object_id']) and not re.fullmatch(
+        r'样本-[0-9a-f]{10}', group_id(row['object_id'])) and
+        manual_source(row))
+
+
+def material_library(data):
+    frozen = data.get('material') or {}
+    if frozen.get('version') != 1 or frozen['params']['algorithm'] != ALGORITHM:
+        fail('旧轮次缺少独立材质校准，请重新冻结参考谱')
+    examples = [r for r in data['examples'] if material_sample(r)]
+    if [r['key'] for r in examples] != frozen['keys']:
+        fail()
+    return dict(data, examples=examples, params=frozen['params'])
 
 
 def plan(service, db, project, req, rows, axes):
@@ -705,15 +744,26 @@ def plan(service, db, project, req, rows, axes):
     examples = [r for r in examples if 'quality_issue' not in r]
     if len(examples)*len(spec['wavelengths']) > 1_000_000:
         fail('本轮参考谱数据过大，请减少选入的区域')
-    params = calibrate(examples, req.grouping)
+    if req.edge_mode == 'purify':
+        params = dict(algorithm=PURIFICATION, grouping=req.grouping, comparisons=0,
+                      max_angle=None, min_gap=None, reason='' if examples else '没有有效的人工前景参考谱')
+    else:
+        params = calibrate(examples, req.grouping)
     if req.angle_limit is not None:
-        if not req.edge_mode or req.standard_id:
+        if not req.edge_mode or req.standard_id or req.edge_mode == 'purify':
             fail('光谱角上限仅适用于人工标注样本')
         # The legacy nearest_angle rule also allowed skipping review on save.
         params.update(rule='manual_angle', max_angle=req.angle_limit)
-    return dict(project=project, examples=examples, skipped=skipped, axis=spec, targets=targets,
+    extra = {}
+    if req.edge_mode in ('purify', 'sam') and req.remaining_only:
+        eligible = [r for r in examples if material_sample(r)]
+        calibration = calibrate(eligible, req.grouping)
+        if req.angle_limit is not None and calibration['max_angle'] is not None:
+            calibration['max_angle'] = min(calibration['max_angle'], req.angle_limit)
+        extra['material'] = dict(version=1, keys=[r['key'] for r in eligible], params=calibration)
+    return dict(**extra, project=project, examples=examples, skipped=skipped, axis=spec, targets=targets,
                 declarations=declarations, band_settings=settings, cross_acquisition=cross,
-                params=params, **({'refinement': 'slic-ring-v1' if req.edge_mode == 'spectral' else 'sam'}
+                params=params, **({'refinement': {'spectral': 'slic-ring-v1', 'purify': PURIFICATION, 'sam': 'sam'}[req.edge_mode]}
                                   if req.edge_mode else {}),
                 **({'remaining_only': True} if req.remaining_only else {}))
 
@@ -725,12 +775,39 @@ def target_state(db,cube):
     return [row[0] if row else 0, job[0] if job else None, sha256(job[1]).hexdigest() if job else None]
 
 
-def request(service, cube, req):
+def qualification(data):
+    params = (data.get('material') or {}).get('params')
+    return dict(refinement=data.get('refinement'), examples=len(data['examples']),
+                purification=bool(data['examples'] and data.get('refinement') == PURIFICATION),
+                material=bool(params and not params['reason'] and params['max_angle'] is not None
+                              and params['min_gap'] is not None),
+                material_reason=params['reason'] if params else '本轮没有独立材质校准',
+                comparisons=params['comparisons'] if params else 0)
+
+
+def dialogue_mapping(db, data, check=lambda: None, *, targets=None):
+    """Bind a dialogue round to current expectations on both sides of the split."""
+    from .material_check import mapping, available
+    checked, items = {}, {}
+    members = set(data['targets'] if targets is None else targets)
+    for member in sorted(members | {r['cube_id'] for r in data['examples']}):
+        check()
+        info = mapping(db, member, checked)
+        if info and not available(info):
+            fail('目标或参考包含已跳过或映射已失效的图片，请重新选择')
+        items[member] = digest(info)
+    return items
+
+
+def request(service, cube, req, *, guard=None, check=lambda: None):
     with service.sessions._lock, snapshots.publication_lock(), connect_database(service.paths.database) as db:
-        if req.action in ('configure','freeze'):
-            db.execute('BEGIN IMMEDIATE')
+        db.execute('BEGIN IMMEDIATE' if req.action in ('configure','freeze') else 'BEGIN')
         projects.require(db,'cube',str(cube))
         project = projects.current(db)
+        allowed_cubes = guard(db) if guard else None
+        check()
+        if allowed_cubes is not None and not {str(cube), *req.targets} <= allowed_cubes:
+            fail('图片不在会话范围内')
         if req.action in ('preview','freeze'):
             if not req.selected or req.changes:
                 fail('请先保存参考用途并勾选有效区域')
@@ -738,15 +815,25 @@ def request(service, cube, req):
             usage = permissions(db, project)
             for k in req.selected:
                 r = usage.get(k)
-                if not r or not r['allowed'] or r['purpose']!='reference' or reserved(usage,r,req.grouping):
+                if (not r or allowed_cubes is not None and r['cube_id'] not in allowed_cubes
+                        or not r['allowed'] or r['purpose']!='reference' or reserved(usage,r,req.grouping)):
                     fail('样例未授权或与独立测试数据重叠')
             if req.edge_mode and req.standard_id:
                 fail('外部标准库请使用标准光谱核对流程')
-            rows, skipped, axes = catalog(service, db, project, req.selected)
+            if req.remaining_only and req.edge_mode in ('sam', 'purify'):
+                members = {usage[key]['cube_id'] for key in req.selected} | set(req.targets)
+                if skipped_members(db, project, members):
+                    fail('参考或目标包含已明确跳过的图片，请重新选择')
+            rows, skipped, axes = catalog(service, db, project, req.selected, allowed_cubes=allowed_cubes, check=check)
             if skipped:
                 reasons = list(dict.fromkeys(r['reason'] for r in skipped))
                 fail(reasons[0] + (f'；另有 {len(skipped)-1} 张图片的参考区域不可用' if len(skipped) > 1 else ''))
             data = plan(service,db,project,req,rows,axes)
+            if guard:
+                # Canonical JSON sorts dictionary keys. Preserve the exact
+                # approved order as part of the digest for dialogue rounds.
+                data['target_order'] = list(req.targets)
+                data['dialogue_mapping'] = dialogue_mapping(db,data,check)
             if not data['examples'] and req.action == 'freeze':
                 fail(data['params']['reason'])
             extra = dict(bands=dict(indices=data['axis']['indices'],
@@ -758,22 +845,28 @@ def request(service, cube, req):
                     fail(data['external']['reason'])
                 extra['external'] = standards.report(data)
             token = digest(data)
+            check()
             if req.action=='freeze':
                 if token!=req.preview:
                     fail('预览范围或参考内容已变化，请重新核对')
                 db.execute('INSERT OR IGNORE INTO annotation_reference_round VALUES (?,?,?,?)',
                            (token, project, packed(data), now()))
-            return dict(**extra, preview=token, params=data['params'], targets=data['targets'], skipped=data['skipped'],
+            return dict(**extra, preview=token, params=data['params'], qualification=qualification(data),
+                        targets=data['targets'], skipped=data['skipped'],
                         examples=[{k:v for k,v in r.items() if k!='curve'} for r in data['examples']])
-        rows, skipped, _ = catalog(service,db,project)
+        rows, skipped, _ = catalog(service,db,project,allowed_cubes=allowed_cubes,check=check)
         if req.action == 'configure':
             index = {r['key']:r for r in rows}
             usage = permissions(db, project)
             if len({c.key for c in req.changes}) != len(req.changes):
                 fail('用途修改重复，请刷新')
             for change in req.changes:
+                check()
                 r = index.get(change.key)
                 old = usage.get(change.key)
+                if guard and (not r or (old or usage.get(r['inherited']) or {}).get('purpose') == 'test'
+                              and change.purpose != 'test' or change.allowed and reserved(usage,r,req.grouping)):
+                    fail('独立测试声明受保护，或区域已变化，请重新核对')
                 if req.remaining_only and (not r or old or r['inherited'] or r['reason']
                                            or reserved(usage, r, req.grouping)
                                            or not change.allowed or not change.object_id.strip()):
@@ -793,6 +886,8 @@ def request(service, cube, req):
                         (r['reason'] or change.purpose!='reference'))):
                     fail()
                 obj, batch = change.object_id.strip(), change.batch.strip()
+                if guard and change.allowed and reserved(usage,dict(r,object_id=obj,batch=batch),req.grouping):
+                    fail('新登记的实物或批次与独立测试重叠，请核对')
                 old = old or usage.get(r['inherited'])
                 if old:
                     # Partial updates (e.g. revoking permission) must not clear grouping.
@@ -815,7 +910,8 @@ def request(service, cube, req):
                             change.purpose,change.allowed,r['revision']+1))
                 db.execute('INSERT INTO annotation_reference_identity VALUES (?,?,?,?)',
                            (change.key,r['fingerprint'],r['region_id'],r['image']))
-            rows, skipped, _ = catalog(service,db,project)
+            rows, skipped, _ = catalog(service,db,project,allowed_cubes=allowed_cubes,check=check)
+            check()
         usage = permissions(db, project)
         for r in rows:
             r['restrictions'] = list(restrictions(usage,r,req.grouping))
@@ -830,16 +926,38 @@ def request(service, cube, req):
                 r.pop(key,None)
         current = {r['key'] for r in rows}
         history = [{field:u[field] for field in ('key','revision','image','region_id','object_id','batch')}
-                   for k,u in usage.items() if k not in current and u['purpose']=='test']
+                   for k,u in usage.items() if k not in current and u['purpose']=='test'
+                   and (allowed_cubes is None or u['cube_id'] in allowed_cubes)]
         result = dict(rows=rows, skipped=skipped, history=history)
         if req.remaining_only:
-            available = {row[0] for row in db.execute(
-                'SELECT id FROM dataset_registry WHERE project_id=?', (project,))}
-            status = {key: quick_state(service, db, key) for key in req.targets if key in available}
+            from spectrumagent.api.registry import DatasetRegistry
+            probes = {}
+            available = {key:DatasetRegistry.source_status(payload,raw,probes,header_key)[0]
+                for key,payload,raw,header_key in db.execute("""SELECT id,payload,raw,header_key
+                    FROM dataset_registry WHERE project_id=? AND id IN (SELECT value FROM json_each(?))""",
+                    (project,json.dumps(req.targets)))}
+            status = {key: quick_state(service, db, key) if available[key] else 'source_unavailable'
+                      for key in req.targets if key in available}
             result['remaining'] = [key for key, state in status.items() if state == 'new']
             result['quick_status'] = status
             if req.action == 'catalog':
-                from .folders import quick_scope
+                excluded = skipped_members(db, project, {r['cube_id'] for r in rows})
+                for r in rows:
+                    if guard:
+                        r['mapping_excluded'] = r['cube_id'] in excluded
+                    r['material_eligible'] = (r['cube_id'] not in excluded and not r['reserved']
+                                              and not r['reason'] and r['allowed']
+                                              and r['purpose']=='reference' and material_sample(r))
+                from .folders import quick_scope, has_expectations
+                result['expected_only'] = has_expectations(db, project, status)
+                if result['expected_only']:
+                    from .material_check import mapping
+                    checked = {}
+                    result['expectations'] = {
+                        cube:dict(status=item['status'], material=item.get('material_basis', False),
+                                  batch_id=item.get('batch_id'), name=item.get('name',''), label_id=item.get('label_id'))
+                        for cube in status if (item := mapping(db, cube, checked))
+                    }
                 result['folder_directories'] = {}
                 result['folder_scope'] = quick_scope(db, project, status, result['folder_directories'])
         return result
@@ -851,10 +969,12 @@ def load(db, token):
     if not row:
         fail()
     data = unpacked(row[0])
+    if 'target_order' in data and list(data['targets']) != data['target_order']:
+        fail('参考轮次的目标顺序已改变')
     params = data['params']
-    if digest(data) != token or params['algorithm'] not in (ALGORITHM, V4_ALGORITHM, LEGACY_ALGORITHM):
+    if digest(data) != token or params['algorithm'] not in (ALGORITHM, V4_ALGORITHM, LEGACY_ALGORITHM, PURIFICATION):
         fail()
-    if params['algorithm'] == ALGORITHM and (not data['examples'] or any(
+    if params['algorithm'] in (ALGORITHM, PURIFICATION) and (not data['examples'] or any(
             r['valid'] < 4 or r['valid'] < .8*r['pixels'] or r['spread'] > MAX_SPREAD
             for r in data['examples'])):
         fail('冻结轮次包含不合格参考区域，请重新预览')
@@ -918,9 +1038,15 @@ def verify(service, db, cube, token, *, starting=False, retry_of=None, preview_c
 
 def check_permissions(db, data, targets):
     """Recheck the frozen selection without reading spectra or loading target images."""
+    members = set(targets)
+    if 'dialogue_mapping' in data:
+        current = dialogue_mapping(db,data,targets=members)
+        if any(data['dialogue_mapping'].get(cube)!=stamp for cube,stamp in current.items()):
+            fail('参考图片或目标图片的映射已变化，请重新预览并冻结')
     usage = permissions(db, data['project'])
     grouping = data['params']['grouping']
-    members = set(targets)
+    if data.get('material') and skipped_members(db, data['project'], {r['cube_id'] for r in data['examples']}):
+        fail('参考范围已被排除，请重新准备')
     if any(overlaps_target(usage, cube, data['examples'], grouping)
            for cube in members.intersection(u['cube_id'] for u in usage.values())):
         fail('参考样本与目标实物或留出组重叠，请重新核对')
@@ -938,9 +1064,15 @@ def check_permissions(db, data, targets):
             fail()
 
 
-def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_of=None, preview_cache=None):
+def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_of=None, preview_cache=None,
+                  verified_examples=None):
     """Verify already loaded inputs, including ephemeral evaluation references."""
-    check_band_versions(db, data)
+    # The caller of a scoped batch owns a single DB read snapshot. Check
+    # EVERY target's permissions together, once in that same transaction.
+    batch = verified_examples is not None and token and db.in_transaction and 'external' not in data
+    verified = batch and (db,token) in verified_examples
+    if not verified:
+        check_band_versions(db, data)
     if 'external' in data:
         from . import standards
         standards.verify(db, data)
@@ -972,9 +1104,14 @@ def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_
             fail('目标图片已有标注或核查进度，已停止自动处理')
     # Publication runs through SessionStore, including its final transaction.
     engine = (getattr(service, 'sam_engine', None) or service.sam).superpixels
-    if engine.source_identity(str(cube),full=True)[0]!=target['source']:
+    identity = engine.source_identity(str(cube),full=True)
+    if identity[0]!=target['source']:
         fail('目标源文件已变化')
-    check_permissions(db, data, [str(cube)])
+    if batch:
+        verified_examples[db,token,str(cube)] = identity
+    if verified:
+        return data
+    check_permissions(db, data, data['targets'] if batch else [str(cube)])
     # Do not acquire SessionStore._lock here. A panel can be reading under
     # the automatic-job lock while another request holds a canvas lease.
     # The frozen spectra were captured and checked under the publication lock.
@@ -1006,10 +1143,12 @@ def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_
             fail()
         ds,_ = service.registry.readable(member)
         verify_measurement(member, ds, example['source_hash'])
+    if batch:
+        verified_examples[db,token] = True
     return data
 
 
-def _support(values, vectors, refs, label, limit, check):
+def _support(values, vectors, refs, label, limit, check, observer=None):
     """Count only unambiguous votes for the region's class, across all its samples."""
     same = np.asarray([r['label_id'] == label for r in refs])
     other = ~same
@@ -1017,7 +1156,10 @@ def _support(values, vectors, refs, label, limit, check):
     supported = 0
     for offset in range(0, len(values), step):
         check()
-        distances = angle(unit(values[offset:offset+step]), vectors)
+        block = values[offset:offset+step]
+        distances = angle(unit(block), vectors)
+        if observer is not None:
+            observer(offset, block, distances)
         closest = distances[:, same].min(axis=1)
         votes = closest <= limit
         if other.any():
@@ -1026,7 +1168,7 @@ def _support(values, vectors, refs, label, limit, check):
     return supported
 
 
-def _decide_v5(result, values, vectors, refs, check):
+def _decide_v5(result, values, vectors, refs, check, observer=None):
     evidence = result['reference']
     params, nearest = evidence['params'], evidence['nearest']
     first = nearest[0]
@@ -1049,7 +1191,7 @@ def _decide_v5(result, values, vectors, refs, check):
     if limit is not None:
         if first['angle'] > limit:
             reasons.append('最小光谱角超过上限')
-        supported = _support(values, vectors, refs, first['label_id'], limit, check)
+        supported = _support(values, vectors, refs, first['label_id'], limit, check, observer)
         evidence.update(supported=supported, support_fraction=supported/len(values))
     if not params['reason'] and (limit is None or params['min_gap'] is None):
         reasons.append('缺少可靠校准参数')
@@ -1061,13 +1203,20 @@ def _decide_v5(result, values, vectors, refs, check):
             risk = 'mixed'
         reasons.append('有效像素中支持最近类别且未超出角度上限的比例低于 80%')
     if reasons:
+        evidence['failure'] = (
+            'calibration' if params['reason'] or limit is None or params['min_gap'] is None else
+            'no_contrast' if len(nearest)<2 else
+            'tie' if evidence['gap'] <= ANGLE_TIE else
+            'gap' if evidence['gap'] < params['min_gap'] else
+            'angle' if first['angle'] > limit else
+            'spread' if evidence['spread'] > MAX_SPREAD else 'support')
         return dict(result, risk=risk, reason='；'.join(reasons))
     evidence['passed'] = True
     return dict(result, label_id=first['label_id'], risk='normal',
                 reason='通过参考谱校准、光谱角、类别差距和区域质量检查，仍需人工核查')
 
 
-def match(data, ds, mask, check):
+def match(data, ds, mask, check, *, observe=None):
     result = dict(label_id=None, risk='unknown', reason='', reference=dict(
         params=data['params'], nearest=[], count=len(data['examples'])))
     evidence = result['reference']
@@ -1079,14 +1228,17 @@ def match(data, ds, mask, check):
             return dict(result, reason='没有可靠参考区域，请人工判断')
     try:
         check_axis(ds, data['axis'])
+        positions = [] if observe is not None else None
         values, stats = pixels(quality.selected(ds, data['axis']), np.argwhere(mask), check, result,
-                               reflectance=is_reflectance(data, ds))
+                               reflectance=is_reflectance(data, ds), positions=positions)
     except DataError as exc:
         if exc.code!='REFERENCE_INVALID':
             raise
         return dict(result, reason=exc.as_dict()['detail'])
     refs = data['examples']
-    vectors = unit(np.array([r['curve'] for r in refs]))
+    vectors = data.get('_vectors')
+    if vectors is None:
+        vectors = unit(np.array([r['curve'] for r in refs]))
     distances = angle(unit(np.array(stats['curve'])),vectors)
     classes = {}
     for i in np.argsort(distances):
@@ -1097,7 +1249,8 @@ def match(data, ds, mask, check):
     result.update(valid_pixels=len(values), valid_fraction=len(values)/stats['pixels'])
     evidence.update(nearest=nearest, spread=stats['spread'])
     if v5:
-        return _decide_v5(result, values, vectors, refs, check)
+        observer = observe(positions[0]) if observe is not None else None
+        return _decide_v5(result, values, vectors, refs, check, observer)
 
     # Frozen v3/v4 rounds keep their original manual and calibrated decisions.
     if params.get('rule') == 'nearest_angle' and nearest:
