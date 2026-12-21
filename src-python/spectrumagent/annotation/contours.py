@@ -192,7 +192,7 @@ def _solid_component(mask, enclosed):
     return ndi.binary_fill_holes(labels == component)
 
 
-def single_subject(items, view, minimum, check):
+def single_subject(items, view, minimum, check, target=None):
     """Rank full silhouettes before SAM duplicate suppression. No class inputs."""
     rgb, border = view
     h, w = rgb.shape[:2]
@@ -207,7 +207,7 @@ def single_subject(items, view, minimum, check):
         edge = np.concatenate((mask[0], mask[-1], mask[1:-1,0], mask[1:-1,-1])).mean()
         enclosed = edge >= .5 or (edge >= .15 and mask.mean() >= .5)
         body = _solid_component(mask, enclosed)
-        if body is None:
+        if body is None or target is not None and np.count_nonzero(body & target) < 4:
             continue
         area = int(body.sum())
         if not max(minimum, .02*h*w) <= area <= .85*h*w:
@@ -229,7 +229,8 @@ def single_subject(items, view, minimum, check):
 
 
 def filter_masks(items, blank, request, check, previous=(), references=None, *,
-                 background_view=None, background_indices=(), single_object=False, subject=None):
+                 background_view=None, background_indices=(), single_object=False, subject=None, target=None,
+                 inspect_raw=False):
     """Largest first. Keep decided candidates immutable, including manual subdivisions."""
     stats = dict(density=request.points_per_side, raw=len(items), small=0, large=0, strip=0,
                  duplicate=0, covered=0, overlap=0, unprocessed=0)
@@ -262,7 +263,7 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
         return item['area'] if 'area' in item else int(decode(item, blank.shape).sum())
     body = None
     if single_object and background_view is not None and not fixed and blank.all():
-        subject, body = single_subject(items, background_view, request.min_pixels, check)
+        subject, body = single_subject(items, background_view, request.min_pixels, check, target)
         if subject is None:
             stats['subject_missing'] = True
     if subject is not None:
@@ -297,7 +298,10 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
                 stats['covered'] += 1
             owners[trimmed] = index+1
             continue
-        core = trimmed & blank
+        core = (mask if inspect_raw else trimmed) & blank
+        if target is not None and np.count_nonzero(core & target) < 4:
+            stats['outside_brush'] = stats.get('outside_brush', 0) + 1
+            continue
         pixels = int(core.sum())
         if pixels < request.min_pixels:
             stats['covered' if trimmed.sum() >= request.min_pixels else 'small'] += 1
@@ -322,6 +326,14 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
                         and overlap[i] and not previous_item.get('parent_ref')):
                     previous_item['overlap'] = True
         owners[core] = index+1
+        if inspect_raw:
+            # Size, brush coverage and duplicate suppression must see the
+            # pre-erosion foreground. Never silently lose a small component.
+            eroded = trimmed & blank
+            if int(eroded.sum()) >= request.min_pixels:
+                core, pixels = eroded, int(eroded.sum())
+            else:
+                trimmed = mask
         rows, original = encode_rle(core), encode_rle(mask)
         runs += len(rows)+len(original)
         if runs > 200000:
@@ -329,7 +341,7 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
         candidates.append(dict(candidate_ref=refs.setdefault(str(index), 'ac-'+uuid4().hex),
             mask_index=index, status='pending', rows=rows, original_rows=original, pixel_count=pixels,
             predicted_iou=item.get('predicted_iou'), stability_score=item.get('stability_score'),
-            edge_trim=trim_summary(mask, trimmed, request.edge_trim_radius),
+            edge_trim=trim_summary(mask, trimmed, 0 if trimmed is mask else request.edge_trim_radius),
             area_fraction=area_fraction, border_fraction=border_fraction, overlap=bool(overlap.size)))
         if subject is not None:
             candidates[-1]['subject'] = subject

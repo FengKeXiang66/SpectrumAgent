@@ -3,6 +3,7 @@ import base64
 from io import BytesIO
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from test_annotation_quick import auto, scene, workspace, add, scan, authorize, run, files
@@ -10,6 +11,9 @@ from test_annotation_references import library, freeze, prepare, draw
 from test_annotation_publication import act
 from spectrumagent.annotation import folders, confirmation as save
 from spectrumagent.annotation.automatic import AutoPreview
+from spectrumagent.annotation.review import Decision, decide
+from spectrumagent.annotation.raster import decode_rle
+from spectrumagent.data import DataError
 from spectrumagent.annotation.labels import LabelStore, FolderUndo
 
 
@@ -29,6 +33,83 @@ def summary(s,ids):
 def submit(s,ids,plan):
     return save.submit(s,ids[0],save.Submit(operation=plan['operation'],
         revisions={r['cube_id']:r['revision'] for r in plan['items']}))['results']
+
+
+def test_manual_brush_keeps_pixels_inside_the_curve_and_undo_restores_one_stroke(auto):
+    service, app, identity, cube, label, _ = auto
+    endpoint = f'/api/v1/datasets/{cube}/annotations/regions'
+    with TestClient(app, headers={'Authorization':'Bearer '+identity.token}) as client:
+        response = client.post(endpoint, json={'action':'confirm', 'label_id':label['id'],
+            'geometry':{'polygon':[[1,1],[1,8],[8,8],[8,1]]}})
+        assert response.status_code == 200, response.text
+        before = service.sessions.working(cube)['label_map'].copy()
+        revision = service.sessions.drafts.get(cube)['revision']
+        runs = [[2,2,5],[3,6,1],[4,2,5]]
+        request = {'action':'erase', 'geometry':{'revision':revision, 'erase_runs':runs}}
+        response = client.post(endpoint, json=request)
+        assert response.status_code == 200, response.text
+        expected = before.copy()
+        expected[decode_rle(runs, expected.shape)] = -1
+        assert expected[3,3] >= 0
+        assert np.array_equal(service.sessions.working(cube)['label_map'], expected)
+        assert client.post(endpoint, json=request).status_code >= 400
+        service.sessions.undo(cube)
+        assert np.array_equal(service.sessions.working(cube)['label_map'], before)
+
+
+def test_erase_materializes_only_touched_prefill_and_undo_is_atomic(proposal):
+    service, ids, _, pp = proposal
+    cube = ids[1]
+    before = files(service)
+    job = service.read(cube)
+    ref = job['job_ref']
+    shape = service.sessions.working(cube)['label_map'].shape
+    first = service._load(cube)['candidates'][0]
+    mask = decode_rle(first['rows'], shape)
+    y, x = map(int, np.argwhere(mask)[0])
+
+    def preview():
+        return service.preview(cube, AutoPreview(job_ref=ref))
+
+    def erase(frame, row, col):
+        return decide(service, cube, Decision(action='erase', job_ref=ref, revision=frame['revision'],
+            erase_key=frame['erase_key'], erase_runs=[[row, col, 1]]))
+
+    frame = preview()
+    assert not service.sessions.drafts.get(cube)
+    with pytest.raises(DataError):
+        erase(dict(frame, erase_key='0'*64), y, x)
+    assert not service.sessions.drafts.get(cube)
+    erase(frame, y, x)
+    draft = service.sessions.drafts.get(cube)
+    assert draft['revision'] == frame['revision']+1
+    region, cut = draft['document']['regions']
+    assert cut['op'] == 'erase' and region['source'] == 'folder'
+    assert region['provenance']['auto_candidate_ref'] == first['candidate_ref']
+    assert region['provenance']['reviewed_label_id'] == pp['id']
+    assert [c['status'] for c in service.read(cube)['candidates']] == ['accepted','pending']
+    assert files(service) == before
+    with pytest.raises(DataError):
+        erase(frame, y, x)
+    reduced = mask.copy()
+    reduced[y, x] = False
+    assert np.array_equal(service.sessions.working(cube)['label_map'] >= 0, reduced)
+    after = preview()
+    rgba = np.array(Image.open(BytesIO(base64.b64decode(after['png_base64']))))
+    assert not rgba[y,x,3] and rgba[reduced,3].all()
+    erase(after, *map(int, np.argwhere(reduced)[0]))
+    service.sessions.undo(cube)
+    assert np.array_equal(service.sessions.working(cube)['label_map'] >= 0, reduced)
+    service.sessions.undo(cube)
+    assert not service.sessions.drafts.get(cube)['document']['regions']
+    assert all(c['status']=='pending' for c in service.read(cube)['candidates'])
+    assert files(service) == before
+    erase(preview(), y, x)
+    plan = summary(service, [cube])
+    assert plan['operation'], plan
+    assert 'saved' in submit(service, [cube], plan)[0]
+    assert service.sessions.working(cube)['label_map'][y, x] == -1
+    assert not service.sessions.drafts.get(ids[0])
 
 
 def test_overlay_cancel_and_confirm_all(proposal):

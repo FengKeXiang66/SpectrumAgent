@@ -5,9 +5,11 @@ import re
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from .state import _failure
+from .local_admin import local_hint, require_agent_access
 from . import context as memory
+from . import regression_admission as regression
 from .open_access import OPEN_ACCESS
-from .tool_catalog import POLICIES, READ_TOOLS
+from .tool_policy import DraftFact, SCOPES as POLICIES, is_retired
 
 
 class ScopedToolRegistry:
@@ -29,6 +31,8 @@ class ScopedToolRegistry:
         self.request_id = request_id
         self.tasks = tasks
         self.user_content = None
+        self.annotation_delegate = None
+        self.annotation_epoch = service.annotation_epoch
         self.catalogue_version = getattr(base, 'catalogue_version', 1)
         self.hidden_names = base.hidden_names
         self.binding = service.scope(session_id)
@@ -70,7 +74,8 @@ class ScopedToolRegistry:
                       and (csv_only or csv_import.has_pending(self.session_id)))
         if not recipe_only and not csv_review:
             try:
-                AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state)
+                AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state,
+                    denials_only=self.annotation_delegate in ('status','other'))
             except DataError as error:
                 if error.code == 'TASK_TARGET_REQUIRED':
                     raise DataError(error.code, error.payload.detail, annotation_target_required=True) from error
@@ -79,6 +84,8 @@ class ScopedToolRegistry:
         capture(self.service.database,self.session_id,content,state,self.request_id)
 
     def annotation_choice_target(self, state):
+        if self.annotation_delegate in ('status','other'):
+            return None
         from .authorization import AnnotationAuthorization,unquoted,QUERY,QUESTION,operations
         text=unquoted(self.user_content or '')
         if (state.get('recipe_editing') or '配方' in text) and not re.search(r'标注|分割|超像素|扩散',text):
@@ -218,11 +225,11 @@ class ScopedToolRegistry:
                                   self.binding['dataset_version_ref'] if self.work else None,
                                   tuple(self.service.store.steps(self.session_id)))
 
-    def authorizes_modeling_plan(self, content, calls):
+    def authorizes_modeling_plan(self, content, calls, effects):
         """A plan is scheduling, not consent: verify the exact batch selection first."""
         from .tools.modeling import (ModelingProvenance, ModelingBindingArguments,
                                      NeedVersion, resolve_modeling_selection, resolve_modeling_binding)
-        writes = [c for c in calls if c['name'] not in READ_TOOLS]
+        writes = [c for c, effect in zip(calls, effects, strict=True) if effect.writes]
         names = [c['name'] for c in writes]
         if names == ['modeling.preflight', 'modeling.classify']:
             if writes[0]['arguments'] != writes[1]['arguments']:
@@ -274,9 +281,22 @@ class ScopedToolRegistry:
             expected.get(item.get('cube_id')) == item for item in actual)
 
     def allowed(self, name):
-        return not self.work or POLICIES.get(name, 'global') != 'global'
+        if local_hint(name) or name not in POLICIES:
+            return False
+        # A non-canvas handoff cannot turn into a default D1 open or a legacy
+        # superpixel/write operation, including after enabling another kit.
+        if self.annotation_delegate in ('status','other') and (
+                name=='workspace.save_annotation' or name.startswith('annotations.') and
+                name not in {'annotations.status_batch','annotations.context','annotations.draft_get'}):
+            return False
+        return not self.work or POLICIES[name] != 'global'
 
     def resolve(self, name):
+        require_agent_access((name,))
+        # Preserve the unknown-tool protocol in global conversations. Scope
+        # restrictions and retired names still reject the entire group.
+        if name not in POLICIES and not self.work and not self.annotation_delegate and not is_retired(name):
+            raise DataError('TOOL_NOT_FOUND', '工具未注册')
         if not self.allowed(name):
             raise _failure('SESSION_SCOPE_MISMATCH','当前工作会话不提供该操作，请进入全局会话',409)
         return self.base.resolve(name)
@@ -306,13 +326,28 @@ class ScopedToolRegistry:
             raise _failure('SESSION_REFERENCE_INVALID','引用已失效，请重新明确对象',409)
         return row[0]
 
+    def _regression_in(self, db, name, args):
+        if name == regression.EXECUTE:
+            self.base.regression_plans.preflight_in(db, self.session_id, self.validate(name, args))
+        elif name == regression.DIRECT:
+            regression.preflight_direct(db, self.session_id, args)
+
+    def recheck_confirmation(self, db, calls):
+        # Already validated effective slice, in the card's write transaction.
+        for call in calls:
+            self._regression_in(db, call['name'], call['arguments'])
+
     def _check(self, name, args, *, scientific=False, live_references=True):
         self.resolve(name)
         from .step_plan import validate_tool
-        validate_tool(self.service.database, self.session_id, name)
         from spectrumagent.projects import bind, check_document, session_project
         with bind(session_project(self.service.database, self.session_id)), connect_database(self.service.database) as db:
-            check_document(db, args)
+            if name in (regression.EXECUTE, regression.DIRECT):
+                db.execute('BEGIN')
+                self._regression_in(db, name, args)
+            else:
+                validate_tool(self.service.database, self.session_id, name)
+                check_document(db, args)
             from spectrumagent.projects import require
             if args.get('run_id'):
                 kind = 'training' if name in {'modeling.register','modeling.run'} else 'inference' if name == 'modeling.inference' else 'preprocess' if name.startswith('preprocess.') else None
@@ -321,7 +356,29 @@ class ScopedToolRegistry:
             if name == 'datasets.resolve' and re.fullmatch(r'[0-9a-f-]{36}', args.get('query','')):
                 require(db, 'cube', args['query'])
         if self.work and name=='annotations.status_batch':
-            for cube in args.get('cube_ids',[]):self.member(cube)
+            if args.get('scope') not in (None,'session'):
+                raise _failure('SESSION_SCOPE_MISMATCH','只可汇总当前绑定版本',409)
+            for cube in args.get('cube_ids') or args.get('member_ids') or ():
+                self.member(cube)
+        if name=='annotations.status_batch' and (args.get('all_same_name') or args.get('select') in ('page','all')):
+            from .authorization import unquoted
+            text = unquoted(self.user_content or (self.call_round or {}).get('user_message','')).strip(' ，。！!')
+            if args.get('all_same_name'):
+                explicit = re.search(r'(?:全部|所有)(?:的)?同名|同名(?:的)?(?:目录|文件夹)?(?:全部|都)',text)
+            else:
+                from spectrumagent.projects import current
+                with connect_database(self.service.database) as db:
+                    item = self.service.selections.get(args['selection_ref'],self.session_id,current(db))
+                if args['select']=='page':
+                    explicit = re.search(r'本页|这(?:一)?页|当前页|当页|当前显示',text)
+                else:
+                    explicit = (re.search(r'全选|(?:全部|所有)(?:的)?(?:匹配|结果|查询结果|页)|(?:查询|匹配|筛选)结果(?:全部|都)',text)
+                                or text=='选择整个导入批次' and item.origin.kind=='intake' and not item.filters
+                                or re.fullmatch(r'(?:选择|选)?(?:全部|所有)',text)
+                                or re.search(rf'(?:全部|所有)\s*{len(item.members)}\s*张',text))
+            if not explicit or re.search(r'不要|不选|不是|(?<!类)别|取消|是否|吗|[?？]',text):
+                raise DataError('SESSION_SCOPE_MISMATCH','请明确选择一个目录或全部同名目录' if args.get('all_same_name')
+                                else '请先明确选择当前页或全部匹配结果')
         from .tools.modeling import MODELING_TOOLS, WRITE_TOOLS
         if name in MODELING_TOOLS:
             cubes = self.base.modeling.reference_members(name, args, owner=self.session_id)
@@ -453,23 +510,106 @@ class ScopedToolRegistry:
         self._check(name,result,live_references=live_references)
         return result
 
+    def draft_fact(self, draft_id=None):
+        """Only identity and source. Never call create to discover a draft."""
+        from spectrumagent import projects
+        with projects.bind(projects.session_project(self.service.database, self.session_id)), connect_database(self.service.database) as db:
+            if draft_id is None:
+                row = db.execute("SELECT draft_id FROM recipe_current_draft WHERE owner_session_id=?",
+                                 (self.session_id,)).fetchone()
+                if not row:
+                    return None
+                draft_id = row[0]
+            row = db.execute("SELECT source_recipe_version_id FROM recipe_draft WHERE draft_id=? AND owner_session_id=?",
+                             (draft_id, self.session_id)).fetchone()
+            if row is None:
+                raise DataError('DRAFT_NOT_FOUND', '配方草稿不存在或不属于当前会话')
+            if row[0]:
+                projects.require(db, 'recipe_version', row[0])
+            return DraftFact(draft_id, row[0])
+
+    def recipe_source(self, recipe_id):
+        from spectrumagent import projects
+        with projects.bind(projects.session_project(self.service.database, self.session_id)), connect_database(self.service.database) as db:
+            projects.require(db, 'recipe', recipe_id)
+            row = db.execute("SELECT id FROM preprocess_recipe_version WHERE recipe_id=? ORDER BY version_no DESC LIMIT 1",
+                             (recipe_id,)).fetchone()
+            if not row:
+                raise DataError('RECIPE_VERSION_NOT_FOUND', '配方版本不存在')
+            return row[0]
+
+    def _task_grant(self, args):
+        """Read server metadata only. The task service rechecks ownership at dispatch."""
+        if self.tasks is None:
+            raise DataError('TOOL_NOT_IMPLEMENTED', '后台任务服务未就绪')
+        task = args['task_id']
+        receipt = self.tasks.receipts.get(task)
+        if not receipt:
+            expired = getattr(self.tasks, 'expired', None)
+            if isinstance(expired, set) and (self.session_id, task) in expired:
+                raise DataError('TASK_EXPIRED', '任务明细已过期，不会自动重新执行')
+            raise DataError('TASK_NOT_FOUND', '任务不存在、已过期或不属于本会话')
+        grant = receipt.get('grant') or {}
+        if (receipt.get('owner_session_id', grant.get('session_id')) != self.session_id
+                or receipt.get('owner_boot_id', self.service.boot_id) != self.service.boot_id):
+            raise DataError('TASK_NOT_FOUND', '任务不存在、已过期或不属于本会话')
+        if grant.get('session_id') != self.session_id:
+            raise DataError('OPERATION_NOT_AUTHORIZED', '任务授权不属于本会话')
+        if self.work:
+            for member in receipt.get('members', ()):
+                self.member(member['cube_id'])
+        if args['action'] in {'retry_failed', 'continue_remaining'} and (
+                grant.get('boot_id', self.service.boot_id) != self.service.boot_id
+                or grant.get('status') in {'invalid', 'revoked'}
+                or 'operations' in grant and 'prepare' not in grant['operations']):
+            raise DataError('OPERATION_NOT_AUTHORIZED', '原任务准备授权已失效')
+        return grant
+
     def preflight_group(self, calls):
+        require_agent_access(call['name'] for call in calls)
         state=self.service.store.context(self.session_id)
         # 2026-11-13 ruling: a global session is global. The visible workspace
         # is only the UI's current canvas target, never a boundary on which
         # dataset a tool may address. Scope, live references and per-cube
         # consent are still checked for the whole group before any handler runs.
+        effective = []
         for call in calls:
+            name = call['name']
+            raw = self.validated_arguments(name, call['arguments'])
             refused=(call['name']=='annotations.apply_candidate' and call['arguments'].get('candidate_ref')
                      and call['arguments']['candidate_ref']==state.get('rejected_candidate_ref'))
-            args=self.effective_arguments(call['name'],call['arguments'],live_references=not refused)
+            args=self.effective_arguments(name,raw,live_references=not refused)
             self._check(call['name'],args,scientific=not refused,live_references=not refused)
-            self.authorize_annotation(call['name'], args)
+            self.authorize_annotation(name, args)
+            if name == 'annotations.task':
+                self._task_grant(args)
+            if name.startswith('preprocess.') and args.get('draft_id'):
+                self.draft_fact(args['draft_id'])
+            effective.append(args)
+        return effective
+
+    def validated_arguments(self, name, arguments):
+        return self.validate(name, arguments).model_dump(
+            mode='json', exclude_unset=name.startswith('experiments.') or name == 'modeling.regression_plan_update')
 
     def hydrate(self, state):
         state=dict(state)
+        review = state.get('annotation_review') or {}
+        live = self.service.annotation_dialogue.get(self.session_id)
+        pending = live.current() if live else None
+        if review.get('review_ref') and (not pending or pending.ref!=review['review_ref']):
+            state.pop('annotation_review',None)
         from spectrumagent import projects
         with connect_database(self.service.database) as db:
+            for key in ('annotation_selection','annotation_chosen'):
+                if key in state:
+                    try:
+                        self.service.selections.get(state[key]['selection_ref'], self.session_id, projects.current(db))
+                    except (DataError, KeyError, TypeError):
+                        state.pop(key, None)
+                        if key=='annotation_chosen' or not state.get('annotation_chosen'):
+                            state['annotation_scope_expired'] = True
+                            state['scope_notice'] = '旧图片范围已失效，请重新查询'
             old_catalog = state.get('dataset_catalog') or []
             if any(not projects.owned(db, 'cube', row['id']) for row in old_catalog):
                 state.pop('dataset_catalog', None)
@@ -607,24 +747,30 @@ class ScopedToolRegistry:
             return self._invoke_project(name, arguments)
 
     def _invoke_project(self, name, arguments):
+        if name == 'annotations.status_batch':
+            from spectrumagent.annotation.mapping_store import preview_lock
+            with preview_lock:
+                self.service.require_active(self.session_id,self.annotation_epoch)
+                return self._invoke_checked(name, arguments)
+        return self._invoke_checked(name, arguments)
+
+    def _invoke_checked(self, name, arguments):
         if getattr(self, 'control', None) is not None:
             self.control.begin('tool')
-        raw=self.validate(name,arguments).model_dump(mode='json', exclude_unset=name.startswith('experiments.') or name == 'modeling.regression_plan_update')
+        raw=self.validated_arguments(name, arguments)
         args=self.effective_arguments(name,raw)
         self._check(name,args,scientific=True)
         grant = self.authorize_annotation(name, args)
         self.check_preprocess_discovery(name,args)
         annotation_target = None
         if name == 'annotations.task':
-            if self.tasks is None:
-                raise DataError('TOOL_NOT_IMPLEMENTED','后台任务服务未就绪')
+            grant = self._task_grant(args)
             action=args['action']
             if action in {'get','cancel'}:
                 row=(self.tasks.cancel if action=='cancel' else self.tasks.view)(self.session_id,args['task_id'])
                 return {k:row.get(k) for k in ('task_id','task_status','phase','total','cancel_requested')} | {
                     'count_'+k:v for k,v in row['counts'].items()}
-            parent=self.tasks.view(self.session_id,args['task_id'])
-            grant=self.tasks.receipts[args['task_id']]['grant']
+            self.tasks.view(self.session_id,args['task_id'])
             return self.tasks.retry(self.session_id,args['task_id'],self.request_id or self.call_identity,
                                     grant,'failed' if action=='retry_failed' else 'remaining')
         if name == 'annotations.draft_confirm' or name == 'annotations.propose' and args.get('gesture_ref'):
@@ -720,11 +866,12 @@ class ScopedToolRegistry:
             return {'status':'ambiguous' if matches else 'not_found','match_count':len(matches)}
         if self.work and name=='versions.list':
             return {'version_count':1,'truncated':False,'version_1_id':self.binding['dataset_version_ref'],'version_1_cube_count':self.binding['member_count'],'version_1_content_hash':self.binding['version_content_hash'],'version_1_is_frozen':1}
-        from .tool_context import owner_session, owner_turn, request_control
+        from .tool_context import owner_session, owner_turn, request_control, selection_store
         token = owner_session.set(self.session_id)
         turn = (self.call_round.get('turn_id') or self.call_round['id']) if self.call_round else None
         turn_token = owner_turn.set(turn)
         control_token = request_control.set(getattr(self, 'control', None))
+        selection_token = selection_store.set(self.service.selections)
         try:
             from spectrumagent.preprocess import submissions
             if self.call_round is None or name not in {'workspace.preprocess','workspace.classify','preprocess.recipe_create','preprocess.recipe_version_add',
@@ -755,6 +902,7 @@ class ScopedToolRegistry:
                         and (result.get('run_id') or 'succeeded' in result)):
                     result={**result,'submission_ref':submission.submission_ref}
         finally:
+            selection_store.reset(selection_token)
             request_control.reset(control_token)
             owner_turn.reset(turn_token)
             owner_session.reset(token)
@@ -771,7 +919,7 @@ class ScopedToolRegistry:
                     args.get(k) and result.get(k) and args[k]!=result[k] for k in ('run_id','annotation_version_id','recipe_version_id','dataset_version_id')):
                 raise _failure('SESSION_RESULT_SCOPE_MISMATCH','工具已返回但结果与有效输入不一致；未更新样品，未宣称回滚',409)
             for key,value in result.items():
-                if value and (key in {'cube_id','dataset_id','open_cube_id'} or re.fullmatch(r'(?:item|run)_\d+_cube_id',key)):
+                if value and (key in {'cube_id','dataset_id','open_cube_id'} or re.fullmatch(r'(?:item|run|example)_\d+_cube_id',key)):
                     try:self.member(value)
                     except Exception:
                         raise _failure('SESSION_RESULT_SCOPE_MISMATCH','工具已返回但结果目标越界；未更新当前样品，既有副作用未宣称回滚',409) from None

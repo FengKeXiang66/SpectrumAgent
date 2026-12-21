@@ -148,7 +148,8 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
         assert names(tools) == CORE_TOOLS == {
             'datasets.list', 'datasets.describe', 'datasets.resolve', 'workspace.current', 'tools.enable_kit',
         }
-        assert '只有未标注原图需人工标注时走工作台' in system_messages(messages)
+        assert all(term in system_messages(messages) for term in (
+            '预览自动标注', '明确要求人工点选', '才打开指定图片', '禁止默认打开第一张', '或把批量标注转成超像素准备'))
         assert 'experiments.archive_split' in system_messages(messages)
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert all(path not in str(messages) for path in paths)
@@ -647,6 +648,9 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     ):
         def continuation(messages, tools):
             assert name in names(tools)
+            assert single_loop.WORKSPACE_ADDITIONS[kit] <= names(tools)
+            assert all(term in system_messages(messages) for term in (
+                'annotations.open', 'SAM 不需要超像素', '不得隐式调用 prepare', '不能猜材料类别', '不能代为保存'))
             assert WORKSPACE_KITS[kit] <= names(tools)
             assert 'SAM 2.1 Tiny' in system_messages(messages)
             return tool(name, {}) if kit != 'annotation' else say('标注工具已展开，请选择原图。')

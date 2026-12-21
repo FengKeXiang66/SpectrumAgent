@@ -1,9 +1,10 @@
 // Wire contracts: Rust AnnotationRequest (R21), Python api/annotations.py.
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Pixel = [number, number]; // [line, sample], never canvas [x,y].
-export type ReviewPreview = Png & { legend?: {id:string; name:string; color:string; count:number}[]; unassigned?: number; focus_bounds?: [number, number, number, number] | null };
+export type ReviewPreview = Png & { erase_key?: string; revision?: number; legend?: {id:string; name:string; color:string; count:number}[]; unassigned?: number; focus_bounds?: [number, number, number, number] | null };
 export type Seed = { point: Pixel } | { box: [number, number, number, number] } | { doodle: Pixel[] };
-export type Geometry = { superpixels: number[] } | { polygon: Pixel[] };
+export type EraseRun = [number, number, number]; // row, first column, length
+export type Geometry = { superpixels: number[] } | { polygon: Pixel[] } | { erase_runs: EraseRun[]; revision: number };
 export type EditAction = 'confirm' | 'erase' | 'uncertain';
 export type SuperpixelOptions = { n_segments?: number; compactness?: number; pca_components?: number; force?: boolean };
 export type DiffuseOptions = { threshold?: number; queue_min_similarity?: number };
@@ -70,6 +71,7 @@ export type AnnotationRequest =
   | { op: 'delete_label'; label_id: string; confirm: boolean; only_unused?: true }
   | { op: 'merge_labels'; body: MergeLabels }
   | { op: 'folder_context'; body: {project_id:string} }
+  | { op: 'folder_mapping'; body: MappingRequest }
   | { op: 'folder_undo'; body: {project_id:string; batch_id:string} }
   | { op: 'import_tree_preview'; body: ImportTreeScope }
   | { op: 'import_tree_apply'; body: ImportTreeApply }
@@ -88,6 +90,32 @@ export type TreePreview = {root:string; depth:number; preview_token:string; matc
   candidates:ImportTreeCandidate[]; skipped:{cube_id:string; name:string; reason:string}[];
   changes:{cube_id:string; before:string; after:string; previous_label:string; next_label:string; source_changed:boolean}[]};
 export type ImportTreeApply = ImportTreeScope & {preview_token:string};
+export type MappingRule = {source:'directory'|'file';level:number;method:'full'|'split'|'prefix'|'suffix'|'regex';
+  separator:string;index:number;length:number;pattern:string};
+export type MappingOverride = {ref:string;basis:string;name?:string|null;label_id?:string|null;exclude?:boolean;reset?:boolean};
+export type MappingPlan = {version:1;basis:string;table:string;sheet:string;header:number;height:number;key:number;target:number;
+  rule:MappingRule;normalize:'nfkc_casefold'|'exact';merge:{raw:string;name:string}[];keep:string[];
+  overrides:MappingOverride[];unresolved:'review'|'skip'};
+export type MappingRequest = {project_id:string;session_id:string;intake_id:string} & (
+  {action:'edit';preview_token:string} |
+  {action:'discover'} | {action:'suggest';table?:string;sheet?:string;preview_token?:string} |
+  {action:'preview';plan?:MappingPlan;page?:number;status?:string;preview_token?:string} |
+  {action:'apply';plan:MappingPlan;preview_token:string;confirm_changes:boolean});
+export type MappingReceipt = AppliedTree & {expected:number;total:number};
+export type MappingResponse<T extends MappingRequest> = T extends {action:'edit'} ? {editing:boolean} :
+  T extends {action:'discover'} ? MappingDiscovery :
+  T extends {action:'apply'} ? MappingReceipt : MappingPreview;
+export type MappingDiscovery = {tables:{ref:string;name:string}[];suggested:boolean;active:boolean;changed:boolean;receipt:MappingReceipt|null};
+export type MappingPreview = Pick<MappingDiscovery,'tables'|'active'> & {
+  preview_token:string;review_ref:string;plan:MappingPlan;origin:string;
+  inspection:null|{sheets:string[];headers:number[];fields:{column:number;name:string;kind:string;role:string}[];
+    samples:{row:number;cells:string[]}[]};
+  stats:{total:number;directories:number;matched:number;pending:number;hits:number;duplicates:number;conflicts:number;
+    missing_keys:number;changes:number;affected:number;corrections:number;detached:number;basis_changed:boolean;review_required:boolean;counts:Record<string,number>};
+  categories:{name:string;count:number;reuse:boolean}[];
+  by_file:boolean;row_count:number;rows:{ref:string;group:string;directory:string;file:string;code:string;raw:string;name:string;previous?:string;
+    status:string;original:string;count:number;manual:boolean;match_count:number;records:{row:number;value:string}[]}[];
+};
 export type FolderContext = {project_name:string; roots:string[]; labels:Pick<Label,'id'|'name'|'code'>[];
   batches:(AppliedTree & {created_at:string; root:string; mode:string; undone:boolean})[]};
 export type AssignSamples = { project_id: string; cube_ids: string[]; label_id: string; source: 'manual' | 'dialog' };
@@ -218,6 +246,7 @@ export type AnnotationApi = {
   deleteLabel(labelId: string, onlyUnused?: boolean): Promise<{ deleted: string }>;
   mergeLabels(body: MergeLabels): Promise<{ target: Label; references: Record<string, number> }>;
   folderContext(project:string): Promise<FolderContext>;
+  folderMapping<T extends MappingRequest>(body:T):Promise<MappingResponse<T>>;
   folderUndo(project:string,batch:string): Promise<{removed:number; skipped:{cube_id:string;reason:string}[]}>;
   importTreePreview(body: ImportTreeScope): Promise<TreePreview>;
   importTreeApply(body: ImportTreeApply): Promise<AppliedTree>;

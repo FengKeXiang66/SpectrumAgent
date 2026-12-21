@@ -12,7 +12,8 @@ from backend.database import connect_database
 from spectrumagent.agent import single_loop, workflow
 from spectrumagent.agent.llm import ChatResult, _workflow_wire
 from spectrumagent.agent.scope import POLICIES, ScopedToolRegistry
-from spectrumagent.agent.tool_catalog import CATALOG, WORKSPACE_KITS, ToolSpec, index_tools
+from spectrumagent.agent.tool_catalog import WORKSPACE_KITS
+from spectrumagent.agent.tool_policy import V2_POLICIES as CATALOG, ToolPolicy, index_policies
 from spectrumagent.agent.tools import ENABLE_KIT, EnableKitArguments, NoArguments, ToolInput, _parameters, build_registry
 from spectrumagent.data import DataError
 
@@ -61,15 +62,16 @@ def test_core_and_hidden_compatibility_handlers(application):
 
 
 def check_live_catalog(registry):
+    from spectrumagent.agent import scope
     live = set(registry._tools)
     visible = names(registry.snapshot())
-    assert live == set(POLICIES) == set(CATALOG)
+    assert live == set(scope.POLICIES) == set(CATALOG)
     for name, spec in CATALOG.items():
-        assert spec.scope == POLICIES[name]
-        assert (spec.access == 'read') == (name in workflow.READ_TOOLS)
+        assert spec.scope == scope.POLICIES[name]
+        assert (spec.count_as == 'read') == (name in workflow.READ_TOOLS)
         assert set(spec.kits) == workflow.tool_kits(name)
-        assert (spec.exposure == 'hidden') == (name not in visible)
-        assert (spec.exposure in ('core', 'always')) == (name in workflow.CORE_TOOLS)
+        assert (spec.hidden) == (name not in visible)
+        assert (bool(spec.core)) == (name in workflow.CORE_TOOLS)
     assert set(POLICIES.values()) <= {'public', 'cube', 'modeling_write', 'run', 'global',
                                      'modeling_read', 'nested', 'batch', 'discovery'}
     assert live - visible == HIDDEN_CLASSIFICATION_TOOLS | {
@@ -92,24 +94,29 @@ def check_live_catalog(registry):
 
 def test_catalog_rejects_ambiguous_or_incomplete_declarations():
     from dataclasses import replace
-    spec = ToolSpec('experiments.example', 'global', 'read', ('experiment',))
-    for invalid in ({'scope': 'unknown'}, {'access': 'typo'}, {'kits': ()}, {'kits': ('typo',)},
-                    {'kits': ('results', 'results')}, {'exposure': 'typo'}):
+    spec = ToolPolicy('experiments.example', 'global', 'read', ('experiment',))
+    for invalid in ({'scope': 'unknown'}, {'count_as': 'typo'}, {'kits': ()}, {'kits': ('typo',)},
+                    {'kits': ('results', 'results')}, {'core': 'typo'}):
         with pytest.raises(ValueError):
-            index_tools([replace(spec, **invalid)])
+            index_policies([replace(spec, **invalid)])
     with pytest.raises(ValueError):
-        index_tools([spec, replace(spec, scope='public')])
+        index_policies([spec, replace(spec, scope='public')])
 
 
 def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
     registry = application.state.agent_tools
     check_live_catalog(registry)
-    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'})
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0)
     work = ScopedToolRegistry(registry, service, 'work')
     assert not work.allowed('unknown.tool')
     assert names(work.snapshot()) == {n for n in names(registry.snapshot()) if POLICIES[n] != 'global'}
     with monkeypatch.context() as patch:
-        patch.delitem(POLICIES, 'experiments.draft_update')
+        from spectrumagent.agent import scope
+        with pytest.raises(TypeError):
+            del POLICIES['experiments.draft_update']
+        incomplete = dict(POLICIES)
+        del incomplete['experiments.draft_update']
+        patch.setattr(scope, 'POLICIES', incomplete)
         assert not work.allowed('experiments.draft_update')
         with pytest.raises(AssertionError):
             check_live_catalog(registry)
@@ -127,7 +134,7 @@ def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
 
 def test_every_kit_combination_preserves_scope_and_order(application):
     registry = application.state.agent_tools
-    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'})
+    service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'}, annotation_epoch=0)
     kits = EnableKitArguments.model_json_schema()['properties']['kit']['enum']
     focused = {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
     for view in (registry, ScopedToolRegistry(registry, service, 'work')):

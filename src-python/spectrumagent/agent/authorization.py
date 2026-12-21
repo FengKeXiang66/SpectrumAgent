@@ -24,10 +24,7 @@ def task_target_hash(pairs):
 
 def source_baseline(registry, cube):
     """Cheap registration/source identity captured before queueing, never spectra."""
-    dataset, _ = registry.readable(cube, raw=False)
-    from pathlib import Path
-    return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-                 for s in (Path(p).stat() for p in (dataset.header_path, dataset.data_path)))
+    return registry.source_baseline(cube, raw=False)
 
 
 def unquoted(content):
@@ -118,7 +115,7 @@ class AnnotationAuthorization:
             return target
         return None
 
-    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None):
+    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False):
         from backend.database import connect_database
         registry = self.service.registry
         if registry is None:
@@ -148,6 +145,10 @@ class AnnotationAuthorization:
         if re.search(r'取消标注|停止标注|不(?:再)?标注', clean):
             self.service.annotation_targets.pop(sid, None)
             state.pop('annotation_pending_target', None)
+        # Preserve explicit revocations even when a read-only/general handoff
+        # must not create a canvas target or grant a new operation.
+        if denials_only:
+            return
         ops = operations(content)
         pending = self.pending_target(sid, state)
         if not ops and not re.search(r'标注|分割|超像素|SAM|画布|选区', clean, re.I) and re.search(

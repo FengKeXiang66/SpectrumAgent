@@ -23,9 +23,9 @@ from spectrumagent.annotation.engines.superpixels import Parameters, SuperpixelE
 from spectrumagent.annotation.engines.diffusion import DEFAULT_THRESHOLD, DEFAULT_QUEUE_MIN_SIMILARITY, DiffusionEngine
 from spectrumagent.annotation.session import AnnotationConflict, SessionStore
 from spectrumagent.annotation.projection_io import read_projection_status
-from spectrumagent.annotation.raster import polygon_mask
+from spectrumagent.annotation.raster import erase_mask, polygon_mask
 from spectrumagent.annotation import scheme_preview
-from spectrumagent.annotation.draft import Polygon
+from spectrumagent.annotation.draft import EraseRuns, Polygon
 from spectrumagent.annotation.gestures import region_from_gesture, select_candidates
 from spectrumagent.agent.tools import SLICParameters, SAMParameters
 from spectrumagent.data import DataError
@@ -40,6 +40,7 @@ class SchemePreview(Envelope):
     schemes: list[dict] = Field(default_factory=list, max_length=8)
     class_source: Literal['folder', 'folder_spectral', 'manual', 'archive', 'reference', 'joint'] = 'folder'
     references_available: StrictBool = False
+    reference_id: str | None = Field(default=None, pattern='^[a-f0-9]{64}$')
     single_object: StrictBool = False
     edge_trim_radius: StrictInt = Field(default=1, ge=0, le=10)
     min_pixels: StrictInt = Field(default=16, ge=4, le=10000)
@@ -63,7 +64,7 @@ class LabelPaths(set):
 
 LABEL_PATHS = LabelPaths({"/api/v1/projects", "/api/v1/labels", "/api/v1/catalog/plastic",
     "/api/v1/labels/{label_id}", "/api/v1/labels/merge", "/api/v1/labels/import-tree/preview",
-    "/api/v1/labels/import-tree/context", "/api/v1/labels/import-tree/undo",
+    "/api/v1/labels/import-tree/context", "/api/v1/labels/import-tree/undo", "/api/v1/labels/import-tree/mapping",
     "/api/v1/labels/import-tree/apply", "/api/v1/labels/assign-samples", "/api/v1/sample-labels"})
 
 
@@ -194,6 +195,20 @@ class MergedLabels(Input):
     references: dict[str, int]
 
 
+class MappingRequest(Input):
+    project_id: str
+    session_id: str
+    intake_id: str
+    action: Literal['discover', 'suggest', 'preview', 'edit', 'apply']
+    table: str | None = None
+    sheet: str = ''
+    plan: dict | None = None
+    page: int = Field(default=0, ge=0, le=100000)
+    status: str = ''
+    preview_token: str = ''
+    confirm_changes: StrictBool = False
+
+
 class FolderCandidate(Input):
     directory: str
     sample_count: int
@@ -287,9 +302,15 @@ class PolygonGeometry(Input):
     polygon: Annotated[list[Vertex], Field(min_length=3)]
 
 
+class EraserGeometry(Input):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    erase_runs: EraseRuns
+    revision: Annotated[StrictInt, Field(ge=0)]
+
+
 class AnnotationRegionRequest(Input):
     label_id: str | None = None
-    geometry: SuperpixelGeometry | PolygonGeometry
+    geometry: SuperpixelGeometry | PolygonGeometry | EraserGeometry
     action: Literal["confirm", "erase", "uncertain"]
 
 
@@ -544,6 +565,11 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
         from spectrumagent.annotation.folders import context
         return context(store, request.project_id)
 
+    @router.post("/labels/import-tree/mapping")
+    def folder_mapping(request: MappingRequest, http: Request):
+        from spectrumagent.agent.annotation_dialogue import mapping_request
+        return mapping_request(http.app.state.agent_sessions,store,request)
+
     @router.post("/labels/import-tree/preview", response_model=TreePreview)
     def preview_tree(request: ImportTreeScope):
         return store.import_tree(request)
@@ -590,6 +616,18 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
             engine.resources.lease(identifier, required=False, restore=False) if engine.resources else nullcontext())
         with lease:
             engine.registry.readable(identifier, raw=False)
+            if isinstance(request.geometry, EraserGeometry):
+                if request.action != 'erase' or request.label_id is not None:
+                    raise DataError('INVALID_REGION_ACTION', '橡皮笔迹仅用于擦除')
+                with sessions._lock:
+                    revision = request.geometry.revision
+                    state = sessions._state(identifier, pending_revision=revision)
+                    mask = erase_mask(request.geometry.erase_runs, state.label_map.shape)
+                    if not (state.label_map[mask] != -1).any():
+                        raise DataError('AUTO_EMPTY', '笔迹没有碰到标注')
+                    snapshot = sessions.edit(identifier, mask, action='erase', expected_revision=revision,
+                                             geometry=request.geometry.model_dump())
+                    return working_view(identifier, with_overlay=False, snapshot=snapshot)
             state = sessions._state(identifier)
             snapshot = sessions.edit(identifier, geometry_mask(state, request.geometry),
                                      action=request.action, label_id=request.label_id, geometry=request.geometry.model_dump())

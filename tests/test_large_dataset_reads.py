@@ -74,9 +74,9 @@ def test_mean_preserves_pixel_order_and_nonfinite_bands(monkeypatch, bands, pixe
 
 def test_duplicate_names_keep_reserved_suffixes_and_raw_modes():
     rows = [('a', 'same', False), ('b', 'same.hdr', False), ('c', 'same', True),
-            ('d', 'same（反射率 #2）', False), ('e', 'same（原始 DN）', False)]
+            ('d', 'same（数值缩放 #2）', False), ('e', 'same（原始 DN）', False)]
     assert list(display_names(rows).values()) == [
-        'same（反射率）', 'same（反射率 #3）', 'same（原始 DN #2）', 'same（反射率 #2）', 'same（原始 DN）']
+        'same（数值缩放）', 'same（数值缩放 #3）', 'same（原始 DN #2）', 'same（数值缩放 #2）', 'same（原始 DN）']
 
 
 def test_training_pins_compressed_snapshots_and_releases_decoded_inputs(application, tmp_path, monkeypatch):

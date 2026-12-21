@@ -1,20 +1,10 @@
-"""Full-coverage tool layer: import, deletion, recipes, modeling writes, training sets.
+"""Tool summaries for import, deletion impact, recipes and modeling.
 
-Design invariant kept from the rest of the catalogue: a summary is a flat map of
-scalars. Local paths, provider URLs and secrets never appear in a model-facing
-result. Where an operation needs one of those, the server keeps it behind an
-opaque reference (``SRC-1`` / ``C-1`` / ``DEL-1``) that the model may name but
-cannot read back.
-
-Confirmation is still explicit but no longer UI-only: destructive calls take a
-reference produced by their own preview tool, so the impact list is always read
-before anything is removed.
+Only import references can be issued here. Deletion confirmation and settings
+changes belong to the local desktop APIs.
 """
 from pathlib import Path
 import os
-import sqlite3
-from time import monotonic
-from uuid import uuid4
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -22,9 +12,6 @@ from pydantic import Field
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.preprocess.export import export_run
-from spectrumagent.preprocess.references import registered_run
-from ..tool_context import owner_session
-from ..open_access import OPEN_ACCESS
 from . import NoArguments, Reference, ToolInput
 
 
@@ -62,8 +49,7 @@ class ReferenceBook:
         self.project_owners = {}
         self.sources = {}
         self.entries = {}
-        self.deletions = {}
-        self.counter = {"SRC": 0, "C": 0, "DEL": 0}
+        self.counter = {"SRC": 0, "C": 0}
 
     def issue(self, kind, value):
         self.counter[kind] += 1
@@ -72,7 +58,7 @@ class ReferenceBook:
             from spectrumagent.projects import current
             with connect_database(self.database) as db:
                 self.project_owners[reference] = current(db)
-        {"SRC": self.sources, "C": self.entries, "DEL": self.deletions}[kind][reference] = value
+        {"SRC": self.sources, "C": self.entries}[kind][reference] = value
         return reference
 
     def check_owner(self, reference):
@@ -87,13 +73,6 @@ class ReferenceBook:
         value = self.sources.get(reference, self.entries.get(reference))
         if value is None:
             raise DataError("REFERENCE_EXPIRED", "导入源引用已失效，请重新列出导入源")
-        return value
-
-    def deletion(self, reference):
-        self.check_owner(reference)
-        value = self.deletions.pop(reference, None)
-        if value is None:
-            raise DataError("REFERENCE_EXPIRED", "删除预览引用已失效，请重新预览影响清单")
         return value
 
 
@@ -117,11 +96,6 @@ class ImportArguments(ToolInput):
 
 class DeletePreviewArguments(ToolInput):
     cube_ids: Annotated[list[Reference], Field(min_length=1, max_length=32)]
-
-
-class DeleteArguments(ToolInput):
-    deletion_ref: Reference
-    confirm: bool = False
 
 
 # ---------------------------------------------------------------- recipes
@@ -193,16 +167,6 @@ class InferArguments(ToolInput):
 
 
 # ---------------------------------------------------------------- settings and paths
-
-
-class LlmSetArguments(ToolInput):
-    model: Annotated[str, Field(max_length=120)] | None = None
-    temperature: Annotated[str, Field(max_length=16)] | None = None
-    max_tokens: Annotated[str, Field(max_length=16)] | None = None
-    timeout_ms: Annotated[str, Field(max_length=16)] | None = None
-    egress_enabled: bool | None = None
-    base_url: Annotated[str, Field(max_length=500)] | None = None
-    api_key: Annotated[str, Field(max_length=2000)] | None = None
 
 
 class ProjectArguments(ToolInput):
@@ -302,25 +266,11 @@ def register_operations(registry, *, datasets=None, recycle=None, runner=None, m
     # ------------------------------------------------------------ deletion
     def delete_preview(arguments):
         preview = recycle.preview_batch([str(cube) for cube in arguments.cube_ids])
-        per_cube = preview.get("per_cube") or []
-        result = {"status": "ok", "cube_count": len(preview.get("cube_ids") or []),
-                  "file_count": len(preview.get("directories") or []),
-                  "deletion_ref": book.issue("DEL", {"token": preview["preview_token"],
-                                                     "cube_ids": list(preview.get("cube_ids") or [])})}
-        for index, item in enumerate(per_cube[:MAX_ITEMS], 1):
-            result[f"item_{index}_cube_id"] = item["cube_id"]
-            result[f"item_{index}_annotation_versions"] = item["annotation_versions"]
-            result[f"item_{index}_preprocess_runs"] = item["preprocess_runs"]
-            result[f"item_{index}_inference_runs"] = item["inference_runs"]
-            result[f"item_{index}_kilobytes"] = int(item["total_bytes"] // 1024)
-        return result
-
-    def delete(arguments):
-        if arguments.confirm is not True:
-            return {"status": "need_confirm", "hint": "永久删除须显式确认；先调用 datasets.delete_preview 查看影响清单"}
-        record = book.deletion(arguments.deletion_ref)
-        recycle.delete_batch(record["cube_ids"], confirm=True, preview_token=record["token"])
-        return {"status": "deleted", "cube_count": len(record["cube_ids"])}
+        return {"status": "ok", "cube_count": len(preview["cube_ids"]),
+                "directory_count": len(preview["directories"]),
+                "training_runs": preview["training_runs"],
+                "total_bytes": preview["total_bytes"],
+                "hint": "仅预览影响。永久删除请到数据集界面重新核对清单并确认。"}
 
     # ------------------------------------------------------------ recipes
     def recipe_create(arguments):
@@ -367,59 +317,32 @@ def register_operations(registry, *, datasets=None, recycle=None, runner=None, m
                 "quality_label": stats.get("quality_label", "")}
 
     # ------------------------------------------------------------ settings and paths
-    def llm_set(arguments):
-        from ..llm import LLMSettings, read_settings, write_settings, set_api_key
-        current = read_settings(database)
-        update = {key: value for key, value in arguments.model_dump().items() if value is not None}
-        api_key = update.pop('api_key', None)
-        settings = LLMSettings(**{**current.model_dump(), **update})
-        write_settings(database, settings, **({'permanent_root':paths.credential_root} if paths is not None else {}))
-        if api_key is not None:
-            if paths is not None:
-                from ..credential_store import save as save_credential
-                root = getattr(paths, 'credential_root', None)
-                if root is not None:
-                    save_credential(root, api_key)
-            set_api_key(api_key)
-        return {"configured": bool(settings.base_url and settings.model), "model": settings.model,
-                "temperature": settings.temperature, "max_tokens": settings.max_tokens,
-                "timeout_ms": settings.timeout_ms,
-                "egress_enabled": 1 if settings.egress_enabled else 0}
-
     def project_paths(arguments):
         if database is None:
             raise DataError("TOOL_NOT_IMPLEMENTED", "缺少数据库绑定")
         with connect_database(database) as db:
-            from spectrumagent.projects import current as current_project
-            arguments_project = arguments.project_id or current_project(db)
-            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_path_settings'").fetchone()
-            if exists:
-                row = db.execute("SELECT project_id,source_path,output_root FROM project_path_settings "
-                                 + "WHERE project_id=?",
-                                 (str(arguments_project),)).fetchone()
-            else:
-                row = None
-            from spectrumagent.projects import current as current_project
-            projects = (current_project(db),)
-        result = {"project_id": row[0] if row else (projects[0] if projects else ""),
-                  "source_configured": 1 if row and row[1] else 0,
-                  "output_configured": 1 if row and row[2] else 0,
-                  "source_set": 1 if row and row[1] else 0,
-                  "output_set": 1 if row and row[2] else 0}
-        return result
+            from spectrumagent import projects
+            project = projects.current(db)
+            if arguments.project_id is not None and arguments.project_id != project:
+                raise projects.denied()
+            row = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_path_settings'").fetchone():
+                row = db.execute("SELECT source_path<>'',output_root<>'' FROM project_path_settings "
+                                 "WHERE project_id=?", (project,)).fetchone()
+        source, output = row or (0, 0)
+        return {"project_id": project, "source_configured": source, "output_configured": output,
+                "source_set": source, "output_set": output}
 
     tools = [
         ("sources.list", NoArguments, "列出服务端已登记的数据源目录（路径不进模型，只给引用）；无登记时返回 need_source_setup", list_sources, paths is not None or database is not None),
         ("sources.scan", ScanArguments, "按 source_ref 列出下一层的子目录与数据头，返回 entry 引用；不返回真实路径", scan, datasets is not None),
         ("datasets.import", ImportArguments, "按 source_ref 导入整批数据；冲突返回 need_confirm，确认后以 confirm_new=true 重试；不返回路径与谱值", import_source, datasets is not None),
-        ("datasets.delete_preview", DeletePreviewArguments, "永久删除前的影响清单预览；返回 deletion_ref，不删除任何内容", delete_preview, recycle is not None),
-        ("datasets.delete", DeleteArguments, "按 deletion_ref 永久删除数据集及其产物；须 confirm=true，不确认只返回 need_confirm", delete, recycle is not None),
+        ("datasets.delete_preview", DeletePreviewArguments, "仅查询删除影响的数量和大小。永久删除请到数据集界面重新预览并确认", delete_preview, recycle is not None),
         ("preprocess.recipe_create", RecipeCreateArguments, "组合算子新建配方（snv、sg_smooth、sg_derivative、standardize）；返回 recipe 与首个版本引用", recipe_create, runner is not None),
         ("preprocess.run_export", RunExportArguments, "导出已成功的 run：full_cube/envi 或 table/csv、npz、mat；返回 export_id、scope 与 format", run_export, runner is not None and paths is not None),
         ("modeling.register", RegisterArguments, "把成功的分类或回归训练 run 注册为模型；返回 model_id", register_model, models is not None),
         ("modeling.set_stage", StageArguments, "设置模型阶段：experiment、candidate、production；同目标只有一个生产模型", set_stage, models is not None),
         ("modeling.infer", InferArguments, "对指定回归模型和cube推理。training_snapshot模型直接使用冻结参数，未标注新数据不需要预处理run或标注；不提供标注时统计整图（含背景），不能称为目标物含量。有明确标注可传其引用限定前景，额外run如提供仍须匹配；历史重建模型仍须两个引用", infer, inferences is not None),
-        ("settings.llm_set", LlmSetArguments, "配置模型服务（base_url、API Key、model、temperature、max_tokens、timeout_ms、egress 开关）；开发期允许对话直接提供连接地址与密钥", llm_set, database is not None),
         ("projects.paths_get", ProjectArguments, "读取项目数据源与输出根的登记状态；只返回是否已配置，不返回路径", project_paths, database is not None),
     ]
     for name, arguments, description, handler, ready in tools:

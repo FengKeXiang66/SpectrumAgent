@@ -8,13 +8,13 @@ import { automatic, type ReferenceRow, type ReferenceCatalog, type QuickState } 
 type Picture = DatasetReference & {shape?:[number,number,number]};
 export type Source = 'folder' | 'folder_spectral' | 'project' | 'standard' | 'direct';
 type Catalog = { key:string; states:Record<string,QuickState>; rows:ReferenceRow[];
-  folder?:ImportTreeScope|null; directories?:Record<string,string>; error?:string };
+  expectations?:ReferenceCatalog['expectations']; expectedOnly?:boolean; folder?:ImportTreeScope|null; directories?:Record<string,string>; error?:string };
 
 export function sampleChoices(rows:ReferenceRow[]) {
   return rows.filter(r=>!r.reason && !r.reserved && (
     (r.purpose==='reference' && r.allowed && r.object_id.trim()) ||
     (r.unregistered && r.purpose==='exclude' && !r.allowed)
-  )).map(r=>r.unregistered ? {...r,object_id:'样本-'+r.key.slice(0,10)} : r);
+  ));
 }
 
 export function coverage(rows:ReferenceRow[]) {
@@ -55,15 +55,19 @@ export function useCatalog(id:string, records:Picture[], active:boolean, version
     async function scan() {
       const states:Record<string,QuickState>={};
       let first:ReferenceCatalog|undefined;
+      let expectedOnly=false;
+      const expectations:NonNullable<ReferenceCatalog['expectations']>={};
       for(let i=0;i<ids.length || i===0;i+=1000) {
         const result=await automatic.references(id,{action:'catalog',remaining_only:true,
           targets:ids.slice(i,i+1000),grouping:'object'});
         if(!current)return;
         first??=result;
+        expectedOnly ||= !!result.expected_only;
         Object.assign(states,result.quick_status);
+        Object.assign(expectations,result.expectations);
       }
-      setCatalog({key,states,rows:sampleChoices(first?.rows??[]),
-        folder:ids.length<=1000 ? first?.folder_scope : undefined,directories:first?.folder_directories});
+      setCatalog({key,states,expectations,rows:sampleChoices(first?.rows??[]),
+        expectedOnly,folder:!expectedOnly && ids.length<=1000 ? first?.folder_scope : undefined,directories:first?.folder_directories});
     }
     void scan().catch(e=>{if(current)setCatalog({key,states:{},rows:[],error:describeAnnotationError(e)});});
     return ()=>{current=false;};
@@ -165,7 +169,7 @@ export function useSamples(catalog:Catalog|undefined, requireObject=false) {
     edit:(key:string,value:string)=>setNames({...names,[key]:value})};
 }
 
-export function SampleOptions({samples,locked}:{samples:ReturnType<typeof useSamples>;locked:boolean}) {
+export function SampleOptions({samples,locked,purify=false}:{samples:ReturnType<typeof useSamples>;locked:boolean;purify?:boolean}) {
   const {rows,selected,groups,images,omitted,fresh,ready}=samples;
   return <>
     <div className="aq-tags">{Array.from(groups,([id,items])=><span key={id}>
@@ -173,7 +177,7 @@ export function SampleOptions({samples,locked}:{samples:ReturnType<typeof useSam
     </span>)}</div>
     {!!rows.length && <AcquisitionScope checked={samples.crossAcquisition} onChange={samples.setCrossAcquisition} disabled={locked}/>}
     {!rows.length ? <p className="annotation-hint">尚无可用的人工样本。请确认标注已保存，并在样本管理中查看未纳入原因及授权。</p> :
-      !ready && <p className="annotation-hint">可以先生成轮廓并逐区核对。要比较不同类别，建议每类标注至少两件不同实物，分布在不同图片中。</p>}
+      !purify && !ready && <p className="annotation-hint">可以先生成轮廓并逐区核对。要比较不同类别，建议每类标注至少两件不同实物，分布在不同图片中。</p>}
     {selected.length>256 && <p className="annotation-warning">每次最多使用 256 个区域，请取消部分样本。</p>}
     {!!rows.length && <details><summary>核对样本与实物编号 · 已选 {selected.length} 个</summary>
       <div className="aq-list">{rows.map(r=><div key={r.key}>
@@ -183,11 +187,11 @@ export function SampleOptions({samples,locked}:{samples:ReturnType<typeof useSam
           disabled={locked || !r.unregistered || omitted.has(r.key)} onChange={e=>samples.edit(r.key,e.target.value)}/>
       </div>)}</div>
     </details>}
-    {!!fresh.length && <p className="annotation-hint">将授权 {fresh.length} 个新区域用于本项目。{samples.requireObject?'请展开上方列表填写真实实物编号，':'默认每个区域为独立实物，'}同一实物请使用相同编号，测试样品请取消勾选。</p>}
+    {!!fresh.length && <p className="annotation-hint">将授权 {fresh.length} 个新区域用于本项目。{samples.requireObject?'请展开上方列表填写真实实物编号，':'请填写实物编号，'}同一实物请使用相同编号，测试样品请取消勾选。</p>}
   </>;
 }
 
-export async function freezeSamples(id:string, samples:ReturnType<typeof useSamples>, targets:string[], refine=true, angleLimit?:number) {
+export async function freezeSamples(id:string, samples:ReturnType<typeof useSamples>, targets:string[], refine:boolean|'purify'=true, angleLimit?:number, allowEmpty=false) {
   if(samples.fresh.length) {
     await automatic.references(id,{action:'configure',remaining_only:true,grouping:'object',
       changes:samples.fresh.map(({key,revision,object_id,batch})=>({
@@ -195,14 +199,22 @@ export async function freezeSamples(id:string, samples:ReturnType<typeof useSamp
       }))});
   }
   const scope={remaining_only:true,cross_acquisition:samples.crossAcquisition,selected:samples.selected.map(r=>r.key),targets,grouping:'object' as const,
-    edge_mode:refine?'spectral' as const:'sam' as const, ...(angleLimit ? {angle_limit:angleLimit} : {})};
+    edge_mode:refine==='purify'?'purify' as const:refine?'spectral' as const:'sam' as const, ...(angleLimit ? {angle_limit:angleLimit} : {})};
   const preview=await automatic.references(id,{action:'preview',...scope});
   if (!preview.examples.length) {
+    if(allowEmpty)return undefined;
     const skipped=preview.skipped??[];
     const reasons=skipped.slice(0,3).map(r=>r.name+' · '+r.image+' / '+r.region_id+'：'+r.reason);
     if (skipped.length>3) reasons.push('另有 '+(skipped.length-3)+' 条，请在「管理样本与授权」中预览全部原因');
     throw new Error([preview.params.reason,...reasons].join('。'));
   }
+  const chosen=new Map(samples.selected.map(row=>[row.key,row]));
+  if(preview.examples.some(row=>{
+    const prior=chosen.get(row.key);
+    return !prior || row.object_id.trim()!==prior.object_id.trim() || row.batch!==prior.batch ||
+      row.cube_id!==prior.cube_id || row.label_id!==prior.label_id || row.origin!==prior.origin ||
+      row.revision!==prior.revision+(prior.unregistered?1:0);
+  }))throw new Error('参考授权或实物信息已变化，请重新核对。');
   const frozen=await automatic.references(id,{action:'freeze',...scope,preview:preview.preview});
   if(frozen.preview!==preview.preview)throw new Error('样本有变化，请重新核对。');
   return frozen.preview;

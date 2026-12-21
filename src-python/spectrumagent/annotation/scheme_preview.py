@@ -13,7 +13,7 @@ from scipy import ndimage as ndi
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from . import contours, review, schemes
+from . import contours, purification, review, schemes
 from .band_recommendation import sample_rows
 from .band_selection import reading_limits
 from .raster import decode_rle, rasterize
@@ -158,7 +158,7 @@ def _render(ds, band, mask):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-def _compare(db, cube, ds, source, request, plan, indices):
+def _compare(db, cube, ds, source, request, plan, indices, sessions):
     t = perf_counter()
     shape = ds.shape[:2]
     indexed = schemes.uses_index(plan)
@@ -169,7 +169,7 @@ def _compare(db, cube, ds, source, request, plan, indices):
     else:
         previous = review.latest(db, cube)
         if (not previous or previous.get('baseline') != source or previous.get('inner_dark')
-                or previous.get('scheme_input') or previous['status'] != 'ready'):
+                or schemes.uses_index(previous.get('scheme')) or previous['status'] != 'ready'):
             _fail('本图没有同源 SAM 缓存，试运行不会启动模型或重建任务')
         masks = contours.load_bound(db, cube, previous, shape)['items']
         bands = previous['request']['view']['bands']
@@ -181,11 +181,34 @@ def _compare(db, cube, ds, source, request, plan, indices):
     from types import SimpleNamespace
     config = SimpleNamespace(points_per_side=0, edge_trim_radius=request.edge_trim_radius,
                              min_pixels=request.min_pixels)
-    candidates, _ = contours.filter_masks(masks, np.ones(shape, bool), config, lambda: None, **options)
+    candidates, stats = contours.filter_masks(masks, np.ones(shape, bool), config, lambda: None,
+                                               target=schemes.target_mask(plan, shape), **options)
+    if not candidates and stats.get('outside_brush'):
+        _fail('没有候选覆盖目标笔画，请在目标内部重新取样')
     overlay = np.zeros(shape, bool)
+    extra = {}
+    params = schemes.purification(plan)
+    if params:
+        before = np.zeros(shape, bool)
+        examples, reader, reflectance = (), ds, False
+        if params['source'] == 'samples':
+            from . import references
+            if not request.reference_id:
+                _fail('请先冻结本轮人工前景参考谱')
+            library = references.verify(sessions, db, cube, request.reference_id)
+            if library.get('refinement') != purification.VERSION:
+                _fail('请重新选择光谱提纯的人工参考谱')
+            examples = purification.foreground(library, indices)
+            reader, _ = sessions.registry.readable(cube, db=db)
+            reflectance = references.is_reflectance(library, reader)
+        for c in candidates:
+            before |= decode_rle(c['rows'], shape)
+            purification.apply(c, reader, indices, params, request.min_pixels, lambda: None,
+                               examples=examples, reflectance=reflectance)
+        extra = dict(before_png=_render(ds, band, before), purification=purification.summary(candidates))
     for c in candidates:
         overlay |= decode_rle(c['rows'], shape)
-    return dict(count=len(candidates), pixels=int(overlay.sum()), fraction=float(overlay.mean()),
+    return dict(**extra, count=len(candidates), pixels=int(overlay.sum()), fraction=float(overlay.mean()),
                 cached=not indexed, elapsed_ms=round((perf_counter()-t)*1000, 1),
                 threshold=masks[0]['evidence']['threshold'] if masks and indexed else None,
                 png_base64=_render(ds, band, overlay))
@@ -245,14 +268,19 @@ def preview(sessions, identifier, request):
                 contexts.append((cube, ds, info, source, stamp))
             for i, plan in enumerate(plans):
                 try:
+                    params = schemes.purification(plan)
+                    schemes.check_brush(params, cube, ds.shape)
+                    schemes.check_brush_context(db, sessions, request.project_id, cube, params)
                     indices = schemes.check(plan, info, ds, sam_available=available,
                                             references_available=request.references_available)
                     if schemes.uses_index(plan):
                         condition_sets[i].add(schemes.conditions(info, plan['steps'][0]['params']['unit']))
                     if action == 'compare':
                         budget = size * (96 + (128 if schemes.uses_index(plan) else 0)) + 32*1024**2
+                        if params:
+                            budget += purification.memory_budget(size)
                         with (sessions.resources.temporary(budget) if sessions.resources else nullcontext()):
-                            result = _compare(db, cube, ds, source, request, plan, indices)
+                            result = _compare(db, cube, ds, source, request, plan, indices, sessions)
                         results.append(dict(index=i, cube_id=cube, **result))
                 except DataError as exc:
                     issue(i, cube, exc)

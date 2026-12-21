@@ -310,7 +310,8 @@ class DatasetRegistry:
 
     @staticmethod
     def _labels(db):
-        return db.execute("SELECT id,json_extract(payload,'$.name'),raw FROM dataset_registry WHERE project_id=? ORDER BY rowid",
+        return db.execute("SELECT id,CASE WHEN json_valid(payload) THEN json_extract(payload,'$.name') END,raw "
+                          "FROM dataset_registry WHERE project_id=? ORDER BY rowid",
                           (projects.current(db),)).fetchall()
 
     def display_names(self):
@@ -359,12 +360,76 @@ class DatasetRegistry:
                 raise DataError("SOURCE_CHANGED", "源元数据与登记记录不一致", field=field)
         return current
 
+    @staticmethod
+    def source_status(payload, raw, cache, header_key):
+        """One ledger snapshot, no pixel reads beyond the two readability probes.
+
+        The caller owns the cache for one read transaction. The stamp is a
+        change detector for read projections, never a publication proof.
+        """
+        try:
+            stored = _DATASET.validate_json(payload)
+        except (ValueError, TypeError):
+            return False, '登记信息无效', (), None
+        if Path(header_key) != Path(stored.header_path):
+            return False, '登记路径与头文件不一致', (), stored
+        paths = Path(stored.header_path), Path(stored.data_path)
+        key = (paths, bool(raw), stored.shape, stored.dtype, stored.interleave,
+               tuple(stored.wavelengths), tuple(stored.fwhm or ()))
+        if key in cache:
+            return (*cache[key], stored)
+        try:
+            _, before = DatasetRegistry._probe(stored, bool(raw))
+            result = True, None, before
+        except DataError as error:
+            reason = ('源元数据与登记记录不一致' if 'field' in error.payload.context
+                      else '头文件或配套数据不可用，请核对路径、读取权限、格式和长度')
+            result = False, reason, ()
+        cache[key] = result
+        return (*result, stored)
+
+    @staticmethod
+    def _probe(stored, raw):
+        from spectrumagent.annotation.folders import stamp
+        paths = Path(stored.header_path), Path(stored.data_path)
+        try:
+            if any(not p.is_absolute() or '..' in p.parts or not p.is_file()
+                   or any(q.is_symlink() or q.is_junction() for q in (p, *p.parents))
+                   or p.resolve(strict=True) != p for p in paths):
+                raise OSError()
+            before = tuple(stamp(p) for p in paths)
+            current = DatasetRegistry._read_stored(stored, raw)
+            if (Path(current.header_path), Path(current.data_path)) != paths:
+                raise OSError()
+            with paths[1].open('rb') as stream:
+                if not stream.read(1):
+                    raise OSError()
+                stream.seek(-1, 2)
+                if not stream.read(1):
+                    raise OSError()
+            if before != tuple(stamp(p) for p in paths):
+                raise OSError()
+            return current, before
+        except (OSError, ValueError, RuntimeError, OverflowError) as exc:
+            raise DataError('SOURCE_CHANGED','登记源文件不可用或检查期间发生变化') from exc
+
+    def source_baseline(self, identifier, *, raw=None):
+        with connect_database(self.database) as db:
+            db.execute('BEGIN')
+            stored, default, declaration = self._lookup(identifier, db)
+            key = db.execute('SELECT header_key FROM dataset_registry WHERE id=?',(str(identifier),)).fetchone()[0]
+        if Path(key) != Path(stored.header_path):
+            raise DataError('SOURCE_CHANGED', '登记路径与头文件不一致')
+        current, before = self._probe(stored, default if raw is None else raw)
+        apply_declaration(current, declaration)
+        return before
+
     def catalog(self, *, limit=100, offset=0):
         self.recycle.coordinator.check()
         with connect_database(self.database) as db:
             db.execute('BEGIN')  # Names, count and page share one WAL read snapshot.
             labels = self._labels(db)
-            rows = db.execute('SELECT id,payload,raw FROM dataset_registry WHERE project_id=? ORDER BY rowid LIMIT ? OFFSET ?',
+            rows = db.execute('SELECT id,payload,raw,header_key FROM dataset_registry WHERE project_id=? ORDER BY rowid LIMIT ? OFFSET ?',
                               (projects.current(db), limit, offset)).fetchall()
             page_ids = [row[0] for row in rows]
             placeholders = ','.join('?' for _ in rows)
@@ -384,17 +449,13 @@ class DatasetRegistry:
                     AND v.version_no=(SELECT MAX(n.version_no) FROM preprocess_recipe_version n WHERE n.recipe_id=v.recipe_id)
                     AND p.id=(SELECT n.id FROM preprocess_run n WHERE n.cube_id=p.cube_id AND n.status='succeeded' ORDER BY n.created_at DESC,n.id DESC LIMIT 1)''', page_ids)}
         names = display_names(labels)
-        records = []
-        for identifier, payload, raw in rows:
-            dataset = _DATASET.validate_json(payload)
-            try:
-                self._read_stored(dataset, bool(raw))
-                available = True
-            except DataError:
-                available = False
-            records.append({'id': identifier, 'display_name': names[identifier], 'shape': dataset.shape,
+        records, checked = [], {}
+        for identifier, payload, raw, key in rows:
+            available, reason, _, dataset = self.source_status(payload, raw, checked, key)
+            records.append({'id': identifier, 'display_name': names[identifier], 'shape': dataset.shape if dataset else (0,0,0),
                             'wavelength_range': [min(dataset.wavelengths), max(dataset.wavelengths)]
-                            if dataset.wavelengths else None, 'raw': bool(raw),
-                            'source_path': dataset.header_path, 'available': available,
+                            if dataset and dataset.wavelengths else None, 'raw': bool(raw),
+                            'source_path': dataset.header_path if dataset else '', 'available': available,
+                            'availability_reason': reason,
                             'workflow_status': 'ready' if identifier in ready else 'need_preprocess' if identifier in annotation_states else 'need_annotation'})
         return {'datasets': records, 'total': len(labels), 'limit': limit, 'offset': offset}

@@ -253,7 +253,7 @@ export default function DatasetPanel({ api, projectId, records, phase, error, fo
               const checked = event.target.checked;
               setCheckedIds(ids => checked ? [...new Set([...ids, record.id])] : ids.filter(id => id !== record.id));
             }} /></td>
-          <td><strong>{record.display_name}</strong><code>{record.source_path}</code>{!record.available && <p className="dataset-unavailable">源文件不可用</p>}
+          <td><strong>{record.display_name}</strong><code>{record.source_path}</code>{!record.available && <p className="dataset-unavailable">源文件不可用 {record.availability_reason}</p>}
             <span>{record.workflow_status === 'ready' ? '已标注 · 有配方结果' : record.workflow_status === 'need_preprocess' ? '已标注 · 可配置训练' : '待标注'}</span></td>
           <td>{materials[record.id]?.map(label => `${label.code} · ${label.name}`).join('、') || (materialError ? '—' : '未归类')}</td>
           <td>{record.shape.join('×')}</td><td>{record.wavelength_range?.join('–') ?? '未提供'}</td><td>{record.raw ? 'DN 原值' : '数值缩放'}</td>

@@ -123,6 +123,8 @@ def create_app(paths, identity):
     app.add_middleware(ProjectMiddleware, database=paths.database, token=identity.token,
                        boot_id=identity.boot_id, pid=identity.pid)
     app.state.agent_sessions = SessionService(paths.database, app.state.dataset_scope, identity.boot_id)
+    app.state.agent_sessions.automatic = app.state.automatic_annotation
+    app.state.agent_sessions.preparation = app.state.annotation_preparation
     from spectrumagent.actions.service import OperatorActions
     from spectrumagent.api.operator_actions import make_router as make_operator_actions_router
     app.state.operator_actions = OperatorActions(app.state.preprocess_runner, app.state.annotation_sessions)
@@ -142,7 +144,8 @@ def create_app(paths, identity):
     app.state.agent_tools = build_registry(datasets=registry, runner=app.state.preprocess_runner,
                                           comparison=app.state.preprocess_compare, database=paths.database,
                                           sessions=app.state.annotation_sessions, diffusion=app.state.diffusion_engine,
-                                          catalogue_version=2, batch_prepare=app.state.annotation_batch,
+                                          catalogue_version=2, require_complete_v2=True,
+                                          batch_prepare=app.state.annotation_batch,
                                           training=app.state.training_runs, models=app.state.model_registry,
                                           inferences=app.state.inference_runs, versions=app.state.dataset_scope,
                                           engine=app.state.superpixel_engine, recycle=registry.recycle,

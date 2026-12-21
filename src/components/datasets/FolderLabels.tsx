@@ -97,7 +97,8 @@ export default function FolderLabels({project,ids,scope,close,changed}:Props) {
       {context && <details><summary>赋类记录 · {context.batches.length} 批</summary>
         {!context.batches.length && <p>暂无记录</p>}
         {context.batches.map(b=><div className="folder-batch" key={b.batch_id}>
-          <span>{new Date(b.created_at).toLocaleString()} · {b.batch_id.slice(0,8)} · 新增 {b.created_samples} · 授权预填 {b.authorized}<code>{b.root}</code></span>
+          <span>{new Date(b.created_at).toLocaleString()} · {b.batch_id.slice(0,8)} · {b.mode==='expected'
+            ? '仅预期类别 · 不授权预填' : '新增 '+b.created_samples+' · 授权预填 '+b.authorized}<code>{b.root}</code></span>
           {b.undone?'已撤销':undoId===b.batch_id?<><button onClick={()=>setUndoId('')}>返回</button>
             <button disabled={busy} onClick={undo}>确认撤销此批关联和预填</button></>:<button disabled={busy} onClick={()=>setUndoId(b.batch_id)}>撤销此批</button>}
         </div>)}</details>}

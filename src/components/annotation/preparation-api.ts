@@ -8,7 +8,7 @@ export type PreparationItem = { cube_id: string; display_name: string;
   error?: { code: string; detail: string } | null };
 export type PreparationJob = { job_ref: string | null;
   scheme?:import('./scheme-api.ts').Scheme;
-  mode?:'folder_spectral'; folder_batch?:string; inner_dark?:boolean;
+  mode?:'folder_spectral'|'expected'; material_version?:string; folder_batch?:string|null; inner_dark?:boolean;
   reference_summary?: { count:number; skipped:SkippedReference[]; reason:string };
   status: 'empty' | 'queued' | 'running' | 'canceling' | 'canceled' | 'completed' | 'failed' | 'interrupted';
   method?: 'sam' | 'superpixels'; current_cube_id?: string | null; items: PreparationItem[];
@@ -16,7 +16,9 @@ export type PreparationJob = { job_ref: string | null;
   detail?: { search_png?: string; phase: string; completed: number; total: number };
   error?: { code: string; detail: string } | null };
 export type PreparationRequest =
-  | { op: 'preparation_start'; id: string; body: { request_id: string; cube_ids: string[]; mode?:'folder_spectral'; folder_batch?:string; single_object?:boolean; inner_dark?:boolean; scheme?:import('./scheme-api.ts').Scheme; method: 'sam' | 'superpixels'; sam?: AutoStart } }
+  | { op: 'preparation_start'; id: string; body: { request_id: string; cube_ids: string[]; mode?:'folder_spectral'|'expected';
+      material_check?:'off'|'check'|'independent'; folder_batch?:string; single_object?:boolean; inner_dark?:boolean;
+      scheme?:import('./scheme-api.ts').Scheme; method: 'sam' | 'superpixels'; sam?: AutoStart } }
   | { op: 'preparation_read' | 'preparation_cancel' | 'preparation_retry'; id: string; body: { job_ref?: string } };
 export function preparationClient(send: <T>(command: string, args: { request: PreparationRequest }) => Promise<T> = invoke) {
   const forward = (request: PreparationRequest) => send<PreparationJob>('annotations_forward', { request });

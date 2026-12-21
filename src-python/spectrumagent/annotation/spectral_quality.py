@@ -51,7 +51,7 @@ class SelectedBands:
         self.source = ds
         self.indices = indices
         self.shape = (*ds.shape[:2], len(indices))
-        self.wavelengths = [ds.wavelengths[i] for i in indices]
+        self.wavelengths = [ds.wavelengths[i] for i in indices] if ds.wavelengths is not None and len(ds.wavelengths) else None
         self.fwhm = None if ds.fwhm is None else [ds.fwhm[i] for i in indices]
         self.metadata, self.dtype = ds.metadata, ds.dtype
         self.saturation = saturation_limit(ds)

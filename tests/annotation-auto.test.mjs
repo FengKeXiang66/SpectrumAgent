@@ -83,7 +83,7 @@ function panel(props, revision=42, publication=null, folders=null){
     update(changes){Object.assign(props,changes);dirty=true;},
     async flush(){for(let n=0;n<30;n++){
       if(dirty){dirty=false;at=0;tree=component(props);
-        if(publication||folders)tree.props.ref.current={showModal(){},close(){}};
+        if((publication||folders)&&tree?.props.ref)tree.props.ref.current={showModal(){},close(){}};
         while(pending.length)pending.shift()();}
       await new Promise(resolve=>setImmediate(resolve));if(!dirty)return;
     }throw Error('Component effects did not settle');},
@@ -93,6 +93,29 @@ function panel(props, revision=42, publication=null, folders=null){
     close(){for(const slot of slots)slot?.cleanup?.();}
   };
 }
+
+test('switching to the eraser keeps the preview, then refreshes it at the edited revision',async()=>{
+  const previews=[];
+  let revision=1;
+  const api={read:async()=>({status:'ready',job_ref:'job',current_revision:revision,
+    candidates:[{candidate_ref:'a',status:'pending',draft_label_id:'pp',recommendation:{label_id:'pp'}}]}),
+    preview:async()=>({png_base64:'mask'+revision,revision,erase_key:'key'+revision})};
+  const ui=panel({id:'cube',api,reviewOnly:true,labels:[],adjusting:true,refreshVersion:'1',
+    onPreview:frame=>previews.push(frame),onBusy:()=>{},onApplied:async()=>{}});
+  try {
+    await ui.flush();
+    assert.equal(previews.at(-1).revision,1);
+    previews.length=0;
+    ui.update({adjusting:false,drawing:true});
+    await ui.flush();
+    assert.equal(previews.at(-1).revision,1);
+    revision=2;
+    ui.update({refreshVersion:'2'});
+    await ui.flush();
+    assert.equal(previews.at(-1).revision,2);
+    assert.ok(previews.every(Boolean));
+  } finally { ui.close(); }
+});
 
 test('actual L2 panel generates without a model, previews, changes class and confirms one candidate',async()=>{
   let current={status:'empty',job_ref:null,candidates:[]};const reviews=[],starts=[],busy=[],previews=[];let applied=0;
@@ -196,9 +219,37 @@ test('batch summary revokes stale scope, ignores keyboard clicks, retries only f
     assert.deepEqual(submitted,['A,B']);assert.deepEqual(completed,[false]);
     assert.deepEqual(previews,[['A'],['A','B'],['B']]);
     assert.match(ui.text,/磁盘满/);
+    assert.equal(ui.nodes.filter(n=>n.type==='input').length,2);
+    assert.doesNotMatch(ui.text,/A · 已保存/);
     ui.button('确认保存所选 1 张').props.onClick({detail:1});await ui.flush();
     assert.deepEqual(submitted,['A,B','B']);assert.deepEqual(completed,[false,true]);
   }finally{ui.close();}
+});
+
+test('the inspector previews and submits only this image, even with a preparation batch',async()=>{
+  for (const [intent,button] of [['next','保存并下一张'],['single','保存本图']]) {
+    const previews=[],submitted=[];
+    const ui=panel({inline:true,id:'A',intent,batchRef:'job',note:'',
+      images:[{id:'A',name:'first'},{id:'B',name:'other'}],initialIds:['A','B'],
+      cancel:()=>{},complete:async()=>{}},0,{
+      summary:async(id,ids,note,include,ref)=>{
+        previews.push([id,ids,include,ref]);
+        return {operation:'one',items:[{cube_id:'A',issues:[]}]};
+      },
+      cancel:async()=>{},submit:async(id,summary)=>{
+        submitted.push(summary.items.map(row=>row.cube_id));
+        return {results:[{cube_id:'A',saved:{export:{ok:true}}}]};
+      }
+    });
+    try{
+      await ui.flush();
+      assert.deepEqual(previews,[['A',['A'],true,'job']]);
+      assert.equal(ui.text,button);
+      ui.button(button).props.onClick({detail:1});await ui.flush();
+      assert.deepEqual(submitted,[['A']]);
+      assert.doesNotMatch(ui.text,/保存未完成/);
+    }finally{ui.close();}
+  }
 });
 
 test('an uncertain IPC receipt reuses the same operation',async()=>{
@@ -260,20 +311,31 @@ test('L2 curve and thumbnail requests keep the fixed preview route and selected 
 
 test('late curve for an earlier candidate cannot displace the selected spectrum',async()=>{
   let resolveFirst;
+  const requests=[];
   const first=new Promise(resolve=>{resolveFirst=resolve});
   const current={status:'ready',current_revision:1,job_ref:'job',candidates:['pe','pp'].map(id=>({
     candidate_ref:id,status:'pending',risk:'normal',pixel_count:20,recommendation:{label_id:id,reason:'核对'}
   }))};
   const api={models:async()=>({items:[]}),read:async()=>current,preview:async()=>({}),
-    spectra:async(_,__,id)=>id==='pe'?first:{candidate_ref:id,axis:[700,800],mean:[2,3],surround:[4,5]}};
+    spectra:async(_,__,id)=>{
+      requests.push(id);
+      return id==='pe'?first:{candidate_ref:id,axis:[700,800],mean:[2,3],surround:[4,5]};
+    }};
   const ui=panel({id:'cube',labels:[{id:'pe',name:'PE'},{id:'pp',name:'PP'}],view:null,reviewOnly:true,
     disabled:false,blocked:false,api,onPreview:()=>{},onBusy:()=>{},onApplied:async()=>{}});
   const chart=()=>ui.nodes.find(n=>n.type?.name==='CurveChart').props.curves;
   try {
     await ui.flush();
     assert.equal(chart(),undefined);
+    assert.deepEqual(requests,[]);
+    const evidence=ui.nodes.find(n=>n.type==='details' && React.Children.toArray(n.props.children)
+      .some(child=>child.type==='summary' && child.props.children==='查看判断依据'));
+    evidence.props.onToggle({currentTarget:{open:true}});
+    await ui.flush();
+    assert.deepEqual(requests,['pe']);
     ui.nodes.find(n=>n.props?.['aria-label']==='按类别筛选').props.onChange({target:{value:'pp'}});
     await ui.flush();
+    assert.deepEqual(requests,['pe','pp']);
     assert.equal(chart().candidate_ref,'pp');
     resolveFirst({candidate_ref:'pe',axis:[700,800],mean:[0,0],surround:[1,1]});
     await ui.flush();

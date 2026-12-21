@@ -2,12 +2,7 @@
 import asyncio
 from threading import Event, Lock
 
-
-NUMERICAL_RUNS = frozenset({
-    'workspace.classify','modeling.classify','modeling.regress',
-    'modeling.regression_plan_execute',
-    'modeling.infer','modeling.classification_infer',
-})
+from .tool_policy import NUMERICAL_RUNS
 
 
 def numerical_confirmation(call):

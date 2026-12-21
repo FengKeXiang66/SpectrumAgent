@@ -62,6 +62,7 @@ export function readableText(text: string, choices: DatasetChoice[], records: Da
 
 export function changedCubes(events: AgentEvent[], workspace: WorkspaceContext = {}): string[] {
   const cubes = events.flatMap(event => {
+    if (event.event === 'step' && event.data.tool === 'annotations.status_batch') return [];
     if (event.event !== 'step' || event.data.status !== 'ok' || !/^(annotations\.|preprocess\.|workspace\.)/.test(event.data.tool)) return [];
     if (event.data.tool === 'workspace.preprocess') {
       return Object.entries(event.data.result_summary).flatMap(([key,value]) => /^item_\d+_cube_id$/.test(key) && typeof value === 'string' && uuid.test(value) ? [value] : []);

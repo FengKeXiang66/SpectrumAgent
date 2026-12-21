@@ -159,7 +159,7 @@ class RecipeDrafts:
                 draft_id = row[0]
             return _draft(db,draft_id,owner)
 
-    def create(self, owner, source_recipe_version_id=None, *, new_plan=False):
+    def create(self, owner, source_recipe_version_id=None, *, new_plan=False, require_creation=False):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             _owner(db,owner)
@@ -167,6 +167,8 @@ class RecipeDrafts:
             if current and not new_plan:
                 draft = _draft(db,current[0],owner)
                 if source_recipe_version_id is None or draft['source_recipe_version_id'] == source_recipe_version_id:
+                    if require_creation:
+                        raise DataError('DRAFT_BINDING_CHANGED', '当前草稿已变化，请重新核对')
                     return draft
             pipeline = {'steps':[]}
             if source_recipe_version_id is not None:

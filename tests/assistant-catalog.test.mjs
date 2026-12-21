@@ -21,6 +21,10 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
   try {
     const { default: useSession } = await server.ssrLoadModule('/src/components/assistant/useSession.ts');
     const { agent } = await server.ssrLoadModule('/src/components/assistant/api.ts');
+    agent.activateSession = async id => {
+      assert.ok(id);
+      return {session_id: id};
+    };
     const { default: Dashboard } = await server.ssrLoadModule('/src/screens/S02.tsx');
     const { default: DataIntakeCard } = await server.ssrLoadModule('/src/components/assistant/DataIntakeCard.tsx');
     const { default: AssistantBar } = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
@@ -155,7 +159,8 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(labelForm, /按 \/ 拆分为 2 项/);
       assert.match(labelForm, /删除输入项 1|\+ 添加/);
       assert.doesNotMatch(labelForm, /<textarea/);
-      assert.match(labelForm, /创建并保存标签/);
+      assert.match(labelForm, /<button type="submit">预览创建标签<\/button>/);
+      assert.doesNotMatch(labelForm, /创建并保存标签/);
       assert.doesNotMatch(labelForm, /进入人工标注/);
       for (const stage of ['choose_mode', 'need_images', 'need_annotations']) {
         assert.match(render(stage, true, 0, 1), /<button>查看接入异常<\/button>/);
@@ -171,14 +176,14 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
         image_count: 11, paired_count: 0, missing_count: 0, issue_count: 0, imported_count: 11, ready_count: 0,
         labels: ['PP', 'PET', 'PE'].map((name, index) => ({ id: String(index), name, code: `L00${index}`, color_hex: '#123456', existing: true })) };
       const render = (value, active = true) => renderToStaticMarkup(createElement(DataIntakeCard, {
-        card: value, active, enabled: true, send() {}, edit() {},
+        card: value, active, enabled: true, send() {}, edit() {}, message() {}, onExtract() {},
       }));
       const retry = {...card, stage:'imported', annotation_retry:true, missing_labels:['EPS','纸']};
       assert.match(render(retry), /创建缺失标签（2）/);
       assert.doesNotMatch(render({...retry,annotation_retry:false}), /创建缺失标签/);
       assert.doesNotMatch(render({...retry,missing_labels:[]}), /创建缺失标签/);
       const linked = render({...retry, missing_labels:[], ready_count:1});
-      assert.match(linked, /标签已补齐，请点击“重新接入标注”/);
+      assert.match(linked, /标签已补齐，请重新接入已配对的 ROI 标注/);
       assert.match(linked, /<button class="draft-primary">重新接入标注/);
       assert.equal(linked.match(/class="draft-primary"/g)?.length, 1);
       assert.doesNotMatch(linked, /点击“开始数据标注”/);
@@ -187,13 +192,13 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       assert.match(review, /创建缺失标签（2）/);
       assert.doesNotMatch(render({...card, stage:'review', missing_labels:[]}), /创建缺失标签/);
       const html = render(card);
-      assert.match(html, /标签类别已就绪：PP、PET、PE/);
-      assert.match(html, /已保存区域标注 0 个 · 待标注 11 个/);
-      assert.match(html, /class="draft-primary"[^>]*>开始数据标注/);
+      assert.match(html, /已有标签 · 3<\/summary>PP、PET、PE/);
+      assert.match(html, /已保存 0 张 · 待标注 11 张/);
+      assert.match(html, /class="draft-primary"[^>]*>预览本批自动标注/);
       assert.doesNotMatch(html, /下一步：选择标注方式|请选择标注方式/);
-      assert.match(html, /自动生成区域后核查类别并确认保存/);
-      assert.match(html, /采样提取为轻数据（CSV \/ NPZ）/);
-      assert.match(html, /核查并确认保存后，才计入已保存区域标注/);
+      assert.match(html, />进入人工标注</);
+      assert.doesNotMatch(html, /采样提取为轻数据|配置预处理与训练/);
+      assert.match(render({...card,ready_count:1}), /采样提取为轻数据（CSV \/ NPZ）/);
       assert.doesNotMatch(html, /<button[^>]*>进入预处理<\/button>/);
       assert.doesNotMatch(html, /aria-label="批量创建标签"/);
       assert.match(html, /<details><summary>已有区域标注文件？/);
@@ -213,25 +218,31 @@ test('assistant mutations synchronize the dashboard catalog before navigation', 
       ];
       function Probe() {
         const session = useSession({ enabled: true, generation: 1, bootId: 'boot', records: rows });
-        const value = { ...session, projectId: 'test-project', canSend: true, state: { ...session.state, entries } };
+        const value = { ...session, projectId: 'test-project', activeSessionId:'chat',
+          active:{id:'chat',project_id:'test-project',current_intake:card},
+          canSend: true, state: { ...session.state, entries } };
         return createElement(AssistantBar, {session:value, onHistory() {}, onViewer() {}});
       }
       const html = renderToStaticMarkup(createElement(Probe));
       assert.equal((html.match(/data-event="annotation-choice"/g) ?? []).length, 0);
-      assert.equal((html.match(/<button class="draft-primary">开始数据标注<\/button>/g) ?? []).length, 1);
+      assert.equal((html.match(/<button class="draft-primary">预览本批自动标注<\/button>/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<button[^>]*>(?:SAM 智能选物（推荐）|逐张生成超像素|提前生成全部)<\/button>/);
-      assert.equal((html.match(/历史导入记录/g) ?? []).length, 1);
+      assert.equal((html.match(/aria-label="数据接入"/g) ?? []).length, 1);
       assert.doesNotMatch(html, /<textarea[^>]*id="intake-labels-/);
     });
     await t.test('a direct annotation request offers one start button and preserves its exact scope', () => {
       const entries = [{event:'user',data:{content:'标注 D1–D3'}},
-        {event:'done',data:{content:'进入工作台选择工具',step_count:0,annotation_target_cube_ids:rows.slice(0,3).map(r=>r.id)}}];
-      function Probe(){
+        {event:'done',requestId:'selection',data:{content:'进入工作台选择工具',step_count:0,annotation_target_cube_ids:rows.slice(0,3).map(r=>r.id)}}];
+      function Probe({request}){
         const session=useSession({enabled:true,generation:1,bootId:'boot',records:rows});
-        return createElement(AssistantBar,{session:{...session,projectId:'test-project',canSend:true,enabled:true,loading:false,state:{...session.state,entries}},onHistory(){},onViewer(){}});
+        return createElement(AssistantBar,{session:{...session,projectId:'test-project',activeSessionId:'chat',
+          active:{id:'chat',project_id:'test-project',annotation_target_request:request},
+          canSend:true,enabled:true,loading:false,state:{...session.state,entries}},onHistory(){},onViewer(){}});
       }
-      const html=renderToStaticMarkup(createElement(Probe));
-      assert.equal((html.match(/<button>开始数据标注<\/button>/g)??[]).length,1);
+      const html=renderToStaticMarkup(createElement(Probe,{request:'selection'}));
+      assert.equal((html.match(/<button>进入人工标注<\/button>/g)??[]).length,1);
+      const stale=renderToStaticMarkup(createElement(Probe,{request:'another'}));
+      assert.doesNotMatch(stale,/<button>进入人工标注<\/button>/);
       assert.match(html,/本次已确定的数据，共 3 张/);
       assert.doesNotMatch(html,/请选择标注方式|逐张生成超像素|提前生成全部|SAM 智能选物（推荐）/);
     });

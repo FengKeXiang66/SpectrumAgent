@@ -353,7 +353,9 @@ class SessionStore:
                 value = -1 if action == "erase" else -2
             else:
                 raise DataError("INVALID_REGION_ACTION", "操作须为 confirm/erase/uncertain")
-            if geometry is None or "superpixels" in geometry:
+            if geometry is not None and "erase_runs" in geometry:
+                actual = {"type": "pixel_set", "rows": encode_rle(mask), "segments_fingerprint": None}
+            elif geometry is None or "superpixels" in geometry:
                 attached = not band_selection and source != "model" and state.segments is not None
                 actual = {"type": "pixel_set", "rows": encode_rle(mask), "segments_fingerprint": state.params if attached else None}
             else:

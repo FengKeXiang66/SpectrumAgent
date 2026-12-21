@@ -62,12 +62,6 @@ class RunPage(Page):
     run_ids: Annotated[list[Reference], Field(max_length=256)] | None = None
 
 
-class ProjectPaths(ToolInput):
-    project_id: Reference
-    source_path: str
-    output_root: str
-
-
 class RecipeSelect(ToolInput):
     project_id: Reference
     recipe_id: Reference
@@ -283,12 +277,6 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
                 out['count'] += 1
             return out
 
-    def paths_set(args):
-        from spectrumagent.api.project_paths import set_project_paths
-        row = set_project_paths(paths,args.project_id,args.source_path,args.output_root)
-        return {'project_id':args.project_id, 'source_configured':bool(row['source_path']),
-                'output_configured':bool(row['output_root']), 'output_enabled':row['output_enabled']}
-
     def select(args):
         action = runner.recipes.select_project if args.selected else runner.recipes.deselect_project
         action(args.project_id,args.recipe_id)
@@ -317,7 +305,11 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
         return out
 
     def regress(args):
-        row = training.regress(**args.model_dump())
+        from ..regression_admission import direct_claim
+        sid = owner_session.get()
+        if not sid:
+            raise DataError('DRAFT_OWNER_REQUIRED', '需要当前会话')
+        row = training.regress(**args.model_dump(), _claim=direct_claim(training.database, sid, args))
         return registry.modeling.training_summary(row['run_id'],row)
 
     def labels():
@@ -421,7 +413,6 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
     entries = [
         ('preprocess.runs',RunPage,'查询固定提交的整批预处理结果并分页；未给提交时只读本会话最近一次实际提交；也可明确 run_ids 或 cube_id，unknown 不算失败，不重跑',runs,runner is not None),
         ('preprocess.operators',OperatorDiscovery,'分类和回归训练算子用 adapter=experiments.pipeline，指定 op 查参数和适用条件。仅明确查询工作台配方算子时用 adapter=preprocess.image_run。目录支持不代表当前数据满足条件，不授权、不拟合。',lambda a:operator_summary(runner,a),runner is not None),
-        ('projects.paths_set',ProjectPaths,'登记数据源和输出根，复用设置界面路径验证及写守卫；返回配置状态',paths_set,paths is not None),
         ('preprocess.recipe_select',RecipeSelect,'项目选用或取消选用明确配方',select,runner is not None),
         ('modeling.targets',TargetQuery,'查询样品连续量目标及字段引用',targets,database is not None),
         ('modeling.target_set',TargetPut,'保存明确样品连续量测量值，复用界面验证',put,database is not None),

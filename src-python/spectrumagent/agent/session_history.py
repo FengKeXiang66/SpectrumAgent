@@ -7,6 +7,7 @@ from backend.database import connect_database
 from .sessions import canonical, digest, identifier
 from .state import _failure, _now, _rows
 from .execution import RequestCancelled, RequestControl
+from .llm import sensitive, sensitive_input, sensitive_error
 
 
 MAX_EVENT_BYTES = 256 * 1024
@@ -44,6 +45,8 @@ class SessionHistory:
 
     @staticmethod
     def _append(db, sid, kind, payload, request=None, *, origin='live', source_key):
+        if sensitive(payload):
+            kind, payload = sensitive_error()
         text=canonical(payload)
         if len(text.encode())>MAX_EVENT_BYTES:
             # Never silently persist a partially reconstructable executable card.
@@ -162,6 +165,23 @@ class SessionHistory:
 
     def project_receipts(self, sid, request):
         """Only committed business facts; never reconstruct a lost model reply."""
+        preparation = getattr(self.service,'preparation',None)
+        if preparation and request:
+            from spectrumagent import projects
+            with projects.bind(projects.session_project(self.database,sid)):
+                task = preparation.read(None,owner=sid,source_request=request)
+            if task:
+                from .automatic_dialogue import summary
+                result = summary(task)
+                answer = result.pop('message')
+                payload = dict(seq=1,tool='automatic.task',status='ok',operation_receipt=True,
+                               result_summary=dict(result,recovered=True))
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self._append(db,sid,'step',payload,request,origin='business_receipt',
+                                 source_key='preparation:'+task['job_ref'])
+                return [('step',payload),('done',dict(content='已恢复自动标注任务回执。'+answer,
+                    step_count=1,request_status='finished',reply_status='replied'))]
         with connect_database(self.database) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='business_submission'").fetchone():
                 return []
@@ -201,6 +221,16 @@ class SessionHistory:
             control = RequestControl(request)
             self.controls[sid, request] = control
         try:
+            # start() hashes the unmodified input for conflict detection. A
+            # refusal is a complete, replayable request with no input event,
+            # model call, executable card or title derived from that input.
+            if sensitive_input(body):
+                event, payload = sensitive_error()
+                self.append(sid, event, payload, request, request + ':blocked')
+                self.finish(sid, request, 'failed', True)
+                with self.lock:
+                    self.controls.pop((sid, request), None)
+                return iter([(event, payload)])
             if 'ui_action' in body:
                 from .ui_actions import label
                 kind, shown = 'user', {'content': label(body['ui_action'])}
@@ -229,6 +259,12 @@ class SessionHistory:
                 control.check()
                 for index,(event,payload) in enumerate(events):
                     if event not in EVENTS:raise _failure('SESSION_EVENT_INVALID','未知显示事件')
+                    if sensitive(payload):
+                        event, payload = sensitive_error()
+                        self.append(sid, event, payload, request, request + ':blocked')
+                        failed = complete = True
+                        yield event, payload
+                        return
                     if event != 'progress':
                         self.append(sid,event,payload,request,request+':'+str(index))
                     failed=failed or event=='error'

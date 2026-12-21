@@ -1,6 +1,15 @@
 """Request-local server identity, never an argument offered to the model."""
 from contextvars import ContextVar
+from dataclasses import dataclass
 
+@dataclass(frozen=True)
+class DraftBinding:
+    # None means creation was admitted. Absence of the binding is a direct call.
+    reuse_id: str | None
+
+
+draft_binding = ContextVar('recipe_draft_binding', default=None)
 owner_session = ContextVar('tool_owner_session', default=None)
 owner_turn = ContextVar('tool_owner_turn', default=None)
 request_control = ContextVar('tool_request_control', default=None)
+selection_store = ContextVar('tool_selection_store', default=None)

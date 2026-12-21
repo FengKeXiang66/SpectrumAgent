@@ -4,6 +4,7 @@ from threading import Lock
 from hashlib import sha256
 import hmac
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -28,6 +29,18 @@ MAPPING_CHANGED = '目录关联、标签或来源已变化，请重新准备文�
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def directory_identity(project, header, sources):
+    """Only label a registered header. Never resolve a caller-supplied directory."""
+    parent = Path(header).parent
+    # The guard also registers individual file parents. Prefer the outer
+    # registered root for display, without deriving a common ancestor.
+    root = next((p for p in (*reversed(parent.parents), parent)
+                 if p != p.parent and p in sources), parent)
+    parts = (root.name or '根目录', *parent.relative_to(root).parts)
+    identity = [project, os.path.normcase(str(root)), os.path.normcase(str(parent))]
+    return 'D' + digest(identity)[:24], '/'.join(parts)
 
 
 def norm(value):
@@ -279,6 +292,8 @@ def quick_scope(db, project, status, directories=None):
     ids = {cube for cube, state in status.items() if state in ('new', 'pending', 'retry')}
     if not ids or len(ids) > 1000:
         return None
+    if has_expectations(db, project, ids):
+        return None
     index = {cube: {'header_path': header} for cube, header in db.execute(
         "SELECT id,json_extract(payload,'$.header_path') FROM dataset_registry WHERE project_id=?",
         (project,)) if cube in ids}
@@ -336,6 +351,23 @@ def _public_receipt(receipt):
     return {k: v for k, v in receipt.items() if k != 'spectral_scope'}
 
 
+def has_expectations(db, project, ids):
+    return bool(db.execute("""SELECT 1 FROM folder_expectation e JOIN folder_batch b ON b.id=e.batch_id
+        WHERE b.project_id=? AND b.undone IS NULL AND e.cube_id IN (SELECT value FROM json_each(?))
+        AND e.rowid=(SELECT max(rowid) FROM folder_expectation WHERE cube_id=e.cube_id)
+        LIMIT 1""", (project, json.dumps(list(ids)))).fetchone())
+
+
+def resolve_label(db, project, row, planned):
+    if row['label_id']:
+        return row['label_id']
+    if row['code'] not in planned:
+        planned[row['code']] = insert_label(db, CustomRequest(project_id=project,
+            code=row['code'], name=row['name'], color_hex=row['color_hex'], tree_path='材料'),
+            origin='custom')['id']
+    return planned[row['code']]
+
+
 def apply(store, request):
     req = ImportTreeScope(**request.model_dump(exclude={'preview_token'}))
     batch = request.preview_token.split('.')[0]
@@ -357,6 +389,8 @@ def apply(store, request):
                 raise DataError('FOLDER_STALE', f'{diff}已变化，本批未应用，请重新预览')
             raise stale()
         rows = [r for r in result['candidates'] if not r['reason']]
+        if has_expectations(db, req.project_id, [c for r in rows for c in r['cube_ids']]):
+            raise DataError('FOLDER_STALE', '所选图片已有确认的预期类别，请从接入卡调整或先撤销映射')
         if not rows or any(r['conflict'] for r in rows):
             raise invalid('rules', '请排除冲突或选择有效类别后重新预览')
         if req.mode == 'prefill' and not any(r['same_class'] for r in rows):
@@ -383,13 +417,7 @@ def apply(store, request):
         planned = {}
         added = authorized = 0
         for row in rows:
-            label = row['label_id']
-            if not label:
-                if row['code'] not in planned:
-                    planned[row['code']] = insert_label(db, CustomRequest(project_id=req.project_id,
-                        code=row['code'], name=row['name'], color_hex=row['color_hex'], tree_path='材料'),
-                        origin='custom')['id']
-                label = planned[row['code']]
+            label = resolve_label(db, req.project_id, row, planned)
             for cube in row['cube_ids']:
                 inserted = db.execute("""INSERT OR IGNORE INTO sample_label
                     (project_id,cube_id,label_id,source,created_at) VALUES (?,?,?,'folder',?)""",
@@ -417,12 +445,17 @@ def undo(store, req):
     with store.lock, connect_database(store.database) as db:
         db.execute('BEGIN IMMEDIATE')
         store.require_project(db, req.project_id)
-        batch = db.execute('SELECT undone FROM folder_batch WHERE id=? AND project_id=?',
+        batch = db.execute('SELECT undone,mode FROM folder_batch WHERE id=? AND project_id=?',
                            (req.batch_id,req.project_id)).fetchone()
         if not batch:
             raise stale()
         if batch[0]:
             return json.loads(batch[0])
+        if batch[1] == 'expected':
+            receipt = dict(removed=db.execute('SELECT count(*) FROM folder_expectation WHERE batch_id=?',
+                                             (req.batch_id,)).fetchone()[0], skipped=[])
+            db.execute('UPDATE folder_batch SET undone=? WHERE id=?', (json.dumps(receipt),req.batch_id))
+            return receipt
         removed, skipped = 0, []
         # live is invalidated on association writes, independently of undo.
         # Keep the creator's evidence while any batch still needs the same link.
@@ -432,7 +465,7 @@ def undo(store, req):
             owned, shared = db.execute("""
                 SELECT max(i.inserted), max(b.undone IS NULL AND i.batch_id<>?)
                 FROM folder_item i JOIN folder_batch b ON b.id=i.batch_id
-                WHERE b.project_id=? AND i.cube_id=? AND i.label_id=? AND i.live=1
+                WHERE b.project_id=? AND i.cube_id=? AND i.label_id=? AND i.live=1 AND b.mode<>'expected'
                 """, (req.batch_id, req.project_id, cube, label)).fetchone()
             if not live:
                 reason = '已修改、移除或合并'
@@ -461,7 +494,10 @@ def _hint(db, cube, baseline, mode):
         FROM folder_item i JOIN folder_batch b ON b.id=i.batch_id
         JOIN dataset_registry d ON d.id=i.cube_id AND d.project_id=b.project_id
         LEFT JOIN label l ON l.id=i.label_id AND l.project_id=b.project_id AND l.deleted_at IS NULL
-        WHERE i.cube_id=? ORDER BY i.rowid DESC LIMIT 1""", (str(cube),)).fetchone()
+        WHERE i.cube_id=? AND NOT EXISTS (
+            SELECT 1 FROM folder_expectation e JOIN folder_batch newer ON newer.id=e.batch_id
+            WHERE e.cube_id=i.cube_id AND newer.rowid>b.rowid)
+        ORDER BY i.rowid DESC LIMIT 1""", (str(cube),)).fetchone()
     if not row or row[7]:
         return None
     if row[12] != mode:
@@ -478,22 +514,37 @@ def _hint(db, cube, baseline, mode):
                 root=root, source_hash=content, reason=reason)
 
 
-def spectral_scope(db, project, batch, ids, library):
+def spectral_scope(db, project, batch, ids, library, *, purify=None, material=False, mapped=False):
     from . import references
-    if (library['project'] != project or list(library['targets']) != ids
-            or library['params']['algorithm'] != references.ALGORITHM
-            or 'external' in library or library.get('refinement') != 'sam'
+    if material and library:
+        references.material_library(library)
+    sample_edges = bool(purify and purify['source'] == 'samples')
+    if (sample_edges and not library) or (not material and bool(library) != (not purify or sample_edges)):
+        references.fail('参考来源与轮廓方案不一致，请重新准备')
+    algorithm = references.PURIFICATION if purify else references.ALGORITHM
+    refinement = references.PURIFICATION if purify else 'sam'
+    if library and (library['project'] != project or list(library['targets']) != ids
+            or library['params']['algorithm'] != algorithm
+            or 'external' in library or library.get('refinement') != refinement
             or not library.get('remaining_only') or 'measurement' not in library['axis']
             or 'indices' not in library['axis'] or not library['examples']
             or any(r['cube_id'] in library['targets'] for r in library['examples'])):
-        references.fail('组合模式需要同一目标范围、实物隔离且不修边的项目 v5 参考谱，请重新准备')
-    references.check_permissions(db, library, ids)
+        references.fail('目录范围、轮廓方案或项目参考轮次不一致，请重新准备')
+    if library:
+        references.check_permissions(db, library, ids)
+    if mapped:
+        # The caller verifies every expectation, including unknowns. This
+        # branch never accepts a legacy folder authorization or creates one.
+        if batch is not None:
+            raise stale()
+        return
     row = db.execute("""SELECT receipt FROM folder_batch WHERE id=? AND project_id=?
         AND mode=? AND undone IS NULL""", (batch, project, SPECTRAL)).fetchone()
     if not row or json.loads(row[0]).get('spectral_scope') != digest(ids):
         raise DataError('FOLDER_STALE', '目录批次、图片范围或顺序与参考轮次不一致，请重新准备')
-    for cube in ids:
-        spectral_hint(db, cube, batch, library['targets'][cube]['source'])
+    if library:
+        for cube in ids:
+            spectral_hint(db, cube, batch, library['targets'][cube]['source'])
 
 
 def spectral_hint(db, cube, batch, source):
@@ -506,6 +557,19 @@ def spectral_hint(db, cube, batch, source):
 def hint(db, cube, job):
     from . import schemes
     expected = job.get('folder_check')
+    if expected and expected.get('material_version'):
+        from .material_check import live
+        return live(db, cube, job, expected)
+    if not expected and job.get('mode') != SPECTRAL:
+        from .mapping_store import expectation
+        info = expectation(db, str(cube))
+        if info:
+            if info['status'] != 'mapped':
+                return dict(batch_id=info['batch_id'], label_id=None, name='', directory=info['directory'],
+                            reason=MAPPING_CHANGED if info['status']=='stale' else '无有效预期类别，请手动指定')
+            return dict(batch_id=info['batch_id'], label_id=info['label_id'], name=info['name'],
+                        code=info['label_code'], directory=info['directory'], root=info['root'],
+                        source_hash=job['baseline'], reason='仅为预期类别，请人工核对')
     if job.get('scheme_input') and job['scheme']['class_source'] not in ('folder', 'folder_spectral'):
         # A previous directory link cannot override an explicit assignment step.
         return None
@@ -539,6 +603,17 @@ def check_foreground(db, cube, info, classes, label_map):
 
 
 def evidence_key(expected, candidate):
+    if expected.get('material_version'):
+        return digest([expected, {key:candidate.get(key) for key in (
+            'origin', 'candidate_ref', 'material', 'expected_reference', 'recommendation',
+            'check_rows', 'original_rows', 'rows', 'pixel_count', 'spectral_excluded',
+            'material_masks', 'proposed_rows',
+            'purification', 'subject', 'edge_trim', 'overlap', 'risk', 'contour_quality',
+            'clear_foreground', 'foreground', 'predicted_iou', 'stability_score')}])
+    if candidate.get('purification'):
+        return digest([expected, candidate['origin'], candidate['candidate_ref'], candidate['purification'],
+                       candidate['rows'], candidate['pixel_count'], candidate.get('spectral_excluded'),
+                       candidate['recommendation']])
     # Bind a cached spectral verdict to its exact effective SAM pixels.
     return digest([expected, candidate.get('expected_reference'), candidate['origin'], candidate['candidate_ref'], candidate['rows'],
                    candidate['pixel_count'], candidate['recommendation']])
@@ -578,33 +653,52 @@ def spectral_reason(job, candidate):
     rec = candidate['recommendation']
     evidence = rec.get('reference') or {}
     nearest, params = evidence.get('nearest', []), evidence.get('params', {})
-    if job.get('reference_issue'):
-        return job['reference_issue']
+    from .material_check import evidence_issue
+    problem = job.get('reference_issue') or evidence_issue(job)
+    if problem:
+        return problem
+    material = candidate.get('material')
+    if expected.get('material_version'):
+        from .material_check import VERSION, blocked
+        if blocked(job):
+            return (material or {}).get('review_reason') or '存在材质风险，请逐区核查'
+        if (not material or expected['material_version'] != VERSION or material['version'] != VERSION
+                or expected['mode'] != job.get('mode') or expected['batch_id'] != job.get('folder_batch')
+                or candidate.get('spectral_key') != evidence_key(expected, candidate)):
+            return '区域或核对依据已变化，请重新准备或手动指定'
+        if material['status'] != 'verified':
+            return material['reason']
+        if (expected['policy'] != 'independent' or not expected['label_id']
+                or not material.get('spatial') or material['spatial'].get('incomplete')
+                or material['spatial'].get('primary') != material['detected_id']
+                or material['expected_id'] != expected['label_id'] or material['detected_id'] != expected['label_id']
+                or not material['prefill_allowed'] or not material['batch_allowed']
+                or material['reference_id'] != job['request'].get('reference_id')
+                or not material['reference_id'] or job.get('model')
+                or params.get('algorithm') != ALGORITHM or not batch_safe(candidate)):
+            return '缺少独立材质核验依据，请重新准备'
     if candidate.get('parent_ref') or not matches_source(job, candidate):
         return '区域或推荐来源已变化，请重新准备或手动指定'
-    if (job.get('mode') != SPECTRAL or job.get('folder_batch') != expected['batch_id']
+    from . import schemes
+    if not material and schemes.purification(job.get('scheme')):
+        if (job.get('mode') != SPECTRAL or job.get('folder_batch') != expected['batch_id']
+                or not candidate.get('purification') or job.get('model')
+                or candidate.get('spectral_key') != evidence_key(expected, candidate)):
+            return '提纯依据或轮廓已变化，请重新准备'
+        if not batch_safe(candidate) or rec.get('label_id') != expected['label_id']:
+            return rec.get('reason') or '请核对前景和轮廓'
+        return ''
+    if (job.get('mode') not in (SPECTRAL, 'expected') or job.get('folder_batch') != expected['batch_id']
             or not job['request'].get('reference_id') or job.get('model')
             or params.get('algorithm') != ALGORITHM
             or candidate.get('spectral_key') != evidence_key(expected, candidate)):
         return '缺少本轮 v5 光谱核验依据，请重新准备'
-    if job.get('single_object') and job['statistics'].get('subject'):
-        return ''
     if not candidate.get('expected_reference'):
         return '目录类别缺少可靠参考样本，请人工判断' + ('；' + rec['reason'] if not evidence.get('passed') else '')
-    if job.get('single_object'):
-        # Preserve the original checks on earlier, already prepared rounds.
-        if not nearest:
-            return rec.get('reason') or '没有有效的区域中位谱'
-        if nearest[0]['label_id'] != expected['label_id']:
-            return '类别冲突，最近光谱类别与目录预期不同，请核查'
-        if len(nearest) > 1 and evidence.get('gap', 0) <= ANGLE_TIE:
-            return '多个类别的光谱角并列，请核查'
-        if params.get('rule') == 'manual_angle' and nearest[0]['angle'] > params['max_angle']:
-            return '区域中位谱超过手动光谱角上限，请核查'
-        if (rec.get('valid_pixels', 0) < 4 or rec.get('valid_fraction', 0) < .8
-                or evidence.get('spread', 1) > MAX_SPREAD):
-            return '有效像素不足或光谱过于分散，请核查轮廓'
-        return ''
+    if job.get('single_object') and not material:
+        warning = spectral_warning(candidate, expected)
+        if warning:
+            return warning
     if evidence.get('passed') is not True:
         return rec.get('reason') or '参考谱质量检查未通过'
     if nearest and nearest[0]['label_id'] != expected['label_id']:
@@ -641,6 +735,9 @@ def _suggestion(job, candidate, info, occupied):
         return None
     single = job.get('single_object', False)
     directory_check = single and expected is not None
+    if expected and candidate.get('material', {}).get('status') in ('unverified', 'conflict'):
+        return dict(info, reason=spectral_reason(job, candidate),
+                    conflict=candidate['material']['status']=='conflict')
     if single and job['statistics'].get('subject_missing'):
         return dict(info, reason='没有找到完整的主体轮廓，请检查候选或手动选区', conflict=False)
     if single and (len(job['candidates']) != 1 or job.get('covered_count')):
@@ -653,11 +750,11 @@ def _suggestion(job, candidate, info, occupied):
     if expected:
         reason = spectral_reason(job, candidate)
         if reason:
-            return dict(info, reason=reason, conflict=conflict and bool(candidate.get('expected_reference')))
+            return dict(info, reason=reason, conflict=(candidate.get('material', {}).get('status') == 'conflict'
+                        or conflict and bool(candidate.get('expected_reference'))))
         if single and job['statistics'].get('subject'):
             if candidate.get('subject') != job['statistics']['subject']:
                 return dict(info, reason='主体轮廓已变化，请重新准备', conflict=False)
-            info = dict(info, spectral_warning=spectral_warning(candidate, expected))
             conflict = bool(info.get('conflict'))
     if not reason:
         if job['request'].get('reference_id') and (not matches_source(job,candidate)
@@ -674,7 +771,7 @@ def _suggestion(job, candidate, info, occupied):
                 or job.get('model') and (candidate['risk'] != 'normal' or not matches_source(job,candidate))):
             reason = '前景或推荐依据不足，请人工判断'
     if not reason and occupied is not None:
-        if any(occupied[y,x:x+n].any() for y,x,n in candidate['rows']):
+        if any(occupied[y,x:x+n].any() for y,x,n in candidate.get('check_rows', candidate['rows'])):
             reason = '已有人工标注或不确定像素覆盖，请刷新或手动核对'
     if reason:
         return dict(info, reason=reason, conflict=conflict)
