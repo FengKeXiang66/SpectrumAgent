@@ -290,6 +290,40 @@ def test_comparison_aligns_names_when_centers_disappear():
     assert stat['mean_separability_before']==pytest.approx(4/3) and stat['mean_separability_after']==2
 
 
+def test_reuse_profile_bands_is_limited_to_original_session_and_active_draft(csv_env, tmp_path):
+    app, worker, caller = csv_env
+    sid = caller.session_id
+    dialogue = app.state.agent_tools.experiment_dialogue
+    table, _ = publish_profile(csv_env, tmp_path, *spectra())
+    events = send(app, sid, ScriptedModel(tool(TOOL, {'source_kind': 'project_csv', 'table_id': table}),
+                  ChatResult(content='已完成。', finish_reason='stop')), content='查看差异波段')
+    summary = receipt(events)
+    assert set(summary) == {'profile_id', 'source_kind', 'total_count', 'valid_count'}
+    report = data_service(app).summary(sid, summary['profile_id'])
+    waves = [row['position'] for row in report['top_bands'][:2]]
+    assert len(waves) == 2
+
+    def reuse(owner):
+        model = ScriptedModel(tool('experiments.reuse_bands', {
+            'source': 'diff_bands', 'source_id': summary['profile_id'], 'top_n': 2}))
+        return send(app, owner, model, content='用刚才前两个差异波段建方案')
+
+    assert '还没有活跃训练方案' in reuse(sid)[-1][1]['question']
+    other = app.state.agent_sessions.create(project_id=caller.project_id)['id']
+    for owner in (sid, other):
+        send(app, owner, ui_action={'kind': 'csv_start_training', 'table_id': table})
+    previous = dialogue._read(other)
+    denied = reuse(other)
+    assert receipt(denied, 'experiments.reuse_bands')['error'] == 'RESOURCE_NOT_FOUND'
+    assert not any(k == 'step' and p['tool'] == 'experiments.draft_presentation' for k, p in denied)
+    assert dialogue._read(other) == previous
+    events = reuse(sid)
+    assert receipt(events, 'experiments.draft_presentation')['draft_changed']
+    assert dialogue._read(sid)['document']['preprocessing'][-1] == {
+        'op': 'band_select', 'method': 'explicit', 'wavelengths_nm': waves, 'tolerance_nm': 1.0}
+    assert dialogue.tasks.latest(sid) is None
+
+
 def test_scoped_http_summary_plot_and_local_action(csv_env,tmp_path):
     app,worker,caller = csv_env
     X,y = spectra()
@@ -298,6 +332,7 @@ def test_scoped_http_summary_plot_and_local_action(csv_env,tmp_path):
     events = send(app,caller.session_id,model,ui_action={'kind':'data_profile_run','source_kind':'project_csv','table_id':table})
     identifier = receipt(events)['profile_id']
     assert not model.requests and events[-1][0]=='done'
+    assert set(receipt(events)) == {'profile_id', 'source_kind', 'total_count', 'valid_count'}
     same = app.state.agent_sessions.create(project_id=caller.project_id)['id']
     foreign = projects.Projects(worker.database).create('foreign')['id']
     foreign_sid = app.state.agent_sessions.create(project_id=foreign)['id']

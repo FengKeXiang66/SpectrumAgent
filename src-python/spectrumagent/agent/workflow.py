@@ -79,6 +79,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
     result = [{"role": "system", "content": unified.CORE_PROMPT if compact else version["system_prompt"]},
               {"role": "system", "content": _json({"task_state": {
                   k: v for k, v in state.items() if k not in {'canvas_focus', 'operation_authorization','preprocess_selection'}
+                  and (k != 'recipe_editing' or 'preprocess_recipe' in active_kits)
               }})}]
     if not compact:
         from .skill import RECIPE_PROMPT, LEGACY_REGRESSION_PROMPT
@@ -132,15 +133,31 @@ def workspace_intake_prompt():
                    '同一条建议中不要一边说本地路径不能发进对话，一边让用户发目录。')
 
 
-def context_kits(state, active_regression):
+def context_kits(state):
     active = set()
     if any(state.get(key) for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref', 'annotation_selection')) or state.get('stage') == 'annotation':
         active.add('annotation')
-    if state.get('recipe_editing'):
-        active.add('preprocess_recipe')
-    if active_regression:
-        active.add('regression')
     return active
+
+
+def _editor_followup(tools, state, steps, recent_ids):
+    """Only the last operation of the preceding turn can carry editor focus forward."""
+    step = next((s for s in reversed(steps) if s['round_id'] in recent_ids and s['tool'] != ENABLE_KIT), None)
+    if not step or step['status'] != 'ok':
+        return None
+    name = step['tool']
+    if state.get('recipe_editing'):
+        if name in {'workspace.recipe_edit', 'preprocess.draft_get', 'preprocess.draft_update'}:
+            return 'preprocess_recipe'
+        if name == 'preprocess.form_update':
+            form = json.loads(step['result_summary'])
+            if form.get('kind') == 'recipe' and form.get('action') in {'open', 'update'}:
+                return 'preprocess_recipe'
+    if name in {'modeling.regress', 'modeling.regression_plan_get', 'modeling.regression_plan_update',
+                'modeling.regression_plan_review', 'modeling.regression_form'}:
+        if getattr(tools, 'has_active_regression_plan', lambda **kw: False)(editable_only=True):
+            return 'regression'
+    return None
 
 
 def request_tools(tools, active_kits):
@@ -296,7 +313,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             if not any(name.startswith('experiments.') for name in members & available_names)}
         single = unified.SingleLoop(machine, tools, content) if getattr(machine.tools, 'experiment_dialogue', None) else None
         enabled_kits = set(single.kits) if single else set()
-        active_regression = getattr(machine.tools, 'has_active_regression_plan', lambda: False)()
         state = memory.upgrade_context(store.context(session_id))
         if hasattr(machine.tools, 'hydrate'):
             state = machine.tools.hydrate(state)
@@ -306,6 +322,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         prior_rounds = store.rounds(session_id)
         latest_turn = (prior_rounds[-1].get("turn_id") or prior_rounds[-1]["id"]) if prior_rounds else None
         recent_ids = {r["id"] for r in prior_rounds if (r.get("turn_id") or r["id"]) == latest_turn}
+        followup_kit = _editor_followup(machine.tools, state, prior_steps, recent_ids) if continuation is None else None
         if continuation is None:
             selection = state.get('annotation_selection')
             if (selection and not selection.get('choice') and re.search(r'这些|这批|刚才那些',content)
@@ -537,7 +554,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if single.restart_pending:
                         yield from present_restart()
                         return
-                active_kits = context_kits(state, active_regression) | enabled_kits
+                active_kits = context_kits(state) | enabled_kits
+                if followup_kit:
+                    active_kits.add(followup_kit)
                 offered_tools = request_tools(tools, active_kits)
                 offered_names = {tool['function']['name'] for tool in offered_tools}
                 messages = _messages(machine, version, state, content, turn_id,
@@ -773,6 +792,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 write_attempted |= effect.writes
                 binding = group.binding(index, store.steps(session_id, row['id'])) if group.bindings else None
                 step, error = machine._execute(row, call, binding=binding)
+                if followup_kit and not error and followup_kit not in tool_kits(call['name']):
+                    followup_kit = None
                 if call['name'] == ENABLE_KIT and not error:
                     enabled_kits.add(call['arguments']['kit'])
                     yield machine._step_event(step)
@@ -834,12 +855,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     } else model_note
                     if error and call['name'] in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
                                                   'experiments.study_cancel', 'experiments.inference_cancel',
-                                                  'experiments.draft_resume', 'experiments.study_adopt',
+                                                  'experiments.draft_resume', 'experiments.study_adopt', 'experiments.reuse_bands',
                                                   'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
                         yield from single_receipt((None, {}, result['detail'], True))
                         return
                     if not error and call['name'] == 'experiments.data_profile' and result.get('status') == 'succeeded':
-                        summary = {key: result[key] for key in ('profile_id', 'source_kind', 'total_count', 'valid_count')}
+                        from .draft_actions import profile_card
+                        summary = profile_card(result)
                         yield machine._step_event(store.add_step(row, 'experiments.data_profile_presentation', {}, 'ok', summary, 0))
                     if not error and call['name'] == 'experiments.study_cancel' and result.get('cancelled_preview'):
                         yield machine._step_event(store.add_step(row, 'experiments.study_preview_cancelled', {}, 'ok', {}, 0))

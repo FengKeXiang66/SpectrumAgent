@@ -43,7 +43,7 @@ WORKFLOW_EXAMPLES = [
     {"user": "保存，然后用默认方案预处理", "policy": "引导用户回标注工作台亲自确认保存，随后在统一训练方案中配置预处理，等待用户确认。"},
 ]
 RECIPE_PROMPT = """工作台配方用 preprocess.recipes，处理记录用 preprocess.runs（按返回范围解释），配方算子用 preprocess.operators(adapter="preprocess.image_run")。
-新配方通过 preprocess.draft_get 建立草稿；编辑已有配方先 workspace.recipe_edit（recipe_id），再 draft_update 修改；draft_save 以同一 recipe_id 保存当前定义，不创建历史版本。SG窗口、阶数等必须来自用户或已明确选择的模板。
+续改未保存的配方用 preprocess.draft_get 读取当前草稿，不要重新打开覆盖。新配方通过 preprocess.draft_get 建立草稿；编辑已有配方先 workspace.recipe_edit（recipe_id），再 draft_update 修改；draft_save 以同一 recipe_id 保存当前定义，不创建历史版本。SG窗口、阶数等必须来自用户或已明确选择的模板。
 用户明确要求按配方处理样品时，workspace.preprocess 只需 cube_ids 和 recipe_id，只处理核查并确认保存的标注，有未保存结果时提示返回工作台；每批最多32项，超过后继续下一批。返回成功才算完成；失败说明原因，不自动重复写入。预处理后标注或配方发生变化，须重新处理。"""
 
 LEGACY_REGRESSION_PROMPT = """仅用于明确选择旧版样品级回归、续改既有旧方案或使用已注册模型。

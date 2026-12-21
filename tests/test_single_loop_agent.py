@@ -858,6 +858,7 @@ def test_resume_training_discards_study_preview_and_keeps_inference(single_app, 
     assert base.study.draft_summary(sid)
     events = list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'experiment_resume'}))
     assert card(events, 'experiments.draft_presentation')['study_preview_invalidated'] is True
+    assert card(events, 'experiments.draft_presentation')['draft_changed'] is False
     assert base.study.draft_summary(sid) is None
     base.inference.capture(sid, '配置推理')
     assert base.inference.read(sid)['active']
@@ -1072,6 +1073,8 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
         tool('experiments.study_adopt', {'advice':'留出测试分数须待正式训练后查看。'})))
     preview = card(events, 'experiments.draft_presentation')
     assert preview['draft_ready'] and '留出测试' in preview['draft_advice']
+    assert preview['adopted_candidate_id'] == saved['best']
+    assert preview['adopted_study_id'] == study_id
     assert base.confirmation(sid)[0] == 'experiment' and base.tasks.latest(sid) is None
     assert base._read(sid)['document']['model'] == saved['candidates'][0]['model_params']
     assert card(events, 'experiments.study_adopt')['adopted_candidate_id'] == saved['best']

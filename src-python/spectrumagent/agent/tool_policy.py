@@ -215,6 +215,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("experiments.input_inspect", "global", "read", ("experiment",)),
     ToolPolicy("experiments.paired_training_prepare", "global", "write", ("experiment",)),
     ToolPolicy("experiments.pairing_preview", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.reuse_bands", "global", "write", ("experiment",)),
     ToolPolicy("experiments.sampling_draft", "global", "write", ("experiment",)),
     ToolPolicy("experiments.study_adopt", "global", "write", ("experiment",)),
     ToolPolicy("experiments.study_cancel", "global", "write", ("experiment",)),

@@ -76,12 +76,13 @@ class RegressionPlans:
                 revision INTEGER NOT NULL, document TEXT NOT NULL,
                 status TEXT NOT NULL, review TEXT, digest TEXT, run_id TEXT, boot_id TEXT, error TEXT)''')
 
-    def has_active(self, sid):
+    def has_active(self, sid, *, editable_only=False):
         with connect_database(self.database) as db:
-            return db.execute(
-                "SELECT 1 FROM agent_regression_plan WHERE session_id=? "
+            row = db.execute(
+                "SELECT status FROM agent_regression_plan WHERE session_id=? "
                 "AND status IN ('draft','reviewed','running','failed','interrupted')", (sid,),
-            ).fetchone() is not None
+            ).fetchone()
+            return row is not None and (not editable_only or row[0] in ('draft', 'reviewed'))
 
     def claimed_run(self, sid):
         """Read a receipt identity without triggering recovery or loading a model."""

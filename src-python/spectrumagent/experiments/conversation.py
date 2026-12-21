@@ -1411,11 +1411,19 @@ class ExperimentDialogue:
         focus = self.focus(session_id)
         return self._resumed_training(session_id, record, archive_id=focus[1]) if focus and focus[0] == 'experiment' else record
 
-    def apply_explicit_bands(self, session_id, action, *, check=None):
+    def apply_explicit_bands(self, session_id, wavelengths_nm, *, source_experiment_id=None, tolerance_nm=None, check=None):
         from spectrumagent.agent.tools.experiments import DraftUpdate
+        from .schema import BandSelect
 
-        if action.source_experiment_id:
-            self.resume_training(session_id, archive_id=action.source_experiment_id)
+        try:
+            selection = BandSelect(op='band_select', method='explicit', wavelengths_nm=wavelengths_nm,
+                                   tolerance_nm=1.0 if tolerance_nm is None else tolerance_nm)
+        except ValueError:
+            raise DataError('TOOL_ARGS_INVALID', '请核对固定波段，需 2–256 个不重复的正波长和非负容差。') from None
+        if check:
+            check()
+        if source_experiment_id:
+            self.resume_training(session_id, archive_id=source_experiment_id)
         record = self._read(session_id)
         if not record or not record['active'] or not record['document']:
             return None
@@ -1423,8 +1431,7 @@ class ExperimentDialogue:
         index = next((i for i, step in enumerate(steps) if step['op'] == 'pca'), len(steps))
         if any(step['op'] in ('savgol', 'band_aggregate') for step in steps[index:]):
             raise DataError('TOOL_ARGS_INVALID', '请先将 SG 和波段聚合移到 PCA 之前。')
-        steps.insert(index, dict(op='band_select', method='explicit', wavelengths_nm=action.wavelengths_nm,
-                                 tolerance_nm=1.0 if action.tolerance_nm is None else action.tolerance_nm))
+        steps.insert(index, selection.model_dump(exclude_none=True))
         return self.update(session_id, DraftUpdate(expected_revision=record['revision'], preprocessing=steps), check=check)
 
     def update(self, session_id, arguments, *, check=None, resume_focused=False):

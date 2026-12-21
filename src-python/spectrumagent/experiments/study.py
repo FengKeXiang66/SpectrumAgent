@@ -1136,6 +1136,10 @@ class StudyService:
 
     def adopt(self, owner, identifier, choice):
         result = self.result(owner,identifier)
+        if choice is None:
+            choice = result.get('best') or result.get('recommended')
+            if choice is None:
+                raise DataError('STUDY_CHOICE_INVALID', '本次寻优没有有效候选可供采用。')
         candidate = next((row for row in result['candidates'] if row['id']==choice and ('cv_f1' in row or 'cv_rmse' in row) and 'error' not in row
                           and row.get('evaluation_target','pixel')==result['evaluation_target']),None)
         if not candidate:
@@ -1175,6 +1179,13 @@ class StudyService:
         from .conversation import sync_default_model_name
         sync_default_model_name(document)
         document['notes'] = (document.get('notes','') + f'\n参数来自训练集内寻优 {identifier}，候选 {choice}。').strip()
+        notice = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。'
+        counts = (result.get('sampling') or {}).get('class_counts')
+        if counts:
+            classes = {str(item['label']): item['name'] for item in document.get('classes', [])}
+            notice += '\n寻优训练缓存各类抽样数／合格数为 ' + '、'.join(
+                f'{classes.get(label, label)} {count["selected"]}/{count["eligible"]}'
+                for label, count in counts.items()) + '。'
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)',(owner,))
@@ -1185,3 +1196,4 @@ class StudyService:
                         snapshot['base_experiment_id'],json.dumps(plan['snapshot']['document'],ensure_ascii=False),owner))
             self.discard_preview(db, owner)
             self.dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
+        return {'adopted_study_id': identifier, 'adopted_candidate_id': choice, 'draft_notice': notice}
