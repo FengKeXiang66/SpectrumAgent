@@ -248,27 +248,13 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         retained = yield from retain_study()
         yield from finish(dialogue.redact(session, message) + retained, clarify=True)
 
-    def draft_reply(view, title, *, study_invalidated=False, adoption=None):
-        card = dialogue.draft_presentation(session, view, check)
-        if adoption:
-            card.update(adoption)
-        if study_invalidated:
-            card['study_preview_invalidated'] = True
-        if facts:
-            card['draft_notes'] = facts
-        step = store.add_step(row, 'experiments.draft_presentation', {}, 'ok', card, 0)
-        yield machine._step_event(step)
-        answer = title + view['plan'] + '\n\n' + view['question']
-        if 'wavelength_label' in card:
-            answer += '\n\n' + card['draft_todo'] + '\n' + card['wavelength_label']
-            answer += '\n可回复“采用波长建议”更新方案。'
-        if facts:
-            answer = facts + '\n\n' + answer
+    def present(summary=None, *, view=None, title=None):
+        from .draft_actions import training_review
+        card, answer = training_review(dialogue, session, row['turn_id'], summary or {}, check=check,
+                                       redact=lambda value: dialogue.redact(session, value), note=facts,
+                                       view=view, title=title)
+        yield machine._step_event(store.add_step(row, 'experiments.draft_presentation', {}, 'ok', card, 0))
         yield from finish(answer, clarify=True)
-
-    def present(*, adoption=None):
-        view = dialogue.presented(session, row['turn_id'], check=check)
-        yield from draft_reply(view, f"当前实验方案（修订 {view['revision']}）：\n", adoption=adoption)
 
     def confirm_training():
         yield 'progress', {'phase': 'tool', 'tool': 'experiments.run'}
@@ -298,12 +284,14 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
         if kind == 'apply_explicit_bands':
             from .ui_actions import ApplyExplicitBandsAction
             row = store.new_round(session, content, [], 'running')
-            updated = dialogue.apply_explicit_bands(session, ApplyExplicitBandsAction.model_validate(ui_action), check=check)
+            action = ApplyExplicitBandsAction.model_validate(ui_action)
+            updated = dialogue.apply_explicit_bands(session, action.wavelengths_nm, tolerance_nm=action.tolerance_nm,
+                                                    source_experiment_id=action.source_experiment_id, check=check)
             if updated is None:
-                yield from finish('当前会话还没有活跃训练方案，请先建立训练方案再复用差异波段。', clarify=True)
+                from spectrumagent.data.validation import BAND_REUSE_ERRORS
+                yield from finish(BAND_REUSE_ERRORS['BAND_REUSE_DRAFT_REQUIRED'], clarify=True)
             else:
-                view = dialogue.presented(session, row['turn_id'], check=check)
-                yield from draft_reply(view, '已应用固定波段。', study_invalidated=updated.get('study_preview_invalidated'))
+                yield from present(updated)
             return
         if kind == 'csv_start_training':
             from spectrumagent.experiments.csv_training import prepare_from_csv
@@ -311,7 +299,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             yield 'progress', {'phase': 'tool', 'tool': 'experiments.csv_start_training'}
             prepare_from_csv(dialogue, dialogue.service.paths, session, ui_action['table_id'],
                              test_table_id=ui_action.get('test_table_id'))
-            yield from present()
+            yield from present({'draft_changed': True})
             return
         if kind == 'experiment_confirm':
             row = store.new_round(session, content, [], 'running')
@@ -387,19 +375,8 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                         yield from finish('已取消待确认的寻优方案。', outcome='cancelled')
                     return
                 if kind == 'study_adopt':
-                    identifier = ui_action['study_id']
-                    result = manager.result(session, identifier)
-                    choice = ui_action.get('candidate_id')
-                    if choice is None:
-                        choice = result['best']
-                    manager.adopt(session,identifier,choice)
-                    facts = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。'
-                    if result.get('sampling'):
-                        classes = {str(item['label']):item['name'] for item in dialogue._read(session)['document']['classes']}
-                        facts += '\n寻优训练缓存各类抽样数／合格数为 ' + '、'.join(
-                            f'{classes[label]} {count["selected"]}/{count["eligible"]}'
-                            for label,count in result['sampling']['class_counts'].items()) + '。'
-                    yield from present(adoption={'adopted_study_id': identifier, 'adopted_candidate_id': choice})
+                    adoption = manager.adopt(session, ui_action['study_id'], ui_action.get('candidate_id'))
+                    yield from present(adoption)
                     return
                 elif kind == 'study_confirm':
                     state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'])
@@ -464,7 +441,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                     step = store.add_step(row, 'experiments.group_split', {}, 'ok',
                                           {'split_baseline_ready':view['can_run'], 'draft_revision':view['revision']}, (perf_counter_ns()-start_split)//1_000_000)
                     yield machine._step_event(step)
-                    yield from draft_reply(view, '当前基线训练方案：\n')
+                    yield from present(view=view, title='当前基线训练方案：\n')
                     return
                 reply, status = answer(dialogue,session,content,PATHS, action=ui_action['action'] if ui_action else None,
                                        split_id=ui_action.get('split_id') if ui_action else None)
@@ -519,14 +496,8 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 yield from finish('当前没有可关闭的未提交训练方案草稿。')
             return
         if kind == 'experiment_resume':
-            dialogue.resume_training(session, require_edit=True)
-            discarded_study = dialogue.study.cancel_preview(session)
-            view = dialogue.presented(session, row['turn_id'], check=check)
-            if view['run_status'] == 'succeeded':
-                view.update(can_run=False, question='已切回训练方案编辑（原归档结果保留）。'
-                            '请在右侧或对话中修改预处理、模型或划分参数，更新后即可重新确认训练。')
-            yield from draft_reply(view, f"当前实验方案（修订 {view['revision']}）：\n",
-                                   study_invalidated=discarded_study)
+            from .draft_actions import resume_for_edit
+            yield from present(resume_for_edit(dialogue, session))
             return
         if CONFIRM.fullmatch(content.strip()):
             yield from confirm_training()

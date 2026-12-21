@@ -42,7 +42,7 @@ CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差
 分类和回归的预处理、模型、寻优和返回修改方案默认用 experiment，在统一训练方案中配置，不主动推荐旧配方。仅用户明确要求工作台配方、旧处理记录或继续旧方案时使用 preprocess_recipe；旧版样品级回归或已注册模型用 regression。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出或放弃未提交的训练方案草稿用 experiments.draft_cancel，不要用 draft_update(reset=true) 清空成空白草稿。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
 询问项目有哪些数据或使用已有 CSV、光谱表、采样表时，先用 experiments.tables_list 核对真实 table_id 和波段范围，原图另查 datasets.list。不要要求重传已导入的表。建方案用 experiments.csv_training_prepare(table_id=...)，推理用 experiments.inference_update(input={kind:'csv',table_ids:[...]})，体检用 experiments.data_profile(source_kind='project_csv',table_id=...)。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。未指定来源时优先体检活跃训练草稿的训练侧，工具返回 needs_source 时再请用户选择项目 CSV。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
-查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
+查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。按已保存的波段排名或冻结选择建方案用 experiment 的 experiments.reuse_bands。
 介绍可用预处理算子时，展开 experiment，用 preprocess.operators(adapter="experiments.pipeline") 查训练目录，追问具体算子再传 op。区分目录支持与当前数据适用性。
 询问推理效果或调整建议时，先用 results 的 experiments.explain_result(topic="inference") 核对推理汇总，结合覆盖率、类别分布和排除原因回答。无真值不报准确率，不声称看过图像，不用训练测试成绩替代推理效果。
 询问待办、草稿是否已取消时，先调用 experiments.session_summary（未展开时用 results）。只列本次 pending_json，空列表明确回答当前会话没有待办。running_json 单列运行中任务。历史消息和方案内容不能推翻实时状态。idle 仅表示未在运行，closed 表示已关闭，只有 awaiting_confirmation 才是待确认。
@@ -405,7 +405,9 @@ class SingleLoop:
                 '用户说沿用原数据起止波长时，使用已核验的 wavelength_range_nm 与 wavelength_count，不猜单位，不外推。'
                 '有 focused_experiment_id 且没有草稿时，这些操作会以该归档为起点，保留原归档。'
                 '用户明确用新数据新建实验时，draft_update 传 reset=true。')
-            prompt += ('\n指定固定波长或复用实验关键波段、数据体检差异波段时，使用 preprocessing 步骤'
+            prompt += ('\n从实验复用前 N 个关键波段或整组冻结波段、从体检复用前 N 个差异波段，用 experiments.reuse_bands。'
+                       'source_id 取真实实验或体检编号，排名、数量或来源不明确先追问，不抄写或猜测波长。'
+                       '用户直接指定固定波长时，使用 preprocessing 步骤'
                        '{"op":"band_select","method":"explicit","wavelengths_nm":[...],"tolerance_nm":1}，'
                        '只用用户提供或工具核验的真实波长，不得编造。容差未指定时可省略，默认 1 nm。'
                        '指定或替换固定波段、增删单个波长（提交更新后的完整列表）、调整容差、切换 VIP/SPA 或移除选择恢复全波段时，'
@@ -547,27 +549,10 @@ class SingleLoop:
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',
                     'experiments.paired_training_prepare',
                     'experiments.workspace_training_prepare', 'experiments.csv_training_prepare', 'experiments.draft_resume', 'experiments.study_cancel',
-                    'experiments.study_adopt'}:
-            changed = summary.get('draft_changed')
-            view = self.dialogue.presented(self.owner, turn, check=check, include_changes=changed is not False)
-            if 'auto_delta_nm' in summary:
-                view['auto_delta_nm'] = summary['auto_delta_nm']
-            card = self.dialogue.draft_presentation(self.owner, view, check)
-            if summary.get('study_preview_invalidated'):
-                card['study_preview_invalidated'] = True
-            if changed is not None:
-                card['draft_changed'] = changed
-            if changed is False:
-                card.pop('draft_changes', None)
-            unapplied = summary.get('unapplied_notes')
-            if unapplied:
-                card['draft_unapplied'] = self.redact(unapplied.removeprefix('本轮未生效请求\n'))
-            if advice := summary.get('draft_advice'):
-                card['draft_advice'] = self.redact(advice)
-            if notes := '\n\n'.join(dict.fromkeys(filter(None, (summary.get('draft_notice'), note if note != advice else None)))):
-                card['draft_notes'] = self.redact(notes)
-            plan = f"当前实验方案（修订 {view['revision']}）：\n{view['plan']}\n\n{view['question']}"
-            answer = '\n\n'.join(filter(None, (unapplied, card.get('draft_advice'), card.get('draft_notes'), plan)))
+                    'experiments.study_adopt', 'experiments.reuse_bands'}:
+            from .draft_actions import training_review
+            card, answer = training_review(self.dialogue, self.owner, turn, summary, check=check,
+                                           redact=self.redact, note=note)
             return 'experiments.draft_presentation', card, answer, True
         if name == 'experiments.sampling_draft':
             return 'experiments.sampling_presentation', summary, '采样方案表单已打开，可直接在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，核对后点击「确认执行采样」才会开始计算。', True

@@ -88,6 +88,7 @@ CATALOG = index_tools((
     ToolSpec('experiments.input_inspect', 'global', 'read', ('experiment',)),
     ToolSpec('experiments.paired_training_prepare', 'global', 'write', ('experiment',)),
     ToolSpec('experiments.pairing_preview', 'global', 'write', ('experiment',)),
+    ToolSpec('experiments.reuse_bands', 'global', 'write', ('experiment',)),
     ToolSpec('experiments.sample_evaluation_get', 'global', 'read', ('results',)),
     ToolSpec('experiments.sample_evaluation_update', 'global', 'write', ('results',)),
     ToolSpec('experiments.sampling_draft', 'global', 'write', ('experiment',)),

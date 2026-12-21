@@ -125,6 +125,7 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     result = base.study.result(sid, study_id)
     draft = step(action(client, sid, 'study_adopt', study_id=study_id, candidate_id=result['best']),
                  'experiments.draft_presentation')
+    assert (draft['adopted_study_id'], draft['adopted_candidate_id']) == (study_id, result['best'])
     assert draft['draft_ready'] and draft['draft_review_token']
     assert workflow('training_draft_ready')['active_confirmation']['review_token'] == draft['draft_review_token']
     from test_single_loop_agent import Model, card, say, tool, send as ask
@@ -244,6 +245,59 @@ def test_apply_bands_review_and_replace(application, client, tmp_path, monkeypat
         assert record['run_status'] == 'idle' and dialogue.confirmation(sid)[0] == 'experiment'
 
 
+@pytest.mark.parametrize('fields', [
+    {}, {'top_n': 1}, {'top_n': 257}, {'top_n': 2.5}, {'top_n': 2, 'tolerance_nm': -1},
+    {'top_n': 2, 'wavelengths_nm': [1100, 1115]}, {'top_n': 2, 'source': 'frozen_bands'},
+    {'top_n': 2, 'source_id': 'unknown'}, {'source': 'diff_bands'},
+])
+def test_reuse_bands_rejects_invalid_sources_counts_and_invented_values(fields):
+    from pydantic import ValidationError
+    from spectrumagent.agent.tools.experiments import ReuseBands
+
+    with pytest.raises(ValidationError):
+        ReuseBands.model_validate({'source': 'key_bands', 'source_id': str(uuid4()), **fields})
+
+
+def test_ranked_bands_match_button_without_model_supplied_wavelengths(application, client, tmp_path):
+    from test_experiments import config_for
+    from test_single_loop_agent import Model, card, send as ask, tool
+    from spectrumagent.experiments.schema import ExperimentConfig
+
+    dialogue = application.state.agent_tools.experiment_dialogue
+    config = config_for(tmp_path)
+    config['preprocessing'] = [dict(op='snv'), dict(op='band_select', method='explicit', wavelengths_nm=[1100, 1115, 1140])]
+    result = dialogue.service.run(ExperimentConfig.model_validate(config))
+    identifier = result['experiment_id']
+    importance = result['wavelength_importance']
+    for source, waves in [('key_bands', [item['wavelength_nm'] for item in importance['top_wavelengths'][:2]]),
+                          ('frozen_bands', importance['selected_wavelengths_nm'])]:
+        button, chat = session(client), session(client)
+        expected = step(action(client, button, 'apply_explicit_bands', source_label=source, wavelengths_nm=waves,
+                               tolerance_nm=0, source_experiment_id=identifier), 'experiments.draft_presentation')
+        args = dict(source=source, source_id=identifier, tolerance_nm=0)
+        if source == 'key_bands':
+            args['top_n'] = 2
+        model = Model(tool('experiments.reuse_bands', args))
+        events = ask(application, chat, '用刚才的波段重新建方案', model)
+        actual = card(events, 'experiments.draft_presentation')
+        assert actual and len(model.requests) == 1, events
+        assert actual['draft_ready'] == expected['draft_ready'] and actual['draft_review_token']
+        assert dialogue._read(chat)['document'] == dialogue._read(button)['document']
+        assert dialogue._read(chat)['base_experiment_id'] == identifier
+        assert dialogue.tasks.latest(chat) is None
+    before = dialogue._read(chat)
+    previous_confirmation = dialogue.confirmation(chat)
+    events = ask(application, chat, '用前八个', Model(tool('experiments.reuse_bands',
+                 dict(source='key_bands', source_id=identifier, top_n=8))))
+    assert '不足' in events[-1][1]['question'], events
+    assert dialogue._read(chat) == before
+    assert dialogue.confirmation(chat) == previous_confirmation
+    mixed = tool('experiments.reuse_bands', dict(source='key_bands', source_id=identifier, top_n=2))
+    mixed.tool_calls.extend(tool('experiments.draft_cancel', {}).tool_calls)
+    assert ask(application, chat, '更新后取消', Model(mixed))[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL'
+    assert dialogue._read(chat) == before
+
+
 def test_bands_from_archive_is_project_scoped(application, client, tmp_path, monkeypatch):
     from test_experiments import config_for
     from spectrumagent.experiments.schema import ExperimentConfig
@@ -266,6 +320,10 @@ def test_bands_from_archive_is_project_scoped(application, client, tmp_path, mon
     response = client.post(f'/api/v1/agent/sessions/{other_sid}/messages',
                            json={'ui_action': dict(kind='apply_explicit_bands', **args)})
     assert 'RESOURCE_NOT_FOUND' in response.text, response.text
+    from test_single_loop_agent import Model, send as ask, tool
+    other = ask(application, other_sid, '复用关键波段', Model(tool('experiments.reuse_bands',
+                dict(source='key_bands', source_id=identifier, top_n=2))))
+    assert any(k == 'step' and p['result_summary'].get('error') == 'RESOURCE_NOT_FOUND' for k, p in other), other
     assert not (dialogue._read(other_sid) or {}).get('document')
 
 

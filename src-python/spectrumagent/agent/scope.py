@@ -10,6 +10,20 @@ from .open_access import OPEN_ACCESS
 from .tool_catalog import POLICIES, READ_TOOLS
 
 
+def _canvas_requested(content):
+    from spectrumagent.experiments.conversation import PATHS
+    return re.search(r'画布|选区|超像素|扩散|视觉分割|(?<![A-Za-z])SAM(?![A-Za-z])',
+                     PATHS.sub(' ', content), re.I)
+
+
+def _recipe_only(state, content, canvas_requested):
+    from .authorization import operations
+    if not (state.get('recipe_editing') or '配方' in content) or re.search(r'标注|分割|超像素|扩散', content):
+        return False
+    # Keep an ambiguous save out of annotation, even after leaving the recipe editor.
+    return '保存' in content or not (canvas_requested or operations(content) & {'prepare', 'sam'})
+
+
 class ScopedToolRegistry:
     @property
     def clarification_drafts(self):
@@ -60,15 +74,13 @@ class ScopedToolRegistry:
         self.user_content = content
         from .authorization import AnnotationAuthorization
         from spectrumagent.experiments.conversation import PATHS
-        recipe_only=(state.get('recipe_editing') or '配方' in content) and not re.search(r'标注|分割|超像素|扩散',content)
         csv_import = getattr(self.experiment_dialogue, 'csv_import', None)
         paths = [match['quoted'] or match['bare'] for match in PATHS.finditer(content)]
         csv_only = bool(paths) and all(path.lower().endswith('.csv') for path in paths)
-        canvas_requested = re.search(r'画布|选区|超像素|扩散|视觉分割|(?<![A-Za-z])SAM(?![A-Za-z])',
-                                     PATHS.sub(' ', content), re.I)
+        canvas_requested = _canvas_requested(content)
         csv_review = (not self.work and csv_import is not None and not canvas_requested
                       and (csv_only or csv_import.has_pending(self.session_id)))
-        if not recipe_only and not csv_review:
+        if not _recipe_only(state, content, canvas_requested) and not csv_review:
             try:
                 AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state)
             except DataError as error:
@@ -81,7 +93,7 @@ class ScopedToolRegistry:
     def annotation_choice_target(self, state):
         from .authorization import AnnotationAuthorization,unquoted,QUERY,QUESTION,operations
         text=unquoted(self.user_content or '')
-        if (state.get('recipe_editing') or '配方' in text) and not re.search(r'标注|分割|超像素|扩散',text):
+        if _recipe_only(state, text, _canvas_requested(text)):
             return None
         if re.search(QUERY+'|'+QUESTION,text) or (not operations(text) and re.search(r'预处理|配方|建模|训练|模型|推理',text)):
             return None
@@ -284,9 +296,9 @@ class ScopedToolRegistry:
     def snapshot(self):
         return [t for t in self.base.snapshot() if self.allowed(t['function']['name'])]
 
-    def has_active_regression_plan(self):
+    def has_editable_regression_plan(self):
         plans = getattr(self.base, 'regression_plans', None)
-        return bool(plans and self.allowed('modeling.regression_plan_get') and plans.has_active(self.session_id))
+        return bool(plans and self.allowed('modeling.regression_plan_get') and plans.has_editable(self.session_id))
 
     def validate(self, name, arguments):
         self.resolve(name)

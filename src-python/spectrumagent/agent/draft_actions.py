@@ -1,0 +1,68 @@
+"""Shared draft operations and presentation for local buttons and model tools."""
+from spectrumagent.data import DataError
+from spectrumagent.data.validation import BAND_REUSE_ERRORS
+
+
+def reuse_ranked_bands(dialogue, owner, args, *, check):
+    archive = None
+    if args.source == 'diff_bands':
+        profile = dialogue.data_profiles.summary(owner, args.source_id)
+        if not profile.get('wavelength_range_nm'):
+            raise DataError('BAND_REUSE_AXIS_REQUIRED', BAND_REUSE_ERRORS['BAND_REUSE_AXIS_REQUIRED'])
+        waves = [row['position'] for row in profile['top_bands']]
+    else:
+        archive = args.source_id
+        importance = dialogue.service.get(archive).get('wavelength_importance') or {}
+        if args.source == 'frozen_bands':
+            waves = importance.get('selected_wavelengths_nm') or []
+        else:
+            waves = [row['wavelength_nm'] for row in importance.get('top_wavelengths', [])]
+    if args.top_n is not None:
+        if len(waves) < args.top_n:
+            raise DataError('BAND_REUSE_INSUFFICIENT', '波段数量不足', available=len(waves))
+        waves = waves[:args.top_n]
+    elif not waves:
+        raise DataError('BAND_REUSE_FROZEN_REQUIRED', BAND_REUSE_ERRORS['BAND_REUSE_FROZEN_REQUIRED'])
+    updated = dialogue.apply_explicit_bands(owner, waves, source_experiment_id=archive,
+                                            tolerance_nm=args.tolerance_nm, check=check)
+    if updated is None:
+        raise DataError('BAND_REUSE_DRAFT_REQUIRED', BAND_REUSE_ERRORS['BAND_REUSE_DRAFT_REQUIRED'])
+    return {key: updated[key] for key in ('draft_changed', 'study_preview_invalidated', 'auto_delta_nm',
+                                         'unapplied_notes') if key in updated}
+
+
+def resume_for_edit(dialogue, owner):
+    dialogue.resume_training(owner, require_edit=True)
+    return {'draft_changed': False, 'study_preview_invalidated': dialogue.study.cancel_preview(owner)}
+
+
+def training_review(dialogue, owner, turn, summary, *, check, redact, note=None, view=None, title=None):
+    """Build a review against the saved revision. Submission remains a separate user action."""
+    changed = summary.get('draft_changed')
+    if view is None:
+        view = dialogue.presented(owner, turn, check=check, include_changes=changed is not False)
+    if 'auto_delta_nm' in summary:
+        view['auto_delta_nm'] = summary['auto_delta_nm']
+    card = dialogue.draft_presentation(owner, view, check)
+    for key in ('adopted_study_id', 'adopted_candidate_id', 'study_preview_invalidated', 'draft_changed'):
+        if key in summary:
+            card[key] = summary[key]
+    if changed is False:
+        card.pop('draft_changes', None)
+    unapplied = summary.get('unapplied_notes')
+    if unapplied:
+        card['draft_unapplied'] = redact(unapplied.removeprefix('本轮未生效请求\n'))
+    if advice := summary.get('draft_advice'):
+        card['draft_advice'] = redact(advice)
+    if notes := '\n\n'.join(dict.fromkeys(filter(None, (summary.get('draft_notice'), note if note != advice else None)))):
+        card['draft_notes'] = redact(notes)
+    heading = title or f"当前实验方案（修订 {view['revision']}）：\n"
+    plan = heading + view['plan'] + '\n\n' + view['question']
+    if 'wavelength_label' in card:
+        plan += '\n\n' + card['draft_todo'] + '\n' + card['wavelength_label'] + '\n可回复“采用波长建议”更新方案。'
+    answer = '\n\n'.join(filter(None, (unapplied, card.get('draft_advice'), card.get('draft_notes'), plan)))
+    return card, answer
+
+
+def profile_card(result):
+    return {key: result[key] for key in ('profile_id', 'source_kind', 'total_count', 'valid_count')}

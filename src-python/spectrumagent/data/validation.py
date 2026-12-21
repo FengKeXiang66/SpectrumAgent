@@ -5,6 +5,11 @@ from .errors import DataError
 
 
 PARAMETER_ERRORS = frozenset({'TOOL_ARGS_INVALID', 'INVALID_OPERATOR_PARAMS'})
+BAND_REUSE_ERRORS = {
+    'BAND_REUSE_AXIS_REQUIRED': '该体检没有物理波长轴，不能把特征编号当作波长。',
+    'BAND_REUSE_FROZEN_REQUIRED': '该实验没有保存冻结入选波段，请选择有入选记录的实验。',
+    'BAND_REUSE_DRAFT_REQUIRED': '当前会话还没有活跃训练方案，请先建立训练方案再复用差异波段。',
+}
 REGRESSION_PLAN_ERRORS = {
     'REGRESSION_PLAN_CONFLICT': '回归方案已变化或正在执行，请刷新后核对当前修订',
     'REGRESSION_PLAN_INCOMPLETE': '回归方案参数尚未补齐，请填写表单或明确选择参数模板',
@@ -123,6 +128,12 @@ def safe_error(error):
         return {**result, 'detail': RUNTIME_UNAVAILABLE}
     if error.code == 'STUDY_PREPARE_INVALID':
         return {**result, 'detail': error.payload.detail}
+    if error.code in BAND_REUSE_ERRORS:
+        return {**result, 'detail': BAND_REUSE_ERRORS[error.code]}
+    if error.code == 'BAND_REUSE_INSUFFICIENT':
+        count = error.payload.context.get('available')
+        prefix = f'该排名只有 {count} 个波段，' if type(count) is int and 0 <= count < 256 else ''
+        return {**result, 'detail': prefix + '波段数量不足，请核对来源或减少选取数量。'}
     state_messages = {
         'INSUFFICIENT_CLASSES': '分类训练至少需要两个不同的前景类别，请补充标注或检查目标列。',
         'EXPERIMENT_BUSY': '后台任务正在运行，请等待任务结束或使用任务卡取消。',

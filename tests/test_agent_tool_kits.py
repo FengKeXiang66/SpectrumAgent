@@ -107,6 +107,8 @@ def test_live_catalog_contract_and_counterexamples(application, monkeypatch):
     service = SimpleNamespace(scope=lambda _: {'scope_kind': 'dataset_version'})
     work = ScopedToolRegistry(registry, service, 'work')
     assert not work.allowed('unknown.tool')
+    assert not work.allowed('experiments.reuse_bands')
+    assert 'experiments.reuse_bands' in single_loop.WRITES
     assert names(work.snapshot()) == {n for n in names(registry.snapshot()) if POLICIES[n] != 'global'}
     with monkeypatch.context() as patch:
         patch.delitem(POLICIES, 'experiments.draft_update')
@@ -175,22 +177,112 @@ def test_seven_kits_offer_only_tools_for_the_selected_context(application):
         assert representative in visible
         assert not visible & (set(kits.values()) - {representative})
         assert ENABLE_KIT in visible
-    assert workflow.context_kits({'selected_cube_id': 'cube', 'recipe_editing': True}, True) == {
-        'annotation', 'preprocess_recipe', 'regression',
-    }
+    for key in ('selected_cube_id', 'annotation_pending_target', 'candidate_ref'):
+        assert workflow.context_kits({key: 'cube', 'recipe_editing': True}) == {'annotation'}
 
 
-def test_active_regression_plan_is_session_local(application):
+def test_regression_continuation_requires_recent_edit_in_same_session(application):
     owner = application.state.agent_sessions.create()['id']
     other = application.state.agent_sessions.create()['id']
     with connect_database(application.state.experiments.paths.database) as db:
         db.execute("INSERT INTO agent_regression_plan (session_id,revision,document,status) "
                    "VALUES (?,1,'{}','draft')", (owner,))
-    for sid in (owner, other):
-        model = Model(answer())
+
+    def ask(sid, *steps):
+        model = Model(*steps, answer())
         events = list(workflow.generate(machine_for(application, sid, model), content='请继续说明目前进展'))
         assert events[-1][0] == 'done', events
-        assert ('modeling.regression_plan_get' in names(model.requests[0][1])) is (sid == owner)
+        return model.requests
+
+    get = 'modeling.regression_plan_get'
+    reopen = (tool(ENABLE_KIT, {'kit': 'regression'}), tool(get, {}))
+    requests = ask(owner, *reopen)
+    assert get not in names(requests[0][1]) and get in names(requests[1][1])
+    assert get not in names(ask(other)[0][1])
+    assert get in names(ask(owner)[0][1])
+    assert get not in names(ask(owner)[0][1])
+    for status in ('failed', 'interrupted', 'running', 'reviewed'):
+        ask(owner, *reopen)
+        with connect_database(application.state.experiments.paths.database) as db:
+            db.execute('UPDATE agent_regression_plan SET status=? WHERE session_id=?', (status, owner))
+        assert (get in names(ask(owner)[0][1])) == (status == 'reviewed')
+
+
+def test_recipe_switch_and_return_preserves_draft_without_extra_calls(application, tmp_path):
+    from test_experiment_conversation import patch_for
+
+    sid = application.state.agent_sessions.create()['id']
+
+    def ask(text, *steps):
+        model = Model(*steps, answer())
+        events = list(machine_for(application, sid, model).message(content=text))
+        assert events[-1][0] == 'done', events
+        assert len(model.requests) == len(steps) + 1
+        return model.requests
+
+    enable = tool(ENABLE_KIT, {'kit': 'preprocess_recipe'})
+    get = 'preprocess.draft_get'
+    ask('打开工作台高级配方', enable, tool(get, {}))
+    drafts = application.state.preprocess_runner.drafts
+    draft = drafts.get(sid)
+    update = tool('preprocess.draft_update', dict(draft_id=draft['draft_id'], expected_revision=draft['revision'],
+                                                  steps=[{'op': 'snv', 'version': 1}]))
+    assert get in names(ask('加一步 SNV', update)[0][1])
+    before = drafts.get(sid)
+    assert before['pipeline']['steps'][0]['op'] == 'snv'
+    history = ask('先看实验记录', tool('experiments.history_list', {}))
+    assert get in names(history[0][1])
+    assert get not in names(history[-1][1])
+    messages, tools = ask('谢谢')[0]
+    assert names(tools) == workflow.CORE_TOOLS
+    assert 'recipe_editing' not in messages[1]['content']
+
+    config, patch = patch_for(tmp_path)
+    model = Model(tool('experiments.draft_update', patch))
+    content = f'训练 "{config["train"]["paths"][0]}"，测试 "{config["test"]["paths"][0]}"'
+    events = list(machine_for(application, sid, model).message(content=content))
+    assert any(k == 'step' and p['tool'] == 'experiments.draft_presentation' for k, p in events), events
+    assert get not in names(model.requests[0][1])
+    dialogue = application.state.agent_tools.experiment_dialogue
+    training = dialogue._read(sid)
+    inference = ask('看看推理方案', tool('experiments.inference_get', {}))
+    assert all(get not in names(tools) for _, tools in inference)
+    back = ask('继续原配方', enable, tool(get, {}))
+    assert get in names(back[1][1])
+    assert drafts.get(sid) == before
+    assert dialogue._read(sid)['document'] == training['document']
+    assert dialogue._read(sid)['revision'] == training['revision']
+
+
+def test_recipe_does_not_block_canvas_or_grant_annotation_save(application, tmp_path):
+    from test_data_intake import source
+
+    sid = application.state.agent_sessions.create()['id']
+    scoped = machine_for(application, sid, Model()).tools
+    images, _ = source(tmp_path)
+    registry = application.state.dataset_registry
+    cube = str(registry.import_path(str(images / 'plastic0.hdr')).datasets[0].id)
+    state = {'recipe_editing': True, 'selected_cube_id': cube, 'candidate_ref': 'candidate'}
+    scoped.capture_intent('标注全部数据', None, state)
+    assert scoped.annotation_choice_target(state) == [cube]
+    target = scoped.service.annotation_targets[sid]
+    registry.import_path(str(images / 'plastic1.hdr'))
+    for text in ('保存', '保存配方', '保存配方，返回画布'):
+        scoped.capture_intent(text, None, state)
+        assert 'operation_authorization' not in state
+        assert state['annotation_pending_target']['target_id'] == target['target_id']
+    scoped.capture_intent('逐张生成', None, state)
+    grant = scoped.service.authorization_records[state['operation_authorization']['authorization_id']]
+    assert grant['target_selection_id'] == state['annotation_pending_target']['target_id']
+    assert grant['catalog_snapshot_id'] == target['catalog_snapshot_id']
+    assert grant['baselines'] == target['baselines']
+    assert grant['cube_ids'] == [cube] and grant['operations'] == ['prepare']
+    for text in ('请用 SAM 选中当前图片', '开始智能选物，当前图片'):
+        scoped.capture_intent(text, {'cube_id': cube}, state)
+        grant = scoped.service.authorization_records[state['operation_authorization']['authorization_id']]
+        assert grant['cube_ids'] == [cube]
+        assert 'sam' in grant['operations'] and 'save' not in grant['operations']
+    assert state['candidate_ref'] == 'candidate' and state['selected_cube_id'] == cube
 
 
 def test_enable_kit_replays_tools_and_does_not_expose_them_in_the_next_turn(application):
