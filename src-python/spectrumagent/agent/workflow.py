@@ -153,7 +153,7 @@ def _editor_followup(tools, state, steps, recent_ids):
             form = json.loads(step['result_summary'])
             if form.get('kind') == 'recipe' and form.get('action') in {'open', 'update'}:
                 return 'preprocess_recipe'
-    if name in {'modeling.regression_plan_get', 'modeling.regression_plan_update',
+    if name in {'modeling.regress', 'modeling.regression_plan_get', 'modeling.regression_plan_update',
                 'modeling.regression_plan_review', 'modeling.regression_form'}:
         if getattr(tools, 'has_active_regression_plan', lambda **kw: False)(editable_only=True):
             return 'regression'

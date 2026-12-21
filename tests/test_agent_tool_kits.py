@@ -218,6 +218,15 @@ def test_regression_continuation_requires_recent_edit_in_same_session(applicatio
         assert (get in names(ask(owner)[0][1])) == (status == 'reviewed')
 
 
+def test_direct_regression_followup_requires_success_and_editable_plan():
+    for status, editable in [('ok', True), ('error', True), ('ok', False)]:
+        tools = SimpleNamespace(has_active_regression_plan=lambda *, editable_only: editable_only and editable)
+        step = dict(round_id='last', tool='modeling.regress', status=status)
+        expected = 'regression' if status == 'ok' and editable else None
+        assert workflow._editor_followup(tools, {}, [step], {'last'}) == expected
+        assert workflow._editor_followup(tools, {}, [step], {'other'}) is None
+
+
 def test_recipe_switch_and_return_preserves_draft_without_extra_calls(application, tmp_path):
     from test_experiment_conversation import patch_for
 
