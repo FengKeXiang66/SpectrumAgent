@@ -10,6 +10,22 @@ export type BandBrush = {
 export const MAX_PIXELS = 32768;
 export const brushColors = { target: '#ff3f87', background: '#f9dc33', erase: '#ffffff' };
 
+// Interpolate between pointer events in image coordinates. Each disk is a
+// sequence of clipped, half-open scanlines shared by sampling and erasing.
+export function brushRows(previous: Pixel | null, point: Pixel, radius: number, width: number, height: number,
+  visit: (row:number, start:number, end:number)=>boolean) {
+  const [y, x] = point;
+  const [top, left] = previous ?? point;
+  const steps = Math.max(Math.abs(y-top), Math.abs(x-left), 1);
+  for (let i = 1; i <= steps; i++) {
+    const cy = Math.round(top+(y-top)*i/steps), cx = Math.round(left+(x-left)*i/steps);
+    for (let row = Math.max(0, cy-radius); row <= Math.min(height-1, cy+radius); row++) {
+      const dx = Math.floor(Math.sqrt(radius**2 - (row-cy)**2));
+      if (!visit(row, Math.max(0, cx-dx), Math.min(width, cx+dx+1))) return;
+    }
+  }
+}
+
 // Use source pixel centers for both the displayed footprint and the wire runs.
 export class BrushStroke {
   readonly pixels = new Set<number>();
@@ -30,19 +46,13 @@ export class BrushStroke {
     const previous = this.last;
     this.last = point;
     if (!point || this.pixels.size > MAX_PIXELS) return; // No connecting across an excursion outside the image.
-    const [y, x] = point;
-    const [top, left] = previous ?? point;
-    const steps = Math.max(Math.abs(y-top), Math.abs(x-left), 1);
-    for (let i = 1; i <= steps; i++) {
-      const cy = Math.round(top+(y-top)*i/steps), cx = Math.round(left+(x-left)*i/steps);
-      for (let row = Math.max(0, cy-this.radius); row <= Math.min(this.height-1, cy+this.radius); row++) {
-        const dx = Math.floor(Math.sqrt(this.radius**2 - (row-cy)**2));
-        for (let col = Math.max(0, cx-dx); col <= Math.min(this.width-1, cx+dx); col++) {
-          this.pixels.add(row*this.width+col);
-          if (this.pixels.size > MAX_PIXELS) return;
-        }
+    brushRows(previous, point, this.radius, this.width, this.height, (row, start, end) => {
+      for (let col = start; col < end; col++) {
+        this.pixels.add(row*this.width+col);
+        if (this.pixels.size > MAX_PIXELS) return false;
       }
-    }
+      return true;
+    });
   }
 }
 

@@ -76,7 +76,7 @@ def detail(service, cube, job, request, shape):
     if service.sessions.resources:
         service.sessions.resources.ensure(8*shape[1]*data.shape[2]*24, cube=str(cube))
     candidate = available[refs[0]]
-    mask = decode_rle(candidate['rows'], shape)
+    mask = decode_rle(candidate.get('check_rows', candidate['rows']), shape)
     token = (candidate.get('origin') or {}).get('reference_id')
     reference = candidate['recommendation'].get('reference')
     reflectance = False

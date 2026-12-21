@@ -10,11 +10,11 @@ import MessageInput from './MessageInput';
 export default function Composer({ session, screen, inputRef, onExpand }: {
   session: AssistantSession; screen: Screen; inputRef: RefObject<HTMLTextAreaElement | null>; onExpand(): void;
 }) {
-  const { enabled, state, content, request, selected, workspace } = session;
+  const { enabled, state, content, selected, workspace } = session;
   const context = selected ? displayName(selected) : workspace.cube_id?.slice(0, 8) ?? '未选择';
   return <footer className="composer" aria-label="常驻对话条">
     <RequestStatus session={session}/>
-    <form onSubmit={event => { event.preventDefault(); void request({ content }); }}
+    <form onSubmit={event => { event.preventDefault(); void session.submitComposer(content); }}
       onKeyDown={event => {
         if (!event.ctrlKey) return;
         if (event.key.toLowerCase() === 'k') event.preventDefault();

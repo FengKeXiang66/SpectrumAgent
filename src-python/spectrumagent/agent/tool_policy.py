@@ -1,0 +1,250 @@
+"""Static policy for the current main catalogue. No service bindings or I/O."""
+from dataclasses import dataclass
+from enum import Enum
+from types import MappingProxyType
+from typing import Iterable, Literal, get_args
+
+from .local_admin import local_hint
+
+
+Kit = Literal["annotation", "preprocess_recipe", "regression", "admin", "experiment", "results", "inference"]
+Scope = Literal["public", "global", "discovery", "cube", "batch", "nested", "run", "modeling_read", "modeling_write"]
+KIT_NAMES = get_args(Kit)
+EXPERIMENT_KITS = ("experiment", "results", "inference")
+ENABLE_KIT = "tools.enable_kit"
+
+# Historical registrations removed by register_current. Never grant access by prefix.
+RETIRED_NAMES = frozenset({
+    "annotations.draft_confirm", "training_mat.export", "preprocess.run", "preprocess.compare",
+    "preprocess.run_default", "preprocess.run_batch", "preprocess.recipe_version_add",
+    "preprocess.draft_confirm", "preprocess.draft_execute", "modeling.preflight", "modeling.classify",
+    "workspace.classify", "labels.tree_preview", "labels.tree_apply", "annotations.ensure_labels",
+    "labels.create", "labels.update", "labels.delete", "labels.merge", "labels.samples",
+})
+RETIRED_PREFIXES = ("versions.", "training_sets.")
+
+
+def is_retired(name: str) -> bool:
+    if name.startswith("sa_"):
+        name = name[3:].replace("__", ".")
+    return name in RETIRED_NAMES or name.startswith(RETIRED_PREFIXES)
+
+
+class Effect(str, Enum):
+    READ = "read"
+    GUIDE = "guide"
+    WRITE = "write"
+    CONTROL = "control"
+
+    @property
+    def writes(self):
+        return self in (Effect.WRITE, Effect.CONTROL)
+
+
+Rule = Literal["read", "guide", "write", "task", "draft", "edit_recipe", "save_recipe"]
+
+
+@dataclass(frozen=True, slots=True)
+class DraftFact:
+    # A string is a persisted id. An integer refers to an earlier call's receipt.
+    target: str | int
+    source: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicy:
+    name: str
+    scope: Scope
+    count_as: Rule
+    kits: tuple[Kit, ...] = ()
+    core: Literal["standard", "focused"] | None = None
+    hidden: bool = False
+    numerical: bool = False
+    human_check: bool = False
+    # Preserve the narrower WORKSPACE_ADDITIONS compatibility view.
+    addition: bool = False
+
+    def effect(self, arguments, current: DraftFact | None = None) -> Effect:
+        """Use validated arguments only. Missing draft facts never imply reuse."""
+        if self.count_as == "task":
+            return Effect.READ if arguments["action"] in ("get", "events") else Effect.CONTROL
+        if self.count_as == "draft":
+            source = arguments.get("source_recipe_version_id")
+            if arguments.get("draft_id") or (
+                not arguments.get("new_plan") and current is not None
+                and (source is None or source == current.source)
+            ):
+                return Effect.READ
+            return Effect.WRITE
+        if self.count_as in ("edit_recipe", "save_recipe"):
+            return Effect.WRITE
+        return Effect(self.count_as)
+
+    def repeat_key(self, arguments):
+        # Do not count ignored optional fields or a provider call id as progress.
+        if self.count_as == "draft" and arguments.get("draft_id"):
+            return {"draft_id": arguments["draft_id"]}
+        if self.count_as == "task" and arguments["action"] != "events":
+            return {k: v for k, v in arguments.items() if k != "after"}
+        return arguments
+
+
+def index_policies(rows: Iterable[ToolPolicy]):
+    """Validate before indexing so duplicate declarations cannot overwrite one another."""
+    policies = {}
+    for row in rows:
+        name = row.name
+        if name in policies:
+            raise ValueError(f"duplicate tool policy: {name}")
+        if not name or local_hint(name) or is_retired(name):
+            raise ValueError(f"retired or invalid tool policy: {name}")
+        if row.scope not in get_args(Scope):
+            raise ValueError(f"invalid scope for {name}: {row.scope}")
+        if row.count_as not in get_args(Rule):
+            raise ValueError(f"invalid accounting rule for {name}")
+        if not isinstance(row.kits, tuple) or any(kit not in KIT_NAMES for kit in row.kits):
+            raise ValueError(f"invalid kit for {name}: {row.kits}")
+        if len(set(row.kits)) != len(row.kits):
+            raise ValueError(f"duplicate kit for {name}")
+        if any(type(flag) is not bool for flag in (row.hidden, row.numerical, row.human_check, row.addition)):
+            raise ValueError(f"invalid policy flag for {name}")
+        if row.core not in (None, "standard", "focused") or (row.hidden and row.core):
+            raise ValueError(f"invalid core visibility for {name}")
+        if not (row.hidden or row.core or row.kits):
+            raise ValueError(f"visible tool has no kit or core membership: {name}")
+        policies[name] = row
+    return MappingProxyType(policies)
+
+
+# Each declaration is independent of the lifetime of any particular app.
+V2_POLICIES = index_policies((
+    # Core
+    ToolPolicy("datasets.describe", "cube", "read", core="focused"),
+    ToolPolicy("datasets.list", "discovery", "read", ("experiment",), core="standard"),
+    ToolPolicy("datasets.resolve", "discovery", "read", ("experiment",), core="standard"),
+    ToolPolicy(ENABLE_KIT, "public", "read", core="focused"),
+    ToolPolicy("workspace.current", "global", "read", core="focused"),
+
+    # Shared display
+    ToolPolicy("ui.show", "public", "read", ("annotation", "preprocess_recipe", "regression"), addition=True),
+
+    # admin
+    ToolPolicy("datasets.delete_preview", "global", "read", ("admin",), addition=True),
+    ToolPolicy("datasets.import", "global", "write", ("admin",), addition=True),
+    ToolPolicy("projects.paths_get", "public", "read", ("admin",)),
+    ToolPolicy("settings.llm_get", "public", "read", ("admin",)),
+    ToolPolicy("sources.list", "public", "read", ("admin",), addition=True),
+    ToolPolicy("sources.scan", "public", "read", ("admin",), addition=True),
+
+    # annotation
+    ToolPolicy("annotations.apply_candidate", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.configure", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.context", "cube", "read", ("annotation",)),
+    ToolPolicy("annotations.draft_add_region", "cube", "write", ("annotation",), hidden=True),
+    ToolPolicy("annotations.draft_get", "cube", "read", ("annotation",)),
+    ToolPolicy("annotations.draft_select_candidates", "cube", "write", ("annotation",), hidden=True),
+    ToolPolicy("annotations.edit_region", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.mark_region", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.open", "cube", "write", ("annotation",), addition=True),
+    ToolPolicy("annotations.prepare", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.prepare_batch", "batch", "write", ("annotation",)),
+    ToolPolicy("annotations.propose", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.reject_candidate", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.review", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.set_background", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.status_batch", "nested", "read", ("annotation",)),
+    ToolPolicy("annotations.task", "public", "task", ("annotation",)),
+    ToolPolicy("annotations.undo", "cube", "write", ("annotation",)),
+    ToolPolicy("workspace.save_annotation", "cube", "guide", ("annotation",)),
+
+    # preprocess_recipe
+    ToolPolicy("preprocess.draft_get", "public", "draft", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.draft_save", "public", "save_recipe", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.draft_update", "public", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.operators", "public", "read", ("experiment", "preprocess_recipe")),
+    ToolPolicy("preprocess.recipe_create", "public", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.recipe_delete", "public", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.recipe_ensure", "public", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.recipe_restore", "public", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.recipe_select", "public", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.recipes", "public", "read", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.run_export", "run", "write", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.run_get", "run", "read", ("preprocess_recipe",)),
+    ToolPolicy("preprocess.runs", "global", "read", ("preprocess_recipe",)),
+    ToolPolicy("workspace.preprocess", "global", "write", ("preprocess_recipe",)),
+    ToolPolicy("workspace.recipe_edit", "public", "edit_recipe", ("preprocess_recipe",)),
+
+    # regression
+    ToolPolicy("labels.continuous_create", "public", "write", ("regression",)),
+    ToolPolicy("modeling.classification_infer", "modeling_write", "write", ("regression",), hidden=True, numerical=True),
+    ToolPolicy("modeling.classification_result", "modeling_read", "read", ("regression",), hidden=True),
+    ToolPolicy("modeling.classification_task", "modeling_write", "task", ("regression",), hidden=True),
+    ToolPolicy("modeling.coefficients", "modeling_read", "read", ("regression",)),
+    ToolPolicy("modeling.infer", "modeling_write", "write", ("regression",), numerical=True),
+    ToolPolicy("modeling.inference", "modeling_read", "read", ("regression",)),
+    ToolPolicy("modeling.metrics", "modeling_read", "read", ("regression",)),
+    ToolPolicy("modeling.register", "modeling_write", "write", ("regression",)),
+    ToolPolicy("modeling.registry", "modeling_read", "read", ("regression",)),
+    ToolPolicy("modeling.regress", "global", "write", ("regression",), numerical=True),
+    ToolPolicy("modeling.regression_plan_execute", "global", "write", ("regression",), numerical=True),
+    ToolPolicy("modeling.regression_plan_get", "global", "read", ("regression",)),
+    ToolPolicy("modeling.regression_plan_review", "global", "write", ("regression",)),
+    ToolPolicy("modeling.regression_plan_update", "global", "write", ("regression",)),
+    ToolPolicy("modeling.run", "modeling_read", "read", ("regression",)),
+    ToolPolicy("modeling.runs", "modeling_read", "read", ("regression",)),
+    ToolPolicy("modeling.set_stage", "modeling_write", "write", ("regression",)),
+    ToolPolicy("modeling.target_set", "cube", "write", ("regression",)),
+    ToolPolicy("modeling.targets", "public", "read", ("regression",)),
+    ToolPolicy("modeling.targets_import", "global", "write", ("regression",)),
+    ToolPolicy("modeling.training_task", "modeling_read", "task", ("regression",)),
+
+    # experiment
+    ToolPolicy("experiments.session_summary", "global", "read", ("experiment", "inference", "results")),
+    ToolPolicy("experiments.archive_split", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.csv_import_draft", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.csv_probe", "global", "read", ("experiment",)),
+    ToolPolicy("experiments.csv_split", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.csv_training_prepare", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.data_profile", "global", "read", ("experiment",)),
+    ToolPolicy("experiments.draft_cancel", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.draft_get", "global", "read", ("experiment",)),
+    ToolPolicy("experiments.draft_resume", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.draft_update", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.group_split_preview", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.history_list", "global", "read", ("experiment", "inference", "results")),
+    ToolPolicy("experiments.input_inspect", "global", "read", ("experiment",)),
+    ToolPolicy("experiments.paired_training_prepare", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.pairing_preview", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.sampling_draft", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.study_adopt", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.study_cancel", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.study_prepare", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.study_result", "global", "read", ("experiment",)),
+    ToolPolicy("experiments.tables_list", "global", "read", ("experiment", "inference")),
+    ToolPolicy("experiments.workspace_split", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.workspace_training_prepare", "global", "write", ("experiment",)),
+
+    # results
+    ToolPolicy("experiments.explain_result", "global", "read", ("results",)),
+    ToolPolicy("experiments.history_compare", "global", "read", ("results",)),
+    ToolPolicy("experiments.history_select", "global", "read", ("results",)),
+    ToolPolicy("experiments.sample_evaluation_get", "global", "read", ("results",)),
+    ToolPolicy("experiments.sample_evaluation_update", "global", "write", ("results",)),
+
+    # inference
+    ToolPolicy("experiments.inference_cancel", "global", "write", ("inference",)),
+    ToolPolicy("experiments.inference_get", "global", "read", ("inference",)),
+    ToolPolicy("experiments.inference_inspect", "global", "read", ("inference",)),
+    ToolPolicy("experiments.inference_update", "global", "write", ("inference",)),
+
+    # Hidden compatibility
+    ToolPolicy("workspace.preflight", "global", "write", hidden=True),
+))
+
+SCOPES = MappingProxyType({name: p.scope for name, p in V2_POLICIES.items()})
+CORE_TOOLS = frozenset(name for name, p in V2_POLICIES.items() if p.core)
+FOCUSED_CORE = frozenset(name for name, p in V2_POLICIES.items() if p.core == "focused")
+HIDDEN_NAMES = frozenset(name for name, p in V2_POLICIES.items() if p.hidden)
+# Static queries only. Dynamic calls and UI guidance have separate rules.
+READ_TOOLS = frozenset(name for name, p in V2_POLICIES.items() if p.count_as == "read")
+NUMERICAL_RUNS = frozenset(name for name, p in V2_POLICIES.items() if p.numerical)

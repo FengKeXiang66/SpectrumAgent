@@ -165,6 +165,8 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | {op:'annotation_task';id:string;task_id:string;action:'get'|'items'|'cancel'|'retry'|'prepare'|'focus'|'blur';after?:number;limit?:number;version?:number;request_id?:string;mode?:'failed'|'remaining';authorization_id?:string}
   | { op: 'check_batch_prepare'; id: string; dataset_version_id?: string }
   | { op: 'get_session'; id: string }
+  | { op: 'activate_session'; id: string }
+  | { op: 'automatic_progress'; id: string }
   | { op: 'list_sessions'; query: { kind: 'global'; limit: number; cursor?: string } }
   | { op: 'archive_session'; id: string }
   | { op: 'get_history'; id: string; before?: number; after?: number; limit?: number }
@@ -190,7 +192,30 @@ export type WorkflowState = {
   data_intake: {intake_id:string;stage:string;imported_count:number;ready_count:number;paired_count:number;missing_labels:string[]} | null;
   latest_experiment_id: string | null;
 };
+export type AutomaticProgress = {
+  job_ref:string; control_ref:string; scheme:string; description:string; operation:'start'|'retry'|'verify'|'resegment';
+  status:'queued'|'running'|'canceling'|'completed'|'failed'|'canceled'|'interrupted';
+  total:number; attempt:number; done:number; ready:number; empty:number; failed:number; pending:number;
+  protected:number; untouched:number; canceled:number; phase:string; errors:Record<string,number>; updated:string;
+};
+export type AnnotationCard = {
+  workbench?:{id:string;name:string}[];
+  kind:'labels'|'catalog'|'rounds'|'permission'|'freeze'|'reuse'|'mapping'|'automatic';
+  operation?:AutomaticProgress['operation']; independent?:boolean; blocked?:boolean; declared?:boolean; remaining_ms?:number;
+  total:number; title?:string; note?:string; lines?:string[]; issues?:string[]; classes?:string[];
+  review_ref?:string; samples?:string[]; rounds?:string[]; renew?:string[]; page?:number; more?:boolean; cube_id?:string; usable?:number;
+};
+export type AnnotationBrief = {
+  stage:string; imported:number; saved:number; remaining:number; label_count:number; labels:string[];
+  mapping_record:boolean; reference_authorized:boolean; round_selected:boolean;
+  selected:number|null; browsed:number|null; expired:boolean;
+  pending:string|null; card:string|null; last_confirmed:string|null;
+  task:Pick<AutomaticProgress,'status'|'operation'|'total'|'done'|'failed'|'empty'>|null;
+};
 export type SessionDetail = Availability & { workflow_state?: WorkflowState; project_id?:string; project_name?:string; id: string; title: string; created_at: string; updated_at: string; boot_id: string;
+  annotation_brief?:AnnotationBrief|null;
+  annotation_card?:AnnotationCard; automatic_task?:AutomaticProgress|null; mapping_paused?:boolean; current_intake?:import('./DataIntakeCard').DataIntake;
+  annotation_target_request?:string|null;
   annotation_flow?: {task_id:string;request_id?:string;cube_ids:string[];mode:'per_image'|'all';authorization_id:string};
   scope: { kind: 'global'; dataset_version_id: null; member_count: number };
   selected_cube_id: string | null; canvas_focus?: WorkspaceContext; selected_ordinal?: number | null; effective_tool_count: number; history_watermark: number;
@@ -303,6 +328,8 @@ export function agentClient(send: InvokeAgent = invoke) {
     deleteProject: (project_id:string,confirm_name:string,confirmation_token:string) => forward<{project_id:string;deleted:boolean;permanent?:boolean;current_project_id:string|null}>({op:'delete_project',project_id,confirm_name,confirmation_token}),
     createSession: (body: CreateSessionInput = {}) => forward<Session>(requests.createSession(body)),
     getSession: (id: string) => forward<SessionDetail>(requests.getSession(id)),
+    automaticProgress: (id:string) => forward<{automatic_task:AutomaticProgress|null}>({op:'automatic_progress',id}),
+    activateSession: (id: string) => forward<{session_id:string}>({op:'activate_session',id}),
     listSessions,
     latestSession: async () => (await listSessions({limit:1})).sessions[0]?.id ?? null,
     archiveSession: (id:string) => forward<{session_id:string; archived:boolean}>({op:'archive_session',id}),

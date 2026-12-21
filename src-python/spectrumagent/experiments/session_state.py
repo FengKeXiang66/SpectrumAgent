@@ -110,9 +110,30 @@ def record_task(db, state):
             (state['run_id'], state['model_id'], state['status'], state['owner_session_id']))
 
 
-def update_task(database, state):
+def update_task(database, state, *, claim=None, publish=None):
     with connect_database(database) as db:
-        record_task(db, state)
+        if claim is None:
+            record_task(db, state)
+            return
+        db.execute('BEGIN IMMEDIATE')
+        if not claim.matches('study', state):
+            return False
+        if state['status'] == 'running' and db.execute("""SELECT 1 FROM study_task
+                WHERE study_id=? AND session_id=? AND revision=? AND started_at=? AND status='running'""",
+                (claim.task_id, state['session_id'], claim.revision, claim.started_at)).fetchone():
+            if publish:
+                publish()
+            return True
+        changed = db.execute("""UPDATE study_task SET status=? WHERE study_id=? AND session_id=?
+            AND revision=? AND started_at=? AND status IN ('queued','running')
+            AND (? != 'succeeded' OR status='running')""",
+            (state['status'], claim.task_id, state['session_id'], claim.revision, claim.started_at, state['status']))
+        if changed.rowcount:
+            if publish:
+                publish()
+            if state.get('result_sha256') and projects.owned(db, 'study', claim.task_id):
+                claim.complete(db, state)
+        return bool(changed.rowcount)
 
 
 def restore_tasks(database, states):

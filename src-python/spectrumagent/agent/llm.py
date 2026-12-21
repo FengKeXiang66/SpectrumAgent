@@ -6,10 +6,12 @@ boundary. Tool/context construction belongs to 12.2, outside this module.
 """
 from abc import ABC, abstractmethod
 import asyncio
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import logging
 import math
 from pathlib import Path
 import re
@@ -21,9 +23,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from backend.database import connect_database
 from .open_access import OPEN_ACCESS
+from .egress import DENY_TEXT as _DENY_TEXT, blocked
 from spectrumagent.data import DataError
 from .migrations import SETTING_KEYS
 from .execution import RequestCancelled
+
+
+# HTTPX logs the complete provider URL at INFO. Keep the content-free llm_call
+# audit and leave logging for concurrent local HTTP clients unchanged.
+_model_request = ContextVar("spectrumagent_model_request", default=False)
+logging.getLogger("httpx").addFilter(lambda record: not _model_request.get())
 
 
 @dataclass(repr=False)
@@ -109,8 +118,8 @@ def write_settings(database: Path, settings: LLMSettings, *, permanent_root: Pat
     """Publish settings to the session DB and snapshot them to the permanent root.
 
     Persisting first keeps the same guarantee as the API key: a successful save
-    means the configuration really survives a restart. Every writer (settings
-    panel, the settings.llm_set tool, tests) goes through this single function.
+    means the configuration really survives a restart. The local settings API
+    uses this function for both panel and desktop command saves.
     """
     from . import settings_store
     root = permanent_root or settings_store.root_from_database(database)
@@ -178,9 +187,39 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-_DENY_TEXT = re.compile(r"[a-z]:|\\|/[^\s/]+|\.(?:img|hdr|mat)\b|\blabel_map\b", re.I)
-_NESTED_ARRAY = re.compile(r"\[\s*\[")
-_REASONING_FILE = re.compile(r"\b[^\s/\\]+\.(?:npz|img|hdr|mat|csv|xlsx|json|ya?ml)\b", re.I)
+def sensitive(value):
+    """Credentials are forbidden in the local journal as well as on the wire."""
+    return blocked(value, _credentials.key, paths=False, arrays=False)
+
+
+def sensitive_input(body):
+    # The desktop restart action calls its server-issued UUID "token".
+    # Inspect its value as a business reference, keeping the original action
+    # intact for request hashing, validation and the restart ownership check.
+    action = body.get("ui_action")
+    if isinstance(action, dict) and action.get("kind") == "inference_restart" and "token" in action:
+        action = dict(action)
+        token = action.pop("token")
+        return sensitive(token) or sensitive({**body, "ui_action": action})
+    return sensitive(body)
+
+
+_PRIVATE_MESSAGE = "消息含敏感信息或无法安全检查，请移除凭据后重试"
+
+
+def sensitive_error():
+    return "error", {"code": "EGRESS_BLOCKED", "detail": _PRIVATE_MESSAGE}
+
+
+def require_safe_record(value):
+    if sensitive(value):
+        raise LLMError("EGRESS_BLOCKED", "blocked", _PRIVATE_MESSAGE)
+
+
+def _egress_blocked(value):
+    return blocked(value, _credentials.key, request=isinstance(value, dict) and "messages" in value)
+
+
 ABSOLUTE_FRAGMENT = re.compile(r"""(?i)["“‘'](?:[a-z]:[\\/]|\\|/(?=\S))[^"”’'\r\n]+["”’']|"""
                                r"""(?:(?<![a-z0-9_])[a-z]:[\\/]|\\\\|(?<![\w:/])/(?=\S))[^\r\n，,。；;、！？!?]+""")
 
@@ -194,52 +233,24 @@ def _hide_user_paths(messages):
 
 
 def _redact_assistant_paths(messages):
-    """Remove whole assistant text: path markers cannot delimit the full path."""
-    if OPEN_ACCESS:
-        return messages
-    safe = []
-    for message in messages:
-        message = dict(message)
-        if message.get('role')=='assistant' and isinstance(message.get('content'),str):
-            # Closed public notations are prose, not a location. Never match
-            # a component inside an absolute/relative path or a filename.
-            edges=r'A-Za-z0-9_./\\:'
-            message['content']=re.sub(r'(?<!['+edges+r'])(?:PE|PET|PP)(?:/(?:PE|PET|PP))+(?!['+edges+r'])',
-                                      lambda match:match[0].replace('/','、'),message['content'])
-            message['content']=re.sub(r'(?<!['+edges+r'])(?:分割就绪|已核验|已核对|已完成|进度)\s*\d+/\d+(?!['+edges+r'])',
-                                      lambda match:match[0].replace('/','／'),message['content'])
+    return [
+        {**message, "content": "[路径已隐藏]"}
         if (message.get("role") == "assistant" and isinstance(message.get("content"), str)
-                and _DENY_TEXT.search(message["content"])):
-            message["content"] = "[路径已隐藏]"
-        safe.append(message)
-    return safe
-
-
-def _egress_blocked(value):
-    # Scan original strings so JSON's escaped newlines aren't mistaken for
-    # literal backslashes. Scan serialized context too, including stringified
-    # coordinate arrays, whitespace variants and tool arguments/schemas.
-    if OPEN_ACCESS:
-        return bool(_NESTED_ARRAY.search(_json(value)))
-    def forbidden(item):
-        if isinstance(item, str):
-            return bool(_DENY_TEXT.search(item))
-        if isinstance(item, dict):
-            return any(forbidden(k) or forbidden(v) for k, v in item.items())
-        if isinstance(item, list):
-            return any(forbidden(v) for v in item)
-        return False
-    return forbidden(value) or bool(_NESTED_ARRAY.search(_json(value)))
+            and _DENY_TEXT.search(message["content"])) else message
+        for message in messages
+    ]
 
 
 def redact_reasoning(text: str) -> str:
-    """Keep safe reasoning verbatim; keep the required field even after redaction."""
-    if _credentials.key:
-        text = text.replace(_credentials.key, "[密钥已隐藏]")
-    text = ABSOLUTE_FRAGMENT.sub("本地输入源", text)
-    if _DENY_TEXT.search(text) or _NESTED_ARRAY.search(text) or _REASONING_FILE.search(text):
-        return "[敏感内容已隐藏]"
-    return text
+    """Preserve the field required for tool replay, never partial secrets."""
+    return "[敏感内容已隐藏]" if _egress_blocked(text) else text
+
+
+def check_reply(result):
+    # Check the entire batch before resolving even the first tool or saving
+    # excerpts of invalid arguments. Reasoning has a separate, ephemeral path.
+    require_safe_record([result.content, result.finish_reason,
+                         [call.model_dump() for call in result.tool_calls]])
 
 
 def _parse_result(body):
@@ -261,6 +272,7 @@ def _parse_result(body):
 
 def validate_tool_response(result):
     """Never execute tool-looking prose or a truncated tool response."""
+    check_reply(result)
     if result.finish_reason in {"length", "max_tokens"}:
         raise LLMError("LLM_OUTPUT_TRUNCATED", "http_error", "模型输出达到长度上限，请提高输出上限后重试")
     if (re.search(r"<[^>]*(?:DSML|tool_calls?|invoke)\b", result.content or "", re.I)
@@ -271,7 +283,7 @@ def validate_tool_response(result):
 
 def _workflow_wire(messages, tools, available_names=()):
     """Use portable function names at the provider boundary, retain domain names locally."""
-    if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit', 'draft.propose'}
+    if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit', 'draft.propose', 'intake.discover','mapping.plan'}
                or tool['function']['name'].startswith('experiments.') for tool in tools or []):
         return messages, tools, {}
     def wire_name(name):
@@ -350,28 +362,34 @@ class OpenAICompatibleClient(LLMClient):
         started = perf_counter_ns()
         audit_id = str(uuid4())
         self.last_audit_id = audit_id
-        # Preserve raw array rejection even when assistant text is redacted.
-        nested = bool(_NESTED_ARRAY.search(_json({"messages": messages, "tools": tools})))
-        messages = _redact_assistant_paths(_hide_user_paths(messages))
-        audit_messages = [{key: value for key, value in message.items() if key != "reasoning_content"}
-                          for message in messages]
-        digest = sha256(_json(audit_messages).encode("utf-8")).hexdigest()
         settings = read_settings(self.database)
         actual_model = settings.model
         address = settings.base_url
-        names = [tool["function"]["name"] for tool in (tools or [])]
+        digest = sha256(b"[]").hexdigest()
+        names = []
+        key = _credentials.key
+        audit_model = "" if blocked(actual_model, key) else actual_model
         usage = None
         http_status, error_stage = None, None
         status, error = "http_error", "LLM_HTTP"
+        request_context = _model_request.set(True)
         try:
             if not settings.egress_enabled:
                 raise LLMError("LLM_EGRESS_DISABLED", "blocked")
-            if nested:
+            original = {"messages": messages, "tools": tools}
+            if blocked(original, key, paths=False, request=True):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
-            if _egress_blocked({"messages": messages, "tools": tools}):
+            messages = _redact_assistant_paths(_hide_user_paths(messages))
+            if blocked({"messages": messages, "tools": tools}, key, request=True):
                 raise LLMError("EGRESS_BLOCKED", "blocked")
+            names = [tool["function"]["name"] for tool in (tools or [])]
+            audit_messages = [{k: v for k, v in message.items() if k != "reasoning_content"}
+                              for message in messages]
+            digest = sha256(_json(audit_messages).encode("utf-8")).hexdigest()
             if not address or not actual_model:
                 raise LLMError("LLM_NOT_CONFIGURED", "http_error")
+            if blocked(address, key, paths=False, arrays=False):
+                raise LLMError("EGRESS_BLOCKED", "blocked")
             endpoint = address.rstrip("/") + "/chat/completions"
             wire_messages, wire_tools, reverse_names = _workflow_wire(messages, tools, available_names)
             payload = {"model": actual_model, "messages": wire_messages, "stream": stream}
@@ -383,12 +401,22 @@ class OpenAICompatibleClient(LLMClient):
                 payload["max_tokens"] = int(settings.max_tokens)
             if stream:
                 payload["stream_options"] = {"include_usage": True}
+            # Freeze one body for all transports. Inspect the exact JSON after
+            # name mapping, schema expansion and insertion of settings.
+            try:
+                body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+                unsafe = blocked(json.loads(body), key, request=True)
+            except (TypeError, ValueError, RecursionError, OverflowError):
+                unsafe = True
+            if unsafe:
+                raise LLMError("EGRESS_BLOCKED", "blocked")
             # Empty timeout is explicitly unconfigured, not an invented number.
             # A caller may supply a bounded default for its own probe request.
             timeout = (int(settings.timeout_ms) / 1000 if settings.timeout_ms != ""
                        else self.default_timeout)
-            key = _credentials.key
-            headers = {"Authorization": "Bearer " + key} if key else {}
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Authorization"] = "Bearer " + key
             if control is not None and not stream:
                 bounded_timeout = timeout if timeout is not None else 300
                 async def request():
@@ -396,7 +424,7 @@ class OpenAICompatibleClient(LLMClient):
                     async with httpx.AsyncClient(transport=self.transport, timeout=bounded_timeout, trust_env=False,
                                                  follow_redirects=False) as client:
                         response = await client.post(endpoint,
-                                                     json=payload, headers=headers)
+                                                     content=body, headers=headers)
                         http_status = response.status_code
                         response.raise_for_status()
                         return _parse_result(response.json())
@@ -407,7 +435,7 @@ class OpenAICompatibleClient(LLMClient):
                 with httpx.Client(transport=self.transport, timeout=timeout, trust_env=False,
                               follow_redirects=False) as client:
                     with client.stream("POST", endpoint,
-                                   json=payload, headers=headers) as response:
+                                   content=body, headers=headers) as response:
                         http_status = response.status_code
                         response.raise_for_status()
                         if stream:
@@ -417,6 +445,8 @@ class OpenAICompatibleClient(LLMClient):
                             result = _parse_result(response.json())
             result.tool_calls = [call.model_copy(update={"name": reverse_names.get(call.name, call.name)}) for call in result.tool_calls]
             validate_tool_response(result)
+            if result.reasoning_content is not None:
+                result.reasoning_content = redact_reasoning(result.reasoning_content)
             usage = result.usage
             status, error = "ok", None
             return result
@@ -425,36 +455,42 @@ class OpenAICompatibleClient(LLMClient):
             raise
         except TimeoutError:
             status, error, error_stage = 'transport_error', 'LLM_TRANSPORT', 'transport'
-            raise LLMError(error, status, '模型请求超时，请重试') from None
+            failure = LLMError(error, status, '模型请求超时，请重试')
         except LLMError as exc:
             status, error = exc.status, exc.code
-            error_stage = "protocol" if exc.code in {"LLM_TOOL_PROTOCOL", "LLM_OUTPUT_TRUNCATED"} else "configuration"
+            error_stage = ("protocol" if exc.code in {"LLM_TOOL_PROTOCOL", "LLM_OUTPUT_TRUNCATED"}
+                           else "response" if http_status is not None else "configuration")
             raise
         except httpx.TransportError:
             status, error = "transport_error", "LLM_TRANSPORT"
             error_stage = "transport"
-            raise LLMError(error, status) from None
+            failure = LLMError(error, status)
         except httpx.HTTPStatusError:
             status, error, error_stage = "http_error", "LLM_HTTP", "http"
             explanation = ("模型服务鉴权失败，请检查密钥" if http_status in {401, 403} else
                            "模型服务限流，请稍后重试" if http_status == 429 else
                            "模型服务暂时不可用" if http_status is not None and http_status >= 500 else
                            "模型服务拒绝请求，请检查模型与工具调用配置")
-            raise LLMError(error, status, f"{explanation}（HTTP {http_status}）") from None
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            failure = LLMError(error, status, f"{explanation}（HTTP {http_status}）")
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                RecursionError, OverflowError):
             # Never persist provider bodies, exception text, messages or headers.
             status, error = "http_error", "LLM_HTTP"
             error_stage = "response"
-            raise LLMError(error, status, "模型响应格式不符合工具调用接口，请检查服务兼容性") from None
+            failure = LLMError(error, status, "模型响应格式不符合工具调用接口，请检查服务兼容性")
         finally:
+            _model_request.reset(request_context)
             elapsed = (perf_counter_ns() - started) // 1_000_000
             with connect_database(self.database) as db:
                 db.execute("INSERT INTO llm_call "
                            "(id,session_id,model,prompt_sha256,tool_names,prompt_tokens,completion_tokens,"
                            "total_tokens,latency_ms,status,error,created_at,http_status,error_stage) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           (audit_id, self.session_id, actual_model, digest,
+                           (audit_id, self.session_id, audit_model, digest,
                             _json(names) if names else None,
                             usage.prompt_tokens if usage else None,
                             usage.completion_tokens if usage else None,
                             usage.total_tokens if usage else None,
                             elapsed, status, error, datetime.now(timezone.utc).isoformat(), http_status, error_stage))
+        # Raise outside the handler. Even "from None" retains the provider
+        # exception (and potentially its body or headers) in __context__.
+        raise failure

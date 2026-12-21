@@ -28,7 +28,10 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
       study_preview_id:'study',study_confirm:'确认探索性寻优',study_overview:'核对 Study 配置'}}};
     const cards=[{event:'done',data:{data_intake:intake,content:'已导入'}},
       {event:'user',data:{content:'发起寻优'}},study,{event:'clarify',data:{question:'请确认'}}];
-    const html=render({state:{...base.state,entries:cards}});
+    const historyOnly=render({state:{...base.state,entries:cards}});
+    assert.doesNotMatch(historyOnly,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
+    const html=render({state:{...base.state,entries:cards},activeSessionId:'chat',
+      active:{id:'chat',project_id:'project',current_intake:intake}});
     assert.match(html,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
     assert.match(html,/采样提取为轻数据（CSV \/ NPZ）/);
     assert.match(html,/<button class="draft-primary">确认探索性寻优<\/button>/);

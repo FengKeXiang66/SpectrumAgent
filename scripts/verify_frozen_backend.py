@@ -118,14 +118,19 @@ def verify_inference(request, chat, owner, model, header, experiment_folder):
 
 
 def verify_study(request, chat, owner, model):
-    preview, reply = chat(owner, f'基于此数据寻优 {model}')
+    # Match the archive and confirmation buttons. Free text goes through the
+    # model gateway, which is only configured for the parameter edit below.
+    preview, reply = chat(owner, dict(kind='study_from_archive', experiment_id=model))
     assert '确认寻优' in reply and preview.get('study_preview_id'), reply
     with tool_provider(request, 'experiment', 'experiments.study_prepare', lambda _: {
         'edit': True, 'folds': 2, 'components_min': 1, 'components_max': 2,
         'profiles': ['raw'], 'normalizations': ['none'],
     }):
-        chat(owner, '调整寻优，折数 2，潜变量 1-2；预处理候选：原谱；归一化候选：无')
-    identifier = chat(owner, '确认寻优')[0]['study_id']
+        edited, reply = chat(owner, '调整寻优，折数 2，潜变量 1-2；预处理候选：原谱；归一化候选：无')
+    assert edited.get('study_preview_id'), reply
+    task, reply = chat(owner, dict(kind='study_confirm', study_preview_id=edited['study_preview_id']))
+    assert task.get('study_id'), reply
+    identifier = task['study_id']
     url = f'{SESSIONS}/{owner}/studies/{identifier}'
     wait_for_task(request, url)
     report = request(url + '/result')

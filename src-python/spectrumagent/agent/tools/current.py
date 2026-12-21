@@ -3,6 +3,7 @@ from typing import Annotated
 from pydantic import Field
 from spectrumagent.data import DataError
 from spectrumagent.preprocess.current import CurrentWorkspace
+from ..tool_policy import is_retired
 from . import ToolInput, CubeArguments, check_run_error
 
 
@@ -31,12 +32,8 @@ class TrainCurrent(ToolInput):
 def register_current(registry, sessions, runner):
     # Remove executable historical tools too: old pinned conversations cannot
     # resurrect a version, freeze a set, or execute a stale confirmation.
-    obsolete = {'annotations.draft_confirm','training_mat.export','preprocess.run','preprocess.compare',
-                'preprocess.run_default','preprocess.run_batch','preprocess.recipe_version_add',
-                'preprocess.draft_confirm','preprocess.draft_execute','modeling.preflight','modeling.classify',
-                'workspace.classify', 'labels.tree_preview', 'labels.tree_apply'}
     for name in list(registry._tools):
-        if name in obsolete or name.startswith(('versions.', 'training_sets.')):
+        if is_retired(name):
             del registry._tools[name]
     # Descriptions of retained editing tools describe the current-state contract.
     for name, description in {

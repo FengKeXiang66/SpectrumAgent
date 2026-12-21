@@ -24,6 +24,7 @@ pub enum Seed {
 pub enum Geometry {
     Superpixels { superpixels: Vec<u32> },
     Polygon { polygon: Vec<[f64; 2]> },
+    Eraser { erase_runs: Vec<[u32; 3]>, revision: u64 },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -163,6 +164,7 @@ pub enum AnnotationRequest {
     DeleteLabel { label_id: String, #[serde(default)] confirm: bool, #[serde(default)] only_unused: bool },
     MergeLabels { body: Value },
     FolderContext { body: Value },
+    FolderMapping { body: Value },
     FolderUndo { body: Value },
     ImportTreePreview { body: Value },
     ImportTreeApply { body: Value },
@@ -180,6 +182,15 @@ struct MergeLabelsBody { source_id: String, target_id: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FolderContext { project_id: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MappingBody {
+    project_id: String, session_id: String, intake_id: String, action: String,
+    table: Option<String>, sheet: Option<String>, plan: Option<Value>,
+    page: Option<u32>, status: Option<String>, preview_token: Option<String>,
+    confirm_changes: Option<bool>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,7 +332,7 @@ impl AnnotationRequest {
             | Self::Current { id } => Some(id),
             Self::Projects {} | Self::Labels { .. } | Self::AddLabel { .. } | Self::Catalog {}
             | Self::PatchLabel { .. } | Self::DeleteLabel { .. } | Self::MergeLabels { .. }
-            | Self::FolderContext { .. } | Self::FolderUndo { .. } | Self::ImportTreePreview { .. } | Self::ImportTreeApply { .. }
+            | Self::FolderContext { .. } | Self::FolderMapping { .. } | Self::FolderUndo { .. } | Self::ImportTreePreview { .. } | Self::ImportTreeApply { .. }
             | Self::AssignSamples { .. } | Self::SampleLabels { .. } => {
                 None
             }
@@ -364,7 +375,12 @@ impl AnnotationRequest {
                         .into_iter()
                         .all(|v| v.is_none_or(|v| v.is_finite() && (-1.0..=1.0).contains(&v)))
             }
-            Self::Regions { geometry, .. } => match geometry {
+            Self::Regions { geometry, action, label_id, .. } => match geometry {
+                Geometry::Eraser { erase_runs, .. } => {
+                    matches!(action, Action::Erase) && label_id.is_none()
+                        && (1..=5000).contains(&erase_runs.len())
+                        && erase_runs.iter().all(|run| run[2] > 0)
+                }
                 Geometry::Superpixels { superpixels } => !superpixels.is_empty(),
                 Geometry::Polygon { polygon } => {
                     polygon.len() >= 3 && polygon.iter().flatten().all(|v| v.is_finite())
@@ -410,6 +426,22 @@ impl AnnotationRequest {
                 uuid(&b.source_id, "INVALID_LABEL_ID")?;
                 uuid(&b.target_id, "INVALID_LABEL_ID")?;
                 !b.source_id.eq_ignore_ascii_case(&b.target_id)
+            }
+            Self::FolderMapping { body } => {
+                let b: MappingBody = label_body(body)?;
+                uuid(&b.project_id, "INVALID_PROJECT_ID")?;
+                uuid(&b.session_id, "INVALID_SESSION_ID")?;
+                uuid(&b.intake_id, "INVALID_INTAKE_ID")?;
+                matches!(b.action.as_str(), "discover" | "suggest" | "preview" | "edit" | "apply")
+                    && (b.action != "edit" || b.preview_token.is_some())
+                    && b.table.as_ref().is_none_or(|s| s.is_empty() || hex_id(s, 24))
+                    && b.sheet.as_ref().is_none_or(|s| s.chars().count() <= 64)
+                    && b.status.as_ref().is_none_or(|s| s.len() <= 32)
+                    && b.page.unwrap_or(0) <= 100000
+                    && (b.action == "apply" || b.confirm_changes.is_none())
+                    && b.plan.as_ref().is_none_or(Value::is_object)
+                    && (b.action != "apply" || (b.plan.is_some() && b.preview_token.as_ref().is_some_and(|s|
+                        s.split_once('.').is_some_and(|(a,b)| hex_id(a,32) && hex_id(b,64)))))
             }
             Self::FolderContext { body } => {
                 let b: FolderContext = label_body(body)?;
@@ -538,6 +570,10 @@ impl AnnotationRequest {
                 url.set_path("/api/v1/labels/merge");
                 return Ok((url, Method::POST, Some(body.clone())));
             }
+            Self::FolderMapping { body } => {
+                url.set_path("/api/v1/labels/import-tree/mapping");
+                return Ok((url, Method::POST, Some(body.clone())));
+            }
             Self::FolderContext { body } | Self::FolderUndo { body } => {
                 url.set_path(if matches!(self, Self::FolderUndo { .. }) {
                     "/api/v1/labels/import-tree/undo"
@@ -618,7 +654,7 @@ fn save_timeout(request: &AnnotationRequest) -> Option<Duration> {
 pub fn forward(identity: &Handshake, request: &AnnotationRequest) -> Result<Value, ForwardError> {
     let (url, method, body) = request.destination(identity.port)?;
     let long_request = matches!(request, AnnotationRequest::SamView { .. } | AnnotationRequest::SamPredict { .. }
-        | AnnotationRequest::BandSelection { .. } | AnnotationRequest::SchemePreview { .. }
+        | AnnotationRequest::BandSelection { .. } | AnnotationRequest::SchemePreview { .. } | AnnotationRequest::FolderMapping { .. }
         | AnnotationRequest::AutoEvaluation { .. } | AnnotationRequest::AutoStandards { .. } | AnnotationRequest::AutoReferences { .. } | AnnotationRequest::ImportTreePreview { .. } | AnnotationRequest::ImportTreeApply { .. });
     let client = crate::http_client::shared(if long_request { "sam-local" } else { "domain-short" }, || Client::builder()
         .no_proxy()
@@ -1129,6 +1165,10 @@ mod tests {
                 json!({"op":"regions","id":ID,"geometry":{"superpixels":[1]},"action":"erase"}),
                 json!({"geometry":{"superpixels":[1]},"action":"erase"}),
             ),
+            (
+                json!({"op":"regions","id":ID,"geometry":{"erase_runs":[[1,2,3],[2,4,1]],"revision":7},"action":"erase"}),
+                json!({"geometry":{"erase_runs":[[1,2,3],[2,4,1]],"revision":7},"action":"erase"}),
+            ),
         ] {
             assert_eq!(parse_request(input)?.destination(4321)?.2, Some(expected));
         }
@@ -1373,6 +1413,8 @@ mod tests {
             json!({"op":"regions","id":ID,"geometry":{"superpixels":[]},"action":"erase"}),
             json!({"op":"regions","id":ID,"geometry":{"superpixels":[-1]},"action":"erase"}),
             json!({"op":"regions","id":ID,"geometry":{"polygon":[[0,0],[1,1]]},"action":"erase"}),
+            json!({"op":"regions","id":ID,"geometry":{"erase_runs":[[1,1,0]],"revision":1},"action":"erase"}),
+            json!({"op":"regions","id":ID,"geometry":{"erase_runs":[[1,1,1]],"revision":1},"action":"confirm"}),
             json!({"op":"regions","id":ID,"geometry":{"superpixels":[1]},"action":"automatic"}),
             json!({"op":"save","id":ID,"confirm":1}),
             json!({"op":"save","id":ID,"note":true}),

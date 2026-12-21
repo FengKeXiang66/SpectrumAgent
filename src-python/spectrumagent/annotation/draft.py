@@ -19,6 +19,8 @@ class Input(BaseModel):
 
 Nonempty = Annotated[str, Field(min_length=1)]
 Index = Annotated[int, Field(ge=0)]
+EraseRuns = Annotated[list[Annotated[list[Index], Field(min_length=3, max_length=3)]],
+                      Field(min_length=1, max_length=5000)]
 Coordinate = Annotated[int | float, Field(allow_inf_nan=False)]
 Vertex = Annotated[list[Coordinate], Field(min_length=2, max_length=2)]
 

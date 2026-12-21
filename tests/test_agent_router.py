@@ -25,7 +25,9 @@ def test_general_dialogue_prompt_distinguishes_local_experiment_from_canvas(prio
                                       '无需调用 sources.scan 或 datasets.import', '粘贴本地文件或目录路径',
                                       '「选择目录」', '「选择文件」', '脱敏为内部引用'))
     assert all(text in a for text in ('数据接入卡片', '尚未标注或已有标注', '不要求用户重做超像素', '不要在导入或查看数据时强制要求'))
-    assert all(text in b for text in ('未标注原图', '不能要求路径导入用户先去设置页', 'sources.scan 和 datasets.import', '超像素画布标注'))
+    assert all(text in b for text in ('未标注原图', '不能要求路径导入用户先去设置页', 'sources.scan 和 datasets.import',
+                                      '预览自动标注', '用户确认后启动', '仅在明确要求人工操作时提供画布入口'))
+    assert '超像素画布标注' in b
     assert '统一训练方案' in b and '按配方预处理并训练' not in b
     assert '不能据此要求路线 A 先登记' in consistency
     assert messages[0]['content']==version['system_prompt']

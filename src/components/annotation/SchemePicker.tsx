@@ -8,6 +8,7 @@ type Props = {
   ids: string[]; source: SchemeSource; refs: boolean; single: boolean; radius: number; minimum: number;
   active?: Scheme; previous?: Scheme; locked: boolean;
   open:boolean; setOpen(open:boolean):void;
+  purify?(): void;
   apply(value?: Scheme): void;
 };
 const key = (project: string) => 'spectrum.annotation.schemes.' + project;
@@ -139,7 +140,10 @@ export default function SchemePicker(props: Props) {
   const scope={project_id:project,cube_ids:ids,class_source:source,references_available:refs,
     single_object:directory && (draft?.recommended_single??single),edge_trim_radius:radius,min_pixels:minimum};
   const items=[...(catalog?.schemes??[]),...saved];
-  const last=previous?.steps[0].id==='spectral_index_threshold'?previous:undefined;
+  // Retired templates must not become the default via the previous batch.
+  // Explicitly saved copies remain available in the project's own list.
+  const last=previous?.steps[0].id==='spectral_index_threshold' &&
+    catalog?.schemes.some(s=>s.id===(previous.based_on??previous.id)) ? previous : undefined;
   const params=draft && indexParams(draft);
   const templateIssue=compatibility[items.findIndex(s=>s.id===draft?.id)]?.issues[0];
   function reset() {
@@ -249,20 +253,22 @@ export default function SchemePicker(props: Props) {
   return <div className="ap-picker">
     <div className="ap-picker-bar">
       <label className="ap-field"><span>轮廓方案</span>
-        <select aria-label="轮廓方案" disabled={locked || open} value={active?.id??'sam_default'}
+        <select aria-label="轮廓方案" disabled={locked || open} value={source==='folder_spectral'?'sam_purify':active?.id??'sam_default'}
           onChange={e=>{
             const key=e.target.value;
-            if(key==='sam_default')props.apply();
+            if(key==='sam_purify')props.purify?.();
+            else if(key==='sam_default')props.apply();
             else {
               const next=fromList(key);
               if(next)props.apply(withSource(next,source));
             }
           }}>
           <option value="sam_default">SAM 自动选区</option>
+          {directory && props.purify && <option value="sam_purify">SAM + 光谱提纯</option>}
           {options(active)}
         </select>
       </label>
-      <button type="button" disabled={!catalog || locked} onClick={begin}>{active?'调整与试运行':'试选光谱方案'}</button>
+      {source!=='folder_spectral' && <button type="button" disabled={!catalog || locked} onClick={begin}>{active?'调整与试运行':'试选光谱方案'}</button>}
     </div>
     {catalogError && <p role="alert">{catalogError} <button type="button" onClick={()=>setAttempt(n=>n+1)}>重新读取</button></p>}
     {!active && catalog && !catalog.sam_available && <small className="ap-caption">未检测到完整 SAM 环境，可选择光谱方案。</small>}

@@ -237,15 +237,34 @@ def assess(candidate, rec, possible_miss=False):
 
 
 def batch_safe(candidate):
+    material = candidate.get('material')
+    if material and (material.get('review_required') or material.get('status') != 'verified' or not material.get('batch_allowed')
+                     or not material.get('prefill_allowed') or not material.get('detected_id')
+                     or material['detected_id'] != material.get('expected_id')
+                     or material['detected_id'] != candidate['recommendation'].get('label_id')):
+        return False
     return (candidate['status'] == 'pending' and candidate.get('risk') == 'normal'
             and candidate.get('batch_allowed') is True and not candidate.get('overlap')
             and candidate['recommendation'].get('label_id') is not None
             and _reference_passed(candidate['recommendation']))
 
 
+def purification_origin(plan, binding, baseline, reference_id):
+    from .schemes import digest
+    from .purification import VERSION
+    return dict(model=None, model_id=None, mapping={}, reference_id=reference_id,
+                purification=digest([VERSION, plan, binding, baseline, reference_id]))
+
+
 def matches_source(job, candidate):
     """Bind all active sources, including an optional independent archive."""
     request = job['request']
+    from .schemes import purification
+    if purification(job.get('scheme')):
+        return (bool(job.get('folder_check') and job.get('scheme_input'))
+                and not candidate.get('parent_ref') and not request.get('model_id')
+                and candidate.get('origin') == purification_origin(
+                    job['scheme'], job['scheme_input'], job['baseline'], request.get('reference_id')))
     if request.get('reference_id'):
         return (not candidate.get('parent_ref') and candidate.get('origin') == dict(
             reference_id=request['reference_id'], model=job['model'], model_id=request.get('model_id'),

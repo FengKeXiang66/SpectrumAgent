@@ -16,12 +16,12 @@ function initializer(name){
   }
   visit(source);assert.ok(found,`Missing production value: ${name}`);return found;
 }
-const actual=ts.transpileModule(['activate','chooseTool','toggleAdjustment'].map(name=>'const '+name+'='+initializer(name)+';').join('\n'),{
+const actual=ts.transpileModule(['pendingSelection','activate','chooseTool','toggleAdjustment'].map(name=>'const '+name+'='+initializer(name)+';').join('\n'),{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 function workbench({mode='automatic',busy=false,unfinished=null}={}){
   return new Function('modeTools','mode','busy','unfinished',`
     let tab=mode, availableTools=modeTools(mode), tool=modeTools(mode)[0]??'diffuse';
-    const busyRef={current:busy},draft=unfinished;
+    const busyRef={current:busy},draft=unfinished,selectingBand=false;
   let editingRegions=false,adjusting=mode!=='automatic',inReview=false;
   const setEditingRegions=value=>{editingRegions=value;};
     let prompt='point',reviewOpen=true,inspection='point',selectedKey='old-candidate',lastGestureRef='old-gesture';const errors=[];
@@ -68,7 +68,7 @@ test('review stays automatic until adjustment, including blank images and guarde
   assert.equal(ui.state.tab,'automatic');
   const incomplete=workbench({mode:'manual',unfinished:{polygon:[[1,1],[3,3],[3,1]]}});
   incomplete.toggle(false); assert.equal(incomplete.open,true);
-  assert.match(incomplete.errors.join(' '),/确认或清除/);
+  assert.match(incomplete.errors.join(' '),/确认或取消未确认选区/);
 });
 
 test('direct switching leaves inspection and clears transient selections',()=>{
@@ -98,7 +98,7 @@ test('busy writes and unfinished regions block tool switches including shortcuts
     const ui=workbench(options),before=ui.state;
     ui.activate('manual','polygon');ui.activate('superpixels');ui.chooseTool('erase');
     assert.deepEqual(ui.state,before);
-    if(options.unfinished)assert.match(ui.errors.join(' '),/确认或清除未确认选区/);
+    if(options.unfinished)assert.match(ui.errors.join(' '),/确认或取消未确认选区/);
   }
 });
 

@@ -16,7 +16,8 @@ from spectrumagent import projects
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
-from .confirmation import command as confirmation_command
+from .admission import Submission, TaskClaim
+from .confirmation import UNBOUND, command as confirmation_command, matches
 from .session_state import candidate_count, record_task, restore_tasks, update_task
 from .classifiers import MODEL_NAMES, SVM_MAX_ITER, fit_estimator, make_estimator, responses_for, svm_convergence_warning
 from .inputs import check_sources, load_input, sha256
@@ -913,38 +914,55 @@ class StudyService:
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
                          'study_sampling':sampling, 'task_type':config.task_type}) if structured else reply
 
-    def submit(self, owner, turn, content):
+    def submit(self, owner, turn, content, *, confirmation=UNBOUND):
+        from .conversation import CONFIRM as train_confirm
+        from .inference_dialogue import CONFIRM as infer_confirm
         match = CONFIRM.fullmatch(content.strip())
-        return self._submit(owner, turn, exploratory=bool(match and match['exploratory']))
+        if not match and not (train_confirm.fullmatch(content.strip()) and infer_confirm.fullmatch(content.strip())):
+            raise DataError('STUDY_CONFIRMATION_REQUIRED', '请单独确认当前寻优方案')
+        return self._submit(owner, turn, command=match, confirmation=confirmation)
 
-    def submit_action(self, owner, turn, preview_id):
-        return self._submit(owner, turn, preview_id=preview_id)
+    def submit_action(self, owner, turn, preview_id, *, confirmation=UNBOUND):
+        if not preview_id:
+            raise DataError('STUDY_CONFIRMATION_REQUIRED', '请先审阅当前寻优方案')
+        return self._submit(owner, turn, preview_id=preview_id, confirmation=confirmation)
 
-    def _submit(self, owner, turn, *, exploratory=False, preview_id=None):
-        from spectrumagent.agent.step_plan import validate_operation
-        validate_operation(self.dialogue.database, owner, 'study')
+    def _submit(self, owner, turn, *, command=None, preview_id=None, confirmation=UNBOUND):
+        def review(db, submission):
+            submission.check_session(db)
+            draft = self._draft(owner, db)
+            target = self.dialogue.confirmation(owner, 'study', db)
+            current = self.dialogue._read(owner, db)
+            if (confirmation is UNBOUND and submission.request is not None
+                    or not matches(db, self.dialogue, owner, confirmation, target)
+                    or not draft or not current or target != ('study', draft['revision'], draft['id'])
+                    or draft['revision'] != current['revision'] or draft['turn'] == turn
+                    or current['run_status'] != 'idle'
+                    or preview_id is not None and draft['id'] != preview_id
+                    or db.execute('SELECT 1 FROM study_task WHERE study_id=?', (draft['id'],)).fetchone()):
+                raise DataError('STUDY_CONFIRMATION_REQUIRED', '请先审阅当前寻优方案')
+            submission.check_step(db)
+            exploratory = command and command['exploratory']
+            definition = draft['config'].get('sample_evaluation')
+            if (draft['grouping'] == 'exploratory' or draft['grouping'] == 'image'
+                    and (not definition or definition['mode'] == 'MIXED')) and not (exploratory or preview_id is not None):
+                raise DataError('STUDY_CONFIRMATION_REQUIRED','此方案使用探索性分组或分层，请单独回复“确认探索性寻优”')
+            # The preview already owns its study ID. Never register it here.
+            projects.require(db, 'study', draft['id'])
+            return draft, current
+
         with self.lock:
+            with connect_database(self.dialogue.database) as db:
+                db.execute('BEGIN')
+                submission = Submission.capture(db, owner, 'study')
+                draft, current = review(db, submission)
+            identifier = draft['id']
             self.service.acquire_compute()
             try:
                 with connect_database(self.dialogue.database) as db:
                     db.execute('BEGIN IMMEDIATE')
-                    projects.require(db, 'session', owner)
-                    draft = db.execute('SELECT document FROM study_draft WHERE session_id=?',(owner,)).fetchone()
-                    draft = json.loads(draft[0]) if draft else None
-                    target = self.dialogue.confirmation(owner, 'study', db)
-                    current = self.dialogue._read(owner, db)
-                    if (not draft or not current or target != ('study',draft['revision'],draft['id'])
-                            or draft['revision'] != current['revision'] or draft['turn']==turn
-                            or preview_id is not None and draft['id'] != preview_id):
-                        raise DataError('STUDY_CONFIRMATION_REQUIRED','请先审阅当前寻优方案')
-                    definition=draft['config'].get('sample_evaluation')
-                    if (draft['grouping']=='exploratory' or draft['grouping']=='image' and (not definition or definition['mode']=='MIXED')) and not (exploratory or preview_id is not None):
-                        raise DataError('STUDY_CONFIRMATION_REQUIRED','此方案使用探索性分组或分层，请单独回复“确认探索性寻优”')
-                    identifier = draft['id']
-                    # Ownership was committed with the reviewed draft. Do not
-                    # claim an arbitrary unindexed ID during confirmation.
-                    projects.require(db, 'study', identifier)
-                    projects.register(db, 'study', identifier)
+                    if review(db, submission) != (draft, current):
+                        raise DataError('EXPERIMENT_DRAFT_CONFLICT', '寻优方案已变化，请重新核对。')
                     folder = self.folder(identifier)
                     guard.mkdir(folder,parents=True)
                     state = dict(study_id=identifier,session_id=owner,status='queued',phase='checking',
@@ -959,21 +977,22 @@ class StudyService:
                 event = Event()
                 self.active[identifier] = (owner,event)
                 try:
-                    Thread(target=project_worker(self.run),args=(draft,state,event),daemon=True).start()
+                    claim = TaskClaim(submission, identifier, draft['revision'], state['started_at'])
+                    with projects.bind(submission.project):
+                        Thread(target=project_worker(self.run), args=(draft, state, event, claim, folder), daemon=True).start()
                 except Exception:
                     self.active.pop(identifier,None)
                     state.update(status='failed', finished_at=time(), error='寻优任务启动失败')
                     write_json(folder/'status.json',state)
                     update_task(self.dialogue.database, state)
                     raise
-            except Exception:
+            except BaseException:  # RequestCancelled also releases this reservation.
                 self.service.lock.release()
                 raise
-        return state
+        return dict(state)
 
-    def run(self, draft, state, cancelled):
+    def run(self, draft, state, cancelled, claim, folder):
         identifier = state['study_id']
-        folder = self.folder(identifier)
         last_write = None
 
         def progress(**changes):
@@ -982,12 +1001,13 @@ class StudyService:
                 raise DataError('STUDY_CANCELLED','寻优已在安全边界取消')
             if changes:
                 phase_changed = changes.get('phase',state['phase']) != state['phase']
-                if state['status'] == 'queued':
-                    update_task(self.dialogue.database, {**state, 'status': 'running'})
                 state.update(status='running',**changes)
                 now = monotonic()
                 if phase_changed or last_write is None or now-last_write >= .25:
-                    write_json(folder/'status.json',state)
+                    # A startup recovery may already have closed the row.
+                    if not update_task(self.dialogue.database, state, claim=claim,
+                                       publish=lambda: write_json(folder/'status.json', state)):
+                        raise DataError('STUDY_INTERRUPTED', '原寻优任务已中断')
                     last_write = now
 
         try:
@@ -1028,10 +1048,16 @@ class StudyService:
         finally:
             try:
                 state['finished_at'] = time()
-                try:
-                    update_task(self.dialogue.database, state)
-                finally:
-                    write_json(folder/'status.json',state)
+                with self.lock:
+                    try:
+                        update_task(self.dialogue.database, state, claim=claim,
+                                    publish=lambda: write_json(folder/'status.json', state))
+                    except Exception:
+                        # Uncertain publication cannot release a step. Preserve a
+                        # queryable interruption if the status store recovers.
+                        state.update(status='interrupted', error='寻优结果发布中断，请核对原任务')
+                        if update_task(self.dialogue.database, state, claim=claim):
+                            write_json(folder/'status.json', state)
             finally:
                 with self.lock:
                     self.active.pop(identifier,None)
@@ -1039,7 +1065,8 @@ class StudyService:
 
     def status(self, owner, identifier):
         try:
-            state = read_json(self.folder(identifier)/'status.json')
+            with self.lock:
+                state = read_json(self.folder(identifier)/'status.json')
         except FileNotFoundError:
             state = None
         if not state or state['session_id'] != owner:

@@ -11,8 +11,10 @@ from uuid import uuid4
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer
-from .llm import LLMClient, OpenAICompatibleClient, _json, redact_reasoning
+from .llm import (LLMClient, OpenAICompatibleClient, _json, redact_reasoning,
+                  require_safe_record, sensitive, sensitive_input, sensitive_error)
 from .skill import _write, active_skill
+from .local_admin import local_hint, private_history, require_agent_access
 from .conversation import model_tool_content
 from . import context as memory
 from .execution import RequestCancelled, numerical_confirmation
@@ -24,6 +26,17 @@ RAW_BYTES = 4 * 1024  # TASK-07 §3 rejected-arguments excerpt limit.
 # TASK-07b R3: session-level opt-in to skip all confirmation gates.
 _AUTO_CONFIRM_ON = ("自动执行", "自动帮我执行", "无需确认", "不用确认", "跳过确认")
 _AUTO_CONFIRM_OFF = ("恢复确认", "需要确认", "不要自动", "停止自动", "取消自动")
+
+_APPROVE = re.compile(r"(?:请)?(?:批准(?:执行)?|同意(?:执行)?|确认(?:保存|执行)?|继续(?:执行)?|保存(?:这一版)?|可以(?:执行)?|好(?:的)?|是)")
+_REJECT = re.compile(r"(?:请)?(?:拒绝|取消|不同意|不批准|停止|不要(?:执行|保存)?|先别(?:执行|保存))")
+
+
+def _choose_card(draft=None):
+    response = dict(question='无法确定你要处理哪一项。请在对应卡片上选择确认或拒绝，或明确指定训练、推理或寻优方案。未执行任何操作。',
+                    request_status='finished', reply_status='needs_input', task_result='needs_input')
+    if draft is not None:
+        response['draft'] = draft
+    yield 'clarify', response
 
 
 def _auto_confirm_directive(content):
@@ -64,7 +77,7 @@ def _failure(code, detail, status=400):
 def install_guards(db):
     for table, columns in (
         ("agent_session", "id,created_at"),
-        ("agent_round", "id,session_id,seq,user_message,calls_json,created_at,turn_id"),
+        ("agent_round", "id,session_id,seq,user_message,calls_json,created_at,turn_id,draft_bindings_json"),
         ("agent_step", "id,session_id,round_id,seq,tool,arguments_json,created_at,tool_call_id"),
         ("agent_plan_action", "id,session_id,round_id,action,seq_ref,reason,created_at"),
     ):
@@ -179,13 +192,15 @@ class AgentStore:
         return json.loads(self.session(session_id)["context_json"])
 
     def save_context(self, session_id, context):
+        require_safe_record(context)
         value = _json(context)
-        if len(value.encode("utf-8")) > 65536:
+        if len(value.encode("utf-8")) > memory.CONTEXT_BYTES:
             raise _failure("AGENT_CONTEXT_LIMIT", "任务上下文过大，请缩小数据范围")
         with connect_database(self.database) as db, _write(db):
             db.execute("UPDATE agent_session SET context_json=? WHERE id=?", (value, session_id))
 
     def save_answer(self, round_id, content):
+        require_safe_record(content)
         with connect_database(self.database) as db, _write(db):
             db.execute("UPDATE agent_round SET assistant_content=? WHERE id=? AND assistant_content IS NULL", (content, round_id))
 
@@ -225,6 +240,7 @@ class AgentStore:
         raise _failure("INVALID_REQUEST", "确认引用不存在或已处理")
 
     def pending(self, session_id):
+        """Legacy single-card display and busy flag. Never selects an approval."""
         self.session(session_id)
         with connect_database(self.database) as db:
             rows = _rows(db, "SELECT * FROM agent_round WHERE session_id=? AND status IN ('human_check','plan_check') ORDER BY seq LIMIT 1", (session_id,))
@@ -233,13 +249,34 @@ class AgentStore:
             steps = _rows(db, "SELECT id FROM agent_step WHERE round_id=? AND status='human_check_pending' ORDER BY seq LIMIT 1", (rows[0]["id"],))
             return rows[0], steps[0]["id"] if steps else None
 
-    def new_round(self, session_id, content, calls, status="running", *, turn_id=None):
+    @staticmethod
+    def _check_confirmation_owner(db, session_id):
+        from spectrumagent import projects
+        if any(col[1] == 'project_id' for col in db.execute('PRAGMA table_info(agent_session)')):
+            projects.require(db, 'session', session_id)
+            if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (session_id,)).fetchone():
+                raise _failure('SESSION_ARCHIVED', '会话已从列表移除', 404)
+
+    def pending_candidates(self, session_id, db=None):
+        """Keep blocked cards visible to disambiguation, including incomplete legacy rows."""
+        if db is None:
+            with connect_database(self.database) as connection:
+                return self.pending_candidates(session_id, connection)
+        self._check_confirmation_owner(db, session_id)
+        return _rows(db, """SELECT r.id, r.status, s.id AS check_id, s.tool, s.arguments_json
+            FROM agent_round r LEFT JOIN agent_step s ON r.status='human_check'
+                AND s.session_id=r.session_id AND s.round_id=r.id AND s.status='human_check_pending'
+            WHERE r.session_id=? AND r.status IN ('plan_check','human_check')""", (session_id,))
+
+    def new_round(self, session_id, content, calls, status="running", *, turn_id=None, draft_bindings=None):
+        require_safe_record([content, calls])
         with connect_database(self.database) as db, _write(db):
             self._require_idle(db, session_id)
             identifier, timestamp = str(uuid4()), _now()
             seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM agent_round WHERE session_id=?", (session_id,)).fetchone()[0]
-            db.execute("INSERT INTO agent_round (id,session_id,seq,user_message,calls_json,status,created_at,turn_id) VALUES (?,?,?,?,?,?,?,?)",
-                       (identifier, session_id, seq, content, _json(calls), status, timestamp, turn_id or identifier))
+            db.execute("INSERT INTO agent_round (id,session_id,seq,user_message,calls_json,status,created_at,turn_id,draft_bindings_json) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (identifier, session_id, seq, content, _json(calls), status, timestamp, turn_id or identifier,
+                        _json(draft_bindings) if draft_bindings else None))
             if content and db.execute("SELECT title FROM agent_session WHERE id=?", (session_id,)).fetchone()[0] == "":
                 db.execute("UPDATE agent_session SET title=? WHERE id=?", (' '.join(content.split())[:40], session_id))
             db.execute("UPDATE agent_session SET updated_at=? WHERE id=?", (timestamp, session_id))
@@ -250,13 +287,59 @@ class AgentStore:
             db.execute("UPDATE agent_round SET status=? WHERE id=?", (status, round_id))
             db.execute("UPDATE agent_session SET updated_at=? WHERE id=(SELECT session_id FROM agent_round WHERE id=?)", (_now(), round_id))
 
-    def _claim(self, round_id, status):
+    def _claim(self, round_id, status, *, session_id=None, check_id=None, guard=None, reject=False):
         with connect_database(self.database) as db, _write(db):
-            row = db.execute("SELECT session_id FROM agent_round WHERE id=? AND status=?", (round_id, status)).fetchone()
-            if not row:
+            row = db.execute("SELECT session_id,calls_json FROM agent_round WHERE id=? AND status=?", (round_id, status)).fetchone()
+            if not row or session_id is not None and row[0] != session_id:
                 raise _failure("INVALID_REQUEST", "确认已处理")
             self._require_idle(db, row[0])
+            if session_id is not None:
+                self._check_confirmation_owner(db, session_id)
+            if check_id is not None and not db.execute(
+                    "SELECT 1 FROM agent_step WHERE session_id=? AND round_id=? AND id=? AND status='human_check_pending'",
+                    (row[0], round_id, check_id)).fetchone():
+                raise _failure("INVALID_REQUEST", "人工确认已变化，请核对当前卡片")
+            if guard:
+                guard(db)
+            if not reject:
+                # Use the immutable original group, even after a skip or rollback.
+                require_agent_access(call['name'] for call in json.loads(row[1]))
             db.execute("UPDATE agent_round SET status='running' WHERE id=?", (round_id,))
+
+    def claim_confirmation(self, session_id, continuation, guard=None, *, reject=False):
+        row, pending = continuation
+        offset = 0
+
+        def verify(db):
+            nonlocal offset
+            if guard:
+                guard(db)
+            if pending and not reject:
+                # The resumed loop indexes the effective calls by completed steps.
+                # A stale/malformed slot must not confirm a different call.
+                calls, _ = self.effective_calls(row['id'], db)
+                steps = _rows(db, "SELECT * FROM agent_step WHERE session_id=? AND round_id=? AND status!='rejected' ORDER BY seq",
+                              (session_id, row['id']))
+                # Controller projections (e.g. a data profile card) are not native
+                # call slots. Keep legacy rows without ids paired by name and args.
+                names = {c['name'] for c in calls}
+                for step in steps:
+                    if step['tool_call_id'] is None and step['tool'] not in names:
+                        continue
+                    call = calls[offset] if offset < len(calls) else None
+                    if (not call or step['tool'] != call['name']
+                            or step['tool_call_id'] is not None and step['tool_call_id'] != call['id']
+                            or json.loads(step['arguments_json']) != call['arguments']
+                            or step['status'] != ('human_check_pending' if step['id'] == pending['id'] else 'ok')):
+                        raise _failure('INVALID_REQUEST', '确认对象已变化，请核对当前卡片')
+                    offset += 1
+                if not offset or any(steps[-1][key] != pending[key] for key in (
+                        'id', 'tool', 'tool_call_id', 'arguments_json')):
+                    raise _failure('INVALID_REQUEST', '确认对象已变化，请核对当前卡片')
+
+        self._claim(row['id'], 'human_check' if pending else 'plan_check', session_id=session_id,
+                    check_id=pending['id'] if pending else None, guard=verify, reject=reject)
+        return offset
 
     def claim(self, round_id):
         self._claim(round_id, "human_check")
@@ -265,15 +348,20 @@ class AgentStore:
         self._claim(round_id, "plan_check")
 
     def add_plan_action(self, round_, action, seq_ref, reason):
+        require_safe_record(reason)
         with connect_database(self.database) as db, _write(db):
             db.execute("INSERT INTO agent_plan_action (id,session_id,round_id,action,seq_ref,reason,created_at) VALUES (?,?,?,?,?,?,?)",
                        (str(uuid4()), round_["session_id"], round_["id"], action, seq_ref, reason, _now()))
 
-    def effective_calls(self, round_id):
-        with connect_database(self.database) as db:
-            calls = json.loads(db.execute("SELECT calls_json FROM agent_round WHERE id=?", (round_id,)).fetchone()[0])
-            actions = _rows(db, "SELECT * FROM agent_plan_action WHERE round_id=? ORDER BY rowid DESC LIMIT 1", (round_id,))
+    def effective_calls(self, round_id, db=None, *, plan=None):
+        if db is None:
+            with connect_database(self.database) as connection:
+                return self.effective_calls(round_id, connection, plan=plan)
+        calls = json.loads(db.execute("SELECT calls_json FROM agent_round WHERE id=?", (round_id,)).fetchone()[0])
+        actions = _rows(db, "SELECT * FROM agent_plan_action WHERE round_id=? ORDER BY rowid DESC LIMIT 1", (round_id,))
         action = actions[0] if actions else None
+        if plan and plan[0] in {"skip", "rollback", "reject"}:
+            action = {"action": plan[0], "seq_ref": plan[1]}
         start, stop = 0, len(calls)
         if action:
             if action["action"] == "reject":
@@ -293,6 +381,7 @@ class AgentStore:
                 db.execute("UPDATE agent_session SET updated_at=? WHERE id=(SELECT session_id FROM agent_round WHERE id=?)", (_now(), round_id))
 
     def add_step(self, round_, tool, arguments, status, summary, latency, *, tool_call_id=None):
+        require_safe_record([tool, arguments, summary, tool_call_id])
         with connect_database(self.database) as db, _write(db):
             seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM agent_step WHERE session_id=?", (round_["session_id"],)).fetchone()[0]
             identifier = str(uuid4())
@@ -307,6 +396,7 @@ class AgentStore:
             return _rows(db, "SELECT * FROM agent_step WHERE id=?", (identifier,))[0]
 
     def finish_step(self, step, status, summary, latency):
+        require_safe_record(summary)
         text = _json(summary)
         digest = None if status == "rejected" else sha256(text.encode("utf-8")).hexdigest()
         with connect_database(self.database) as db, _write(db):
@@ -335,44 +425,163 @@ class StateMachine:
         return any(tool["function"]["name"] == "annotations.prepare"
                    for tool in self.tools.snapshot())
 
+    def _short_target(self, db, text):
+        """A bare decision can only consume a unique, still-pending generic card."""
+        from . import step_plan
+        from spectrumagent.projects import current
+        sid = self.session_id
+        cards = self.store.pending_candidates(sid, db)
+        dialogue = getattr(self.tools, 'experiment_dialogue', None)
+        drafts = getattr(self.tools, 'clarification_drafts', None)
+        record = step_plan.read_in(db, sid)
+        domains = dialogue.confirmations(sid, db) if dialogue else []
+        advances = record and record['waiting'] and step_plan.NEXT.fullmatch(text)
+        if not cards and not (domains and advances):
+            return None
+        if (len(cards) != 1 or domains or advances or record and text.removeprefix('请') == '继续'
+                or drafts and drafts.active_slot(db, current(db), sid)):
+            raise _failure('CONFIRMATION_AMBIGUOUS', '请指定要处理的卡片')
+        card = cards[0]
+        if card['status'] == 'human_check' and not card['check_id']:
+            raise _failure('INVALID_REQUEST', '确认已失效')
+        # The regression form and a numerical check for that very review
+        # are two projections of one target.
+        if getattr(getattr(self.tools, 'base', self.tools), 'regression_plans', None):
+            review = db.execute("SELECT revision,digest FROM agent_regression_plan WHERE session_id=? AND status='reviewed'",
+                                (sid,)).fetchone()
+            if review and (card['tool'] != 'modeling.regression_plan_execute' or
+                           json.loads(card['arguments_json']) != dict(expected_revision=review[0], review_digest=review[1])):
+                raise _failure('CONFIRMATION_AMBIGUOUS', '请指定要处理的卡片')
+        return card['id'], card['check_id'], record
+
     def message(self, **kwargs):
+        if sensitive_input(kwargs):
+            return iter([sensitive_error()])
         from spectrumagent.projects import bind, session_project
         project = session_project(self.store.database, self.session_id)
         from . import step_plan
         dialogue = getattr(self.tools, 'experiment_dialogue', None)
+        selected = binding = None
+        if dialogue:
+            from spectrumagent.experiments import admission
+            with connect_database(self.store.database) as db:
+                selected = admission.desktop(db)
+                binding = admission.scope(db, self.session_id)
         busy = bool(self.store.pending(self.session_id) or dialogue and (dialogue.tasks.active(self.session_id) or dialogue.study.has_active(self.session_id)))
         with bind(project):
+            original = kwargs.get('content')
+            text = (original or '').strip().strip("。！! ")
+            approve = _APPROVE.fullmatch(text)
+            if ((approve or _REJECT.fullmatch(text)) and self._workflow_enabled()
+                    and all(v is None for k, v in kwargs.items() if k not in ('content', 'workspace'))):
+                self.store.preflight(self.session_id)
+                try:
+                    with connect_database(self.store.database) as db:
+                        db.execute('BEGIN')
+                        target = self._short_target(db, text)
+                except DataError as error:
+                    # Keep a visible configuration draft without granting a bare approval.
+                    if error.code == 'CONFIRMATION_AMBIGUOUS':
+                        from .clarification_flow import active
+                        service, draft = active(self)
+                        if draft is not None:
+                            return _choose_card(service.present(draft))
+                    return _choose_card()
+                if target:
+                    def guard(db):
+                        if self._short_target(db, text) != target:
+                            raise _failure('CONFIRMATION_AMBIGUOUS', '待确认对象已变化')
+
+                    rid, check, _ = target
+                    action = 'approve' if approve else 'reject'
+                    kwargs = dict(workspace=kwargs.get('workspace'), guard=guard)
+                    if check:
+                        kwargs.update(check_id=check, decision=action)
+                    else:
+                        kwargs.update(plan_id=rid, action=action, reason=None if approve else original)
             before = dialogue._read(self.session_id) if dialogue else None
+            from .annotation_dialogue import route as annotation_route
+            annotation = annotation_route(self,kwargs.get('content'))
             from .clarification_flow import active as active_configuration
             _, configuration = active_configuration(self)
-            content, record = ((kwargs.get('content'), None) if configuration else
+            content, record = ((kwargs.get('content'), None) if configuration or annotation is not None else
                                step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), busy))
+            if record and content and content != original:
+                from .router import confirmation_command
+                from .regression_plan import PREFIX
+                if confirmation_command(content) or content.startswith(PREFIX):
+                    # Releasing a stored instruction is not fresh user consent.
+                    return _choose_card()
+            admitted = step_plan.read(self.store.database, self.session_id) if configuration or annotation is not None else record
+            request = step_plan.StepRequest(
+                self.session_id, admitted, control=getattr(self, 'control', None),
+                project=project, desktop=selected, scope=binding,
+                check_id=kwargs.get('check_id') if kwargs.get('decision') == 'approve' else None)
+            rejected = kwargs.get('decision') == 'reject' or kwargs.get('action') == 'reject'
+            # Only original, independent composer turns may create annotation previews.
+            self.allow_annotation_planning = bool(
+                content and content == kwargs.get('content') and not record and not configuration
+                and not busy and not content.startswith('切换到普通对话：')
+                and getattr(self.tools, 'data_intake', None) and hasattr(self.tools, 'annotation_epoch'))
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
-            events = self._project_message(**kwargs)
+            if annotation is not None:
+                self.store.preflight(self.session_id)
+                events = annotation
+            else:
+                try:
+                    events = self._project_message(**kwargs)
+                except DataError as error:
+                    if error.code == 'LOCAL_ADMIN_REQUIRED':
+                        events = iter([('error', {'code': error.code, 'detail': error.payload.detail})])
+                    elif 'guard' in kwargs:
+                        return _choose_card()
+                    else:
+                        raise
         def stream():
+            receipt_only = False
             while True:
-                with bind(project):
+                with bind(project), request.bind():
                     try:
                         item = next(events)
                     except StopIteration:
                         return
-                if record and item[0] == 'clarify' and dialogue:
+                if sensitive(item[1]):
+                    events.close()
+                    yield sensitive_error()
+                    return
+                if record and item[0] == 'step':
+                    result = item[1].get('result_summary', {})
+                    if item[1].get('tool') in {'experiments.run', 'experiments.study'}:
+                        # Only the worker that claimed this task may release its step.
+                        receipt_only = True
+                    if (item[1].get('tool') == 'modeling.regress' and item[1].get('status') == 'ok'
+                            and result.get('status') == 'succeeded' and result.get('run_id')):
+                        request.completed_run = result['run_id']
+                    if result.get('regression_plan') and result.get('run_id'):
+                        # Replaying a previous run cannot complete a newly released step.
+                        receipt_only = result['run_id'] != request.completed_run
+                if record and item[0] == 'clarify' and dialogue and 'guard' not in kwargs:
                     text = record['document']['steps'][record['step']]
                     after = dialogue._read(self.session_id)
                     if (after and after['revision'] > (before or {}).get('revision',0)
                             and re.search(r'设为.*测试|只.*草稿|预处理设为|保存参数',text)):
                         item = ('done', {**item[1], 'content':item[1].get('question',item[1].get('content','')),
                                          'request_status':'finished','reply_status':'replied'})
-                if item[0] == 'done' and record:
-                    step_plan.wait(self.store.database, self.session_id, record)
+                if (item[0] == 'done' and record and not rejected and not receipt_only
+                        and item[1].get('reply_status') != 'needs_input'
+                        and (request.completed_run or not (step_plan.execution_step(record)
+                                                          or step_plan.requires_training(record)))
+                        and step_plan.wait(self.store.database, self.session_id, record)):
                     item = (item[0], {**item[1], 'content': item[1].get('content','')+f"\n\n当前第{record['step']+1}步的处理结果已报告。等待你确认后进入下一步。",
                                      'step_plan': dict(step=record['step']+1, total=len(record['document']['steps']), waiting=True, revision=record['revision'])})
                 yield item
         return stream()
 
-    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None):
+    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None, guard=None):
         def check_approval(row, check=None):
+            require_agent_access(call['name'] for call in json.loads(row["calls_json"]))
+            require_safe_record(row["calls_json"])
             service = getattr(self.tools, 'service', None)
             if service and service.pending_view((row, check)).get('blocked'):
                 raise _failure('PROJECT_RECONFIRM_REQUIRED', '原确认引用已失效，请拒绝旧操作后重新建立并审阅方案', 409)
@@ -399,7 +608,7 @@ class StateMachine:
                 raise _failure("INVALID_REQUEST", "计划动作不接受步骤引用")
             if action != "reject":
                 check_approval(continuation[0])
-            return self._dispatch(continuation=continuation, plan=(action, step_ref, reason))
+            return self._dispatch(continuation=continuation, plan=(action, step_ref, reason), guard=guard)
         if any(value is not None for value in (plan_id, action, step_ref, reason)):
             raise _failure("INVALID_REQUEST", "消息形态不合法")
         if content is not None and check_id is None and decision is None:
@@ -416,24 +625,12 @@ class StateMachine:
                 # approve an unrelated legacy execution card. Explicit card APIs retain
                 # their existing authorization/confirmation checks below.
                 return route(self, content, draft_service, draft)
-            if self._workflow_enabled():
-                pending = self.store.pending(self.session_id)
-                if pending:
-                    text = content.strip().strip("。！! ")
-                    approve = re.fullmatch(r"(?:请)?(?:批准(?:执行)?|同意(?:执行)?|确认(?:保存|执行)?|继续(?:执行)?|保存(?:这一版)?|可以(?:执行)?|好(?:的)?|是)", text)
-                    reject = re.fullmatch(r"(?:请)?(?:拒绝|取消|不同意|不批准|停止|不要(?:执行|保存)?|先别(?:执行|保存))", text)
-                    if approve or reject:
-                        row, pending_id = pending
-                        if row["status"] == "plan_check":
-                            return self.message(plan_id=row["id"], action="approve" if approve else "reject",
-                                                reason=None if approve else content)
-                        return self.message(check_id=pending_id, decision="approve" if approve else "reject")
             return self._dispatch(content=content, workspace=workspace)
         if content is None and check_id is not None and decision in {"approve", "reject"}:
             continuation = self.store.preflight(self.session_id, check_id)
             if decision == "approve":
                 check_approval(continuation[0], check_id)
-            return self._dispatch(continuation=continuation, decision=decision)
+            return self._dispatch(continuation=continuation, decision=decision, guard=guard)
         raise _failure("INVALID_REQUEST", "消息形态不合法")
 
     def _dispatch(self, **kwargs):
@@ -473,8 +670,12 @@ class StateMachine:
                         yield kind,payload
                 finally:
                     events.close()
+            if kwargs.get('content') and getattr(self, 'allow_annotation_planning', False):
+                from .annotation_planner import plan_or_delegate
+                return plan_or_delegate(self, kwargs['content'], with_reply_state)
             return with_reply_state()
         kwargs.pop("workspace", None)
+        kwargs.pop("guard", None)
         return self._generate(**kwargs)
 
     @staticmethod
@@ -492,9 +693,12 @@ class StateMachine:
 
     def _round_messages(self, round_, *, reasoning_content=None):
         calls, plan_summary = self.store.effective_calls(round_["id"])
-        remaining = self.store.steps(self.session_id, round_["id"])
+        remaining = [step for step in self.store.steps(self.session_id, round_["id"])
+                     if not private_history(step['tool'], json.loads(step['result_summary']))]
         pairs = []
         for call in calls:
+            if local_hint(call['name']):
+                continue
             step = next((step for step in remaining if step.get("tool_call_id") == call["id"]), None)
             if step is None:
                 # Legacy rows have no call id. Match name AND validated args;
@@ -558,6 +762,10 @@ class StateMachine:
                     'ENVI 原图与标注配对预览', '配对明细 ·', '未配对原图 ·', '配对异常 ·', '未生成新的配对预览。',
                     '中心取谱核验通过', '中心取谱核验未完成', '数据划分 ·','原图与标注目录用途')):
                 message['content'] = '本地配对信息已展示给用户。'
+            elif message['role'] == 'assistant' and '按范围排除 ' in text:
+                # Inference review lists local filenames and exclusion rules. Keep only
+                # the count for the model, preserving the original UI and journal.
+                message['content'] = re.sub(r'(?m)^(按范围排除 [0-9]+ 幅。)(?:\n• [^\n]*)+', r'\1', text)
             elif message['role'] == 'assistant' and '当前实验方案（修订' in text and '项目 CSV' in text:
                 message['content'] = '项目 CSV 训练方案已在本机展示，按当前草稿核对。'
             elif message['role'] == 'user' and PATHS.search(text):
@@ -571,6 +779,10 @@ class StateMachine:
         return messages
 
     def _chat(self, messages, tools, *, available_names=()):
+        # Injected clients also see replayed history. The HTTP client applies
+        # its own audited checks after the egress switch.
+        if not isinstance(self.llm, OpenAICompatibleClient):
+            require_safe_record(messages)
         options = {"available_names": available_names} if available_names and isinstance(self.llm, OpenAICompatibleClient) else {}
         control = getattr(self, 'control', None)
         if control is not None:
@@ -581,19 +793,26 @@ class StateMachine:
             return result
         return self.llm.chat(messages, tools, **options)
 
-    def _execute(self, round_, call, pending=None):
+    def _execute(self, round_, call, pending=None, *, binding=None):
         if getattr(self, 'control', None) is not None:
             self.control.begin('tool')
         started = perf_counter_ns()
         try:
             if hasattr(self.tools, 'begin_call'):
                 self.tools.begin_call(round_, call)
-            summary = self.tools.invoke(call["name"], call["arguments"])
+            from .tool_context import draft_binding
+            token = draft_binding.set(binding)
+            try:
+                summary = self.tools.invoke(call["name"], call["arguments"])
+            finally:
+                draft_binding.reset(token)
             status, error = "ok", None
         except Exception as exc:
             error = exc if isinstance(exc, DataError) else DataError("TOOL_FAILED", "工具执行失败")
+            if error.code == "DRAFT_BINDING_CHANGED":
+                error = DataError(error.code, "当前草稿或来源已变化，请重新核对方案")
             status, summary = "error", safe_error(error)
-            if error.code == 'SESSION_RESULT_SCOPE_MISMATCH':
+            if error.code in {'SESSION_RESULT_SCOPE_MISMATCH', 'TOOL_RESULT_INVALID'}:
                 summary.update(handler_completed=True, effects_rolled_back=False)
         elapsed = (perf_counter_ns() - started) // 1_000_000
         if pending is None:
@@ -619,6 +838,7 @@ class StateMachine:
                                        self.tools.snapshot())
                 from .llm import validate_tool_response
                 validate_tool_response(parsed)
+                require_agent_access(call.name for call in parsed.tool_calls)
                 directive = _auto_confirm_directive(content)
                 if directive is not None:
                     self.store.set_auto_confirm(self.session_id, directive)
@@ -680,7 +900,7 @@ class StateMachine:
                 if plan[0]!='reject' and hasattr(self.tools,'preflight_group'):
                     effective,_=self.store.effective_calls(resume_round['id'])
                     self.tools.preflight_group(effective)
-                self.store.claim_plan(resume_round["id"])
+                self.store.claim_confirmation(self.session_id, continuation, reject=plan[0] == 'reject')
                 round_ = resume_round
                 action, step_ref, reason = plan
                 if action != "approve":
@@ -697,7 +917,7 @@ class StateMachine:
                 if decision!='reject' and hasattr(self.tools,'preflight_group'):
                     effective,_=self.store.effective_calls(resume_round['id'])
                     self.tools.preflight_group(effective)
-                self.store.claim(resume_round["id"])
+                offset = self.store.claim_confirmation(self.session_id, continuation, reject=decision == 'reject')
                 round_ = resume_round
                 calls, _ = self.store.effective_calls(round_["id"])
                 if decision == "reject":
@@ -706,8 +926,6 @@ class StateMachine:
                     self.state = State.DONE
                     yield "done", {"content": "已拒绝、未执行", "step_count": len(self.store.steps(self.session_id, round_["id"]))}
                     return
-                executed = [step for step in self.store.steps(self.session_id, round_["id"]) if step["status"] != "rejected"]
-                offset = len(executed)
                 self.state = State.CALL_TOOL
                 if getattr(self, 'control', None) is not None:
                     yield 'progress', {'phase': 'tool', 'tool': calls[offset - 1]['name']}

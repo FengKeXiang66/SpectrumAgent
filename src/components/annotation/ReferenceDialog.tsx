@@ -4,14 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { automatic, type ReferenceCatalog, type ReferencePlan, type ReferenceRow, type TestDeclaration } from './auto-api.ts';
 import { describeAnnotationError, type Label } from './types.ts';
 
-type Props = { id:string; labels:Label[]; targets:{id:string;name:string}[]; standard?:string; archive?:string; locked:boolean;
+type Props = { manageOnly?:boolean; id:string; labels:Label[]; targets:{id:string;name:string}[]; standard?:string; archive?:string; locked:boolean;
   crossAcquisition:boolean; setCrossAcquisition(value:boolean):void;
   refineEdges?:boolean; contourName?:string; angleLimit?:number; close():void; start(token:string,ids:string[]):void };
 const source:Record<string,string> = {manual:'人工绘制',manual_l2:'候选手选',algorithm:'辅助选区',reclassified:'人工改类',
   sam_manual:'SAM 选区人工赋类', band_manual:'波段选区人工赋类', batch:'批量采纳',folder:'目录采纳',recommendation:'采纳建议'};
 const toggle=(ids:string[],key:string)=>ids.includes(key)?ids.filter(v=>v!==key):[...ids,key];
 
-export default function ReferenceDialog({id,labels,targets,standard,archive,locked,close,start,refineEdges=true,contourName,angleLimit,
+export default function ReferenceDialog({manageOnly,id,labels,targets,standard,archive,locked,close,start,refineEdges=true,contourName,angleLimit,
   crossAcquisition,setCrossAcquisition}:Props) {
   const dialog=useRef<HTMLDialogElement>(null), alive=useRef(false);
   const [rows,setRows]=useState<ReferenceRow[]>([]), [excluded,setExcluded]=useState<ReferenceCatalog['skipped']>([]);
@@ -102,13 +102,13 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
             <button disabled={!!dirty.length} onClick={()=>setRelease(h.key)}>核对并解除</button>}
         </div>)}
       </section>}
-      {rows.length>0&&<table><thead><tr><th>本轮</th><th>图片 / 区域</th><th>类别与来源</th><th>实物编号</th><th>批次</th><th>用途</th><th>允许参考</th></tr></thead>
+      {rows.length>0&&<table><thead><tr>{!manageOnly && <th>本轮</th>}<th>图片 / 区域</th><th>类别与来源</th><th>实物编号</th><th>批次</th><th>用途</th><th>允许参考</th></tr></thead>
       <tbody>{rows.map(r=><tr key={r.key}>
-        <td><input type="checkbox" aria-label={'选入 '+r.image+' '+r.region_id} disabled={!available(r)||!!dirty.length}
+        {!manageOnly && <td><input type="checkbox" aria-label={'选入 '+r.image+' '+r.region_id} disabled={!available(r)||!!dirty.length}
           checked={selected.includes(r.key)&&available(r)} onChange={e=>{
             if(e.target.checked)omitted.current.delete(r.key);else omitted.current.add(r.key);
             setSelected(toggle(selected,r.key));setPlan(undefined);
-          }}/></td>
+          }}/></td>}
         <td>{r.image}<small>{r.region_id} · {r.pixels} px</small></td>
         <td>{r.name} · {source[r.origin]??r.origin}<small>{r.reason}</small>
           {r.restrictions?.map((why,i)=><small key={i} className="annotation-warning">独立测试限制 · {why} · 不参与学习</small>)}</td>
@@ -122,7 +122,7 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
       {!!dirty.length&&<button onClick={()=>run('configure')}>保存用途与授权 · {dirty.length} 项</button>}
       {!!excluded.length&&<details><summary>未纳入的图片 · {excluded.length}</summary>
         {excluded.map(r=><p key={r.cube_id}>{r.image} · {r.reason}</p>)}</details>}
-      <h3>2　选择待核查图片 · {scope.length} 张</h3>
+      {!manageOnly && <><h3>2　选择待核查图片 · {scope.length} 张</h3>
       <div className="reference-targets">{targets.map(t=><label key={t.id}><input type="checkbox" checked={scope.includes(t.id)}
         onChange={()=>{setScope(toggle(scope,t.id));setPlan(undefined);}}/>{t.name}</label>)}</div>
       {overlap&&<p className="annotation-warning">参考图片和待核查图片重复，请取消一侧的勾选。</p>}
@@ -148,11 +148,11 @@ export default function ReferenceDialog({id,labels,targets,standard,archive,lock
             {' → '}{c.closest} ({c.label}) · {c.angle.toFixed(3)}° · 异类差 {c.gap?.toFixed(3)??'不足'} · {c.passed?'相符':'请核对'}</div>)}
         </>}
         {plan.examples.map(r=><div key={r.key}>{r.name} · {r.image} / {r.region_id} · 中位谱 {r.valid}/{r.pixels} px · 方向离散度 {r.spread?.toFixed(3)}</div>)}
-      </section>}
+      </section>}</>}
       </fieldset>
     </main>
-    <footer><span role="status">{busy?'正在核对来源…':error||('本轮已选 '+selected.length+' 条 · 仅生成建议')}</span>
-      {plan?<button className="annotation-primary" disabled={busy||locked||!plan.examples.length||!!plan.external?.reason} onClick={()=>run('freeze')}>确认范围并准备候选</button>:
+    <footer><span role="status">{busy?'正在核对来源…':error||(manageOnly?'保存授权后返回标注设置':'本轮已选 '+selected.length+' 条 · 仅生成建议')}</span>
+      {manageOnly ? null : plan?<button className="annotation-primary" disabled={busy||locked||!plan.examples.length||!!plan.external?.reason} onClick={()=>run('freeze')}>确认范围并准备候选</button>:
         <button className="annotation-primary" disabled={busy||locked||overlap||!!dirty.length||!selected.length||!scope.length||selected.length>256}
           onClick={()=>run('preview')}>{standard?'核对适用范围与曲线':'用已保存核查结果更新推荐'}</button>}
     </footer>

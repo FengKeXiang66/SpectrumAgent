@@ -397,10 +397,23 @@ def dispatch(machine, action):
         intake = machine.tools.data_intake
         if not intake:
             raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
+        if kind=='intake_create_labels':
+            from .annotation_dialogue import generate
+            current = intake.read(machine.session_id)
+            if not current or current['id']!=action['intake_id'] or current['stage']=='cancelled':
+                raise DataError('SESSION_REFERENCE_INVALID','导入卡片已失效，请重新查看项目标签。')
+            return generate(machine, content, explicit_labels=action['names'], expected_intake=action['intake_id'])
         return intake.generate(machine, content, INTAKE_COMMANDS[kind], intake.read(machine.session_id),
-                               expected_id=action['intake_id'], choice=action.get('mode'), label_names=action.get('names'))
+                               expected_id=action['intake_id'], choice=action.get('mode'))
     if kind == 'sample_evaluation_submit':
         return sample_evaluation(machine, command=Form.model_validate({k: v for k, v in action.items() if k != 'kind'}))
+    if kind in {'experiment_confirm', 'inference_confirm', 'study_confirm'}:
+        # Older buttons can omit a reference. Bind the server selection now,
+        # while still requiring any supplied revision and token to match.
+        flow = kind.removesuffix('_confirm')
+        target = machine.tools.experiment_dialogue.confirmation(machine.session_id, flow)
+        handler = inference if flow == 'inference' else experiment
+        return handler(machine, content, ui_action=action, confirmation=target)
     if kind.startswith('inference_'):
         return inference(machine, content, ui_action=action)
     return experiment(machine, content, ui_action=action)

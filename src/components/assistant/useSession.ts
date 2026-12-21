@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
 import { agent, type BatchCard, type BatchScope, type BatchResult, type TaskCard, type MessageBody, type RuntimeInfo, type WorkspaceContext, type SessionDetail, type SessionSummary, type HistoryEvent, type CreateSessionInput, type Project } from './api.ts';
 import { initialChat, reduceChat, requestError, validateWorkspaceEvent, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
 import { catalogChanged, changedCubes, datasetChoices, proposedCandidates, parseBatchSummary } from './presentation.ts';
 import type { DatasetReference } from '../datasets/types.ts';
 import { recipesChanged, draftsChanged } from '../preprocess/recipe-events.ts';
+import { executeLocalCommand, localCommandPattern, localInputLabel } from './local-commands.ts';
 
 const CANVAS_ANNOTATION_TOOLS = new Set([
   'annotations.prepare', 'annotations.propose', 'annotations.apply_candidate',
@@ -42,7 +43,7 @@ function sessionOrder(a: SessionSummary, b: SessionSummary) {
 }
 
 export default function useSession({ enabled, generation, bootId, workspace = {}, records = [], catalogPhase, displayName,
-  onWorkspaceChange, onSessionReset, onWorkspaceDisplayChange, onWorkspaceNavigate, onBatchOpen, onBatchReset, onPreviewCandidate, onDataChanged, onCatalogChanged, onAnnotationOpen }: {
+  onWorkspaceChange, onSessionReset, onWorkspaceDisplayChange, onWorkspaceNavigate, onBatchOpen, onBatchReset, onPreviewCandidate, onDataChanged, onCatalogChanged, onAnnotationOpen, onAnnotationOverview }: {
   enabled: boolean; generation: number; bootId?: string | null; workspace?: WorkspaceContext; records?: DatasetReference[]; displayName?: string;
   catalogPhase?: 'idle' | 'loading' | 'ready' | 'error';
   onSessionReset?(): void;
@@ -52,12 +53,24 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onBatchOpen?(scope: BatchScope): void;
   onBatchReset?(): void;
   onAnnotationOpen?(cubeIds: string[], method: 'sam' | 'superpixels' | 'automatic'): void;
+  onAnnotationOverview?():void;
   onPreviewCandidate?(cubeId: string, candidateRef: string): void;
   onDataChanged?(cubeIds: string[]): void;
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
 }) {
   const [state, dispatch] = useReducer(reduceChat, initialChat);
-  const [content, setContent] = useState('');
+  const [content, updateContent] = useState('');
+  // Suggestions, retry drafts and history edits never arm a local command.
+  // Clear a prefilled draft before typing a command from scratch.
+  const typedInput = useRef<string | null>('');
+  const setContent = useCallback((next: Parameters<typeof updateContent>[0]) => {
+    typedInput.current = next === '' ? '' : null;
+    updateContent(next);
+  }, []);
+  const editComposer = (text: string) => {
+    if (!text || typedInput.current !== null) typedInput.current = text;
+    updateContent(text);
+  };
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>('');
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -99,6 +112,24 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const refreshing = useRef(false);
   const lastUserMessage = useRef('');
   const currentTicket = (ticket: number) => ticket === epoch.current && callbacks.current.enabled;
+  // Reuse the task card's poll. The guide must not keep suggesting a running
+  // task after the card has already reached a terminal state.
+  const readAutomatic = useCallback(async (id:string)=>{
+    const ticket=epoch.current;
+    const result=await agent.automaticProgress(id);
+    const next=result.automatic_task;
+    const detail=activeRef.current;
+    if (next && !['queued','running','canceling'].includes(next.status) &&
+        epoch.current===ticket && detail?.id===id && detail.automatic_task?.job_ref===next.job_ref &&
+        detail.automatic_task.control_ref===next.control_ref && detail.annotation_brief) {
+      const {status,operation,total,done,failed,empty}=next;
+      const updated={...detail,automatic_task:next,annotation_brief:{...detail.annotation_brief,
+        task:{status,operation,total,done,failed,empty}}};
+      activeRef.current=updated;
+      setActive(updated);
+    }
+    return result;
+  },[]);
   function setSessionRows(rows: SessionSummary[]) {
     sessionRows.current = rows;
     setSessions(rows);
@@ -155,7 +186,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     if(sessionId.current)return sessionId.current;
     if(creatingSession.current)return creatingSession.current;
     const ticket=epoch.current;
-    const creation=agent.createSession({scope:{kind:'global'},request_id:crypto.randomUUID(), ...(projectRef.current?{project_id:projectRef.current}:{})}).then(created=>{
+    const creation=agent.createSession({scope:{kind:'global'},request_id:crypto.randomUUID(), ...(projectRef.current?{project_id:projectRef.current}:{})}).then(async created=>{
+      if(!currentTicket(ticket))throw new Error('会话创建期间引擎已变化');
+      await agent.activateSession(created.id);
       if(!currentTicket(ticket))throw new Error('会话创建期间引擎已变化');
       sessionId.current=created.id;
       rememberSession(created.id);
@@ -220,6 +253,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const openSession = async (id: string, ticket = clearSession()): Promise<boolean> => {
     setLoading(true);
     try {
+      await agent.activateSession(id);
+      if (!currentTicket(ticket)) return false;
       const detail = await agent.getSession(id);
       if (!currentTicket(ticket)) return false;
       if (detail.id !== id || !detail.boot_id || callbacks.current.bootId && detail.boot_id!==callbacks.current.bootId
@@ -603,9 +638,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       retry_of: card.result.batchRef }));
     return true;
   };
-  const request = async (body: MessageBody, options: { preserveComposer?: boolean; onReply?: () => void } = {}) => {
+  const request = async (body: MessageBody, options: { preserveComposer?: boolean; onReply?: () => void; fromComposer?: boolean } = {}) => {
     if (!projectRef.current || !enabled || recoveryFailed || inFlight.current || sessionOperation.current || loading || activeRef.current?.request?.status === 'running') return;
     if ('content' in body && !body.content.trim()) return;
+    const local = 'content' in body && localCommandPattern.test(body.content.trim());
+    if (local && (!options.fromComposer || typedInput.current !== body.content || body.operator_prompt)) {
+      setSyncError('未执行本地命令。请清空输入框后亲自输入，或在本机设置中操作。');
+      return;
+    }
     if ('content' in body && body.operator_prompt) {
       try {
         const definition=JSON.parse(body.content);
@@ -625,21 +665,20 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const requestProject = projectRef.current;
     inFlight.current = true;
     stopRequested.current=false;setStopping(false);setStopError(null);
-    const displayedInput='content' in body&&/^设置API\s*KEY为/i.test(body.content.trim())?'设置 API KEY（内容已隐藏）':'content' in body?body.content:'';
+    const displayedInput='content' in body ? localInputLabel(body.content) : '';
     if('content' in body){lastUserMessage.current=displayedInput;if (!options.preserveComposer) setContent('');}
     if ('ui_action' in body) dispatch({ type: 'send', content: actionLabel(body.ui_action), requestId });
     else if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
     else if ('check_id' in body) dispatch({ type: 'decision', decision: body.decision });
     else dispatch({ type: 'plan', ...body });
     try {
-      if('content' in body&&/^(?:打开(?:设置|模型设置)|(?:开启|关闭)(?:LLM)?外发|检查模型连接|运行冒烟测试|选择(?:数据源|输出)目录|设置(?:数据源|输出目录|模型|接口地址|API\s*KEY)为[\s\S]+)[。！!\s]*$/i.test(body.content.trim())) {
-        const {executeLocalCommand,localInputLabel}=await import('./local-commands.ts');
+      if(local) {
         if(!currentTicket(requestEpoch))return;
         const localSessionId=await ensureSession();
         if(!currentTicket(requestEpoch))return;
         const persistLocal=async (answer:string,failed=false,viewKind?:'settings') => {
           try {
-            const page=await agent.recordLocalExchange(localSessionId,{request_id:requestId,user_input:localInputLabel(body.content),answer,failed,...(viewKind?{view_kind:viewKind}:{})});
+            const page=await agent.recordLocalExchange(localSessionId,{request_id:requestId,user_input:displayedInput,answer,failed,...(viewKind?{view_kind:viewKind}:{})});
             if(currentTicket(requestEpoch)) {historyRows.current=page.events;setHistoryBefore(page.next_before);}
             return true;
           } catch(error) {
@@ -648,13 +687,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           }
         };
         let answer:Awaited<ReturnType<typeof executeLocalCommand>>;
-        try {answer=await executeLocalCommand(body.content, undefined, projectRef.current ?? undefined);}
-        catch(error) {
-          const recorded=await persistLocal(requestError(error),true);
+        try {answer=await executeLocalCommand(body.content, undefined, requestProject);}
+        catch {
+          const detail='本地命令失败，请在本机设置中核对配置。';
+          const recorded=await persistLocal(detail,true);
           if(currentTicket(requestEpoch)) {
-            const event:AgentEvent={event:'error',data:{code:'LOCAL_COMMAND_FAILED',detail:requestError(error)}};
+            const event:AgentEvent={event:'error',data:{code:'LOCAL_COMMAND_FAILED',detail}};
             if(!recorded)localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
-              {event:'user',data:{content:localInputLabel(body.content)},requestId},{...event,requestId}]});
+              {event:'user',data:{content:displayedInput},requestId},{...event,requestId}]});
             dispatch({type:'events',events:[event],requestId});
           }
           return;
@@ -664,7 +704,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           const events:AgentEvent[]=[...(answer.summary?[{event:'step' as const,data:{seq:1,tool:'ui.local',status:'ok',result_summary:answer.summary}}]:[]),
             {event:'done',data:{content:answer.content,step_count:0,request_status:'finished',reply_status:'replied'}}];
           if(!recorded)localEntries.current.push({after:historyRows.current.at(-1)?.seq??0,entries:[
-            {event:'user',data:{content:localInputLabel(body.content)},requestId},...events.map(event=>({...event,requestId}))]});
+            {event:'user',data:{content:displayedInput},requestId},...events.map(event=>({...event,requestId}))]});
           dispatch({type:'events',events,requestId});
         }
         return;
@@ -884,6 +924,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
     state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
   return { projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
+    editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,
@@ -894,6 +935,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     continueRequest:()=>request({content:'请先核对上一请求的真实执行结果，仅继续尚未执行的部分，保留已完成结果，不重复执行已完成操作。'}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
+    readAutomatic, openAnnotationOverview:onAnnotationOverview,
     taskCards, taskActive, openTask, retriedTask, startAnnotation, prepareCube, focusCanvas, bootId, ensureSession, openAnnotation };
 }
 

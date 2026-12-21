@@ -57,7 +57,10 @@ test('guide follows the eleven stages and the current conversation cards', () =>
   assert.match(get([imported], {records:[{}]}).note, /本次导入的数据尚未保存标注/);
   const project = get([], {records: [record('need_preprocess'),record('need_annotation')]});
   assert.equal(project.stage, 'ready_for_training');
-  assert.ok(project.actions.some(item => item.label.includes('尚未标注')));
+  const preview = {label: '预览自动标注', prompt: '开始自动标注'};
+  assert.deepEqual(project.actions.find(item => item.prompt === preview.prompt), preview);
+  const allSaved = get([], {records: [record('need_preprocess'), record('ready')]});
+  assert.equal(allSaved.actions.some(item => item.prompt === preview.prompt), false);
   assert.equal(get([{event: 'done', data: {data_intake: {stage:'imported', ready_count:1}}}], {catalogPhase:'loading'}).stage, 'ready_for_training');
   assert.equal(get().stage, 'empty_project');
 });

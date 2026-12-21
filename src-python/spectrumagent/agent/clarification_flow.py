@@ -176,6 +176,8 @@ def route(machine, content, service, draft):
                     result = machine.llm.chat(messages, tools)
                 if control:
                     control.check()
+                from .llm import check_reply
+                check_reply(result)
                 if result.tool_calls:
                     if len(result.tool_calls) != 1 or result.tool_calls[0].name != 'draft.propose':
                         fail('DRAFT_PROPOSAL_INVALID', '只允许单次字段提议；不接受执行或其他工具调用。')

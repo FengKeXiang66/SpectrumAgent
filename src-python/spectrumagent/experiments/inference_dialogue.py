@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from .confirmation import command as confirmation_command
+from .confirmation import UNBOUND, command as confirmation_command, matches
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .conversation import PATHS, merge
 from .inference import InferenceConfig, InferenceService
@@ -695,15 +695,15 @@ class InferenceDialogue:
         return self.update(owner,InferenceUpdate(expected_revision=row['revision'],
                                                  input={'kind':'envi','foreground':foreground}))
 
-    def confirm(self, owner, content, turn, *, confirmation=None):
+    def confirm(self, owner, content, turn, *, confirmation=UNBOUND):
         if not CONFIRM.fullmatch(content.strip()):
             raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '请先审阅推理方案，再单独回复“确认推理”。')
         return self._confirm(owner, turn, confirmation=confirmation)
 
-    def confirm_action(self, owner, turn, *, revision=None, review_token=None):
-        return self._confirm(owner, turn, revision=revision, review_token=review_token)
+    def confirm_action(self, owner, turn, *, revision=None, review_token=None, confirmation=UNBOUND):
+        return self._confirm(owner, turn, revision=revision, review_token=review_token, confirmation=confirmation)
 
-    def _confirm(self, owner, turn, *, confirmation=None, revision=None, review_token=None):
+    def _confirm(self, owner, turn, *, confirmation=UNBOUND, revision=None, review_token=None):
         with self.lock:
             row = self.read(owner)
             if (not row or row['run_id'] or revision is not None and revision != row['revision']
@@ -714,7 +714,8 @@ class InferenceDialogue:
             def claim():
                 with connect_database(self.database) as db:
                     db.execute('BEGIN IMMEDIATE')
-                    if self.base.confirmation(owner, 'inference', db) != target or confirmation is not None and confirmation != target:
+                    if (not matches(db, self.base, owner, confirmation, target)
+                            or self.base.confirmation(owner, 'inference', db) != target):
                         raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '当前推理方案没有等待确认，请重新审阅。')
                     self.base.clear_confirmation(db, owner, 'inference')
 

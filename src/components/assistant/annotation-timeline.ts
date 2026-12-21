@@ -16,7 +16,7 @@ export function annotationChoices(entries:ChatEntry[]):Map<number,AnnotationChoi
     const user=entries[start];if(user.event!=='user')continue;
     const rows=entries.slice(start+1,end);
     const prepared=rows.some(row=>row.event==='step'&&row.data.status==='ok'
-      && ['annotations.prepare','annotations.prepare_batch'].includes(row.data.tool)
+      && ['annotations.prepare','annotations.prepare_batch','annotations.open','automatic.plan','annotation.guide'].includes(row.data.tool)
       || row.event==='done'&&!!row.data.annotation_task_id);
     let reply=-1;
     rows.forEach((row,index)=>{if(row.event==='done'||row.event==='clarify'||row.event==='error')reply=index;});

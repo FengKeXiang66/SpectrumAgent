@@ -270,7 +270,7 @@ class LabelStore:
                 rows.append(insert_label(db, label, origin="catalog"))
             return rows
 
-    def ensure_names(self, project_id, names):
+    def ensure_names(self, project_id, names, *, guard=None):
         """Atomically create explicitly named labels, reusing live names regardless of case.
 
         Only palette entries are created. Importing samples or defining a label
@@ -288,6 +288,8 @@ class LabelStore:
         with self.lock, connect_database(self.database, timeout=10) as db:
             db.execute('BEGIN IMMEDIATE')
             self.require_project(db, project_id)
+            if guard:
+                guard(db)
             db.row_factory = sqlite3.Row
             live = [dict(row) for row in db.execute('SELECT id,code,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL', (project_id,))]
             used = {row[0] for row in db.execute('SELECT code FROM label WHERE project_id=?', (project_id,))}

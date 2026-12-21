@@ -99,6 +99,9 @@
   white-space: nowrap;
 }
 .aw-tools .aw-undo { margin-left: auto; }
+.aw-tools .aw-eraser-size { display: inline-flex; align-items: center; gap: 7px; margin: 0 8px; font-size: 13px; }
+.aw-tools .aw-eraser-size input { width: 110px; cursor: pointer; accent-color: var(--aw-accent); }
+.aw-tools .aw-eraser-size output { min-width: 4ch; font-variant-numeric: tabular-nums; }
 .aw-workspace .aw-tools button[aria-pressed=true], .aw-popup[open] > summary, .aw-popup > summary:is(:hover,.is-active) {
   color: #056c7e;
   background: var(--aw-tint);
@@ -298,16 +301,10 @@
 }
 .aw-assigned-labels i { width: 11px; height: 11px; border-radius: 3px; box-shadow: inset 0 0 0 1px #0001; }
 .aw-inspector .aw-final {
-  padding: 14px; background: var(--aw-tint); border: 1px solid #c4e6e9; border-radius: 12px;
   margin: 12px 0; overflow-wrap: anywhere; line-height: 1.6;
 }
-.aw-inspector .aw-final strong { font-size: 14px; }
 .aw-inspector .aw-final p { margin: 4px 0; }
-.aw-inspector .aw-final > button { margin: 8px 0 0; width: 100%; font-size: 14px; min-height: 40px; }
-.aw-final .save-choices, .aw-final .save-rows { max-height: 180px; overflow: auto; background: white; border-radius: 6px; padding: 6px; margin-top: 6px; }
-.aw-final .save-choices label { display: flex; gap: 7px; padding: 4px; }
-.aw-final .save-rows section { padding: 5px; font-size: 12px; }
-.aw-final .save-rows strong { font-size: 12px; }
+.aw-inspector .aw-final > button { width: 100%; font-size: 14px; min-height: 40px; }
 .aw-final [role=alert] { color: #993725; }
 .aw-header .aw-save > .aw-popup:only-child summary { border-radius: 7px; }
 

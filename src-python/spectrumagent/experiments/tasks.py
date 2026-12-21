@@ -7,9 +7,11 @@ from time import time
 from uuid import uuid4
 
 from backend.database import connect_database
-from spectrumagent.projects import worker as project_worker
+from spectrumagent import projects
 from spectrumagent.data import DataError
+from .admission import Submission, TaskClaim
 from .conversation import CONFIRM
+from .confirmation import TextConfirmation, UNBOUND, matches
 
 
 PHASES = ('checking', 'preparing', 'training', 'testing', 'reporting')
@@ -34,9 +36,35 @@ class ExperimentTasks:
                    'SET status=excluded.status,snapshot=excluded.snapshot',
                    (row['task_id'], row['session_id'], row['revision'], row['status'], snapshot))
 
-    def _persist(self, row):
+    def _persist(self, row, claim=None):
         with connect_database(self.dialogue.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if claim:
+                if not claim.matches('experiment', row):
+                    raise DataError('EXPERIMENT_TASK_NOT_FOUND', '实验任务身份已变化')
+                saved = db.execute("""SELECT status,snapshot FROM experiment_task
+                    WHERE task_id=? AND session_id=? AND revision=?""",
+                    (claim.task_id, row['session_id'], claim.revision)).fetchone()
+                previous = json.loads(saved[1]) if saved else None
+                if (not saved or saved[0] not in ('queued', 'running')
+                        or not claim.matches('experiment', previous)
+                        or previous.get('_review_turn') != row['_review_turn']
+                        or previous.get('_project') != claim.submission.project):
+                    # Recovery or another terminal writer already settled the task.
+                    if saved:
+                        row.update(previous)
+                    if row['status'] not in TERMINAL:
+                        raise DataError('EXPERIMENT_INTERRUPTED', '原实验任务记录已变化')
+                    return
             self._save(db, row)
+            if claim and row['status'] == 'succeeded':
+                if (saved[0] == 'running' and previous['experiment_id'] == row['experiment_id']
+                        and db.execute('''SELECT 1 FROM project_resource WHERE kind='experiment'
+                            AND resource_id=? AND project_id=?''', (row['experiment_id'], claim.submission.project)).fetchone()
+                        and db.execute("""SELECT 1 FROM experiment_dialogue WHERE session_id=?
+                            AND revision=? AND review_turn=? AND run_status='succeeded' AND experiment_id=?""",
+                            (row['session_id'], claim.revision, row['_review_turn'], row['experiment_id'])).fetchone()):
+                    claim.complete(db, row)
 
     def recover(self):
         with connect_database(self.dialogue.database) as db:
@@ -59,7 +87,7 @@ class ExperimentTasks:
                 error = DataError('EXPERIMENT_TASK_NOT_FOUND', '本会话没有该实验任务记录')
                 error.status_code = 404
                 raise error
-            result = deepcopy({key: value for key, value in row.items() if key != 'cancel'})
+            result = deepcopy({key: value for key, value in row.items() if key != 'cancel' and not key.startswith('_')})
         result['elapsed_seconds'] = max(0, (result['finished_at'] or time()) - result['started_at'])
         return result
 
@@ -83,70 +111,107 @@ class ExperimentTasks:
                 self._persist(row)
         return self.view(owner, task_id)
 
-    def submit(self, owner, content, turn, *, confirmation=None):
+    def submit(self, owner, content, turn, *, confirmation=UNBOUND):
         if not CONFIRM.fullmatch(content.strip()):
             raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
         return self._submit(owner, content, turn, confirmation=confirmation)
 
-    def submit_action(self, owner, turn, *, revision=None, review_token=None):
-        return self._submit(owner, None, turn, revision=revision, review_token=review_token)
+    def submit_action(self, owner, turn, *, revision=None, review_token=None, confirmation=UNBOUND):
+        return self._submit(owner, None, turn, revision=revision, review_token=review_token, confirmation=confirmation)
 
-    def _submit(self, owner, content, turn, *, confirmation=None, revision=None, review_token=None):
-        from spectrumagent.agent.step_plan import validate_operation
-        validate_operation(self.dialogue.database, owner, 'experiment')
-        with self.lock, ExitStack() as reservation:
-            record = self.dialogue._read(owner)
+    @staticmethod
+    def _receipt(db, owner, record):
+        if record and record['reviewed_revision'] == record['revision'] and record['review_turn']:
+            row = db.execute("""SELECT task_id,snapshot FROM experiment_task
+                WHERE session_id=? AND revision=?""", (owner, record['revision'])).fetchone()
+            if row:
+                saved = json.loads(row[1])
+                if (saved.get('_review_turn') == record['review_turn'] and saved['session_id'] == owner
+                        and saved.get('_project') == projects.current(db)
+                        and saved['revision'] == record['revision'] and saved['task_id'] == row[0]):
+                    return row[0]
+
+    def reviewed_task(self, owner):
+        with connect_database(self.dialogue.database) as db:
+            db.execute('BEGIN')
+            return self._receipt(db, owner, self.dialogue._read(owner, db))
+
+    def _submit(self, owner, content, turn, *, confirmation=UNBOUND, revision=None, review_token=None):
+        def review(db, submission):
+            submission.check_session(db)
+            record = self.dialogue._read(owner, db)
             if (not record or revision is not None and revision != record['revision']
                     or review_token is not None and review_token != record['review_turn']
                     or record['reviewed_revision'] != record['revision'] or record['review_turn'] == turn
                     or not record['review_sources_json']):
                 raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
             target = ('experiment', record['revision'], record['review_turn'])
+            receipt = self._receipt(db, owner, record)
+            if receipt and content is not None and (
+                    confirmation is UNBOUND and submission.request is None
+                    or isinstance(confirmation, TextConfirmation) and confirmation.target is None
+                    and confirmation.receipt_id == receipt):
+                return record, target, receipt
+            submission.check_step(db)
+            if (confirmation is UNBOUND and submission.request is not None
+                    or not matches(db, self.dialogue, owner, confirmation, target)
+                    or self.dialogue.confirmation(owner, 'experiment', db) != target
+                    or record['run_status'] != 'idle' or not record['active']
+                    or db.execute('SELECT 1 FROM experiment_task WHERE session_id=? AND revision=?',
+                                  (owner, record['revision'])).fetchone()):
+                raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
+            return record, target, None
+
+        with self.lock, ExitStack() as reservation:
+            with connect_database(self.dialogue.database) as db:
+                db.execute('BEGIN')
+                submission = Submission.capture(db, owner, 'experiment')
+                record, target, receipt = review(db, submission)
+                if receipt:
+                    return self.view(owner, receipt)
             task_id = str(uuid4())
             row = dict(task_id=task_id, session_id=owner, revision=record['revision'],
                        status='queued', phase=None, completed_phases=[], started_at=time(), finished_at=None,
                        cancel_requested=False, cancel=Event(), experiment_id=None, error=None, failed_phase=None,
-                       train_accuracy=None, test_accuracy=None, subprogress=None)
+                       train_accuracy=None, test_accuracy=None, subprogress=None,
+                       _review_turn=target[2], _project=submission.project)
+            claim = TaskClaim(submission, task_id, record['revision'], row['started_at'])
             with connect_database(self.dialogue.database) as db:
                 db.execute('BEGIN IMMEDIATE')
-                existing = db.execute('SELECT task_id FROM experiment_task WHERE session_id=? AND revision=?',
-                                      (owner, record['revision'])).fetchone()
-                if existing and confirmation is None and content is not None:
-                    return self.view(owner, existing[0])
+                if review(db, submission) != (record, target, None):
+                    raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验方案已变更，请重新审阅后确认。')
                 if db.execute("SELECT 1 FROM experiment_task WHERE status IN ('queued','running')").fetchone():
                     raise DataError('EXPERIMENT_BUSY', '已有数值实验正在运行，请先完成或取消该任务')
-                if (self.dialogue.confirmation(owner, 'experiment', db) != target or
-                        confirmation is not None and confirmation != target):
-                    raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
                 self.dialogue.service.acquire_compute()
                 reservation.callback(self.dialogue.service.lock.release)
                 self.dialogue.study.discard_preview(db, owner)
                 self.dialogue.clear_confirmation(db, owner, 'experiment')
                 self._save(db, row)
                 # A failed thread start rolls back both the receipt and confirmation.
-                Thread(target=project_worker(self._work), args=(task_id, content, turn, target), daemon=True).start()
+                with projects.bind(submission.project):
+                    Thread(target=projects.worker(self._work), args=(claim, content, turn, target), daemon=True).start()
             self.rows[task_id] = row
             reservation.pop_all()  # Worker owns the reservation after commit.
             return self.view(owner, task_id)
 
-    def _work(self, task_id, content, turn, accepted_plan):
+    def _work(self, claim, content, turn, accepted_plan):
         with self.lock:
-            row = self.rows.get(task_id)
+            row = self.rows.get(claim.task_id)
             if row is None:  # transaction failed after thread start
                 return
         try:
-            self._run(row, content, turn, accepted_plan)
+            self._run(row, content, turn, accepted_plan, claim)
         finally:
             self.dialogue.service.lock.release()
 
-    def _run(self, row, content, turn, accepted_plan):
+    def _run(self, row, content, turn, accepted_plan, claim):
         def on_detail(**details):
             with self.lock:
                 if row['cancel'].is_set():
                     raise DataError('EXPERIMENT_CANCELLED', '实验已取消，已完成产物保留')
                 if 'experiment_id' in details:
                     row['experiment_id'] = details['experiment_id']
-                    self._persist(row)
+                    self._persist(row, claim)
                 elif details:
                     row['subprogress'] = details
 
@@ -156,7 +221,9 @@ class ExperimentTasks:
                 if row['phase'] and row['phase'] != phase:
                     row['completed_phases'].append(row['phase'])
                 row.update(status='running', phase=phase, subprogress=None)
-                self._persist(row)
+                self._persist(row, claim)
+                if row['status'] != 'running':
+                    raise DataError('EXPERIMENT_INTERRUPTED', '原实验任务已结束')
         try:
             result = self.dialogue.run_confirmed(row['session_id'], content, turn,
                          progress=progress, on_detail=on_detail, expected_revision=row['revision'], accepted_plan=accepted_plan)
@@ -164,10 +231,10 @@ class ExperimentTasks:
                 row.update(status='succeeded', finished_at=time(), completed_phases=list(PHASES), experiment_id=result['experiment_id'],
                            train_accuracy=result['metrics']['train'].get('accuracy'), test_accuracy=result['metrics']['test'].get('accuracy'),
                            test_r2=result['metrics']['test'].get('r2'), test_rmse=result['metrics']['test'].get('rmse'))
-                self._persist(row)
+                self._persist(row, claim)
         except Exception as error:
             with self.lock:
                 code = error.code if isinstance(error, DataError) else 'EXPERIMENT_FAILED'
                 row.update(status='cancelled' if code == 'EXPERIMENT_CANCELLED' else 'failed', finished_at=time(), failed_phase=row['phase'],
                            error=code, experiment_id=error.payload.context.get('experiment_id') if isinstance(error, DataError) else None)
-                self._persist(row)
+                self._persist(row, claim)

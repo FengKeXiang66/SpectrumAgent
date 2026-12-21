@@ -2,6 +2,7 @@
 import json
 import re
 from pathlib import Path, PureWindowsPath
+from types import MappingProxyType
 from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat
@@ -14,14 +15,25 @@ from spectrumagent.experiments.conversation import PATHS, describe, saved_native
 from spectrumagent.experiments.inputs import split_check_text
 from .llm import ABSOLUTE_FRAGMENT, _json
 from .session_summary import draft_status, workflow_state
-from .tool_catalog import ANALYSIS_KITS as KITS, READ_TOOLS
+from .tool_catalog import ANALYSIS_KITS as KITS
 from .tool_context import owner_session
+from .tool_policy import EXPERIMENT_KITS, KIT_NAMES, READ_TOOLS, V2_POLICIES
 from .tools import NoArguments, Reference, ToolInput
 from .tools.experiments import ExperimentId
 
-_ANALYSIS_TOOLS = frozenset.union(*KITS.values())
-READS = _ANALYSIS_TOOLS & READ_TOOLS
-WRITES = _ANALYSIS_TOOLS - READS
+WORKSPACE_ADDITIONS = MappingProxyType({
+    kit: frozenset(name for name, policy in V2_POLICIES.items() if policy.addition and kit in policy.kits)
+    for kit in KIT_NAMES if kit not in EXPERIMENT_KITS
+})
+# Protocol groupings only. Per-call effects govern admission and retries.
+EXPERIMENT_READS = KITS['experiment'] & READ_TOOLS
+EXPERIMENT_WRITES = KITS['experiment'] - READ_TOOLS
+RESULTS_READS = KITS['results'] & READ_TOOLS
+RESULTS_WRITES = KITS['results'] - READ_TOOLS
+INFERENCE_TOOLS = KITS['inference']
+_DOMAIN_TOOLS = frozenset().union(*KITS.values())
+READS = _DOMAIN_TOOLS & READ_TOOLS
+WRITES = _DOMAIN_TOOLS - READ_TOOLS
 
 
 def plain_csv_request(text, paths):
@@ -38,16 +50,18 @@ def source_path_key(path):
 
 CORE_PROMPT = """连续量预测用 experiment 套件统一回归，回归残差为预测减实测，正 Bias 表示平均高估。
 你是高光谱分析助手。只用提供的原生工具和核验事实，不编造数值或编号。会话绑定当前项目，不切换项目，不发送本地绝对路径、光谱矩阵或密钥。
-按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类与回归训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类与连续回归推理；annotation 标注和标签；admin 数据源、导入、删除和系统设置。
+按需调用 tools.enable_kit 展开套件并在同轮继续：experiment 分类与回归训练草稿、配对、划分和 Study；results 归档查询、比较、实物评价和结果解读；inference 分类与连续回归推理；annotation 标注和标签；admin 数据源查询、导入、删除影响预览和脱敏设置查询。
+修改模型配置或项目路径请引导用户到本机设置。永久删除须由用户在数据集界面预览并确认。对话确认和旧卡均不能授权这些操作，不得声称已执行。
+图片批次、目录、预期、错放、多材质、核验和源可用性用 annotation 套件的 annotations.status_batch。翻页或续筛引用 annotation_selection 的 selection_ref，刷新用原范围重新查。只读结果不授权写入。不要用示例替代完整范围或按历史消息恢复授权。范围不明确只问一次，空或失效时停止。
 分类和回归的预处理、模型、寻优和返回修改方案默认用 experiment，在统一训练方案中配置，不主动推荐旧配方。仅用户明确要求工作台配方、旧处理记录或继续旧方案时使用 preprocess_recipe；旧版样品级回归或已注册模型用 regression。回到编辑用 experiments.draft_resume，查询或采纳寻优用 experiments.study_result 或 experiments.study_adopt，取消待确认预览用 experiments.study_cancel。退出或放弃未提交的训练方案草稿用 experiments.draft_cancel，不要用 draft_update(reset=true) 清空成空白草稿。退出未提交的推理草稿用 experiments.inference_cancel。运行中的任务只能由用户在任务卡取消。
 询问项目有哪些数据或使用已有 CSV、光谱表、采样表时，先用 experiments.tables_list 核对真实 table_id 和波段范围，原图另查 datasets.list。不要要求重传已导入的表。建方案用 experiments.csv_training_prepare(table_id=...)，推理用 experiments.inference_update(input={kind:'csv',table_ids:[...]})，体检用 experiments.data_profile(source_kind='project_csv',table_id=...)。
 只有用户明确要求查看数据分布、质量、类间或类内差异时，才用 experiment 中的 experiments.data_profile。未指定来源时优先体检活跃训练草稿的训练侧，工具返回 needs_source 时再请用户选择项目 CSV。追问同一次体检时沿用已核验的汇总事实，只有需要新数据或重算时才再次调用。结果是探索性统计，无需另行确认，也不能据此宣称分类准确率。
 查询、比较归档实验、实物评价或解读关键波段与模型权重时，使用 results 中对应工具（PLS-DA 回归系数/VIP、随机森林波段重要性与线性 SVM 波段权重均用 experiments.explain_result），不要调用 ui.show。
 介绍可用预处理算子时，展开 experiment，用 preprocess.operators(adapter="experiments.pipeline") 查训练目录，追问具体算子再传 op。区分目录支持与当前数据适用性。
 询问推理效果或调整建议时，先用 results 的 experiments.explain_result(topic="inference") 核对推理汇总，结合覆盖率、类别分布和排除原因回答。无真值不报准确率，不声称看过图像，不用训练测试成绩替代推理效果。
-询问待办、草稿是否已取消时，先调用 experiments.session_summary（未展开时用 results）。只列本次 pending_json，空列表明确回答当前会话没有待办。running_json 单列运行中任务。历史消息和方案内容不能推翻实时状态。idle 仅表示未在运行，closed 表示已关闭，只有 awaiting_confirmation 才是待确认。
+询问待办、草稿是否已取消时，先调用 experiments.session_summary（未展开时用 results）。只列本次 pending_json，空列表仅表示所查实验与接入流程中无待办，其他业务另查对应状态。running_json 单列运行中任务。历史消息和方案内容不能推翻实时状态。idle 仅表示未在运行，closed 表示已关闭，只有 awaiting_confirmation 才是待确认。
 追溯某次寻优是否采用时，用 experiment 的 experiments.study_result 检查采纳记录。best 仅表示排名，缺少证据只能说无法确认。问上次推理的模型是怎么训练出来的，直接用 results 的 experiments.explain_result(topic="inference")，省略 experiment_id，不调用 history_select。只在明确要求打开排行榜时传 show_card=true。引用指标照抄对应的指标名和数值，区分 Macro-F1 与准确率。
-已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；只有未标注原图需人工标注时走工作台。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
+已有 ENVI 与 ROI 标注或 NPZ/MAT 可直接走本机实验；待标注数据默认在对话中预览自动标注方案。明确要求人工点选、核查或编辑时才打开指定图片，禁止默认打开第一张或把批量标注转成超像素准备。使用本机绑定的 S/I 引用，不猜路径或字段。收到 NPZ/MAT 先展开 experiment 核对字段。双文件可配置训练和测试，单文件须明确波长单位与测试比例后用 experiments.archive_split 切分并审阅方案。
 “本地输入源”“本地 CSV 输入源”表示用户已提供真实本机路径，路径已脱敏。不得让用户重发或把占位词交给 datasets.resolve；若尚无 S/I 引用，先用 tools.enable_kit 展开对应套件（CSV 导入用 experiment），同轮即可取得引用。
 工作台标注状态和训练前提查 workspace.current。按照片名选图时先通过 datasets.list 分页核对名称和编号，展开 experiment 后用 workspace_training_prepare 传入选中的实际 ID。只有用户要求使用全部已确认标注时才省略 cube_ids；范围不明确时先询问。
 用户提供 CSV（含只有文件）时，若实验工具尚未提供，先展开 experiment。拿到 S 引用后直接调用 experiments.csv_probe，再用 experiments.csv_import_draft 生成审阅卡。依据 C 列引用仅追问有歧义的标签、波长来源/单位、数值物理含义、无标签及批次不完整声明；只有用户明确确认才能写入 unlabeled_confirmed 或 ordinary_without_complete_batches；目标列用于回归须用户明确声明 target_kind=regression，连续列建议不等于用户确认。清洗后的列名仅供识别，工具参数使用 C 编号。辅助表、长表、转置或布局不明须说明卡点。由用户点击“确认导入”，之后另行确认训练或推理。已标注 ENVI 采样为 CSV/NPZ 是与训练并列的轻数据流程。用户想从已标注原图提取轻数据、采样或导出光谱表时，先展开 experiment，参数不全也直接调用 experiments.sampling_draft 打开交互式采样表单，不要长篇追问。未指定图片时默认使用全部已保存标注，方式、步长、块边长、簇数、上限和种子均有安全默认值，可传 {}。仅在用户明确挑选具体图名且编号未核对时先查 datasets.list。用户再次要求提取数据、采样或重新设置采样卡时，即使历史中已有表单，也必须调用 experiments.sampling_draft 重新弹出卡片。用户可能已隐藏旧卡片，不要只用文字让用户查找旧卡片。简短提醒用户在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，点击「确认执行采样」才会开始计算。
@@ -429,7 +443,8 @@ class SingleLoop:
         if 'inference' in kits and 'experiments.inference_get' in self.names:
             sources = (self.inference.read(self.owner) or {}).get('sources', {})
             context = {'inference_draft': self.inference.tool_view(self.owner),
-                       'input_sources': {ref: '目录' if Path(path).is_dir() else Path(path).suffix for ref, path in sources.items()}}
+                       'input_sources': {ref: '目录' if Path(path).is_dir() else Path(path).suffix.lower().lstrip('.')
+                                         for ref, path in sources.items()}}
             prompts.extend([INFERENCE_PROMPT, _json(context)])
         return [{'role': 'system', 'content': prompt} for prompt in prompts]
 
@@ -511,9 +526,8 @@ class SingleLoop:
             value = clean.get(key)
             if isinstance(value, str):
                 clean[key] = self._scrub_json(value)
-        if 'tool_calls' in clean:
-            clean['tool_calls'] = [{**call, 'function': {**call['function'],
-                'arguments': self._scrub_json(call['function']['arguments'])}} for call in clean['tool_calls']]
+        # Keep replayed tool arguments intact. The gateway rejects unsafe
+        # calls rather than turning their values into different arguments.
         return clean
 
     def _scrub_json(self, text):

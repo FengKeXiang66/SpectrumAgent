@@ -18,7 +18,16 @@ function details(row:PreparationItem) {
     row.error?.detail,
     row.candidate_count===0 && row.covered_count ? '已有标注覆盖' :
       row.candidate_count!=null ? row.candidate_count+' 个候选' : '',
+    stats?.material?.mixed && '疑似多材质 · '+stats.material.names?.join('、'),
+    stats?.material?.removed && '修边可能去除其他材质',
+    stats?.material?.incomplete && '多材质核查不完整',
+    stats?.material?.conflict && '区域类别冲突 '+stats.material.conflict+' 个',
+    stats?.material?.unverified && '未核验 '+stats.material.unverified+' 个',
+    !stats?.material?.automatic_blocked && stats?.material?.verified && '核对一致 '+stats.material.verified+' 个',
     stats?.subject_missing && '未能确定唯一主体',
+    stats?.outside_brush && '已跳过未覆盖笔画的候选 '+stats.outside_brush+' 个',
+    stats?.purification && '提纯前后 '+stats.purification.before+' → '+stats.purification.after+' px',
+    stats?.purification?.skipped.length && '保留 SAM 轮廓 · '+stats.purification.skipped.join('、'),
     row.reused_contours && '已复用轮廓', row.action==='refreshed' && '已更新推荐',
     stats?.background_removed && '跳过疑似背景 '+stats.background_removed+' 个',
     stats?.skipped_masks && '已忽略其他轮廓 '+stats.skipped_masks+' 个',
@@ -28,7 +37,7 @@ function details(row:PreparationItem) {
 
 export default function PreparationResults({job,running,working,following,currentId,previewCube,recordIds,
   disabled,onOpen,onCancel,onRetry,onFollow,children}:Props) {
-  const [filter,setFilter]=useState<'all'|'glare'|'pending'>('all');
+  const [filter,setFilter]=useState<'all'|'glare'|'pending'|'untrimmed'>('all');
   const [query,setQuery]=useState('');
   const [showProgress,setShowProgress]=useState(false);
   const rows=job.items;
@@ -38,13 +47,15 @@ export default function PreparationResults({job,running,working,following,curren
   const ready=rows.filter(row=>row.status==='ready');
   const pending=rows.filter(row=>row.status!=='ready');
   const warnings=rows.filter(glare);
-  const subset=filter==='glare'?warnings:filter==='pending'?pending:rows;
+  const untrimmed=rows.filter(r=>r.statistics?.purification?.skipped.length);
+  const purifying=job.scheme?.steps[2]?.id==='sam_purify';
+  const subset=filter==='glare'?warnings:filter==='pending'?pending:filter==='untrimmed'?untrimmed:rows;
   const search=query.trim().toLowerCase();
   const visible=search ? subset.filter(r=>r.display_name.toLowerCase().includes(search)) : subset;
   const next=ready.find(r=>glare(r) && recordIds.has(r.cube_id) && r.cube_id!==currentId) ??
     ready.find(r=>recordIds.has(r.cube_id) && r.cube_id!==currentId);
   const name=job.scheme?.name??(job.inner_dark?'亮环内暗区':job.method==='sam'?'SAM 自动选区':'超像素');
-  const source=assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
+  const source=job.material_version?'材质核对':purifying?'按文件夹赋类':assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
   const step=job.detail;
   const sam=job.method==='sam' && !job.inner_dark && (!job.scheme || job.scheme.steps[0].id==='sam_grid');
   const reason=job.items.some(r=>r.error?.code==='CACHE_MEMORY_BUDGET')?'部分图片超出内存预算，释放内存后可重试。':
@@ -59,17 +70,20 @@ export default function PreparationResults({job,running,working,following,curren
         {step && sam && step.total>0 && ' · '+step.completed+' / '+step.total+(step.phase==='核对候选与推荐'?' 个区域':' 个搜索点')}
       </p>}
     </div>
+    {!running && <small>以下为生成时的批次快照。当前待核查数量见标注总览。</small>}
     <div className="ap-counts">
       <span><b>{ready.length}</b>{job.method==='sam'?'检出':'就绪'}</span>
       {job.method==='sam' && <span><b>{job.empty_count??0}</b>未检出</span>}
+      {ready.some(r=>r.statistics?.material?.mixed) && <span><b>{ready.filter(r=>r.statistics?.material?.mixed).length}</b>疑似多材质</span>}
       <span><b>{job.failed_count??0}</b>失败</span>
     </div>
     {job.error && <p className="annotation-error" role="alert">{job.error.detail}</p>}
     {job.status==='canceling' && <p>已完成的结果会保留。</p>}
     {!running && reason && <p className="annotation-warning">{reason}</p>}
     {!running && !!job.empty_count && <small>未检出的图片可调整方案后重试，或在工作台手动选区。</small>}
+    {!running && !!untrimmed.length && <p className="annotation-warning">{untrimmed.length} 张有候选保留原轮廓，保存前请查看逐图原因。</p>}
     {!running && !!warnings.length && <p className="ap-glare">{warnings.length} 张有局部强光，建议优先检查边界。</p>}
-    {!running && job.method==='sam' && !!ready.length && <small>检出结果需在工作台核查并确认保存。</small>}
+    {!running && job.method==='sam' && !!ready.length && <small>核对后可在标注总览批量保存，也可打开图片逐张保存。</small>}
     <div className="ap-actions">
       {running && <button disabled={working || job.status==='canceling'} onClick={onCancel}>停止准备</button>}
       {running && onFollow && <button onClick={onFollow}>跟随进度</button>}
@@ -79,7 +93,7 @@ export default function PreparationResults({job,running,working,following,curren
         ? <button disabled={disabled} onClick={onRetry}>重试未就绪项（{pending.length}）</button>
         : <small>重试前请切回原处理范围。</small>)}
     </div>
-    {job.mode==='folder_spectral' && !running && !!pending.length && <small>重试会沿用本轮目录和参考谱。</small>}
+    {job.mode && !running && !!pending.length && <small>重试会沿用本轮目录和取样设置。</small>}
     {children}
     {running && !following && !!rows.length && <button type="button" className="aw-link"
       aria-expanded={showProgress} onClick={()=>setShowProgress(value=>!value)}>
@@ -88,6 +102,7 @@ export default function PreparationResults({job,running,working,following,curren
     {!following && (!running || showProgress) && !!rows.length && <>
       <div className="ap-filters" role="group" aria-label="筛选逐图结果">
         <button aria-pressed={filter==='all'} onClick={()=>setFilter('all')}>全部 {rows.length}</button>
+        {(!!untrimmed.length || filter==='untrimmed') && <button aria-pressed={filter==='untrimmed'} onClick={()=>setFilter('untrimmed')}>保留原轮廓 {untrimmed.length}</button>}
         {(!!warnings.length || filter==='glare') && <button aria-pressed={filter==='glare'} onClick={()=>setFilter('glare')}>强光 {warnings.length}</button>}
         {(!!pending.length || filter==='pending') && <button aria-pressed={filter==='pending'} onClick={()=>setFilter('pending')}>未就绪 {pending.length}</button>}
       </div>

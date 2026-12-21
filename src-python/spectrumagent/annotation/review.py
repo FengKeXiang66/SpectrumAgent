@@ -9,13 +9,13 @@ from pydantic import Field
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
-from .automatic import AutoReview, AutoStart, UNRESOLVED, provenance
-from . import contours, folders
+from .automatic import AutoReview, AutoStart, UNRESOLVED, erase_key, provenance
+from . import contours, folders, material_check
 from .review_overlay import split_parts
-from .draft import Input, conflict, remap_document
+from .draft import EraseRuns, Input, conflict, remap_document
 from .engines.sam import packed, unpacked
 from .labels import now
-from .raster import decode_rle, encode_rle, rasterize
+from .raster import decode_rle, encode_rle, erase_mask, rasterize
 from .auto_model import verify_joint, batch_safe, matches_source, guard_suggestion, assess
 from uuid import uuid4
 
@@ -25,8 +25,11 @@ class Decision(Input):
     reference_id: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     job_ref: str
     revision: Annotated[int, Field(ge=0)]
-    action: Literal['adopt', 'checked', 'no_target', 'discard']
+    action: Literal['adopt', 'checked', 'no_target', 'discard', 'erase']
     candidates: Annotated[list[str], Field(max_length=128)] = Field(default_factory=list)
+    erase_box: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=4, max_length=4)] | None = None
+    erase_key: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
+    erase_runs: EraseRuns | None = None
 
 
 def latest(db, cube):
@@ -97,6 +100,9 @@ def _restore(db, cube, original, doc, revision):
 
 
 def _record(sessions, cube, state, original, job, document, check_folder=None):
+    if job and (job.get('folder_check') or {}).get('material_version') == material_check.VERSION:
+        job['statistics']['material'] = material_check.summary(job['candidates'])
+
     def commit(db, doc, revision):
         if check_folder:
             check_folder(db)
@@ -122,6 +128,16 @@ def reconcile(db, cube, job, document, shape):
     """Re-filter restored pixels locally. Never infer a class for changed geometry."""
     if job['status'] != 'ready' and not job.get('refresh'):
         return
+    # Material rounds are admitted only on untouched targets. Preserve their
+    # exact masks and verdicts across edits and undo. Live occupancy is checked
+    # against check_rows before any assignment, including after an erasure.
+    if (job.get('folder_check') or {}).get('material_version'):
+        issue = contours.cache_issue(db, cube, job)
+        if issue:
+            job['needs_refresh'] = issue
+            job.pop('image_review', None)
+        return
+    from . import schemes
     try:
         raw = contours.load_bound(db, cube, job, shape)
         request = AutoStart.model_validate(job['request'])
@@ -129,7 +145,7 @@ def reconcile(db, cube, job, document, shape):
         candidates, stats = contours.filter_masks(raw['items'], rasterize(document, shape) == -1,
             request, lambda: None, previous, job.setdefault('mask_refs', {}),
             background_indices=job.get('statistics', {}).get('background_indices', ()),
-            subject=job.get('statistics', {}).get('subject'))
+            subject=job.get('statistics', {}).get('subject'), target=schemes.target_mask(job.get('scheme'), shape))
         if job.get('statistics', {}).get('subject_missing'):
             stats['subject_missing'] = True
     except (DataError, ValueError, KeyError, TypeError, MemoryError):
@@ -137,13 +153,19 @@ def reconcile(db, cube, job, document, shape):
         job.pop('image_review', None)
         return
     old = {c['candidate_ref']: c for c in previous}
+    purifying = schemes.purification(job.get('scheme'))
+    for c in candidates:
+        prior = old.get(c['candidate_ref'])
+        if c['status'] == 'pending' and not c.get('parent_ref') and prior and prior.get('spectral_excluded'):
+            from .spectral_edges import restore
+            restore(c, prior, shape)
+    if purifying:
+        from . import purification
+        purification.overlaps(candidates, shape, stats)
     for i, c in enumerate(candidates):
         if c['status'] not in UNRESOLVED or c.get('parent_ref') or not c['pixel_count']:
             continue
         prior = old.get(c['candidate_ref'])
-        if c['status'] == 'pending' and prior and prior.get('spectral_excluded'):
-            from .spectral_edges import restore
-            restore(c, prior, shape)
         if (prior and prior['rows'] == c['rows'] and prior.get('overlap') == c['overlap']
                 and job.get('statistics', {}).get('at_limit') == stats['at_limit']):
             guard_suggestion(job, prior)
@@ -152,6 +174,8 @@ def reconcile(db, cube, job, document, shape):
             c['origin'] = dict(model=None, model_id=None, mapping={}, invalidated=True)
             assess(c, dict(label_id=None, risk='unknown', reason='有效区域已变化，请刷新推荐或手动指定'),
                    stats['at_limit'])
+    if purifying:
+        stats['purification'] = purification.summary(candidates)
     stats['density'] = raw['density']
     job.update(candidates=candidates, statistics=stats, covered_count=stats['covered'])
     job.pop('needs_refresh', None)
@@ -216,7 +240,7 @@ def undo_review(sessions, cube, state):
                 candidate.pop(key, None)
             candidate.update(prior)
             guard_suggestion(job, candidate)
-    if 'edit' in step or (job.get('reused_contours') and len(document['regions']) < old_count):
+    if 'edit' in step or (not step.get('erase') and job.get('reused_contours') and len(document['regions']) < old_count):
         with connect_database(sessions.database) as db:
             reconcile(db, cube, job, document, state.label_map.shape)
     job.pop('image_review', None)
@@ -245,16 +269,100 @@ def _split(candidate, job, request, step, occupied):
     step['children'] = children
 
 
+def _erase(service, cube, request, original, state, document):
+    """One gesture, one draft revision and one undo step, even on first contact."""
+    from . import prefill, references
+    if (original['status'] != 'ready' or request.revision != state.revision or request.candidates
+            or not request.erase_key or (request.erase_box is None) == (request.erase_runs is None)):
+        raise conflict()
+    if request.erase_runs is not None:
+        cut = erase_mask(request.erase_runs, state.label_map.shape)
+        geometry = dict(type='pixel_set', rows=request.erase_runs, segments_fingerprint=None)
+    else:
+        # Older desktop clients send a half-open rectangle.
+        top, left, bottom, right = request.erase_box
+        height, width = state.label_map.shape
+        if not (0 <= top < bottom <= height and 0 <= left < right <= width):
+            raise DataError('INVALID_REGION', '擦除范围超出图像')
+        cut = np.zeros(state.label_map.shape, dtype=bool)
+        cut[top:bottom, left:right] = True
+        geometry = dict(type='polygon', points=[[top,left],[top,right],[bottom,right],[bottom,left]])
+    job = deepcopy(original)
+    # Later strokes on a materialized draft need no reference lookup or adoption.
+    has_pending = any(c['status'] in UNRESOLVED for c in original['candidates'])
+    projection = service._describe(cube, deepcopy(original)) if has_pending else None
+    displayed = {c['candidate_ref']: c for c in projection['candidates']} if projection else {}
+    if (request.erase_key != erase_key(job, displayed) or original.get('needs_refresh')
+            or projection and (projection.get('needs_refresh') or projection['current_revision'] != state.revision)):
+        raise DataError('AUTO_REFRESH_REQUIRED', '标注或推荐已变化，请刷新后重新擦除')
+    occupied = state.label_map != -1
+    hit = occupied[cut].any()
+    step = dict(count=len(document['regions']), changes={}, erase=True)
+    review = job.pop('image_review', None)
+    if review and review['revision'] == state.revision:
+        step['review'] = review
+    identifiers = {r['region_id'] for r in document['regions']}
+    number, timestamp = state.revision + 1, now()
+    for candidate in job['candidates']:
+        if candidate['status'] not in UNRESOLVED:
+            continue
+        ref = candidate['candidate_ref']
+        item = displayed[ref]
+        if item.get('angle_skipped') or not any(cut[y, x:x+n].any() for y, x, n in candidate['rows']):
+            continue
+        proposal = item.get('folder')
+        label = item.get('draft_label_id')
+        if not label or label not in state.label_ids or prefill.label(job, candidate, proposal) != label:
+            raise DataError('AUTO_PENDING', '擦除范围包含未赋类候选，请先在「改类别」中指定类别或排除该区域')
+        mask = decode_rle(candidate['rows'], state.label_map.shape)
+        if occupied[mask].any():
+            raise DataError('AUTO_OVERLAP', '候选与已有标注重叠，请先核对区域')
+        occupied |= mask
+        step['changes'][ref] = {k:candidate[k] for k in ('status','reason','reviewed_at','choice') if k in candidate}
+        number = prefill.append_prefill(job, candidate, proposal, label, state, document, identifiers, number, timestamp)
+    if not hit and not step['changes']:
+        raise DataError('AUTO_EMPTY', '选区没有可擦除的标注')
+    if step['changes'] and service.sam.superpixels.source_identity(cube, full=True)[0] != original['baseline']:
+        raise DataError('SOURCE_CHANGED', '源文件已变化，请重新核对标注')
+    while f'r-{number:04d}' in identifiers:
+        number += 1
+    document['regions'].append(dict(region_id=f'r-{number:04d}', op='erase', source='manual', created_at=timestamp,
+        geometry=geometry))
+    _push(job, step, document)
+
+    def verify(db):
+        if not step['changes']:
+            return
+        info = folders.check_foreground(db, cube, folders.hint(db, cube, original), document['classes'], state.label_map)
+        if info != projection.get('folder'):
+            raise folders.stale()
+        token = original['request'].get('reference_id')
+        if token:
+            references.verify(service, db, cube, token)
+            verify_joint(service.archive, db, original)
+        elif original.get('model'):
+            meta = service.archive.model_metadata(original['request']['model_id'])
+            if meta['sha256'] != original['model']['sha256']:
+                raise DataError('AUTO_MODEL_CHANGED', '模型已变化，请更新推荐')
+
+    revision = _record(service.sessions, cube, state, original, job, document, verify)
+    return dict(revision=revision, status='erased')
+
+
 def decide(service, cube, request):
     sessions = service.sessions
     with service.sam._lease(cube), sessions._lock, service.lock:
         original = service._load(cube)
         if not original or original['job_ref'] != request.job_ref:
             raise conflict()
-        job = deepcopy(original)
         state = sessions._state(cube)
         document = json.loads(state.document_json)
         action = request.action
+        if action == 'erase':
+            return _erase(service, cube, request, original, state, document)
+        job = deepcopy(original)
+        if isinstance(request, Decision) and any(v is not None for v in (request.erase_box, request.erase_key, request.erase_runs)):
+            raise conflict()
         image = job.get('image_review', {})
         # Check the persisted binding even when a client bypasses read(),
         # including idempotent decisions issued before a cache loss.
@@ -306,11 +414,17 @@ def decide(service, cube, request):
         via_folder = single and request.choice == 'folder'
         ref_id = job['request'].get('reference_id')
         using_suggestion = action=='adopt' or single and action=='accept' and request.choice!='manual'
+        if using_suggestion and material_check.evidence_issue(job):
+            raise DataError('AUTO_RISK', material_check.evidence_issue(job))
+        if using_suggestion and material_check.blocked(job):
+            raise DataError('AUTO_RISK', '存在材质风险，请逐区人工指定类别或排除')
         expected = job.get('folder_check')
         if action == 'adopt' and request.folder_batch != (expected or {}).get('batch_id'):
             raise folders.stale()
+        if using_suggestion and not expected and info and info.get('reason') and single:
+            raise DataError('AUTO_RISK', info['reason'])
         if using_suggestion and expected and single and not via_folder:
-            raise DataError('AUTO_RISK', '组合模式只能采纳已核验的目录类别，或手动指定')
+            raise DataError('AUTO_RISK', '组合模式只能采纳有效的目录类别，或手动指定')
         original_status = {r:by_ref[r]['status'] for r in refs}
 
         def verify_references(db):
@@ -322,6 +436,9 @@ def decide(service, cube, request):
                 from . import references
                 references.verify(service, db, str(cube), ref_id)
                 verify_joint(service.archive, db, original)
+            elif expected and service.sam.superpixels.source_identity(cube, full=True)[0] != original['baseline']:
+                raise DataError('SOURCE_CHANGED', '源文件已变化，请重新准备光谱提纯')
+            if ref_id or expected:
                 if expected:
                     # Recheck the unmodified pending snapshot, including in the
                     # draft transaction after the review copy has been edited.
@@ -343,7 +460,7 @@ def decide(service, cube, request):
                         raise conflict()
                     if action=='adopt' and not expected and references.foreground(db,cube,document['classes'],state.label_map,label):
                         raise DataError('AUTO_RISK','图中已有其他前景类别，请逐项核查')
-        if using_suggestion and (ref_id or request.reference_id):
+        if using_suggestion and (ref_id or request.reference_id or expected):
             with connect_database(sessions.database) as db:
                 verify_references(db)
         if via_folder:
@@ -364,7 +481,9 @@ def decide(service, cube, request):
         status = dict(accept='accepted', adopt='accepted', reject='rejected').get(action, action)
         if single:
             current = by_ref[refs[0]]
-            if current['status'] == status and current.get('reviewed_label_id') == request.label_id:
+            manual_override = (status == 'accepted' and request.choice == 'manual'
+                               and current.get('choice') in ('batch', 'folder', 'recommendation', 'directory_confirmed'))
+            if not manual_override and current['status'] == status and current.get('reviewed_label_id') == request.label_id:
                 return dict(revision=state.revision, status=status)
         if state.revision != request.revision:
             raise conflict()
@@ -435,7 +554,7 @@ def decide(service, cube, request):
                 candidate['status'] = status
         _push(job, step, document)
         def verify_folder(db):
-            if using_suggestion and ref_id:
+            if using_suggestion and (ref_id or expected):
                 verify_references(db)
             if current_hint(db) != info:
                 raise conflict()

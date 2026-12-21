@@ -1,0 +1,10 @@
+.intake-mapping { margin: .7rem 0; overflow-wrap: anywhere; }
+.intake-mapping fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
+.intake-mapping .mapping-counts { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 10rem; overflow: auto; margin: 8px 0; font-variant-numeric: tabular-nums; }
+.intake-mapping .mapping-editor, .intake-mapping .mapping-line { border-top: 1px solid #94a3b855; padding: .55rem 0; margin-top: .4rem; }
+.intake-mapping label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-block: .4rem; }
+.intake-mapping select, .intake-mapping input { max-width: 100%; min-width: 0; padding: .25rem; }
+.intake-mapping input[type=number] { width: 5rem; }
+.intake-mapping form { display: flex; gap: .35rem; min-width: 0; }
+.intake-mapping summary { cursor: pointer; padding: .4rem 0; }
+.intake-mapping .mapping-line p { margin: .25rem 0; }

@@ -1,4 +1,4 @@
-import type { WorkflowState } from './api';
+import type { AnnotationBrief, WorkflowState } from './api';
 import type { CatalogRecord } from '../datasets/types';
 import type { InferenceDraft } from './InferenceDraftCard';
 import type { ChatEntry, Scalars } from './sse';
@@ -125,7 +125,34 @@ const firstLine = (value: unknown) => typeof value === 'string' ? value.trim().s
 const listData = action('查看已导入的数据');
 export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
 const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
-const annotate = action('开始标注尚未标注的数据');
+const annotate = action('预览自动标注', '开始自动标注');
+const manual = action('进入人工标注');
+export function annotationPreview(facts?:AnnotationBrief|null) {
+  if (facts?.expired || !facts?.selected && facts?.browsed!=null)
+    return action('预览整个导入批次', '自动标注当前导入批次');
+  return facts?.selected ? action(`预览已选 ${facts.selected} 张`, '处理刚才选择的数据') : annotate;
+}
+
+function annotationGuide(facts:AnnotationBrief):Guide {
+  if (facts.card) {
+    const note = facts.card==='automatic' ? '请在对话里核对自动标注方案，确认后才会启动。'
+      : facts.card==='mapping' ? '请先核对映射。确认后可预览自动标注。'
+      : '请在对话中核对当前标签或参考设置。';
+    return guide('awaiting_annotation',1,note);
+  }
+  if (facts.task && ['queued','running','canceling'].includes(facts.task.status))
+    return guide('awaiting_annotation',1,'请在自动标注任务卡查看实时进度。',action('查看任务进度'));
+  const scope = facts.expired || !facts.selected && facts.browsed!=null
+    ? '请重新指定范围，或明确选择整个导入批次。'
+    : facts.selected ? `已选 ${facts.selected} 张，预览时会核实可处理范围。`
+    : `本批 ${facts.remaining} 张尚未保存标注。`;
+  const hint = facts.round_selected ? '已选择参考轮次，预览时会检查适用性。'
+    : facts.mapping_record ? '已有映射记录，预览时会核对预期类别。'
+    : facts.label_count ? '已有 '+facts.label_count+' 个前景标签。仅凭名称无法确定材质，可先生成轮廓。'
+    : '可先设置标签，或预览自动生成轮廓的方案。';
+  return guide('awaiting_annotation',1,scope+hint,annotationPreview(facts),manual,
+    ...(facts.task?[action('查看本次自动标注结果')]:[]),listData,...(facts.saved?[training]:[]));
+}
 export const regressionStudy=operator('回归 Study 寻优','在训练集内比较 PLSR、SVR 与随机森林回归，按 CV RMSE 排名');
 export const regressionGroups = [...operatorGroups.slice(0,3),{title:'回归模型',actions:[
   operator('PLSR','模型改用 PLSR',true), operator('SVR','模型改用 SVR',true),
@@ -288,14 +315,17 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
 }
 
 export function workflowGuide({ projectId, records, catalogPhase, state, active }: {
-  active?: {workflow_state?:WorkflowState} | null;
+  active?: {workflow_state?:WorkflowState;annotation_brief?:AnnotationBrief|null} | null;
   projectId?: string | null;
   records: readonly GuideRecord[];
   catalogPhase?: string;
   state: { entries: readonly ChatEntry[]; pending: unknown };
 }, tasks: GuideTaskStatuses = {}) {
   const snapshot = active?.workflow_state;
-  const stage = projectId ? snapshot ? snapshotGuide(snapshot, records, catalogPhase, state.entries)
+  const facts = active?.annotation_brief;
+  const stage = projectId ? facts?.stage==='imported' && (facts.remaining || facts.card) &&
+    (!snapshot || snapshot.stage==='data_intake') ? annotationGuide(facts)
+    : snapshot ? snapshotGuide(snapshot, records, catalogPhase, state.entries)
     : deriveLegacyStage(records, catalogPhase, state.entries, tasks)
     : guide('no_project', -1, '请先在左侧新建项目。');
   const current = state.entries[guideCards(state.entries, tasks).latestTrainingDraft];

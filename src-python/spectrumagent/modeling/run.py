@@ -420,7 +420,7 @@ class TrainingRuns:
 
     def regress(self, *, preprocess_run_ids, target_schema_id, task="regression", split_strategy="ks", test_ratio=1/3,
                 cv_strategy="kfold", cv_folds=5, seed=17, n_components=None, max_components=None,
-                _prepared_data=None, _run_id=None, _plan_evidence=None):
+                _prepared_data=None, _run_id=None, _plan_evidence=None, _claim=None):
         with connect_database(self.database) as db:
             for run in preprocess_run_ids:
                 projects.require(db, 'preprocess', run)
@@ -459,6 +459,8 @@ class TrainingRuns:
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             assert_runs_available(db,data['preprocess_run_ids'])
+            if _claim is not None:
+                _claim(db)
             db.execute("INSERT INTO training_run (id,cube_ids,annotation_version_ids,preprocess_run_ids,task,target,cv_strategy,"
                        "cv_folds,seed,model_family,model_params,status,created_at,split_strategy,target_schema_id) "
                        "VALUES (?,?,?,?,?,?,?,?,?,'pls',?,'pending',?,'ks',?)",

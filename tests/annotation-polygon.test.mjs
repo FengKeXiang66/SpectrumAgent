@@ -6,6 +6,7 @@ import {polygonClick, polygonStartHit} from '../src/components/annotation/canvas
 import {boxFromPoints, freehandGeometry, imagePoint, rectangle, fitViewport, layoutViewport, zoomAt} from '../src/components/annotation/canvas/viewport.ts';
 import {blockAction, isBlockClick} from '../src/components/annotation/canvas/segments.ts';
 import {boxRegion, pointRegion} from '../src/components/annotation/display/display.ts';
+import {EraserStroke} from '../src/components/annotation/canvas/eraser.ts';
 
 const triangle=[[10,10],[10,40],[40,40]];
 const view={scale:4,x:20,y:10};
@@ -47,25 +48,26 @@ const compiled=ts.transpileModule(callbacks,{compilerOptions:{target:ts.ScriptTa
 // Execute actual pointer handlers; this harness supplies state and DOM boundaries only.
 function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=false,view={scale:1,x:0,y:0}}={}){
   return new Function('helpers','initialTool','inspection','samMode','candidatePick','viewport',`
-    const {imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion}=helpers;
+    const {imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion,EraserStroke}=helpers;
     const tool=initialTool,lines=100,samples=100,panHeld=false,prompt='point';
+    const erasing=tool==='erase'&&inspection==='edit',eraseVisible=true,combined=true,pendingErase=null,setPendingErase=()=>{};
     const polygonDrawing=tool==='polygon'&&inspection==='edit';let polygon=[],disabled=false,points=[],cursorUpdates=0;
     const events=[],drag={current:null},decoded=null;
-    const props={inspection,samMode,candidatePick,blockClicksEnabled:false,brushPrompt:false,
+    const props={inspection,samMode,candidatePick,blockClicksEnabled:false,brushPrompt:false,eraseRadius:0,
       onCandidatePick:point=>events.push(['pick',point]),
-      onGeometry:value=>events.push(['geometry',value]),onErase:value=>events.push(['erase',value]),
+      onGeometry:value=>events.push(['geometry',value]),onErase:async value=>{events.push(['erase',value]);return true;},
       onSpectrum:value=>events.push(['spectrum',value]),onSeed:(...args)=>events.push(['seed',...args])};
     const setPoints=value=>{points=value;},setPolygon=value=>{polygon=typeof value==='function'?value(polygon):value;};
-    const setPointer=()=>{},setCursorPosition=()=>{cursorUpdates++;},setViewport=()=>{},setError=value=>events.push(['error',value]);
+    const setPointer=()=>{},setCursorPosition=()=>{cursorUpdates++;},setViewport=()=>{},setError=value=>{if(value)events.push(['error',value]);};
     const location=event=>({x:event.clientX,y:event.clientY});
     const target={setPointerCapture(){},hasPointerCapture(){return false;},releasePointerCapture(){}};
     ${compiled}
-    const event=(x,y,button=0)=>({clientX:x,clientY:y,button,shiftKey:false,pointerId:1,currentTarget:target});
+    const event=(x,y,button=0)=>({clientX:x,clientY:y,button,shiftKey:false,pointerId:1,isPrimary:true,currentTarget:target});
     return {events,down:(x,y,button)=>onPointerDown(event(x,y,button)),move:(x,y)=>onPointerMove(event(x,y)),
       up:(x,y)=>onPointerUp(event(x,y)),cancel:onPointerCancel,
       click(x,y,button=0){onPointerDown(event(x,y,button));onPointerUp(event(x,y,button));},
       disable(){disabled=true;},get vertices(){return polygon;},get cursorUpdates(){return cursorUpdates;}};
-  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion},tool,inspection,samMode,candidatePick,view);
+  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion,EraserStroke},tool,inspection,samMode,candidatePick,view);
 }
 
 test('L2 canvas clicks select generated regions; drags pan and spectrum stays read-only',()=>{
@@ -101,12 +103,28 @@ test('freehand, eraser, read-only spectrum and SAM exclusion retain their pointe
   const brush=canvas({tool:'brush'});brush.down(1.5,2.5);brush.move(2.5,4.5);brush.move(5.5,6.5);brush.up(5.5,6.5);
   assert.deepEqual(brush.events,[['geometry',{polygon:[[2,1],[4,2],[6,5]]}]]);
   const eraser=canvas({tool:'erase'});eraser.down(1.5,2.5);eraser.move(5.5,6.5);eraser.up(5.5,6.5);
-  assert.deepEqual(eraser.events,[['erase',{polygon:[[2,1],[2,6],[7,6],[7,1]]}]]);
+  assert.deepEqual(eraser.events,[['erase',[[2,1,1],[3,2,1],[4,3,1],[5,4,1],[6,5,1]]]]);
   const spectrum=canvas({inspection:'point'});spectrum.click(1.5,2.5);
   assert.deepEqual(spectrum.events,[['spectrum',{l0:2,l1:3,s0:1,s1:2}]]);
   const sam=canvas({tool:'diffuse',samMode:true});sam.click(1.5,2.5,2);
   assert.deepEqual(sam.events,[['seed',{point:[2,1]},true]]);
   for(const ui of [brush,eraser,spectrum,sam])assert.equal(ui.cursorUpdates,0);
+});
+
+test('eraser keeps curved strokes open, commits once and cancels cleanly',()=>{
+  const ui=canvas({tool:'erase'});
+  ui.down(1,1);ui.move(5,1);ui.move(5,3);ui.move(1,3);
+  assert.deepEqual(ui.events,[]);
+  ui.up(1,3);
+  assert.deepEqual(ui.events,[['erase',[[1,1,5],[2,5,1],[3,1,5]]]]);
+  ui.down(4,4);ui.move(6,6);ui.cancel();ui.up(8,8);
+  assert.equal(ui.events.length,1);
+});
+
+test('round eraser clips at edges and never bridges a trip outside the image',()=>{
+  const stroke=new EraserStroke(2,20,20);
+  stroke.extend([0,0]);stroke.extend(null);stroke.extend([10,10]);stroke.extend([10,10]);
+  assert.deepEqual(stroke.runs(),[[0,0,3],[1,0,2],[2,0,1],[8,10,1],[9,9,3],[10,8,5],[11,9,3],[12,10,1]]);
 });
 
 test('production drawing uses filled, fixed-screen-size vertex handles and a highlighted start',()=>{
@@ -119,7 +137,7 @@ test('production drawing uses filled, fixed-screen-size vertex handles and a hig
     new Function('context','polygon','viewport',`
       const canvas={current:{getContext:()=>context}},window={devicePixelRatio:2},size={width:500,height:500};
       const frames=[],visible={},lines=100,samples=100,props={draft:null},points=[],tool='polygon',prompt='point';
-      const mappedBase={},hoverFrame=null,pendingFrame=null,polygonDrawing=true,closingPolygon=true;
+      const mappedBase={},hoverFrame=null,pendingFrame=null,polygonDrawing=true,closingPolygon=true,erasing=false;
       const cursorPosition={x:0,y:0},panHeld=false,drag={current:null},POLYGON_VERTEX_RADIUS=5;
       const setError=()=>{};${drawing}
     `)(context,triangle,{scale,x:20,y:10});
@@ -169,5 +187,5 @@ test('point, polygon, brush and erase events map to source pixels under object z
   assert.deepEqual(brush.events,polygon.events);
   const eraser=canvas({tool:'erase',view});
   eraser.down(...xy(points[0]));eraser.move(...xy(points[2]));eraser.up(...xy(points[2]));
-  assert.deepEqual(eraser.events,[['erase',{polygon:[[20,64],[20,75],[31,75],[31,64]]}]]);
+  assert.deepEqual(eraser.events,[['erase',Array.from({length:11},(_,i)=>[20+i,64+i,1])]]);
 });

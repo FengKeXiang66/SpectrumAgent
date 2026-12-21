@@ -9,7 +9,9 @@ type Dependencies={settings:typeof settings;projects:typeof annotations.projects
 const defaults:Dependencies={settings,projects:()=>annotations.projects(),choose:()=>datasets.chooseDirectories(),smoke:()=>invoke('run_smoke')};
 
 export function localInputLabel(text:string):string {
-  return /^设置API\s*KEY为/i.test(text.trim())?'设置 API KEY（内容已隐藏）':text;
+  if (/^设置API\s*KEY为/i.test(text.trim())) return '设置 API KEY（内容已隐藏）';
+  const field = /^设置(接口地址|模型|数据源|输出目录)为/.exec(text.trim());
+  return field ? '设置' + field[1] + '（内容已隐藏）' : text;
 }
 
 export async function executeLocalCommand(text:string,dependencies:Dependencies=defaults,projectId?:string):Promise<{content:string;summary?:Scalars}> {
@@ -29,9 +31,9 @@ export async function executeLocalCommand(text:string,dependencies:Dependencies=
     const before=await dependencies.settings.getProjectPaths(project);
     const chosen=value.startsWith('选择')?(await dependencies.choose())?.[0]:value.slice(value.indexOf('为')+1);
     if(!chosen)return {content:'目录选择已取消，配置保持原值。'};
-    const source=/数据源/.test(value);
+    const source=/^(?:选择|设置)数据源/.test(value);
     const after=await dependencies.settings.putProjectPaths(project,{source_path:source?chosen:before.source_path,output_root:source?before.output_root:chosen});
-    return {content:source?'数据源目录已登记，可以继续导入。':after.output_enabled?`项目保存位置已永久保存并立即启用：${after.data_root}`:'项目目录不可用，请检查保存位置。'};
+    return {content:source?'数据源目录已登记，可以继续导入。':after.output_enabled?'项目保存位置已永久保存并立即启用。':'项目目录不可用，请检查保存位置。'};
   }
   const key=/^设置API\s*KEY为([\s\S]+)$/i.exec(value);
   if(key){await dependencies.settings.putKey(key[1].trim());return {content:'API KEY 已在本机保存。'};}

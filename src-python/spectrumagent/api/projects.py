@@ -55,8 +55,16 @@ def make_router(database):
         return service.migration_preview()
 
     @router.put('/{project_id}/current')
-    def select(project_id: str):
-        return service.select(project_id)
+    def select(project_id: str, request: Request):
+        from spectrumagent.annotation.mapping_store import preview_lock
+        with preview_lock:
+            with connect_database(database) as db:
+                changed = projects.current(db) != project_id
+            result = service.select(project_id)
+            sessions = getattr(request.app.state, 'agent_sessions', None)
+            if changed and sessions:
+                sessions.activate(None)
+            return result
 
     @router.get('/{project_id}/deletion-preview')
     def deletion_preview(project_id: str):
@@ -66,7 +74,15 @@ def make_router(database):
     def delete(project_id: str, body: DeleteConfirmation, request: Request):
         def busy(_project, session_ids):
             return queued_work(request.app.state, session_ids)
-        return service.delete(project_id, body.confirm_name, body.confirmation_token, is_busy=busy)
+        from spectrumagent.annotation.mapping_store import preview_lock
+        with preview_lock:
+            with connect_database(database) as db:
+                current = projects.current(db)
+            result = service.delete(project_id, body.confirm_name, body.confirmation_token, is_busy=busy)
+            sessions = getattr(request.app.state, 'agent_sessions', None)
+            if current == project_id and sessions:
+                sessions.activate(None)
+            return result
 
     return router
 

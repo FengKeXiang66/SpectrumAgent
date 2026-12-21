@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { PurificationSummary } from './auto-api.ts';
 import type { SampleRun } from './types.ts';
 
 export const assignmentNames = {
@@ -38,11 +39,11 @@ export type Probe = {
   notes: string[]; calibration: Calibration;
 };
 export type Trial = {
-  results: { index: number; cube_id: string; issue?: string; png_base64?: string; count?: number;
+  results: { before_png?:string; purification?:PurificationSummary; index: number; cube_id: string; issue?: string; png_base64?: string; count?: number;
     pixels?: number; fraction?: number; elapsed_ms?: number; cached?: boolean; threshold?: number }[];
   calibration: Calibration;
 };
-type Scope = { project_id: string; cube_ids: string[]; class_source: SchemeSource;
+type Scope = { reference_id?:string; project_id: string; cube_ids: string[]; class_source: SchemeSource;
   references_available: boolean; single_object: boolean; edge_trim_radius: number; min_pixels: number };
 type SchemeRequest = { project_id: string; action: 'catalog' }
   | { project_id: string; action: 'probe'; cube_ids: string[]; brushes?: Record<string, SampleRun[]> }
@@ -61,6 +62,17 @@ export const schemes = {
   compare: (id: string, scope: Scope, items: Scheme[]) =>
     read<Trial>(id, { ...scope, action: 'compare', schemes: items }),
 };
+
+export type TargetBrush = {cube_id:string; configuration:string; runs:SampleRun[]};
+export type PurificationSource = 'interior'|'brush'|'samples';
+
+export function purificationPlan(source:PurificationSource, brush?:TargetBrush):Scheme {
+  const params = source==='brush' ? {source,...brush} : {source};
+  return {id:'sam_purify',name:'SAM + 光谱提纯',version:1,class_source:'folder_spectral',
+    steps:['sam_grid','sam_amg','sam_purify','folder_spectral'].map(id=>({
+      id,version:'1',params:id==='sam_purify'?params:{},
+    }))};
+}
 
 export const operators: Record<Operator, string> = {
   single: '单波段', ratio: '比值', normalized_difference: '归一化差值',
