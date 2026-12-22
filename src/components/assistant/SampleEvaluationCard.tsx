@@ -19,7 +19,7 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
         <h5>{role==='train'?'训练拟合':'测试'}：实物 {result.total}，纳入 {result.included}，排除 {result.excluded}</h5>
         <p>用途：{pixel.purpose==='training_fit'?'训练拟合':pixel.purpose==='development_regression'?'开发复现核验，不能作为独立泛化成绩':'独立测试'}。</p>
         <div className="experiment-table"><table><caption>原观测与实物指标并列</caption><thead><tr><th>评价单位</th><th>纳入 n</th><th>准确率</th><th>Macro-F1</th></tr></thead><tbody>
-          <tr><th>{pixel.evaluation_unit==='center_pixel'?'中心像元':'光谱观测'}</th><td>{pixel.n}</td><td>{percent(pixel.accuracy)}</td><td>{percent(pixel.macro_f1)}</td></tr>
+          <tr><th>{pixel.evaluation_unit==='region'?'标注区域':pixel.evaluation_unit==='center_pixel'?'中心像元':'光谱观测'}</th><td>{pixel.n}</td><td>{percent(pixel.accuracy)}</td><td>{percent(pixel.macro_f1)}</td></tr>
           <tr><th>实物</th><td>{result.included}</td><td>{percent(score?.accuracy)}</td><td>{percent(score?.macro_f1)}</td></tr>
         </tbody></table></div>
         <p>排除原因（可重叠）：{Object.entries(result.exclusion_counts).map(([key,n])=>`${sampleReasons[key]??key} ${n}`).join('；')||'无'}。</p>

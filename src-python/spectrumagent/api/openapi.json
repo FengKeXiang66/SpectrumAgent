@@ -19001,9 +19001,34 @@
           "quality": {
             "$ref": "#/components/schemas/Quality"
           },
+          "region_method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "region_mean",
+                  "region_median",
+                  "eroded_mean"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Method"
+          },
+          "erosion_radius": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Erosion Radius",
+            "default": 1
+          },
           "evaluation_unit": {
             "type": "string",
-            "const": "center_pixel",
+            "enum": [
+              "center_pixel",
+              "region"
+            ],
             "title": "Evaluation Unit",
             "default": "center_pixel"
           }

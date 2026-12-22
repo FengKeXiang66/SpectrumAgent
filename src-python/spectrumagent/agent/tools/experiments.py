@@ -7,7 +7,7 @@ from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn, request_control
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import SourceKind
-from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
+from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
 
 
 ExperimentId = Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')]
@@ -98,7 +98,9 @@ class ImageDraft(ToolInput):
     mapping_window_nm: FiniteFloat | None = None
     nearest_tolerance_nm: FiniteFloat | None = None
     quality: QualityDraft | None = None
-    evaluation_unit: Literal['center_pixel'] | None = None
+    region_method: RegionMethod | None = None
+    erosion_radius: Annotated[int, Field(ge=1)] | None = None
+    evaluation_unit: Literal['center_pixel','region'] | None = None
 
 
 class SGDraft(ToolInput):

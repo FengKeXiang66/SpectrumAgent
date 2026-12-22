@@ -15,7 +15,7 @@ const scoreNotes:Record<string,string>={
   uncalibrated_cnn_logit:'1D-CNN 输出为网络原始分类响应（logits），未经概率校准。',
   rf_tree_vote_fraction:'随机森林分数为各树叶节点类别频率的平均值，未经概率校准。',
 };
-const units:Record<string,string>={center_pixel:'中心像元',spectrum:'光谱样本'};
+const units:Record<string,string>={region:'标注区域',center_pixel:'中心像元',spectrum:'光谱样本'};
 type Reference = {taskId:string;experimentId?:never}|{taskId?:never;experimentId:string};
 type ResultProps = Reference & {bandsDisabled?:boolean;sessionId:string;enabled:boolean;projectId?:string;initialResult?:ExperimentResult;openSampleForm?:boolean;onInfer?:(modelId:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView};
 function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps & {name:string}) {
@@ -144,7 +144,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
       <br/>抽样数／合格数 {Object.entries(result.training_sampling.class_counts).map(([id,item])=>`${result.classes[id]} ${item.selected}／${item.eligible}`).join('、')}</p>}
     <details className="experiment-model"><summary>归档模型与处理方案（实验阶段）</summary>
       <p>模型编号：{result.model.model_id}<br/>SHA-256：{result.model.sha256}</p>
-      <p>目标波长：{result.model.wavelengths_nm[0]}–{result.model.wavelengths_nm.at(-1)} nm，共 {result.model.wavelengths_nm.length} 个通道；空间邻域：{result.model.neighborhood}。</p>
+      <p>目标波长：{result.model.wavelengths_nm[0]}–{result.model.wavelengths_nm.at(-1)} nm，共 {result.model.wavelengths_nm.length} 个通道；{result.model.region_sampling ?? `空间邻域：${result.model.neighborhood}`}。</p>
       <pre>{JSON.stringify({输入阶段:result.model.input_stage,预处理:result.model.preprocessing,模型参数:result.model.parameters},null,2)}</pre>
       <p>模型保留训练时拟合的预处理参数。推理复用此方案，不重新训练。</p>
     </details>

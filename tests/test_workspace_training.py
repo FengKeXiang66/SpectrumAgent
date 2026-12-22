@@ -270,7 +270,8 @@ def test_manual(application, tmp_path):
         prepare(dialogue, registry, sessions, owner, cubes)
 
 
-def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp_path, monkeypatch):
+@pytest.mark.parametrize('method', [None, 'region_mean', 'region_median', 'eroded_mean'])
+def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp_path, monkeypatch, method):
     from spectrumagent.experiments.study import make_folds
     from spectrumagent.experiments.workspace_training import split
     def adjacent(folder, count, source=source):
@@ -280,6 +281,9 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
             # Five touching objects of one class would merge in a component mask.
             doc['shapes'] = [dict(doc['shapes'][0], points=[[x, y], [x+1, y+2]])
                              for x, y in [(0,0), (2,0), (4,0), (0,3), (2,3)]]
+            if method == 'eroded_mean':
+                doc['shapes'] = [dict(doc['shapes'][0], points=[[x,y],[x+3,y+3]])
+                                 for x,y in [(0,0),(4,0),(0,4),(4,4)]]
             file.write_text(json.dumps(doc), encoding='utf8')
         return images, annotations
     monkeypatch.setattr('test_workspace_training.source', adjacent)
@@ -293,6 +297,11 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
     assert any(k == 'step' and v['tool'] == 'experiments.workspace_split' and v['status'] == 'ok'
                for k, v in events), events
     record = dialogue._read(sid)
+    if method:
+        patch = dict(expected_revision=record['revision'], train=dict(kind='roi_images', region_method=method))
+        events = chat(application, sid, '改用每标注区域一条光谱', tool('experiments.draft_update', patch))
+        assert any(k=='step' and v['tool']=='experiments.draft_update' and v['status']=='ok' for k,v in events)
+        record = dialogue._read(sid)
     assert dialogue.view(sid)['can_run'], dialogue.view(sid)
     config = dialogue._config(record)
     assert config.test_usage == 'development_regression'
@@ -304,10 +313,15 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
     train, test = read(config.train), read(config.test)
     def regions(data):
         return {(r['source'], r['region']) for r in data.origins}
-    assert len(regions(train)) == 8 and len(regions(test)) == 2
+    n_train = 6 if method == 'eroded_mean' else 8
+    assert len(regions(train)) == n_train and len(regions(test)) == 2
     assert len(set(test.y)) == 2
     assert not regions(train) & regions(test)
-    assert len(train.y)+len(test.y) == sum(sum(r['counts'].values()) for r in record['document']['workspace_selection'])
+    if method:
+        assert train.unit == test.unit == 'region'
+        assert (len(train.y), len(test.y)) == (n_train, 2)
+    else:
+        assert len(train.y)+len(test.y) == sum(sum(r['counts'].values()) for r in record['document']['workspace_selection'])
     study = dialogue._config(record, training_only=True)
     assert regions(read(study.train)) == regions(train)
     kind = group_kind(study, {'grouping':'auto'})
@@ -337,6 +351,7 @@ def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp
     assert state['status'] == 'succeeded', state
     trained = dialogue.service.get(state['experiment_id'])
     assert trained['metrics']['test']['n'] == len(test.y)
+    assert trained['metrics']['test']['evaluation_unit'] == train.unit
 
 
 def test_training_question_after_import_uses_only_main_model(application, tmp_path):
@@ -414,3 +429,101 @@ def test_spatial_preview_adjust_apply(application, tmp_path):
     assert not dialogue.tasks.latest(sid)
     action(client, sid, 'spatial_apply', preview_id=moved['spatial_id'])
     assert dialogue._read(sid)['revision'] == revision+1
+
+
+def test_spatial_region_methods_keep_partition_and_use_only_selected_pixels(application, tmp_path, monkeypatch):
+    from spectrumagent.experiments import spatial_split
+    from test_ui_actions import action
+    from fastapi.testclient import TestClient
+    from spectrumagent.extraction import kernel
+
+    sid, dialogue, _ = imported(application, tmp_path, count=2)
+    application.state.agent_sessions.activate(sid)
+    client = TestClient(application, headers={'Authorization':'Bearer '+application.state.testing_identity.token})
+    def update(**fields):
+        dialogue.update(sid, DraftUpdate(expected_revision=dialogue._read(sid)['revision'],
+                                        train={'kind':'roi_images', **fields}))
+        return dialogue._config(dialogue._read(sid))
+    model = ScriptedModel(tool('experiments.workspace_split', {'spatial':dict(
+        axis='vertical', position=.5, test_side='before')}))
+    list(machine_for(application, sid, model).message(content='左半边测试'))
+    card = spatial_split.latest(dialogue,sid,dialogue._read(sid)['revision'])
+    action(client,sid,'spatial_apply',preview_id=card['spatial_id'])
+    frozen = update(max_per_class=10)
+    baseline = [m.region_split for m in frozen.train.members]
+    assert all(p.test_ids==[1] and p.spatial.position==.5 for p in baseline)
+    def load(spec):
+        return image_samples(spec, np.asarray(frozen.wavelengths_nm), frozen.classes)
+    pixels = update(neighborhood=1,max_per_class=None)
+    refs = [load(pixels.train),load(pixels.test)]
+    update(max_per_class=10)
+    for method in ('region_mean','region_median','eroded_mean'):
+        config = update(region_method=method)
+        assert config.train.max_per_class is None
+        assert [m.region_split for m in config.train.members] == baseline
+        study = dialogue._config(dialogue._read(sid),training_only=True)
+        assert study.train.region_method == config.test.region_method == method
+        with monkeypatch.context() as guard:
+            original = kernel.blocks
+            def check_blocks(group, **kw):
+                assert all(col>=4 for row,col in group.pixels)
+                yield from original(group, **kw)
+            guard.setattr(kernel,'blocks',check_blocks)
+            observed = load(study.train)
+        for data, raw in zip((observed,load(config.test)),refs):
+            assert data.unit=='region' and len(data.X)==2
+            for spectrum, origin in zip(data.X,data.origins):
+                points = [i for i,r in enumerate(raw.origins) if r['source']==origin['source']
+                          and r['region']==origin['region'] and (method!='eroded_mean' or
+                          (1<=r['row']<=6 and r['col'] in (1,5,6)))]
+                assert origin['pixel_count']==len(points)>0
+                expected = np.median if method=='region_median' else np.mean
+                np.testing.assert_allclose(spectrum,expected(raw.X[points].astype(float),axis=0),rtol=1e-6)
+    with pytest.raises(DataError,match='腐蚀后为空'):
+        load(update(region_method='eroded_mean',erosion_radius=2).test)
+    for size in (3,1):
+        config=update(neighborhood=size)
+        assert config.train.region_method is config.test.region_method is None
+        assert config.test.evaluation_unit == config.train.evaluation_unit == 'center_pixel'
+        assert [m.region_split for m in config.train.members] == baseline
+        assert len(load(config.train).X) == (4 if size==3 else len(refs[0].X))
+
+
+def test_spatial_study_adoption_preserves_region_method_and_exact_masks(application, tmp_path):
+    from fastapi.testclient import TestClient
+    from test_ui_actions import action
+    from spectrumagent.experiments.spatial_split import latest
+
+    sid, dialogue, _ = imported(application, tmp_path, count=6)
+    application.state.agent_sessions.activate(sid)
+    client = TestClient(application, headers={'Authorization':'Bearer '+application.state.testing_identity.token})
+    model = ScriptedModel(tool('experiments.workspace_split', {'spatial':dict(
+        axis='vertical', position=.5, test_side='after')}))
+    list(machine_for(application, sid, model).message(content='右半边做测试'))
+    card = latest(dialogue,sid,dialogue._read(sid)['revision'])
+    action(client,sid,'spatial_apply',preview_id=card['spatial_id'])
+    old = dialogue._read(sid)
+    masks = {side:old['document'][side]['members'] for side in ('train','test')}
+    patch = dict(expected_revision=old['revision'],test=dict(kind='roi_images',region_method='region_mean'))
+    events = chat(application,sid,'保留分界线，每个区域取平均谱',tool('experiments.draft_update',patch))
+    summary = next(v['result_summary']['draft_summary'] for k,v in events
+                   if k=='step' and v['tool']=='experiments.draft_presentation')
+    assert '区域均值' in summary and '按标注区域评价' in summary and '空间分界线' in summary
+    chat(application,sid,'准备两折寻优',tool('experiments.study_prepare',dict(folds=2,components_min=1,components_max=2)))
+    chat(application,sid,'确认探索性寻优')
+    result = until(dialogue.study, sid, dialogue.study.latest(sid)['study_id'])
+    assert result['status']=='succeeded'
+    chat(application,sid,'采用最高分候选新建正式训练',enable_kit('experiment'),tool('experiments.study_adopt',{}))
+    adopted = dialogue._read(sid)['document']
+    assert adopted.get('study_selection')
+    for side in masks:
+        assert adopted[side]['members']==masks[side]
+        assert adopted[side]['region_method']=='region_mean'
+    chat(application,sid,'确认训练')
+    state = wait_task(dialogue.tasks,sid,dialogue.tasks.latest(sid))
+    assert state['status']=='succeeded', state
+    trained = dialogue.service.get(state['experiment_id'])
+    for side in masks:
+        assert trained['metrics'][side]['n']==6
+        assert trained['metrics'][side]['evaluation_unit']=='region'
+    assert '区域均值' in dialogue.service.archive.model_metadata(state['experiment_id'])['region_sampling']

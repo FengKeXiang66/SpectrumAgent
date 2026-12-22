@@ -31,6 +31,17 @@ test('chat keeps the current intake decision visible and secondary tools accessi
       annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
     state:{entries:[]},
   };
+  await t.test('completed imports stay at their original message, never pinned after a history reload', () => {
+    const active = {...session.active, mapping_paused:true,
+      annotation_brief:{...session.active.annotation_brief, remaining:0, saved:11}};
+    const entries = [{event:'done',data:{content:'训练方案已更新'}}];
+    const chat = (owner, history=entries) => render(Bar,{session:{...session,active:owner,state:{entries:history}}});
+    assert.doesNotMatch(chat(active),/aria-label="数据接入"/);
+    assert.match(chat(active,[{event:'done',data:{content:'导入完成',data_intake:intake}},...entries]),
+      /配置预处理与训练.*训练方案已更新/s);
+    assert.match(chat(session.active),/进入人工标注/);
+    assert.match(chat({...active,current_intake:{...intake,annotation_retry:true}}),/重新接入标注/);
+  });
   await t.test('mode selection and label creation', () => {
     const choose = card({stage:'choose_mode',imported_count:0});
     assert.deepEqual(buttons(beforeMore(choose)),['尚未标注','已有标注']);

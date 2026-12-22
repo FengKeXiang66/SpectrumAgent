@@ -110,6 +110,15 @@ class Quality(InputModel):
     saturation: FiniteFloat | None
 
 
+RegionMethod = Literal["region_mean", "region_median", "eroded_mean"]
+
+
+def region_description(method, radius=1):
+    names = {'region_mean':'区域均值', 'region_median':'区域中位数',
+             'eroded_mean':f'腐蚀后均值（半径 {radius} 像元）'}
+    return names[method] + ' · 每标注区域 1 条光谱'
+
+
 class ImageInput(InputModel):
     kind: Literal["roi_images"]
     members: Annotated[list[ImageMember], Field(min_length=1)]
@@ -122,7 +131,9 @@ class ImageInput(InputModel):
     mapping_window_nm: Annotated[FiniteFloat, Field(gt=0)]
     nearest_tolerance_nm: Annotated[FiniteFloat, Field(ge=0)]
     quality: Quality
-    evaluation_unit: Literal["center_pixel"] = "center_pixel"
+    region_method: RegionMethod | None = None
+    erosion_radius: Annotated[int, Field(ge=1)] = 1
+    evaluation_unit: Literal["center_pixel", "region"] = "center_pixel"
 
     @field_validator("neighborhood")
     @classmethod
@@ -136,6 +147,14 @@ class ImageInput(InputModel):
         if self.neighborhood == 1:
             self.non_overlapping = False
         explicit_centers = any(member.centers_path for member in self.members)
+        if self.region_method:
+            if self.neighborhood != 1 or self.sampling_stride != 1 or explicit_centers or self.max_per_class is not None:
+                raise ValueError("区域取谱不能同时指定邻域、稀疏步长、中心坐标或每类像元上限")
+            self.evaluation_unit = 'region'
+        elif self.evaluation_unit == 'region':
+            raise ValueError("按标注区域评价须明确区域取谱方式")
+        if self.erosion_radius != 1 and self.region_method != 'eroded_mean':
+            raise ValueError("仅腐蚀后均值支持腐蚀半径")
         if self.non_overlapping and (explicit_centers or self.sampling_stride != 1):
             raise ValueError("无重叠邻域不能与显式中心列表或大于 1 的采样步长共用")
         if self.sampling_stride != 1 and explicit_centers:
@@ -500,6 +519,9 @@ class ExperimentConfig(InputModel):
         if not regression and (len(self.classes) < 2 or len(set(self.classes.values())) != len(self.classes)
                 or any(not name.strip() for name in self.classes.values())):
             raise ValueError("需要至少两个名称互异的类别")
+        if (getattr(self.train, 'region_method', None) != getattr(self.test, 'region_method', None)
+                or getattr(self.train, 'erosion_radius', 1) != getattr(self.test, 'erosion_radius', 1)):
+            raise ValueError("训练与测试的区域取谱方式和腐蚀半径必须一致")
         if self.train.neighborhood != self.test.neighborhood:
             raise ValueError("训练与测试的空间邻域定义必须一致")
         if self.train.evaluation_unit != self.test.evaluation_unit:

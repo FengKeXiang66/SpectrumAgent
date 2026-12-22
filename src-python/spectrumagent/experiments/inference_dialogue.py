@@ -521,7 +521,7 @@ class InferenceDialogue:
             model = self.base.service.archive.model_metadata(config.model_id)
             shown = config.model_dump(mode='json')
             shown['input']['paths'] = [next((ref for ref,p in row['sources'].items() if p==value),'输入源') for value in (config.input.paths or [])]
-            units={'center_pixel':'中心像元','spectrum':'光谱样本'}
+            units={'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
             neighborhood=config.input.neighborhood if config.input.kind!='envi' else model['neighborhood']
             unit=config.input.evaluation_unit if config.input.kind!='envi' else model['evaluation_unit']
             if config.input.kind=='csv' and config.input.table_ids:
