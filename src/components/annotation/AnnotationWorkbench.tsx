@@ -641,7 +641,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     () => { if (nextRef) setSelectedKey(nextRef); });
     if (updated) setEdgeTrim(next);
   };
-  const quickSave = async (): Promise<boolean> => {
+  const quickSave = async (mode: Exclude<Intent, 'batch'>): Promise<boolean> => {
     if (!autoState.jobRef || autoState.revision === undefined || busyRef.current) return false;
     const finalized = await execute(
       () => autoApi.decide(id, { job_ref: autoState.jobRef!, revision: autoState.revision!, action: 'finalize' }),
@@ -655,9 +655,12 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         setError(row?.issues?.[0] ?? '当前标注无法保存，请核对后重试。');
         return false;
       }
+      if (row.overwrite && !window.confirm('确认用本轮核查结果替换本图已保存的标注？取消将保留原标注和本轮草稿。')) return false;
       const { results } = await publication.submit(id, summary);
       const ok = results.every(receipt => receipt.saved?.export.ok);
-      await completeSave(results, ok);
+      // Hand the submission lock to execute() for the guarded read-back.
+      busyRef.current = false;
+      await completeSave(results, ok, mode);
       return ok;
     } catch (failure) {
       if (alive.current) setError(describeAnnotationError(failure));
@@ -667,17 +670,17 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const save = async (mode: Exclude<Intent, 'batch'> = 'single'): Promise<boolean> => {
     if (intent || busyRef.current) return false;
     if (pendingSelection) { setError('请先确认或取消选区，未确认的区域不会写入保存结果。'); postSave.current = null; return false; }
-    if (!hasLabels && !inlineReady) { setError('本图尚无已标注像素，请先确认标签后再保存。'); postSave.current = null; return false; }
+    if (!hasLabels && !inlineReady && !canAutoFinalize) { setError('本图尚无已标注像素，请先确认标签后再保存。'); postSave.current = null; return false; }
     if (Array.from(note).length > 2000) { setError('保存备注超过 2000 字符，请缩短后再保存。'); postSave.current = null; return false; }
     if (!ready) { setError('工作态尚未成功读回，请先刷新后再保存。'); postSave.current = null; return false; }
     if (canAutoFinalize && autoState.jobRef && autoState.revision !== undefined) {
-      return quickSave();
+      return quickSave(mode);
     }
     setIntent(mode);
     return true;
   };
   const cancelSave = () => { postSave.current = null; setIntent(null); };
-  const completeSave = async (results: SaveReceipt[], done: boolean) => {
+  const completeSave = async (results: SaveReceipt[], done: boolean, mode = intent) => {
     const saved = results.filter(row => row.saved?.export.ok);
     const current = saved.find(row => row.cube_id === id)?.saved;
     let refreshed = true;
@@ -694,7 +697,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     cancelSave();
     after?.(!!current && refreshed);
     // Inline confirmation and the explicit Next dialog share the same read-back guard.
-    if ((!intent || intent === 'next') && current && refreshed && canNavigate(1)) {
+    if ((!mode || mode === 'next') && current && refreshed && canNavigate(1)) {
       guardCallback.current?.(false);
       onNavigate(navigationRecords[position + 1]);
     }
@@ -867,12 +870,12 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const batchRef = (inlineReady) && preparationJob?.method==='sam' && preparedCurrent?.status==='ready' &&
     preparedCurrent.auto_job_ref && preparedCurrent.auto_job_ref===autoState.jobRef ? preparationJob.job_ref ?? undefined : undefined;
   const saveImages = [{id, name:displayName(record)}];
-  const canAutoFinalize = inReview && autoState.status === 'ready' && !autoState.saved && !autoState.checked && !autoState.noTarget &&
+  const canAutoFinalize = inReview && autoState.cube === id && (autoState.pending > 0 || hasLabels) && !autoState.saved && !autoState.checked && !autoState.noTarget &&
     !!autoState.jobRef && autoState.revision !== undefined;
   const reviewed = inReview && (inlineReady || autoState.checked || autoState.saved || autoState.noTarget || canAutoFinalize);
   const awaitingReview = inReview && !reviewed;
-  const saveBlocked = busy || !ready || !hasLabels || pendingSelection || awaitingReview || (inReview && !!autoState.noTarget);
-  const saveHint = pendingSelection ? '请先确认选区' : awaitingReview ? '请先完成整图核查' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';
+  const saveBlocked = busy || !ready || (!hasLabels && !canAutoFinalize) || pendingSelection || awaitingReview || (inReview && !!autoState.noTarget);
+  const saveHint = pendingSelection ? '请先确认选区' : awaitingReview ? '请先完成整图核查' : canAutoFinalize ? '保留剩余非空且不重叠的候选并保存本图' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';
   const stateText = pendingSelection ? '选区待确认' : inReview && autoState.noTarget ? '无目标' :
     inlineReady ? '待确认保存' : inReview && autoState.saved ? '已保存' : preparationActive && autoState.canFinalize ? '本图待保存' : awaitingReview ? '待核查' : inReview && !autoState.saved ? '待保存' :
       badge.tone === 'present' ? '已有标注' : hasLabels && badge.label === '未标注' ? '草稿' : badge.label;
@@ -939,7 +942,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
               onClick={() => navigate(pending[0] - position)}>下一张待标注（另有 {pending.length} 张）</button>}
             {isLastImage ? <button className="annotation-primary" disabled={busy || !ready || !hasLabels || pendingSelection || awaitingReview || !synchronized || !onReturnToAssistant}
               onClick={finishAnnotation}>完成</button> :
-              <button disabled={busy || !ready || !hasLabels || awaitingReview || !canNavigate(1)} onClick={saveAndNavigate}>保存并下一张 →</button>
+              <button disabled={saveBlocked || !canNavigate(1)} onClick={saveAndNavigate}>保存并下一张 →</button>
             }
           </nav>
           <button onClick={() => setSheet('results')}>保存备注与导出</button>
@@ -1197,7 +1200,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
             disabled={busy || !ready || !autoPreview || (!isLastImage && !canNavigate(1))}
             cancel={cancelSave} complete={completeSave}
             onPublishing={value=>{busyRef.current=value || workingBusy || autoBusy; setPublishing(value);}}/>
-          : !readOnly && hasLabels && (!inReview || !autoState.saved) && !selectingBand && <div className="aw-final">
+          : !readOnly && (hasLabels || canAutoFinalize) && (!inReview || !autoState.saved) && !selectingBand && <div className="aw-final">
             <button className="annotation-primary" disabled={saveBlocked || (!isLastImage && !canNavigate(1))}
               onClick={isLastImage ? ()=>void save() : saveAndNavigate}>{isLastImage ? '保存本图' : '保存并下一张'}</button>
           </div>)}

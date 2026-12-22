@@ -511,6 +511,7 @@ def decide(service, cube, request):
                         class_index=state.label_ids.index(label), confidence='medium', created_at=now(),
                         geometry=dict(type='pixel_set', rows=candidate['rows'], segments_fingerprint=None),
                         provenance=provenance(job, candidate, label)))
+                    number += 1
                     accepted_any = True
                 else:
                     candidate.update(status='rejected', choice='rejected', reviewed_at=now(),

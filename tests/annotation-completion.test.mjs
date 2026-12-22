@@ -22,6 +22,9 @@ const production=ts.transpileModule(`
   const position=${initializer('position')};
   const pending=${initializer('pending')};
   const isLastImage=${initializer('isLastImage')};
+  const canAutoFinalize=${initializer('canAutoFinalize')};
+  const saveBlocked=${initializer('saveBlocked')};
+  const quickSave=${initializer('quickSave')};
   const save=${initializer('save')};
   const cancelSave=${initializer('cancelSave')};
   const completeSave=${initializer('completeSave')};
@@ -43,6 +46,11 @@ function workbench(options={}){
     const reviewQueue=options.reviewQueue;
     let busy=!!options.busy,ready=options.ready??true,synchronized=true;
     const awaitingReview=!!options.awaitingReview;
+    const inReview=!!options.auto,autoState={cube:id,jobRef:'job',revision:0,pending:2,...options.auto};
+    const batchRef=undefined,setBusy=value=>{busy=value},describeAnnotationError=String;
+    const autoApi={decide:async(_,body)=>events.push(body.action)};
+    const publication={summary:async()=>({items:[{}],operation:'ticket'}),
+      submit:async()=>({results:[{cube_id:id,saved:await api.save()}]})};
     const hasLabels=options.hasLabels??true,draft=options.draft??null,note=options.note??'';
     const selectingBand=!!options.selectingBand,inlineReady=!!options.inline;
     const alive={current:true},busyRef={current:busy},postSave={current:null},events=[],errors=[];
@@ -77,7 +85,7 @@ function workbench(options={}){
         await completeSave([{cube_id:id,saved}],saved.export.ok);
       }catch(error){errors.push(error);}
     };
-    return {confirm,cancelSave,finishAnnotation,saveAndNavigate,onReturnToAssistant,renderNavigation,events,errors,requests,failures,release:()=>release?.(),get screen(){return screen;}};
+    return {save,saveBlocked,confirm,cancelSave,finishAnnotation,saveAndNavigate,onReturnToAssistant,renderNavigation,events,errors,requests,failures,release:()=>release?.(),get screen(){return screen;}};
   `)(React,options,pendingImages,recordsInOrder);
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
@@ -140,6 +148,24 @@ test('failed save, failed readback or failed JSON projection stays on the last i
 test('earlier images still save and move forward without returning to the assistant',async()=>{
   const ui=workbench({id:'first'});ui.saveAndNavigate();assert.deepEqual(ui.events,[]);await ui.confirm();await settle();
   assert.deepEqual(ui.events,['save','released','navigate:last']);assert.equal(ui.screen,'s05');
+});
+
+test('quick save needs no prior acceptance and advances only after readback when requested',async()=>{
+  for(const hasLabels of [false,true]){
+    const ui=workbench({id:'first',auto:{},hasLabels});
+    assert.equal(ui.saveBlocked,false);
+    ui.saveAndNavigate();await settle();
+    assert.deepEqual(ui.events,['finalize','save','released','navigate:last']);
+  }
+  const single=workbench({id:'first',auto:{},hasLabels:false});
+  await single.save();
+  assert.deepEqual(single.events,['finalize','save']);
+  for(const auto of [{pending:0},{cube:'other'},{saved:true},{noTarget:true}]){
+    assert.equal(workbench({id:'first',auto,hasLabels:false}).saveBlocked,true);
+  }
+  const failed=workbench({id:'first',auto:{},hasLabels:false,projectionFailure:true});
+  failed.saveAndNavigate();await settle();
+  assert.deepEqual(failed.events,['finalize','save']);
 });
 
 test('inline save advances after successful readback only and stops at the last image',async()=>{

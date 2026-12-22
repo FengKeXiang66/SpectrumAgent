@@ -51,17 +51,17 @@ test('one-click adoption only includes the current page and respects a manual su
     blocked:false,reviewOnly:true,api,onPreview:()=>{},onBusy:()=>{},onApplied:async()=>{}});
   try{
     await ui.flush();
-    ui.button('保留本页正常轮廓（8）').props.onClick();await ui.flush();
-    assert.deepEqual(decisions[0].candidates,current.candidates.slice(0,8).map(r=>r.candidate_ref));
+    ui.button('保留本页正常轮廓（7）').props.onClick();await ui.flush();
+    assert.deepEqual(decisions[0].candidates,current.candidates.slice(0,7).map(r=>r.candidate_ref));
     assert.equal(decisions[0].reference_id,undefined);
     assert.equal(decisions[0].job_ref,'job');
-    ui.nodes.find(n=>n.props?.['aria-label']==='勾选区域 2').props.onChange({target:{checked:true}});
+    ui.nodes.find(n=>n.props?.['aria-label']==='勾选区域 3').props.onChange({target:{checked:true}});
     await ui.flush();
     assert.doesNotMatch(ui.text,/采纳本页/);
     ui.button('保留所选轮廓（1）').props.onClick();await ui.flush();
     assert.deepEqual(decisions[1].candidates,['c1']);
     ui.button('下一页').props.onClick();await ui.flush();
-    assert.ok(ui.button('保留本页正常轮廓（1）'));
+    assert.ok(ui.button('保留本页正常轮廓（2）'));
   }finally{ui.close();}
 });
 
@@ -292,19 +292,22 @@ test('only safe geometry on the visible page can enter a batch',async()=>{
     assert.equal(ui.nodes.filter(n=>n.type==='input'&&n.props.type==='checkbox').length,3);
     assert.match(ui.text,/保留本页正常轮廓（2）/);
     const choose=async(n,checked)=>{ui.nodes.find(x=>x.props?.['aria-label']==='勾选区域 '+n).props.onChange({target:{checked}});await ui.flush();};
-    await choose(1,true);await choose(3,true);
+    await choose(1,true);await choose(2,true);
     assert.doesNotMatch(ui.text,/保留所选轮廓/);
     ui.button('合并所选轮廓（2）').props.onClick();await ui.flush();
     const merged=decisions.shift();
-    assert.equal(merged.action,'merge');assert.deepEqual(merged.candidates,['c0','c2']);
+    assert.equal(merged.action,'merge');assert.deepEqual(merged.candidates,['c2','c0']);
     assert.ok(!('label_id' in merged));
-    await choose(1,false);await choose(3,false);
-    ui.nodes.find(n=>n.props?.['aria-label']==='勾选区域 2').props.onChange({target:{checked:true}});await ui.flush();
+    await choose(1,false);await choose(2,false);
+    ui.nodes.find(n=>n.props?.['aria-label']==='勾选区域 3').props.onChange({target:{checked:true}});await ui.flush();
     ui.button('保留所选轮廓（1）').props.onClick();await ui.flush();
     assert.deepEqual(decisions[0].candidates,['c1']);
+    assert.match(ui.text,/疑似背景/);
+    ui.button('2 · 20 px').props.onClick();await ui.flush();
     ui.button('保留').props.onClick();await ui.flush();
     assert.equal(reviews[0].candidate_ref,'c0'); assert.ok(!('label_id' in reviews[0]));
-    assert.equal(renders.at(-1),'c1');controller.accept();await ui.flush();
+    assert.equal(renders.at(-1),'c2');
+    ui.button('2 · 20 px').props.onClick();await ui.flush();controller.accept();await ui.flush();
     assert.equal(reviews[1].candidate_ref,'c1');assert.ok(!('label_id' in reviews[1]));
     assert.match(ui.text,/疑似背景/);
   } finally {ui.close();}

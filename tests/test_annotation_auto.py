@@ -107,6 +107,35 @@ def test_nested_masks_produce_one_complete_candidate_and_keep_existing_labels(au
     assert service.sessions._state(cube).revision == 1
 
 
+@pytest.mark.parametrize("keep_first", [False, True])
+def test_finalize_pending_regions_after_rejecting_one(auto, monkeypatch, keep_first):
+    service, app, identity, cube, label, _ = auto
+    items = []
+    for col in (1, 7, 13):
+        mask = np.zeros((12, 18), bool)
+        mask[2:9, col:col+5] = True
+        items.append(dict(segmentation=mask, predicted_iou=.95, stability_score=.99))
+    monkeypatch.setattr(service, '_masks', lambda *args: items)
+    ref = start(service, cube, image_label_id=label['id'])
+    job = wait(service, cube, ref)
+    assert len(job['candidates']) == 3
+    root = f'/api/v1/datasets/{cube}/annotations/auto'
+    with TestClient(app, headers={'Authorization': 'Bearer '+identity.token}) as client:
+        revision = 0
+        for action in (['non_target', 'accept'] if keep_first else ['non_target']):
+            candidate = job['candidates'][revision]
+            result = client.post(root+'/review', json=dict(job_ref=ref, revision=revision,
+                candidate_ref=candidate['candidate_ref'], action=action))
+            assert result.status_code == 200, result.text
+            revision = result.json()['revision']
+        result = client.post(root+'/decide', json=dict(job_ref=ref, revision=revision, action='finalize'))
+        assert result.status_code == 200, result.text
+        regions = service.sessions.drafts.get(cube)['document']['regions']
+        assert len(regions) == len({r['region_id'] for r in regions}) == 2
+        assert {r['provenance']['auto_candidate_ref'] for r in regions} == {
+            c['candidate_ref'] for c in job['candidates'][1:]}
+
+
 def test_real_http_candidates_preview_review_save_restart_and_idempotency(auto, workspace):
     service, app, identity, cube, label, _ = auto
     with TestClient(app, headers={'Authorization': 'Bearer '+identity.token}) as client:
