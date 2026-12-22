@@ -169,7 +169,7 @@ test('L2 advances and picks on canvas without assigning another label',async()=>
     controller.pick([3,7]);await ui.flush();assert.deepEqual(picks,[[3,7]]);
     controller.accept('pp');await ui.flush();assert.equal(reviews[1].candidate_ref,'c3');
     controller.reject();await ui.flush();assert.equal(reviews[2].candidate_ref,'c2');
-    assert.ok(ui.button('完成整图核查'));assert.doesNotMatch(ui.text,/修改已采纳类别/);
+    assert.doesNotMatch(ui.text,/完成整图核查/);assert.doesNotMatch(ui.text,/修改已采纳类别/);
     assert.ok(reviews.every(r=>!('label_id' in r)));
   }finally{ui.close();}
 });

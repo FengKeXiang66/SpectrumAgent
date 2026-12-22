@@ -78,7 +78,7 @@ export type AutoRequest =
       action: ReviewAction; axis?:'x'|'y'; position?:number; reason?: string } }
   | { op: 'auto_decide'; id: string; body: { job_ref: string; revision: number; action: Decision; candidates?: string[] }
       | { job_ref:string; revision:number; action:'erase'; erase_key:string; erase_runs:EraseRun[] } };
-export type Decision = 'adopt' | 'merge' | 'checked' | 'no_target' | 'discard' | 'expand_limit';
+export type Decision = 'adopt' | 'merge' | 'checked' | 'no_target' | 'discard' | 'expand_limit' | 'finalize';
 export type ReviewAction = 'split' | 'accept' | 'reject' | 'trim' | 'later' | 'exclude' | 'non_target';
 export const unresolved = (c: AutoCandidate) => ['pending', 'trim', 'later'].includes(c.status);
 export function autoClient(send: <T>(command: string, args: { request: AutoRequest }) => Promise<T> = invoke) {

@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { DatasetRecord, DatasetReference, DatasetTransport, MeanSpectrum, Preview, SpectrumRegion } from '../datasets/types.ts';
 import { displayName } from '../datasets/types.ts';
 import { recordsInOrder } from '../datasets/selection.ts';
-import { annotations } from './api.ts';
+import { annotations, publication } from './api.ts';
 import { automatic as autoApi } from './auto-api.ts';
 import { describeAnnotationError, type AnnotationApi, type ExportResult, type Geometry, type JsonProjectionStatus, type LabelSchema, type Png, type Quality, type Seed, type SegmentsMap, type SuperpixelReport, type Working, type SamPrompt, type SamView } from './types.ts';
 import { annotationBadge } from './annotationStatus.ts';
@@ -641,12 +641,38 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     () => { if (nextRef) setSelectedKey(nextRef); });
     if (updated) setEdgeTrim(next);
   };
+  const quickSave = async (): Promise<boolean> => {
+    if (!autoState.jobRef || autoState.revision === undefined || busyRef.current) return false;
+    const finalized = await execute(
+      () => autoApi.decide(id, { job_ref: autoState.jobRef!, revision: autoState.revision!, action: 'finalize' }),
+      '已自动保留可保存的轮廓。');
+    if (!finalized) return false;
+    busyRef.current = true; setBusy(true); setError('');
+    try {
+      const summary = await publication.summary(id, [id], note, false, batchRef, false);
+      const row = summary.items?.[0];
+      if (!row || row.issues?.length || !summary.operation) {
+        setError(row?.issues?.[0] ?? '当前标注无法保存，请核对后重试。');
+        return false;
+      }
+      const { results } = await publication.submit(id, summary);
+      const ok = results.every(receipt => receipt.saved?.export.ok);
+      await completeSave(results, ok);
+      return ok;
+    } catch (failure) {
+      if (alive.current) setError(describeAnnotationError(failure));
+      return false;
+    } finally { busyRef.current = false; if (alive.current) setBusy(false); }
+  };
   const save = async (mode: Exclude<Intent, 'batch'> = 'single'): Promise<boolean> => {
     if (intent || busyRef.current) return false;
     if (pendingSelection) { setError('请先确认或取消选区，未确认的区域不会写入保存结果。'); postSave.current = null; return false; }
     if (!hasLabels && !inlineReady) { setError('本图尚无已标注像素，请先确认标签后再保存。'); postSave.current = null; return false; }
     if (Array.from(note).length > 2000) { setError('保存备注超过 2000 字符，请缩短后再保存。'); postSave.current = null; return false; }
     if (!ready) { setError('工作态尚未成功读回，请先刷新后再保存。'); postSave.current = null; return false; }
+    if (canAutoFinalize && autoState.jobRef && autoState.revision !== undefined) {
+      return quickSave();
+    }
     setIntent(mode);
     return true;
   };
@@ -841,7 +867,9 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const batchRef = (inlineReady) && preparationJob?.method==='sam' && preparedCurrent?.status==='ready' &&
     preparedCurrent.auto_job_ref && preparedCurrent.auto_job_ref===autoState.jobRef ? preparationJob.job_ref ?? undefined : undefined;
   const saveImages = [{id, name:displayName(record)}];
-  const reviewed = inReview && (inlineReady || autoState.checked || autoState.saved || autoState.noTarget);
+  const canAutoFinalize = inReview && autoState.status === 'ready' && !autoState.saved && !autoState.checked && !autoState.noTarget &&
+    !!autoState.jobRef && autoState.revision !== undefined;
+  const reviewed = inReview && (inlineReady || autoState.checked || autoState.saved || autoState.noTarget || canAutoFinalize);
   const awaitingReview = inReview && !reviewed;
   const saveBlocked = busy || !ready || !hasLabels || pendingSelection || awaitingReview || (inReview && !!autoState.noTarget);
   const saveHint = pendingSelection ? '请先确认选区' : awaitingReview ? '请先完成整图核查' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';

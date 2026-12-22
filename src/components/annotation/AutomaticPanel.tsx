@@ -275,7 +275,6 @@ export default function AutomaticPanel({ id, projectId, labels, disabled, blocke
         {mergeRefs.length>1 && <button disabled={locked || displayed?.job!==job}
           onClick={()=>decide('merge',mergeRefs)}>合并所选轮廓（{mergeRefs.length}）</button>}
         {!!selectedRefs.length && <button disabled={locked || displayed?.job!==job} onClick={()=>decide('adopt')}>{chosen.length?'保留所选轮廓':'保留本页正常轮廓'}（{selectedRefs.length}）</button>}
-        {!pending.length && !checked && <button className="annotation-primary" disabled={locked} onClick={()=>decide('checked')}>完成整图核查</button>}
         {!pending.length && !accepted.length && !checked && <button disabled={locked} onClick={()=>decide('no_target')}>确认无目标</button>}
       </>}
       {checked && <p role="status">{saved?'已保存':job.image_review?.status==='no_target'?'无目标，不写文件':'整图已核查，等待保存'}</p>}

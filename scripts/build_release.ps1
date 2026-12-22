@@ -1,4 +1,4 @@
-param([switch]$Offline)
+param([switch]$Offline, [switch]$SkipSmoke, [switch]$NoInstaller)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ge 7) {
     $PSNativeCommandUseErrorActionPreference = $false
@@ -164,13 +164,17 @@ function Run-Step([string]$Name, [string]$Executable, [string[]]$Arguments) {
     $ErrorActionPreference = 'Continue'
     try {
         & $Executable @Arguments > $log 2>&1
-        $invoked = $?
+        # Only the real exit code decides success. Under Windows PowerShell 5.1
+        # any native stderr output (e.g. a Python DeprecationWarning) makes $?
+        # false even when the process exited 0.
         $stepExit = $LASTEXITCODE
+    } catch {
+        $stepExit = -1
     } finally {
         $ErrorActionPreference = $prevEAP
     }
     Get-Content -LiteralPath $log -Tail 12
-    if (-not $invoked -or $null -eq $stepExit -or $stepExit -ne 0) {
+    if ($null -eq $stepExit -or $stepExit -ne 0) {
         throw "$Name failed (exit $stepExit). Full log: $log"
     }
 }
@@ -222,19 +226,26 @@ try {
         Invoke-ReleaseResource 'stage'
         $bundleAttempted = $true
         Invoke-ReleaseResource 'prepare-bundled'
-        $installerAttempted = $true
-        Invoke-ReleaseResource 'prepare-installer'
-        Run-Step 'tauri-build' $node (@($npm,'run','tauri','--','build','--features','custom-protocol','--bundles','nsis','--ci','--no-binary-patching') + $tauriConfigArgs + @('--') + $cargoArgs)
-        Invoke-ReleaseResource 'capture-installer'
-        Invoke-ReleaseResource 'bundled'
-        $smoke = Join-Path $buildRoot 'frozen-smoke'
-        New-Item -ItemType Directory -Path $smoke | Out-Null
-        Run-Step 'frozen-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$frozen\app.exe","$smoke\frozen")
-        Run-Step 'bundled-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$bundled\app.exe","$smoke\bundled")
-        $releaseStep = 'read-smoke-records'
+        if ($NoInstaller) {
+            Run-Step 'tauri-build' $node (@($npm,'run','tauri','--','build','--features','custom-protocol','--no-bundle','--ci','--no-binary-patching') + $tauriConfigArgs + @('--') + $cargoArgs)
+            Invoke-ReleaseResource 'portable'
+        } else {
+            $installerAttempted = $true
+            Invoke-ReleaseResource 'prepare-installer'
+            Run-Step 'tauri-build' $node (@($npm,'run','tauri','--','build','--features','custom-protocol','--bundles','nsis','--ci','--no-binary-patching') + $tauriConfigArgs + @('--') + $cargoArgs)
+            Invoke-ReleaseResource 'capture-installer'
+            Invoke-ReleaseResource 'bundled'
+        }
         $checks = @{}
-        foreach ($kind in @('frozen','bundled')) {
-            $checks[$kind] = Get-Content -LiteralPath "$smoke\$kind\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $SkipSmoke) {
+            $smoke = Join-Path $buildRoot 'frozen-smoke'
+            New-Item -ItemType Directory -Path $smoke | Out-Null
+            Run-Step 'frozen-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$frozen\app.exe","$smoke\frozen")
+            Run-Step 'bundled-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$bundled\app.exe","$smoke\bundled")
+            $releaseStep = 'read-smoke-records'
+            foreach ($kind in @('frozen','bundled')) {
+                $checks[$kind] = Get-Content -LiteralPath "$smoke\$kind\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+            }
         }
         $freeze = Get-Content -LiteralPath "$buildRoot\freeze-inputs.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     } catch {
@@ -248,18 +259,47 @@ try {
 
     if (-not $primary -and $recovery.Count -eq 0) {
         try {
-            Invoke-ReleaseResource 'deliver'
-            $releaseStep = 'release-record'
-            $delivery = Get-Item -LiteralPath (Join-Path $buildRoot $installerName)
-            $result = [ordered]@{
-                version=$config.version; identifier=$config.identifier; source_commit=$sourceCommit
-                installer=$delivery.FullName; bytes=$delivery.Length
-                sha256=(Get-FileHash -LiteralPath $delivery.FullName -Algorithm SHA256).Hash
-                resource_inventory='passed'; source_resources_restored=$true
-                nsis_includes_catalog=$true; nsis_offline_webview2=$true
-                freeze=$freeze; frozen_smoke=$checks.frozen; bundled_smoke=$checks.bundled
-                manual_installed_ui='not performed'; signed=$false; build_root=$buildRoot
+            if ($NoInstaller) {
+                $releaseStep = 'portable-zip'
+                $portableDir = Join-Path $buildRoot 'portable'
+                New-Item -ItemType Directory -Path $portableDir | Out-Null
+                $releaseExe = Join-Path $env:CARGO_TARGET_DIR 'release\spectrum-agent.exe'
+                $releaseResources = Join-Path $env:CARGO_TARGET_DIR 'release\resources'
+                if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf) -or
+                    -not (Test-Path -LiteralPath $releaseResources -PathType Container)) {
+                    throw 'Portable release outputs are missing (spectrum-agent.exe or resources)'
+                }
+                Copy-Item -LiteralPath $releaseExe -Destination $portableDir
+                Copy-Item -LiteralPath $releaseResources -Destination $portableDir -Recurse
+                $zipName = "$($config.productName)_$($config.version)_x64_portable.zip"
+                $zipPath = Join-Path $buildRoot $zipName
+                if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+                Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+                $delivery = Get-Item -LiteralPath $zipPath
+                $result = [ordered]@{
+                    version=$config.version; identifier=$config.identifier; source_commit=$sourceCommit
+                    portable_zip=$delivery.FullName; bytes=$delivery.Length
+                    sha256=(Get-FileHash -LiteralPath $delivery.FullName -Algorithm SHA256).Hash
+                    installer='not built (NoInstaller)'
+                    resource_inventory='passed'; source_resources_restored=$true
+                    freeze=$freeze; frozen_smoke=$(if ($SkipSmoke) { 'skipped' } else { $checks.frozen }); bundled_smoke=$(if ($SkipSmoke) { 'skipped' } else { $checks.bundled })
+                    manual_installed_ui='not performed'; signed=$false; build_root=$buildRoot
+                }
+            } else {
+                Invoke-ReleaseResource 'deliver'
+                $releaseStep = 'release-record'
+                $delivery = Get-Item -LiteralPath (Join-Path $buildRoot $installerName)
+                $result = [ordered]@{
+                    version=$config.version; identifier=$config.identifier; source_commit=$sourceCommit
+                    installer=$delivery.FullName; bytes=$delivery.Length
+                    sha256=(Get-FileHash -LiteralPath $delivery.FullName -Algorithm SHA256).Hash
+                    resource_inventory='passed'; source_resources_restored=$true
+                    nsis_includes_catalog=$true; nsis_offline_webview2=$true
+                    freeze=$freeze; frozen_smoke=$(if ($SkipSmoke) { 'skipped' } else { $checks.frozen }); bundled_smoke=$(if ($SkipSmoke) { 'skipped' } else { $checks.bundled })
+                    manual_installed_ui='not performed'; signed=$false; build_root=$buildRoot
+                }
             }
+            $releaseStep = 'release-record'
             $json = $result | ConvertTo-Json -Depth 8
             Write-Utf8 "$buildRoot\release-result.tmp" $json
             [IO.File]::Move("$buildRoot\release-result.tmp", "$buildRoot\release-result.json")

@@ -252,6 +252,15 @@ class ReleaseResources:
             return self.restore(self.release, 'prior-release-backend', 'failed-release-backend')
         if operation in {'prepare-installer', 'capture-installer', 'restore-installer', 'deliver'}:
             return self.installer(operation)
+        if operation == 'portable':
+            originals = self.check_inputs()
+            expected = self.inventory(self.source)
+            self.require_same(self.recorded('stage-inventory.json')['files'], expected, 'Frozen batch')
+            self.require_same(expected, self.inventory(self.staged), 'Staged backend')
+            self.require_same(expected, self.inventory(self.release), 'Bundled backend')
+            self.record('bundled-inventory.json', dict(source=str(self.source), files=expected))
+            print(f'portable: verified {len(expected)} files and {originals} runtime inputs')
+            return
         if operation not in {'stage', 'prepare-bundled', 'bundled'}:
             raise ValueError(f'Unknown resource operation: {operation}')
         originals = self.check_inputs()

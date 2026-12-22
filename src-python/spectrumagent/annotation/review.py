@@ -23,7 +23,7 @@ from uuid import uuid4
 class Decision(Input):
     job_ref: str
     revision: Annotated[int, Field(ge=0)]
-    action: Literal['adopt', 'merge', 'checked', 'no_target', 'discard', 'erase', 'expand_limit']
+    action: Literal['adopt', 'merge', 'checked', 'no_target', 'discard', 'erase', 'expand_limit', 'finalize']
     candidates: Annotated[list[str], Field(max_length=128)] = Field(default_factory=list)
     erase_box: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=4, max_length=4)] | None = None
     erase_key: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
@@ -442,7 +442,7 @@ def decide(service, cube, request):
         image = job.get('image_review', {})
         # Check the persisted binding even when a client bypasses read(),
         # including idempotent decisions issued before a cache loss.
-        if job['status'] == 'ready' and action in ('checked', 'no_target', 'adopt', 'merge', 'split', 'accept'):
+        if job['status'] == 'ready' and action in ('checked', 'no_target', 'adopt', 'merge', 'split', 'accept', 'finalize'):
             with connect_database(sessions.database) as db:
                 issue = contours.cache_issue(db, cube, job)
             if issue:
@@ -473,9 +473,57 @@ def decide(service, cube, request):
         by_ref = {c['candidate_ref']: c for c in job['candidates']}
         single = isinstance(request, AutoReview)
         refs = [request.candidate_ref] if single else request.candidates
+        occupied = state.label_map != -1
+        if action == 'finalize':
+            # One-click save: keep every pending candidate that can be placed without
+            # overlap and skip the rest. No separate whole-image review step is needed;
+            # the user can still edit individual regions afterwards.
+            if request.candidates:
+                raise DataError('INVALID_REQUEST', '自动保存不支持指定候选')
+            if state.revision != request.revision:
+                raise conflict()
+            if service.sam.superpixels.source_identity(cube, full=True)[0] != job['baseline']:
+                raise DataError('SOURCE_CHANGED', '候选对应的源数据已变化，请重新生成')
+            step = dict(count=len(document['regions']), changes={})
+            if image.get('revision') == state.revision:
+                step['review'] = image
+            job.pop('image_review', None)
+            label = job['image_label_id']
+            if label not in state.label_ids:
+                raise DataError('INVALID_LABEL', '缺少有效的项目类别，无法保存')
+            identifiers = {r['region_id'] for r in document['regions']}
+            number = state.revision + 1
+            accepted_any = False
+            for candidate in job['candidates']:
+                if candidate['status'] not in UNRESOLVED:
+                    continue
+                ref = candidate['candidate_ref']
+                step['changes'][ref] = {k: candidate[k] for k in
+                    ('status', 'reason', 'reviewed_at', 'choice', 'reviewed_label_id') if k in candidate}
+                mask = decode_rle(candidate['rows'], occupied.shape)
+                if candidate.get('pixel_count', 0) > 0 and mask.any() and not np.any(occupied[mask]):
+                    occupied |= mask
+                    candidate.update(status='accepted', choice='image', reviewed_label_id=label, reviewed_at=now())
+                    while f'r-{number:04d}' in identifiers:
+                        number += 1
+                    document['regions'].append(dict(region_id=f'r-{number:04d}', op='add',
+                        source='folder' if job.get('folder_check') else 'manual',
+                        class_index=state.label_ids.index(label), confidence='medium', created_at=now(),
+                        geometry=dict(type='pixel_set', rows=candidate['rows'], segments_fingerprint=None),
+                        provenance=provenance(job, candidate, label)))
+                    accepted_any = True
+                else:
+                    candidate.update(status='rejected', choice='rejected', reviewed_at=now(),
+                                     reason='自动保存跳过：轮廓重叠或为空')
+            has_regions = accepted_any or any(r.get('op', 'add') == 'add' for r in document['regions'])
+            status = 'checked' if has_regions else 'no_target'
+            job['image_review'] = dict(status=status, revision=state.revision + 1, at=now())
+            _push(job, step, document)
+            revision = _record(sessions, cube, state, original, job, document,
+                               lambda db: image_class.verify_job(db, cube, original, service))
+            return dict(revision=revision, status=status, accepted=accepted_any)
         if len(set(refs)) != len(refs) or any(ref not in by_ref for ref in refs):
             raise DataError('AUTO_CANDIDATE_NOT_FOUND', '候选重复或不存在')
-        occupied = state.label_map != -1
         if action == 'adopt' and (not refs or any(by_ref[r]['status'] != 'pending'
                 or by_ref[r].get('risk')!='normal' or not by_ref[r].get('batch_allowed') for r in refs)):
             raise DataError('AUTO_RISK', '请选择可批量保留的轮廓，风险区域请单独核对')
