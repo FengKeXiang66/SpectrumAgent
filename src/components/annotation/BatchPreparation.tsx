@@ -228,7 +228,8 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const current = records.find(r=>r.id===id);
   const rescan = eligible(id) && current && !oversizedImage(current) ? catalog?.rescans?.[id] : undefined;
   const rescanLabel = labels.find(l=>!l.is_background && l.id===(rescan?.label_id || targetLabel || imageLabel));
-  const canRescan = auto && !locked && !!view && !plan && !editingScheme && !!rescanLabel &&
+  const redoSaved = rescan?.saved && scope==='current';
+  const canRescan = (!rescan?.saved || redoSaved) && auto && !locked && !!view && !plan && !editingScheme && !!rescanLabel &&
     (!!rescan || (!folderMode && included.includes(id) && !incompatible));
   const rememberSettings = () => {
     if (method === 'sam' && !mapped) {
@@ -238,7 +239,9 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   };
   const rescanCurrent = () => {
     if (!canRescan || !view || !rescanLabel) return;
-    if (!window.confirm(`仅重新分割「${current?.display_name || id}」？类别「${rescanLabel.name}」，搜索密度${searchDensities[density]}。\n重新运行 SAM，成功后替换本图待核查轮廓。已有草稿和其他图片保持不变。`)) return;
+    if (redoSaved) {
+      if (!window.confirm(`重新自动标注「${current?.display_name || id}」？沿用类别「${rescanLabel.name}」，搜索密度${searchDensities[density]}。\n将重新搜索整幅图片。保存前可放弃本轮恢复原标注，确认保存后将覆盖本图原标注。`)) return;
+    } else if (!window.confirm(`仅重新分割「${current?.display_name || id}」？类别「${rescanLabel.name}」，搜索密度${searchDensities[density]}。\n重新运行 SAM，成功后替换本图待核查轮廓。已有草稿和其他图片保持不变。`)) return;
     rememberSettings();
     void perform(()=>preparation.start(id, {
       request_id:crypto.randomUUID(), cube_ids:[id], method:'sam',
@@ -309,8 +312,10 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       {auto && records.length>1 && <option value="custom">自定义选择（{records.filter(r=>custom.has(r.id)).length} 张）</option>}
     </select></label>
     {auto && catalog && !catalog.error && <small className="ap-caption">
+      {redoSaved ? '本图已有保存的标注，可调整下方搜索密度后单独重新标注。' : <>
       本次处理 {included.length} 张{Array.from(skipCounts,([name,n])=>' · '+name+' '+n+' 张')}
       {!included.length && !rescan?.cache_missing && '。没有可处理的图片，请调整范围或查看最近结果。'}
+      </>}
     </small>}
     {scope==='custom' && <div className="aq-list ap-file-list">{records.map(r=><label key={r.id}>
       <input type="checkbox" checked={custom.has(r.id)} disabled={locked} onChange={e=>{
@@ -410,15 +415,17 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
         </>}
       </details>}
     </div>
-    {auto && rescan && <div className="aw-secondary">
+    {auto && rescan && (!rescan.saved || redoSaved) && <div className="aw-secondary">
       <p className="annotation-hint">{rescan.cache_missing ? '本图原始轮廓缓存不可用，已跳过批量处理。' : ''}
         {!!rescan.density && !plan && rescan.density !== density && `上次搜索为 ${rescan.density}×${rescan.density}，本次选用${searchDensities[density]}。`}
         {plan ? '请切换到「SAM 自动选区」后重新分割本图。' :
           `单独重新分割「${current?.display_name || id}」将沿用原类别「${rescanLabel?.name || '待核对'}」，不更改目录关联。`}</p>
-      {!plan && <button type="button" disabled={!canRescan} onClick={rescanCurrent}>重新分割本图</button>}
+      {!plan && !redoSaved && <button type="button" disabled={!canRescan} onClick={rescanCurrent}>重新分割本图</button>}
     </div>}
     <div className="ap-footer">
-    <button className="annotation-primary aw-start-button" disabled={!canStart} onClick={prepare}>{working && !running ? '正在准备…' : action}</button>
+    {auto && redoSaved && !plan ?
+      <button className="annotation-primary aw-start-button" disabled={!canRescan} onClick={rescanCurrent}>重新自动标注本图</button> :
+    <button className="annotation-primary aw-start-button" disabled={!canStart} onClick={prepare}>{working && !running ? '正在准备…' : action}</button>}
       {auto && <small>核对后可在标注总览批量保存，或在单图中逐张保存</small>}
     </div>
   </div>;

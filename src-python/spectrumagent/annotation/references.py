@@ -660,10 +660,32 @@ def calibrate(rows, grouping):
                 min_gap=float(min(margins)*.25) if not reason else None, reason=reason)
 
 
+def _saved_rescan(db, cube):
+    # Only a clean, confirmed version can be the starting point for replacement.
+    from . import image_class, review
+    row = db.execute("""SELECT c.annotation_version_id,c.draft_revision,c.document_sha256,d.document_json
+        FROM annotation_confirmation_state c JOIN annotation_draft d USING(cube_id)
+        WHERE c.cube_id=? AND c.draft_revision=d.revision
+        AND NOT EXISTS (SELECT 1 FROM annotation_review_open WHERE cube_id=c.cube_id)
+        AND c.annotation_version_id=(SELECT id FROM annotation_version WHERE cube_id=c.cube_id
+                                    ORDER BY version_no DESC LIMIT 1)""", (cube,)).fetchone()
+    if not row or digest(json.loads(row[3])) != row[2] or not image_class.eligible(db, cube):
+        return None
+    job = review.latest(db, cube) or {}
+    if job.get('status') in ('queued', 'running', 'canceling'):
+        return None
+    label = next(iter(image_class.saved_ids(db, cube)))
+    return dict(token=digest(['saved', cube, *row[:3], label, job.get('job_ref')]),
+                label_id=label, folder_batch=None, density=job.get('statistics', {}).get('density'),
+                cache_missing=False, saved=True)
+
+
 def quick_state(service, db, cube, *, rescans=None):
     """Separate a previously generated proposal from an actual human edit."""
     if db.execute('SELECT 1 FROM annotation_version WHERE cube_id=?', (cube,)).fetchone() or (
             service.paths.exports / cube / 'manifest.json').exists():
+        if rescans is not None and (target := _saved_rescan(db, cube)):
+            rescans[cube] = target
         return 'saved'
     if db.execute('SELECT 1 FROM annotation_draft WHERE cube_id=? AND revision>0', (cube,)).fetchone():
         return 'draft'
@@ -719,6 +741,7 @@ def require_rescan(service, db, cube, token, folder_batch, label_id):
     if (not target or target['token'] != token or target['folder_batch'] != folder_batch
             or (not folder_batch and target['label_id'] != label_id)):
         raise DataError('AUTO_RISK', '原轮廓、图片类别或核查进度已变化，请刷新后重新确认本图')
+    return target
 
 
 def quick_target(service, db, cube):

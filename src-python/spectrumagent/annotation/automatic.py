@@ -354,11 +354,17 @@ class AutomaticAnnotation:
                 or (directory and not indexed and not purify and
                     previous['request']['points_per_side'] != request.points_per_side)
                 or bool(previous.get('inner_dark')) != inner_dark))
+            replacing = False
             if rescan:
-                # Use the atomic refresh path, but never reuse old masks or candidate IDs.
-                if not (ready and preparation and not enqueue and request.resegment):
+                from .references import require_rescan
+                with connect_database(self.paths.database) as db:
+                    replacing = bool(require_rescan(self, db, cube, rescan,
+                        (folder_check or {}).get('batch_id'), target).get('saved'))
+                # Saved images need a new review with its own undo baseline.
+                # Untouched proposals keep the existing atomic refresh path.
+                if not ((ready or replacing) and preparation and not enqueue and request.resegment):
                     raise conflict()
-                switching = True
+                switching = not replacing
             elif switching:
                 from .references import quick_target
                 with connect_database(self.paths.database) as db:
@@ -379,7 +385,7 @@ class AutomaticAnnotation:
                         reference_id=request.reference_id, resegment=False))
             request.image_label_id = target
             baseline = self.sam.superpixels.source_identity(cube, full=True)[0]
-            if rescan and previous['baseline'] != baseline:
+            if rescan and previous and previous['baseline'] != baseline:
                 raise DataError('SOURCE_CHANGED', '源文件已变化，请重新核对图片')
             if admission and admission['hash']!=baseline:
                 raise DataError('SOURCE_CHANGED','预览后图片来源已变化')
@@ -396,6 +402,8 @@ class AutomaticAnnotation:
                    'baseline': baseline, 'source_hash': baseline, 'base_revision': state.revision,
                    'request': request.model_dump(), 'image_label_id': target, 'generator_version': version, 'candidates': [],
                    'completed': 0, 'total': request.points_per_side**2, 'error': None}
+            if replacing:
+                job['replace_saved'] = True
             job['scheme'] = plan
             if binding:
                 job['scheme_input'] = binding
@@ -460,6 +468,8 @@ class AutomaticAnnotation:
                 retry = False
             job['baseline_doc'] = previous['baseline_doc'] if retry else json.loads(state.document_json)
             job['restore_ref'] = previous.get('restore_ref') if retry else (previous or {}).get('job_ref')
+            if replacing and previous and previous.get('replace_saved') and previous['status'] in ('failed','interrupted','canceled'):
+                job['restore_ref'] = previous.get('restore_ref')
             with connect_database(self.paths.database) as db:
                 db.execute('BEGIN IMMEDIATE')
                 image_class.target_for_start(db, cube, target, folder_check)
@@ -478,7 +488,6 @@ class AutomaticAnnotation:
                 if latest(db, cube) != previous:
                     raise conflict()
                 if rescan:
-                    from .references import require_rescan
                     require_rescan(self, db, cube, rescan, (folder_check or {}).get('batch_id'), target)
                 if admission:
                     from .automatic_preflight import fingerprint as admission_fingerprint
@@ -508,7 +517,8 @@ class AutomaticAnnotation:
                     db.execute("UPDATE annotation_auto_job SET status='queued',payload=? WHERE ref=?",
                                (packed(previous), reference))
                 else:
-                    db.execute('INSERT OR IGNORE INTO annotation_review_open VALUES (?)', (cube,))
+                    if not replacing:
+                        db.execute('INSERT OR IGNORE INTO annotation_review_open VALUES (?)', (cube,))
                     db.execute('INSERT INTO annotation_auto_job VALUES (?,?,?,?)', (reference, cube, 'queued', packed(job)))
                     db.execute("DELETE FROM annotation_auto_job WHERE cube_id=? AND status NOT IN ('queued','running','canceling') AND ref NOT IN (SELECT ref FROM annotation_auto_job WHERE cube_id=? ORDER BY rowid DESC LIMIT 8) AND ref<>?", (cube, cube, job['restore_ref'] or ''))
             from spectrumagent.projects import worker
@@ -601,7 +611,8 @@ class AutomaticAnnotation:
                     state = self.sessions._state(cube)
                     if state.revision != request.revision:
                         raise conflict()
-                    blank = state.label_map == -1
+                    replacing = bool(not refresh and job.get('replace_saved'))
+                    blank = np.ones_like(state.label_map, dtype=bool) if replacing else state.label_map == -1
             dataset, _ = self.registry.readable(cube, raw=False)
             if indexed or purify:
                 with connect_database(self.paths.database) as db:
@@ -728,7 +739,7 @@ class AutomaticAnnotation:
             if purify:
                 stats['purification'] = purification.summary(candidates)
             check()
-            if settings.get('rescan') and not candidates:
+            if (settings.get('rescan') or replacing) and not candidates:
                 raise DataError('AUTO_NO_CANDIDATES', '重新分割未检出可用轮廓，已保留原候选，请调整搜索设置')
             if self.sam.superpixels.source_identity(cube, full=True)[0] != job['baseline']:
                 raise DataError('SOURCE_CHANGED', '生成期间源数据变化，请重新生成')
@@ -812,7 +823,15 @@ class AutomaticAnnotation:
                 # An untouched combination refresh has no draft edit. Keep it
                 # eligible for later rounds, even after a restart.
                 leaving_folder = current.get('folder_check') or current.get('single_object')
-                if changed and not refresh.get('rescan') and not expected and not single_object and not (
+                if replacing:
+                    # Only switch the editable draft once segmentation succeeds. The
+                    # saved snapshot and baseline_doc remain intact for discard.
+                    def open_review(db, doc, revision):
+                        db.execute('INSERT OR IGNORE INTO annotation_review_open VALUES (?)', (cube,))
+                        commit(db)
+                    self.sessions.drafts._change_checked(cube, state.revision,
+                        lambda doc, rev: (dict(doc, regions=[]), {}), on_write=open_review, whole=True)
+                elif changed and not refresh.get('rescan') and not expected and not single_object and not (
                         leaving_folder and not state.revision and not current.get('history')):
                     self.sessions.drafts._change_checked(cube, state.revision,
                         lambda doc, rev: (doc, {}), on_write=commit)

@@ -178,6 +178,7 @@ function harness(api, initial='L1', onJob=()=>{}) {
       await new Promise(resolve=>setImmediate(resolve));if(!dirty)return;}throw Error('Effects did not settle');},
     button(label){const found=nodes(tree).find(n=>n.type==='button'&&text(n)===label);assert.ok(found,`Missing button ${label}`);return found;},
     source(value){nodes(tree).find(n=>n.props?.['aria-label']==='类别来源').props.onChange({target:{value}});},
+    label(value){nodes(tree).find(n=>n.props?.['aria-label']==='统一类别').props.onChange({target:{value}});},
     scope(value){nodes(tree).find(n=>n.props?.['aria-label']==='处理范围').props.onChange({target:{value}});},
     clearLabel(){props.imageLabel=null;dirty=true;},
     records(items){props.records=items;dirty=true;},
@@ -349,6 +350,8 @@ test('only initiating a batch or retry requests automatic progress following',as
   },'L2',(job,started)=>events.push([job.job_ref,started]));
   try{
     await ui.flush();ui.scope('all');await ui.flush();
+    assert.equal(ui.button('开始自动标注 2 张').props.disabled,true);
+    ui.label('pp');await ui.flush();
     for(const title of ['开始自动标注 2 张','停止准备','重试未就绪项（1）']){
       ui.button(title).props.onClick();await ui.flush();
     }
@@ -403,13 +406,41 @@ test('scope warns before 1001, accepts 1000 and lists oversized images without s
     assert.match(ui.text,/每批最多 1000 张/);
     assert.equal(ui.button('开始自动标注').props.disabled,true);
     ui.button('开始自动标注').props.onClick();await ui.flush();assert.equal(calls.length,0);
-    ui.records(all.slice(0,1000));await ui.flush();ui.button('开始自动标注 1000 张').props.onClick();await ui.flush();
+    ui.records(all.slice(0,1000));await ui.flush();ui.label('pp');await ui.flush();ui.button('开始自动标注 1000 张').props.onClick();await ui.flush();
     assert.equal(calls[0].cube_ids.length,1000);
     ui.records([[1000,1000,8],[1500,1400,8],[1,4097,8]].map((shape,i)=>({...all[i],...(i===1?{shape}:{dataset:{shape}})})));
     await ui.flush();assert.match(ui.text,/跳过 2 张/);assert.match(ui.text,/img1/);
+    ui.label('pp');await ui.flush();
     ui.button('开始自动标注 1 张').props.onClick();await ui.flush();
     assert.deepEqual(calls[1].cube_ids,['0']);
   } finally{ui.close();}
+});
+
+test('saved image requires explicit single-image scope and confirmation for a new density',async()=>{
+  const calls=[],empty={status:'empty',items:[]},previous=globalThis.window;
+  const ui=harness({
+    read:async()=>empty,
+    references:async()=>({rows:[],quick_status:{one:'saved',two:'new'},
+      rescans:{one:{token:'saved-proof',saved:true,label_id:'pp',folder_batch:null,density:8}}}),
+    start:async(_,body)=>{calls.push(body);return empty;},
+  },'L2');
+  try{
+    await ui.flush();ui.scope('all');await ui.flush();
+    assert.doesNotMatch(ui.text,/重新自动标注本图/);
+    ui.scope('current');await ui.flush();
+    const selects=ui.nodes.filter(n=>n.type==='select' && typeof n.props.value==='number');
+    selects[1].props.onChange({target:{value:'24'}});await ui.flush();
+    assert.equal(ui.button('重新自动标注本图').props.disabled,false);
+    globalThis.window={confirm:()=>false};
+    ui.button('重新自动标注本图').props.onClick();await ui.flush();
+    assert.equal(calls.length,0);
+    globalThis.window.confirm=text=>text.includes('覆盖') && text.includes('24×24');
+    ui.button('重新自动标注本图').props.onClick();await ui.flush();
+    assert.deepEqual(calls[0].cube_ids,['one']);
+    assert.equal(calls[0].resegment_from,'saved-proof');
+    assert.equal(calls[0].sam.image_label_id,'pp');
+    assert.equal(calls[0].sam.points_per_side,24);
+  }finally{ui.close();if(previous===undefined)delete globalThis.window;else globalThis.window=previous;}
 });
 
 test('a missing folder cache allows only confirmed single-image recovery without reapplying the folder',async()=>{

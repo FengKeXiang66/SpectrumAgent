@@ -27,6 +27,54 @@ def run(app, ids, receipt):
     return wait(service, ids[0], service.start(ids[0], req)['job_ref'])
 
 
+def test_saved_single_rescan_keeps_versions_and_can_discard(auto, monkeypatch):
+    from test_annotation_auto import masks
+    from test_annotation_publication import act, checked
+    from backend.database import connect_database
+    s, app, _, cube, label, _ = auto
+    prep = app.state.annotation_preparation
+    checked(s, cube, label)
+    assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
+    original = s.sessions.drafts.get(cube)['document']
+    def version():
+        with connect_database(s.paths.database) as db:
+            return db.execute('SELECT document_sha256 FROM annotation_confirmation_state WHERE cube_id=?', (cube,)).fetchone()[0]
+    first = version()
+
+    def request_saved():
+        catalog = scan(s, [cube])
+        assert catalog['quick_status'][cube] == 'saved' and cube not in catalog['remaining']
+        target = catalog['rescans'][cube]
+        assert target['saved']
+        req = request([cube], resegment=True, points_per_side=24, image_label_id=target['label_id'])
+        req.resegment_from = target['token']
+        return req
+
+    def search(req):
+        return wait(prep, cube, prep.start(cube, req)['job_ref'])
+
+    monkeypatch.setattr(s, '_masks', lambda *_: [])
+    assert search(request_saved())['items'][0]['error']['code'] == 'AUTO_NO_CANDIDATES'
+    assert s.sessions.drafts.get(cube)['document'] == original
+    monkeypatch.setattr(s, '_masks', lambda *_: masks())
+    stale = request_saved()
+    result = search(request_saved())
+    assert result['ready_count'] == 1, result
+    job = s.read(cube)
+    assert len(job['candidates']) == 2 and job['statistics']['density'] == 24
+    assert not s.sessions.drafts.get(cube)['document']['regions']
+    assert version() == first
+    with pytest.raises(DataError):
+        prep.start(cube, stale)
+    act(s, cube, 'discard')
+    assert s.sessions.drafts.get(cube)['document'] == original
+    assert search(request_saved())['ready_count'] == 1
+    act(s, cube, 'finalize')
+    assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
+    assert version() != first
+    assert len(s.sessions.drafts.get(cube)['document']['regions']) == 2
+
+
 def test_folder_rescan_recovers_only_current_missing_cache_and_preserves_edits(auto, tmp_path, monkeypatch):
     from backend.database import connect_database
     from test_annotation_auto import masks

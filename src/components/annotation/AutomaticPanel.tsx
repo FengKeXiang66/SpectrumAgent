@@ -114,7 +114,10 @@ export default function AutomaticPanel({ id, projectId, labels, disabled, blocke
   useEffect(() => {
     if (!refreshing || loading || working) return;
     let stopped = false;
-    void api.read(id).then(value => {
+    void api.read(id).then(async value => {
+      if (!stopped && value.replace_saved && value.status==='ready' && !value.saved_revision &&
+          (job?.job_ref!==value.job_ref || job?.current_revision!==value.current_revision))
+        await callbacks.current.onApplied();
       if (!stopped) { setJob(value); setLoadedVersion(refreshVersion); setError(''); }
     }).catch(e => { if (!stopped) setError(describeAnnotationError(e)); });
     return () => { stopped = true; };
@@ -126,7 +129,7 @@ export default function AutomaticPanel({ id, projectId, labels, disabled, blocke
       void api.read(id, job.job_ref!).then(async value => {
         if (stopped) return;
         setJob(value); setError('');
-        if (value.status==='ready' && value.statistics?.expanded && !job.statistics?.expanded)
+        if (value.status==='ready' && (value.replace_saved || (value.statistics?.expanded && !job.statistics?.expanded)))
           await callbacks.current.onApplied();
       })
         .catch(e => { if (!stopped) setError(describeAnnotationError(e)); })
@@ -279,7 +282,7 @@ export default function AutomaticPanel({ id, projectId, labels, disabled, blocke
       </>}
       {checked && <p role="status">{saved?'已保存':job.image_review?.status==='no_target'?'无目标，不写文件':'整图已核查，等待保存'}</p>}
     </>}
-    {job?.job_ref && (!compact || !!job.needs_refresh || job.status!=='ready') && !running && !saved && <button disabled={locked} onClick={()=>decide('discard')}>放弃本轮</button>}
+    {job?.job_ref && (!compact || job.replace_saved || !!job.needs_refresh || job.status!=='ready') && !running && !saved && <button disabled={locked} onClick={()=>decide('discard')}>放弃本轮</button>}
   </div>;
 }
 

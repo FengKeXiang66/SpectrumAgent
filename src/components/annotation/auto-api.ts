@@ -35,7 +35,7 @@ export type ReferencePlan = {external?:StandardReport;preview:string; examples:R
 export type TestDeclaration = Pick<ReferenceRow,'key'|'revision'|'image'|'region_id'|'object_id'|'batch'>;
 export type QuickState = 'new'|'pending'|'retry'|'saved'|'draft'|'review'|'busy'|'protected'|'unavailable'|'source_unavailable';
 export type ExpectationSummary = {name?:string;label_id?:string|null;status:string; batch_id:string|null};
-export type RescanTarget = {token:string; label_id:string; folder_batch:string|null; density:number|null; cache_missing:boolean};
+export type RescanTarget = {saved?:boolean; token:string; label_id:string; folder_batch:string|null; density:number|null; cache_missing:boolean};
 export type ReferenceCatalog = {rescans?:Record<string,RescanTarget>;expectations?:Record<string,ExpectationSummary>;expected_only?:boolean;folder_directories?:Record<string,string>;folder_skipped?:Record<string,string>;quick_status?:Record<string,QuickState>;folder_scope?:import('./types.ts').ImportTreeScope|null;remaining?:string[];history?:TestDeclaration[]; rows:ReferenceRow[]; skipped:{cube_id:string;image:string;reason:string}[]};
 type ReferenceChange = Pick<ReferenceRow,'key'|'purpose'|'allowed'|'object_id'|'batch'|'revision'>;
 export type ReferenceRequest = {action:'catalog'|'configure';remaining_only?:boolean;targets?:string[];changes?:ReferenceChange[];grouping?:'object'|'batch'}
@@ -55,7 +55,7 @@ export type AutoCandidate = { focus_bounds?: [number, number, number, number]; d
     removed:number; bands:number; trim_skip_reason?:string; restored?:boolean};
   area_fraction?:number; border_fraction?:number; parent_ref?:string; spectral_removed?:number;
   predicted_iou?:number|null; reason?:string };
-export type AutoJob = { image_label_id?:string; can_prefill?:boolean; reference_id?:string; reference_issue?:string; job_ref: string | null; status: 'empty' | 'queued' | 'running' | 'canceling' | 'canceled' | 'interrupted' | 'failed' | 'ready';
+export type AutoJob = { replace_saved?:boolean; image_label_id?:string; can_prefill?:boolean; reference_id?:string; reference_issue?:string; job_ref: string | null; status: 'empty' | 'queued' | 'running' | 'canceling' | 'canceled' | 'interrupted' | 'failed' | 'ready';
   mode?:'prefill'|'folder_spectral'|'expected'; folder_batch?:string|null; folder_issue?:string; single_object?:boolean; inner_dark?:boolean;
   scheme?:import('./scheme-api.ts').Scheme;
   region_legend?:{name:string;color:string;count:number}[];
