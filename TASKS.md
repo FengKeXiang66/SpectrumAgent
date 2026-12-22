@@ -1,5 +1,6 @@
 # SpectrumAgent 进度
 
+> 本文件只保留**当前待开发/进行中的任务**；完成后直接删除或替换成下一项，不保留历史（历史看 git log）。
 > 开工前先读本文件；完成后更新自己负责的行（状态、分支、日期）。
 > 只改自己那行；动公共文件（`workflow.py` / `AnnotationWorkbench.tsx` / `router.py` / `tool_policy.py`）前先看有没有人在改。
 > 负责人 A / B 请替换成实际姓名。
