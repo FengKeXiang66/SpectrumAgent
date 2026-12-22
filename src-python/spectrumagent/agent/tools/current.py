@@ -95,7 +95,8 @@ def register_current(registry, sessions, runner):
         for i,cube in enumerate(args.cube_ids,1):
             try:
                 with submissions.execution_context(replace(submission,action_ref=f'{submission.action_ref}.{i}')):
-                    row = workspace.process(cube,args.recipe_id)
+                    from ..tool_context import preprocess_review
+                    row = workspace.process(cube, args.recipe_id, review=preprocess_review.get())
                 check_run_error(row)
                 out.update({f'item_{i}_cube_id':cube,f'item_{i}_run_id':row['id'],f'item_{i}_status':'succeeded'})
                 out['succeeded'] += 1

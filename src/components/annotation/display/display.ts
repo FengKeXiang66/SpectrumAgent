@@ -3,6 +3,16 @@ import type { Pixel } from '../types.ts';
 import { boxFromPoints } from '../canvas/viewport.ts';
 
 export type DisplayMode = 'single' | 'rgb' | 'auto';
+export type CanvasStretch = 'auto' | 'manual';
+export type Rgb = [number, number, number];
+export function wavelengthUnit(metadata: Record<string, unknown>): string {
+  const fields = Object.entries(metadata).filter(([key]) => key.replace(/[\s_]/g, '').toLowerCase() === 'wavelengthunits');
+  if (fields.length !== 1) return '';
+  const unit = String(fields[0][1]).trim().toLowerCase();
+  if (/^(nm|nanomet(er|re)s?)$/.test(unit)) return 'nm';
+  if (/^([uμµ]m|micromet(er|re)s?|microns?)$/.test(unit)) return 'μm';
+  return '';
+}
 export type InspectionMode = 'edit' | 'point' | 'box';
 export function boxRegion(first: Pixel, last: Pixel): SpectrumRegion {
   const [l0, l1, s0, s1] = boxFromPoints(first, last);
@@ -20,7 +30,8 @@ export function validLut(value: LutParameters): boolean {
     && value.white-value.black >= 16;
 }
 export function changeLut(previous: LutParameters, next: LutParameters): LutParameters {
-  return validLut(next) ? next : previous;
+  return validLut(next) && (next.black !== previous.black || next.white !== previous.white || next.gamma !== previous.gamma)
+    ? next : previous;
 }
 export function makeLut(value: LutParameters): Uint8ClampedArray {
   if (!validLut(value)) throw new Error('拉伸参数非法：高光与阴影至少相差16。');
@@ -35,14 +46,18 @@ export function applyLut(source: Uint8ClampedArray, lut: Uint8ClampedArray): Uin
   }
   return result;
 }
-export function displayRequest(mode: DisplayMode, band: number, rgb: [number, number, number],
+export function validRgb(rgb: Rgb | undefined, bandCount: number): rgb is Rgb {
+  return rgb?.length === 3 && new Set(rgb).size === 3 && rgb.every(i => Number.isInteger(i) && i >= 0 && i < bandCount);
+}
+
+export function displayRequest(mode: DisplayMode, band: number, rgb: Rgb | undefined,
   stretch: 'auto' | 'none', bandCount: number): PreviewOptions {
-  const valid = (i: number) => Number.isInteger(i) && i >= 0 && i < bandCount;
-  if (mode === 'single') {
-    if (!valid(band)) throw new Error('请选择有效波段。');
+  if (mode === 'single' || bandCount < 3) {
+    if (!Number.isInteger(band) || band < 0 || band >= bandCount) throw new Error('请选择有效波段。');
     return { band, stretch, size: 'full' };
   }
   if (mode === 'auto') return { bands: 'auto', stretch, size: 'full' };
-  if (!rgb.every(valid) || new Set(rgb).size !== 3) throw new Error('R/G/B 须为三个不同的有效波段。');
+  if (!rgb) throw new Error('请先等待本图自动伪彩预览完成。');
+  if (!validRgb(rgb, bandCount)) throw new Error('R/G/B 须为三个不同的有效波段。');
   return { bands: rgb.join(','), stretch, size: 'full' };
 }

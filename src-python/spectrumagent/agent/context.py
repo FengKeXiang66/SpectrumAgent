@@ -15,7 +15,7 @@ DATASET_PREVIEW_LIMIT = 200
 
 CANVAS_ANNOTATION_TOOLS = frozenset({
     "annotations.prepare", "annotations.propose", "annotations.apply_candidate",
-    "annotations.set_background", "annotations.mark_region", "annotations.edit_region",
+    "annotations.mark_region", "annotations.edit_region",
     "annotations.undo",
     "annotations.prepare_batch",
 })
@@ -28,7 +28,7 @@ _VERSION_REF = re.compile(r'''(?:dataset_version_id["']?\s*[:=]\s*["']?|(?:冻�
 _REF = re.compile(r"(?<![a-zA-Z0-9_-])([DdCcPpRr])(\d+)(?![a-zA-Z0-9_-])")
 _KINDS = {"数据": "dataset", "数据集": "dataset", "份": "dataset", "候选": "candidate",
           "配方": "recipe", "方案": "recipe", "区域": "region", "块": "region"}
-CLEAR_ON_DATASET = frozenset({"view_ref", "annotation_method", "gesture_ref", "annotation_version_id", "recipe_version_id", "last_run_id",
+CLEAR_ON_DATASET = frozenset({"view_ref", "annotation_method", "gesture_ref", "annotation_version_id", "recipe_version_id", "last_run_id", "task_selection_source",
     "revision", "candidate_ref", "accepted_candidate_ref", "rejected_candidate_ref",
     "save_requested", "save_denied", "authorization_cube_id"})
 CLEAR_ON_CANDIDATE = frozenset({"candidate_ref", "accepted_candidate_ref", "rejected_candidate_ref"})
@@ -245,8 +245,6 @@ def select(state, cube_id, display_name=None):
     changed = state.get("selected_cube_id") != cube_id
     if changed:
         unbound_recipe = state.get('recipe_version_id') if not state.get('selected_cube_id') else None
-        if state.get("selected_cube_id"):
-            state["auto_execute"] = False
         for key in CLEAR_ON_DATASET:
             state.pop(key, None)
         if unbound_recipe:
@@ -291,14 +289,17 @@ def remember_user(state, content, workspace=None, last_tool=None, *, recent_roun
     if version_reference_content(content) != content:
         state.pop('pending_clarify', None)
     # Canvas focus is UI state, not an implicit conversational task selection.
+    from .authorization import CURRENT, annotation_intent, annotation_text
+    direct = annotation_text(content)
+    actions, denied = annotation_intent(content)
     if workspace and workspace.get("cube_id"):
         state['canvas_focus'] = dict(workspace)
-        if re.search(r'当前(?:这)?(?:张|幅|图|样品|数据)', content):
+        if re.search(CURRENT, direct) or (actions and not state.get('selected_cube_id')):
             select(state, workspace['cube_id'])
             state['task_selection_source'] = 'user'
         if workspace.get("gesture_ref") and state.get('selected_cube_id') == workspace['cube_id']:
             state["gesture_ref"] = workspace["gesture_ref"]
-        if workspace.get('candidate_ref') and re.search(r'这个|选中|刚才|当前|标为|标注', content):
+        if workspace.get('candidate_ref') and (actions & {'apply','reject'} or re.search(r'这个|选中|刚才|当前|标为|标注', direct)):
             select(state, workspace['cube_id'])
             set_candidate(state, {'id': workspace['candidate_ref'], 'display': '画布选中物体'})
             if workspace.get('gesture_ref'):
@@ -342,9 +343,7 @@ def remember_user(state, content, workspace=None, last_tool=None, *, recent_roun
               ("preprocess", r"预处理|跑一下|(?:使用|采用|用)(?:默认|上述|这个|该)(?:配方|方案)"),
               ("compare", r"比较|对比"), ("modeling", modeling_words))
     requested = set(state.get("requested_stages") or ())
-    from .authorization import regression_configuration
-    recipe_save=bool((state.get('recipe_editing') or regression_configuration(content)) and '保存' in content and not re.search(r'标注',content))
-    goal_content=content.replace('保存','') if recipe_save else content
+    goal_content=content if 'save' in actions else content.replace('保存','')
     if (re.search(r'预处理|(?:使用|采用|用)(?:默认|上述|这个|该)(?:配方|方案)',goal_content)
             and not re.search(r'标注(?!版本)|保存|训练|建模|查询|查看|展示|解释|不要|不用|先不|暂不|别|禁止',goal_content)):
         requested=set()
@@ -362,8 +361,11 @@ def remember_user(state, content, workspace=None, last_tool=None, *, recent_roun
         if stage == 'annotation':
             stage_content = re.sub(r'标注(?:版本)?\s*(?:[vV]\d+|[0-9a-fA-F-]{8,36})', '', content)
         elif stage == 'save':
-            stage_content = re.sub(r'已保存', '', content)
-            if recipe_save:continue
+            if 'save' in denied:
+                requested.discard('save')
+            if 'save' not in actions:
+                continue
+            stage_content = direct
         elif stage == 'preprocess':
             stage_content = re.sub(r'(?:本次|本轮|已有|已成功的?|已完成的?|上次|上一轮)预处理(?:产生的|生成的)?(?:整套)?(?:结果|运行|run)', '', content, flags=re.I)
             stage_content = re.sub(r'预处理(?:运行|结果|run)?\s*[0-9a-fA-F-]{8,36}', '', stage_content, flags=re.I)
@@ -388,32 +390,24 @@ def remember_user(state, content, workspace=None, last_tool=None, *, recent_roun
                            "preprocess" if "preprocess" in requested and "annotation" not in requested else "annotation")
     if "默认" in content:
         state["use_defaults"] = not bool(re.search(r"(?:不要|不能|不想|不用|不|别|禁止)\s*(?:使用|用|采用)?\s*默认", content))
-    if "背景" in content and any(word in content for word in ("其余", "剩余", "其他")):
-        state["include_background"] = True
     information_question = any(word in content for word in ("是什么意思", "如何", "怎么", "是否支持")) and not any(word in content for word in ("请直接", "请帮我", "请自动"))
-    if (any(word in content for word in ("不要自动", "不自动", "不能自动", "不想自动", "不需要自动", "禁止自动", "停止自动", "取消自动", "需要确认", "恢复确认"))
-            or re.search(r"(?:不要|不能|不想|不|别|禁止)\s*(?:跳过|关闭|取消)\s*确认", content)):
-        state.pop("authorization_cube_id", None)
-        state["auto_execute"] = False
-    elif not information_question and any(word in content for word in ("自动执行", "自动帮我执行", "无需确认", "不用确认")):
-        state["auto_execute"] = True
-        if state.get("selected_cube_id"):
-            state["authorization_cube_id"] = state["selected_cube_id"]
-    save_denied = re.search(r"(?:不要|不能|不想|不用|暂不|不|别|禁止)\s*(?:再|先|进行)?\s*保存", content)
-    if save_denied:
+    # Ignore legacy consent preferences. Only the current card can authorize a confirmation.
+    state.pop("authorization_cube_id", None)
+    state.pop("auto_execute", None)
+    if 'save' in denied:
         state.pop("save_requested", None)
         state["save_denied"] = state.get("selected_cube_id")
-    elif "保存" in content and not information_question and not recipe_save:
+    elif 'save' in actions and not information_question:
         state["save_requested"] = state.get("selected_cube_id")
         state.pop("save_denied", None)
-    acceptance_denied = any(word in content for word in ("不接受", "无法接受", "不能接受", "不想接受", "拒绝候选", "不要这个", "别接受"))
+    acceptance_denied = 'apply' in denied or 'reject' in actions or '不要这个' in direct
     if acceptance_denied:
         state.pop("accepted_candidate_ref", None)
         state["rejected_candidate_ref"] = state.get("candidate_ref")
     if (state.get("candidate_ref") and not state.get("pending_clarify")
-            and (any(word in content for word in ("接受", "应用候选", "就用这个", "确认候选")) or confirmation)
+            and 'apply' in actions
             and not information_question
-            and not any(word in content for word in ("不接受", "无法接受", "不能接受", "不想接受", "拒绝", "不要", "别接受"))):
+            and not acceptance_denied):
         state["accepted_candidate_ref"] = state["candidate_ref"]
         state.pop("rejected_candidate_ref", None)
     return state
@@ -424,7 +418,7 @@ def observe(state, tool, arguments, result, round_id=None):
     state = dict(state)
     if tool in ('automatic.task','annotation.review') and result.get('kind')=='automatic' and result.get('receipt_ref'):
         state['automatic_task'] = {k:result[k] for k in ('stage','receipt_ref','total','ready','failed','empty') if k in result}
-        if result['stage']=='submitted':
+        if result['stage']=='submitted' or result.get('operation'):
             state.pop('annotation_review',None)
         return state
     elif tool in ('mapping.plan','labels.plan','references.catalog','references.plan','references.round','automatic.plan','automatic.task',
@@ -433,7 +427,8 @@ def observe(state, tool, arguments, result, round_id=None):
             ('stage','kind','total','matched','pending','objects','basis_name','receipt_ref','review_ref')
             if k in result}
         return state
-    if tool == 'annotations.status_batch' and (arguments.get('scope') or arguments.get('selection_ref')):
+    from .authorization import scope_query
+    if scope_query(tool, arguments):
         state.pop('annotation_selection', None)
         if arguments.get('select') or not state.get('annotation_chosen'):
             state.pop('annotation_chosen', None)
@@ -523,8 +518,6 @@ def observe(state, tool, arguments, result, round_id=None):
         return state
     if cube_id and (tool != "datasets.resolve" or result.get("status") in (None, "resolved", "ok")):
         select(state, cube_id, result.get("display_name") or result.get("dataset_name") or result.get("name"))
-        if state.get("auto_execute") and not state.get("authorization_cube_id"):
-            state["authorization_cube_id"] = cube_id
     if "revision" in result:
         state["revision"] = result["revision"]
     if tool == "annotations.context":
@@ -546,9 +539,12 @@ def observe(state, tool, arguments, result, round_id=None):
         resolved = result.get("resolved_class_codes")
         if resolved or arguments.get('class_codes') or arguments.get('class_names'):
             state["class_codes"] = resolved.split(",") if resolved else (arguments.get("class_codes") or [])
-        state["include_background"] = arguments.get("include_background", False)
-    if tool in CANVAS_ANNOTATION_TOOLS:
+    if tool in CANVAS_ANNOTATION_TOOLS or tool in ('annotations.draft_add_region','annotations.draft_select_candidates') or (
+            tool=='annotations.review' and arguments.get('erase_superpixel') is not None):
         state["stage"] = "annotation"
+        if tool not in ('annotations.prepare','annotations.prepare_batch','annotations.propose'):
+            state['next_action'] = 'review_annotation'
+            state['stages_done'] = sorted(set(state.get('stages_done') or ()) - {'annotation','save'})
     if tool == "annotations.propose":
         state.pop("accepted_candidate_ref", None)
         state["next_action"] = "need_seed" if result.get("status") == "need_seed" else "review_candidate"

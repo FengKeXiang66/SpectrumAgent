@@ -61,6 +61,7 @@ export type AnnotationRequest =
   | ({ op: 'superpixels'; id: string } & SuperpixelOptions)
   | ({ op: 'diffuse'; id: string; seed: Seed } & DiffuseOptions)
   | { op: 'regions'; id: string; geometry: Geometry; action: EditAction; label_id?: string | null }
+  | { op: 'image_class'; id: string; body: {revision:number; previous:string|null; label_id:string} }
   | { op: 'undo' | 'working' | 'validate' | 'current'; id: string }
   | ({ op: 'save'; id: string } & SaveOptions)
   | { op: 'export'; id: string; format: 'csv' | 'npz' | 'mat'; annotation_version_id?:string; precision?:'preserve'|'float32_lossy' }
@@ -139,6 +140,7 @@ export type Statistics = {
   label_counts: Record<string, number>; pending_pixels: number; dominant_label_id: string | null;
 };
 export type Working = {
+  image_class?: {label_id:string|null; read_only:boolean; conflict:boolean; reason:string; region_count:number};
   draft_revision?: number;
   project_id: string; queue: Candidate[]; superpixel_count: number; params: Parameters | null;
   statistics: Statistics | Record<string, never>; overlay: Png | null; blocks: Blocks;
@@ -235,6 +237,7 @@ export type AnnotationApi = {
   superpixels(id: string, options?: SuperpixelOptions): Promise<SuperpixelReport>;
   diffuse(id: string, seed: Seed, options?: DiffuseOptions): Promise<DiffuseReport>;
   regions(id: string, geometry: Geometry, action: EditAction, labelId?: string): Promise<Omit<Working, 'overlay'>>;
+  imageClass(id:string, revision:number, previous:string|null, labelId:string):Promise<Working>;
   undo(id: string): Promise<Working>; working(id: string): Promise<Working>; validate(id: string): Promise<Quality>;
   save(id: string, options?: SaveOptions): Promise<Saved>; current(id: string): Promise<CurrentAnnotation>;
   export(id: string, format: 'csv' | 'npz' | 'mat'): Promise<{path:string;n_spectra:number;annotation_version_id:string}>;

@@ -302,8 +302,14 @@ def register_operations(registry, *, datasets=None, recycle=None, runner=None, m
         return {"model_id": row["id"], "stage": row["stage"]}
 
     def infer(arguments):
+        from ..regression_admission import inference_claim
+        from ..tool_context import owner_session
+        sid = owner_session.get()
+        if not sid:
+            raise DataError('DRAFT_OWNER_REQUIRED', '需要当前会话')
         row = inferences.create(arguments.model_id, arguments.cube_id,
-                                arguments.preprocess_run_id, arguments.annotation_version_id)
+                                arguments.preprocess_run_id, arguments.annotation_version_id,
+                                _claim=inference_claim(inferences.database, sid, arguments))
         stats = row.get("stats") or {}
         return {"inference_run_id": row["id"], "status": row.get("status", "succeeded"),
                 "model_id": row.get("model_id", arguments.model_id),

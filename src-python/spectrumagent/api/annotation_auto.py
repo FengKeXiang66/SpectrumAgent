@@ -25,10 +25,6 @@ def make_router(service):
     def reference_action(identifier: UUID, request: references.ReferenceRequest):
         return references.request(service, str(identifier), request)
 
-    @router.get('/models')
-    def models(identifier: UUID):
-        return service.models(identifier)
-
     @router.post('/start')
     def start(identifier: UUID, request: AutoStart):
         return service.start(identifier, request)

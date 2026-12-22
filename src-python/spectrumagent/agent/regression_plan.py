@@ -17,6 +17,7 @@ from spectrumagent.modeling.regression import PROTOCOL
 from spectrumagent.preprocess.fitted import TRAINING_OPERATORS
 from .tools import ToolInput, Reference, NoArguments
 from .tool_context import owner_session
+from .workflow_rules import check_inputs, review_issue
 from . import regression_admission as admission, step_plan
 
 PREFIX = '提交回归训练方案 '
@@ -70,6 +71,8 @@ class RegressionPlans:
         self.tools, self.datasets, self.runner = tools, datasets, runner
         self.sessions, self.training = sessions, training
         self.database, self.boot_id = training.database, str(uuid4())
+        from .rebuild import initialize
+        initialize(self.database)
         with connect_database(self.database) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS agent_regression_plan (
                 session_id TEXT PRIMARY KEY REFERENCES agent_session(id) ON DELETE CASCADE,
@@ -145,6 +148,13 @@ class RegressionPlans:
             return status
         return 'interrupted' if row['boot_id'] != self.boot_id else 'running'
 
+    def status_in(self, db, sid):
+        factory = db.row_factory
+        try:
+            return self._resolved_status(db, self._load(db, sid))
+        finally:
+            db.row_factory = factory
+
     def _reconcile(self, db, row, failure=None):
         status = self._resolved_status(db, row, failure)
         if status != row['status']:
@@ -161,6 +171,10 @@ class RegressionPlans:
             if self._resolved_status(db, row) != row['status']:
                 db.execute('BEGIN IMMEDIATE')
                 row = self._reconcile(db, self._load(db, sid))
+            if row['status'] == 'reviewed':
+                from spectrumagent.review_sources import regression_current
+                if regression_current(db,sid,row['revision'],row['digest'],row['document']) is not True:
+                    row = dict(row,status='draft',digest=None,review=None,error='输入已变化或缺少原审阅绑定，请核对后重新审阅')
         return row
 
     def summary(self, sid):
@@ -177,6 +191,15 @@ class RegressionPlans:
             out.update(self.tools.modeling.training_summary(row['run_id']))
         return out
 
+    @staticmethod
+    def install_rebuild(db, sid, document):
+        admission.require_session(db,sid)
+        projects.check_document(db,document)
+        PlanPatch.model_validate(dict(expected_revision=0,**document))
+        if not db.execute("""INSERT INTO agent_regression_plan(session_id,revision,document,status)
+                VALUES (?,1,?,'draft') ON CONFLICT(session_id) DO NOTHING""",(sid,encode(document))).rowcount:
+            raise DataError('REGRESSION_PLAN_CONFLICT','当前会话已有方案，请另建会话')
+
     def view(self, sid):
         from spectrumagent.preprocess.current import CurrentWorkspace
         row = self._read(sid)
@@ -186,7 +209,20 @@ class RegressionPlans:
             targets = [dict(zip(('cube_id', 'schema_id', 'value'), r)) for r in db.execute(
                 'SELECT cube_id,schema_id,value FROM sample_target WHERE project_id=?', (project_current(db),))]
             receipt = db.execute("SELECT status,result_summary FROM agent_step WHERE session_id=? AND tool='modeling.regression_form' ORDER BY seq DESC LIMIT 1", (sid,)).fetchone()
-        members = CurrentWorkspace(self.sessions, self.runner).state()['members']
+        members = CurrentWorkspace(self.sessions, self.runner).members()
+        from spectrumagent.preprocess.references import registered_run
+        with connect_database(self.database) as db:
+            origin = db.execute("""SELECT source,mapping FROM regression_rebuild
+                WHERE owner=? AND project=? AND status='assembled' AND plan_revision=?""",
+                (sid,project_current(db),row['revision'])).fetchone()
+            selected = {m['cube_id']:m for m in members}
+            for run_id in row['document'].get('preprocess_run_ids',[]):
+                exact = db.execute("""SELECT p.cube_id,p.annotation_version_id,p.recipe_version_id,v.recipe_id
+                    FROM preprocess_run p JOIN preprocess_recipe_version v ON v.id=p.recipe_version_id
+                    WHERE p.id=?""",(run_id,)).fetchone()
+                if exact and exact[0] in selected and registered_run(db,*exact[:3],run_id=run_id):
+                    selected[exact[0]].update(annotation_id=exact[1],recipe_input_id=exact[2],
+                                              recipe_id=exact[3],run_id=run_id,status='ready')
         for member in members:
             dataset, _ = self.datasets.get(member['cube_id'])
             member['name'] = dataset.name
@@ -197,6 +233,7 @@ class RegressionPlans:
         return dict(revision=row['revision'], document=row['document'], status=row['status'], review=row['review'],
                     review_digest=row['digest'], run_id=row['run_id'], error=row['error'],
                     members=members, schemas=schemas, targets=targets, template=TEMPLATE,
+                    origin=dict(source=origin[0],members=json.loads(origin[1])) if origin else None,
                     last_form_id=json.loads(receipt[1]).get('form_id') if receipt else None,
                     last_form_ok=receipt[0] == 'ok' if receipt else None)
 
@@ -216,6 +253,14 @@ class RegressionPlans:
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             existing = db.execute('SELECT revision,status FROM agent_regression_plan WHERE session_id=?', (sid,)).fetchone()
+            from .rebuild import active
+            copy = active(db,sid)
+            if copy:
+                if (copy['status']!='assembled' or copy['plan_revision']!=args.expected_revision or not existing
+                        or existing[1]=='succeeded' or any(doc.get(k)!=row['document'].get(k)
+                            for k in ('target_schema_id','preprocess_run_ids'))):
+                    raise DataError('REGRESSION_PLAN_CONFLICT','重建保留完整成员与目标字段，请返回原任务或另建会话')
+                db.execute('UPDATE regression_rebuild SET plan_revision=plan_revision+1 WHERE id=?',(copy['id'],))
             if existing and (existing[0] != args.expected_revision or existing[1] == 'running'):
                 raise DataError('REGRESSION_PLAN_CONFLICT', '方案已变化，请刷新后核对')
             db.execute('''INSERT INTO agent_regression_plan(session_id,revision,document,status)
@@ -239,7 +284,9 @@ class RegressionPlans:
                     raise DataError('REGRESSION_INPUT_NOT_CURRENT', '样品的当前标注或配方已变化，请先完成预处理')
         data = build_sample_training_set(self.datasets, self.training.paths, preprocess_run_ids=args.preprocess_run_ids,
                                         target_schema_id=args.target_schema_id, apply_preprocessing=False)
-        if data['meta']['excluded_without_target']:
+        missing, _ = check_inputs('regression', 'workspace', preprocess_runs=True,
+                                  measurements=not data['meta']['excluded_without_target'])
+        if missing:
             raise DataError('REGRESSION_TARGETS_MISSING', '所选样品尚未全部填写该连续量，未自动排除样品')
         pipeline = data['meta']['cubes'][0]['pipeline']
         if any(step['op'] not in TRAINING_OPERATORS or step['version'] != 1 for step in pipeline['steps']):
@@ -271,12 +318,15 @@ class RegressionPlans:
         row = self._read(sid)
         if row['revision'] != args.expected_revision or row['status'] in ('running', 'succeeded'):
             raise DataError('REGRESSION_PLAN_CONFLICT', '方案已变化或正在执行')
-        _, _, digest, review = self._prepare(row['document'])
+        _, data, numerical_digest, review = self._prepare(row['document'])
         with connect_database(self.database) as db:
+            from spectrumagent.review_sources import bind_regression
+            db.execute('BEGIN IMMEDIATE')
+            digest = bind_regression(db,sid,args.expected_revision,row['document'],data,numerical_digest)
             changed = db.execute("UPDATE agent_regression_plan SET review=?,digest=?,status='reviewed',error=NULL WHERE session_id=? AND revision=? AND status IN ('draft','reviewed','failed','interrupted')",
                                  (encode(review), digest, sid, args.expected_revision)).rowcount
-        if not changed:
-            raise DataError('REGRESSION_PLAN_CONFLICT', '审阅过程中方案已变化，请刷新')
+            if not changed:
+                raise DataError('REGRESSION_PLAN_CONFLICT', '审阅过程中方案已变化，请刷新')
         return self.summary(sid)
 
     def preflight_in(self, db, sid, args, *, numerical=None, expected=admission.UNBOUND):
@@ -284,7 +334,7 @@ class RegressionPlans:
         if numerical is not None:
             admission.require_numerical(db, sid, request, numerical, args)
         row = self._load(db, sid)
-        if row['revision'] != args.expected_revision or row['digest'] != args.review_digest:
+        if review_issue((args.expected_revision, args.review_digest), (row['revision'], row['digest'])):
             raise DataError('REGRESSION_PLAN_CONFLICT', '确认不属于当前方案，请重新审阅')
         row['status'] = self._resolved_status(db, row)
         if row['status'] not in ('reviewed', 'running', 'succeeded') or not row['review']:
@@ -295,6 +345,10 @@ class RegressionPlans:
             return row, None, None
         record = admission.released_step(db, sid, request, expected)
         projects.check_document(db, row['document'])
+        from spectrumagent.review_sources import regression_current
+        current = regression_current(db,sid,row['revision'],row['digest'],row['document'])
+        if current is not True:
+            raise DataError('REGRESSION_INPUT_CHANGED','标注、配方或测量值已变化或缺少审阅绑定，请核对原方案并重新审阅')
         return row, record, _schema(db, row['document']['target_schema_id'])
 
     def preflight(self, sid, args, *, numerical=None):
@@ -335,7 +389,10 @@ class RegressionPlans:
             else:
                 _, data, digest, review = prepared
                 invalid = None
-                if (digest != args.review_digest or review != row['review']
+                from spectrumagent.review_sources import regression_review
+                original = regression_review(db,sid,args.expected_revision,args.review_digest)
+                expected = original.evidence.get('numerical_digest', args.review_digest)
+                if (digest != expected or review != row['review']
                         or not self._inputs_current(db, row['document'], data, schema)):
                     invalid = DataError('REGRESSION_INPUT_CHANGED', '数据、标注、配方或测量值已变化，请重新审阅')
             if invalid is None:
@@ -345,6 +402,8 @@ class RegressionPlans:
                                      (identifier, self.boot_id, sid, args.expected_revision, args.review_digest)).rowcount
                 if not changed:
                     raise DataError('REGRESSION_PLAN_CONFLICT', '未能领取本次审阅，请刷新后核对。')
+                from spectrumagent.modeling.sources import regression_claim
+                regression_claim(db, identifier, self._evidence(row))
                 return identifier, True
             db.execute("UPDATE agent_regression_plan SET status='draft',review=NULL,digest=NULL WHERE session_id=?",
                        (sid,))
@@ -463,6 +522,9 @@ def _form(machine, row, payload):
         elif command.action == 'review':
             result = plans.review(sid, PlanReview(expected_revision=command.expected_revision))
             answer = '回归方案已核对，请在对话方案卡审阅具体样品、连续量、配方、划分与 LV，再确认训练。尚未拟合。'
+            from .workflow_display import plan_notice
+            if notice := plan_notice(sid, 'regression'):
+                answer = '回归方案已核对，尚未拟合。' + notice
         else:
             args = PlanExecute(expected_revision=command.expected_revision, review_digest=command.review_digest)
             # This exact command is emitted by the explicit review/confirm button;

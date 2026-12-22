@@ -18,7 +18,7 @@ export default function CanvasTools({ mode, tool, bindings, disabled, editing, s
   return <>
     <span className="aw-divider"/>
     {showRegions && <button disabled={disabled} aria-pressed={editing && mode === 'automatic'} onClick={() => activate('automatic')}>
-      <Icon name="layers"/>改类别
+      <Icon name="layers"/>核对轮廓
     </button>}
     <button title="点选或框选物体" disabled={disabled} aria-pressed={editing && mode === 'sam'} onClick={() => activate('sam')}>
       <Icon name="pick"/>点选

@@ -126,7 +126,7 @@ test('adjustment toolbar provides editing and places specialist methods under mo
     editing:true,disabled,activate:(...args)=>actions.push(args)}).props.children);
   const controls=render(false), direct=controls.filter(c=>c.type==='button');
   assert.equal(direct[0].props['aria-pressed'],true);
-  assert.equal(direct[0].props.children.at(-1),'改类别');
+  assert.equal(direct[0].props.children.at(-1),'核对轮廓');
   assert.deepEqual(render(false,false).filter(c=>c.type==='button').map(c=>c.props.children.at(-1)),['点选','多边形','手绘','橡皮']);
   direct.forEach(c=>c.props.onClick());
   assert.deepEqual(actions,[['automatic'],['sam'],['manual','polygon'],['manual','brush'],['manual','erase']]);

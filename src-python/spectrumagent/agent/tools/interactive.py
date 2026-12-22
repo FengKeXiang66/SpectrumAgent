@@ -305,12 +305,20 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
         return out
 
     def regress(args):
+        from uuid import uuid4
+        from .. import step_plan
         from ..regression_admission import direct_claim
         sid = owner_session.get()
         if not sid:
             raise DataError('DRAFT_OWNER_REQUIRED', '需要当前会话')
-        row = training.regress(**args.model_dump(), _claim=direct_claim(training.database, sid, args))
-        return registry.modeling.training_summary(row['run_id'],row)
+        identifier = str(uuid4())
+        row = training.regress(**args.model_dump(), _run_id=identifier,
+                               _claim=direct_claim(training.database, sid, args))
+        summary = registry.modeling.training_summary(row['run_id'], row)
+        request = step_plan.current_request(sid)
+        if request and row['run_id'] == identifier and row['status'] == 'succeeded':
+            request.completed_run = identifier
+        return summary
 
     def labels():
         from spectrumagent.annotation.labels import LabelStore

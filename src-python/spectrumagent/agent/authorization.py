@@ -10,7 +10,64 @@ NEGATION = r'不要|不需要|不用|无需|暂不|先不|不能|禁止|别(?=�
 QUERY = r'查看|查询|列出|检查|核对|解释|介绍'
 QUESTION = r'怎么|如何|是否|是不是|能否|能不能|为什么|什么|怎样|多久|哪里|哪种|多少|有没有|举例|例如|假如|如果|吗|[？?]'
 EXCLUSION = re.compile(r'(?<![删清移去消剔扣])除(?:了|[^，,。；;\n]*?外)|排除|不包括|不包含|不含')
-ACTION_TEXT = {'prepare': '超像素分割', 'save': '保存标注', 'diffuse': '扩散', 'sam': 'SAM 视觉分割'}
+ACTION_TEXT = {'prepare': '超像素分割', 'save': '核查标注', 'diffuse': '扩散', 'sam': 'SAM 视觉分割',
+               'open': '打开画布', 'apply': '采纳候选', 'reject': '拒绝候选', 'erase': '擦除',
+               'uncertain': '标为不确定', 'delete': '删除区域', 'undo': '撤销标注', 'add':'添加标注区域'}
+SAM = r'(?<![A-Za-z])SAM(?![A-Za-z])|智能选物|视觉分割'
+CURRENT = r'当前(?:这)?(?:张|幅|图|样品|数据)|这张(?:图|照片)?|本图'
+PAGE = r'本页|这(?:一)?页|当前页|当页|当前显示'
+MATCHES = r'全选|(?:全部|所有)(?:的)?(?:匹配|结果|查询结果|页)|(?:查询|匹配|筛选)结果(?:全部|都)'
+CHOSEN = r'已选|所选|刚才选|刚刚选|选中的?(?:图片|图像|数据|样品)'
+DENY = NEGATION + r'|不想|不再|不使用|不执行|不保存|不接受|不采纳|不应用|不撤销|不打开|不删除|不擦除|不拒绝|不丢弃|不重试|不继续|(?<!类)别(?=保存|打开|接受|应用|撤销|删除|擦除|重试|继续)'
+
+
+def annotation_text(content):
+    """Only direct, unquoted instructions can supply actions or selectors."""
+    text = unquoted(content or '')
+    text = re.sub(r'\x60[^\x60]*\x60|‘[^’]*’|(?m:^\s*>[^\n]*)', ' ', text)
+    return re.sub(r'(?:历史消息|之前说过|上次(?:说|用|使用)|工具(?:返回|输出)|(?:模型|助手)(?:建议|推荐|说)|示例|举例|例如)[：:，, ]*[^。\n]*', ' ', text)
+
+
+def current_image(workspace, state):
+    cube = (workspace or {}).get('cube_id')
+    if cube:
+        return cube
+    if state.get('task_selection_source') == 'user':
+        return state.get('selected_cube_id')
+
+
+def canvas_requested(content):
+    from spectrumagent.experiments.language import PATHS
+    return bool(re.search(r'画布|选区|超像素|扩散|'+SAM, PATHS.sub(' ', annotation_text(content)), re.I))
+
+
+def explicit_scope(text):
+    if re.search(PAGE,text):
+        text = text.replace('全选','选择')
+    scopes = [key for key, pattern in (('page', PAGE), ('matches', MATCHES), ('chosen', CHOSEN),
+                                       ('current', CURRENT)) if re.search(pattern, text)]
+    if len(scopes)>1:
+        raise DataError('TASK_TARGET_REQUIRED', '请单独指定当前图片、当前页、已选范围或全部匹配结果')
+    return scopes[0] if scopes else None
+
+
+def tool_operation(name, args):
+    if name == 'annotations.draft_add_region':
+        return args.get('op','add')
+    if name == 'annotations.draft_select_candidates':
+        # The legacy handler writes a candidate region directly to the draft.
+        return 'add'
+    if name == 'annotations.propose':
+        return 'sam' if args.get('method') == 'sam' else 'diffuse'
+    if name == 'annotations.mark_region':
+        return args['action']
+    if name == 'annotations.review' and args.get('erase_superpixel') is not None:
+        return 'erase'
+    return {'annotations.open':'open', 'workspace.save_annotation':'save',
+            'annotations.prepare':'prepare', 'annotations.prepare_batch':'prepare',
+            'annotations.configure':'prepare', 'annotations.apply_candidate':'apply',
+            'annotations.reject_candidate':'reject', 'annotations.edit_region':'delete',
+            'annotations.undo':'undo'}.get(name)
 
 
 def task_target_hash(pairs):
@@ -25,6 +82,44 @@ def task_target_hash(pairs):
 def source_baseline(registry, cube):
     """Cheap registration/source identity captured before queueing, never spectra."""
     return registry.source_baseline(cube, raw=False)
+
+
+def scope_query(name, args):
+    return name == 'annotations.status_batch' and bool(args.get('scope') or args.get('selection_ref'))
+
+
+def plan_required(group, *, open_access):
+    # A stored preference or a phrase in the conversation cannot approve a group.
+    return not open_access and sum(effect.writes for effect in group.effects) >= 2
+
+
+def request_refusal(state, content, call, *, open_access):
+    """Request constraints are considered only after scoped group preflight."""
+    from .workflow_rules import workspace_stage_block
+
+    name, args = call['name'], call['arguments']
+    stage = workspace_stage_block(state, name)
+    annotation_only = (name in {'workspace.preprocess', 'preprocess.run','preprocess.run_default','preprocess.run_batch'}
+                       and state.get('requested_stages') and 'preprocess' not in state['requested_stages']
+                       and re.search(r'(?:只|仅)(?:做|进行)?标注',content or ''))
+    if name == 'annotations.apply_candidate' and state.get('rejected_candidate_ref') == args.get('candidate_ref'):
+        return '已遵从你的要求，未接受候选、未保存新版本。'
+    if open_access and not annotation_only:
+        return None
+    if stage == 'manual_required':
+        return '请先人工完成本次要求的标注与保存，再继续预处理和建模。'
+    if stage == 'modeling_not_requested':
+        return '尚未明确授权本次建模，请先确认目标与版本引用。'
+    if stage == 'outside_preprocess':
+        return '你只要求了标注，没有要求预处理。需要我继续预处理吗？'
+    if name == 'annotations.apply_candidate':
+        candidate = args.get('candidate_ref')
+        if state.get('accepted_candidate_ref') != candidate:
+            return '候选预览已生成，尚未写入标注。请查看画布后回复“接受候选”或“不要这个”；已选数据和参数会保留。'
+    if state.get('use_defaults') is False and name in {
+            'annotations.prepare', 'annotations.prepare_batch', 'preprocess.run_default'}:
+        return '已保留当前进度，没有采用默认参数。请指定希望使用的配置。'
+    return None
 
 
 def unquoted(content):
@@ -74,34 +169,68 @@ def regression_configuration(content):
                 and not re.search(r'标注|画布|超像素|分割|扩散', text))
 
 
-def operations(content):
-    text = unquoted(content).strip()
-    # Saving a numerical plan or setting its random seed is not a canvas action.
-    if regression_configuration(content):
-        return set()
-    # Fail closed for questions/examples/negation rather than interpreting an
-    # occurrence of "分割" as an instruction. Labels are parsed separately.
+def clauses(text):
+    return re.split(r'[，,。；;\n]|但是|但|不过|(?:并且|并|同时)?(?=不要保存|别保存|不保存|暂不保存|先不保存)',text)
+
+
+def annotation_intent(content):
+    text = annotation_text(content).strip()
+    allowed, denied = set(), set()
     if re.search(QUESTION, text):
-        return set()
+        return allowed, denied
     if annotation_mode(content):
-        return {'prepare'}
-    clauses = re.split(r'[，,。；;\n]', text)
-    result = set()
-    if re.search(r'准备(?:当前|这张).*标注', text) and '默认' in text and not re.search(NEGATION + '|' + QUERY, text):
-        result.add('prepare')
-    for clause in clauses:
-        if re.search(NEGATION + '|' + QUERY, clause):
+        return {'prepare'}, denied
+    for clause in clauses(text):
+        if not clause.strip():
             continue
-        sam = bool(re.search(r'(?<![A-Za-z])SAM(?![A-Za-z])|智能选物|视觉分割', clause, re.I))
-        if sam and re.search(r'用|生成|准备|执行|进行|开始|重试|分割|标注|选中', clause):
-            result.add('sam')
-        if not sam and re.search(r'(?:生成|准备|执行|进行|开始|重试|分割|逐张)', clause) and re.search(r'超像素|分割|逐张', clause):
-            result.add('prepare')
-        if re.search(r'扩散|种子', clause) and re.search(r'生成|进行|使用|执行|开始|扩散', clause):
-            result.add('diffuse')
-        if '保存' in clause and '已保存' not in clause:
-            result.add('save')
-    return result
+        negative = bool(re.search(DENY+r'|无法接受|不必|不允许|不希望|不打算|不考虑', clause))
+        if not negative and re.search(QUERY, clause):
+            continue
+        actions = denied if negative else allowed
+        sam = bool(re.search(SAM, clause, re.I))
+        if negative and re.search(r'生成(?:任何)?候选|生成轮廓',clause):
+            denied.update(('sam','diffuse'))
+        opening = re.search(r'打开|进入|切换到|启动', clause)
+        if sam and (negative or re.search(r'(?<!应)用\s*(?:'+SAM+r')|生成|执行|进行|开始|重试|选中',clause,re.I)
+                    or not opening and re.search(r'分割|标注', clause) and '候选' not in clause):
+            actions.add('sam')
+        if not sam and (re.search(r'超像素|分割|逐张', clause) and
+                        (negative or re.search(r'生成|准备|执行|进行|开始|重试|重新分割|逐张|配置|调整', clause))
+                        or '默认' in text and re.search(r'准备(?:当前|这张).*标注', clause)):
+            actions.add('prepare')
+        if '扩散' in clause and not re.search(r'接受|拒绝|应用|采纳|丢弃',clause) and (
+                not opening or re.search(r'生成|执行|进行|开始|重试',clause)):
+            actions.add('diffuse')
+        if opening and re.search(r'画布|标注|工作台|'+SAM, clause, re.I) or re.search(
+                r'人工点选|手动点选|在画布上编辑|进入人工核查',clause):
+            actions.add('open')
+        if re.search(r'(?<!已)保存', clause) and not re.search(r'配方|预处理|提取|方案|训练|模型|参数|表格|CSV', clause, re.I):
+            if negative or re.search(r'标注|画布|选区', clause):
+                actions.add('save')
+        if (re.search(r'接受|采纳|保留(?:这个|该|当前)?候选|(?:应用|确认)(?:这个|该|当前)?候选|就用这个', clause)
+                and not re.search(r'建议|方案|配方|参数|映射|训练|推理|预处理',clause)):
+            actions.add('apply')
+        if re.search(r'拒绝|丢弃|放弃',clause) and re.search(r'候选|这个轮廓',clause):
+            actions.add('reject')
+            if not negative:
+                denied.add('apply')
+        if re.search(r'擦除|擦掉|剔除',clause):
+            actions.add('erase')
+        if re.search(r'标(?:记)?为不确定',clause):
+            actions.add('uncertain')
+        if re.search(r'(?:添加|新增|画出).*标注区域|把.*(?:选区|区域|笔画)标为(?!不确定)',clause):
+            actions.add('add')
+        if re.search(r'删除.*(?:区域|轮廓|标注块|R\d+)',clause,re.I):
+            actions.add('delete')
+        if '撤销' in clause and not re.search(r'映射|配方|导入|保存|训练|任务|方案',clause):
+            actions.add('undo')
+        if negative and re.search(r'取消标注|停止标注|不(?:再)?标注',clause):
+            denied.update(ACTION_TEXT)
+    return allowed - denied, denied
+
+
+def operations(content):
+    return annotation_intent(content)[0]
 
 
 class AnnotationAuthorization:
@@ -120,14 +249,7 @@ class AnnotationAuthorization:
         registry = self.service.registry
         if registry is None:
             return
-        denied = set()
-        for clause in re.split(r'[，,。；;\n]', unquoted(content)):
-            if not re.search(NEGATION, clause):
-                continue
-            if re.search(r'分割|超像素|逐张', clause): denied.add('prepare')
-            if re.search(r'扩散|种子', clause): denied.add('diffuse')
-            if re.search(r'(?<![A-Za-z])SAM(?![A-Za-z])|智能选物|视觉分割', clause, re.I): denied.add('sam')
-            if '保存' in clause: denied.add('save')
+        ops, denied = annotation_intent(content)
         if denied:
             if 'prepare' in denied:
                 self.service.annotation_targets.pop(sid, None)
@@ -141,7 +263,9 @@ class AnnotationAuthorization:
                         record['status'] = 'revoked'
                     record = self.service.authorization_records.get(record.get('parent_authorization_id'))
                 state['operation_authorization'] = {**old, 'operations': [op for op in old['operations'] if op not in denied]}
-        clean = unquoted(content)
+                if state.get('task_target'):
+                    state['task_target']['operations'] = state['operation_authorization']['operations']
+        clean = annotation_text(content)
         if re.search(r'取消标注|停止标注|不(?:再)?标注', clean):
             self.service.annotation_targets.pop(sid, None)
             state.pop('annotation_pending_target', None)
@@ -149,7 +273,6 @@ class AnnotationAuthorization:
         # must not create a canvas target or grant a new operation.
         if denials_only:
             return
-        ops = operations(content)
         pending = self.pending_target(sid, state)
         if not ops and not re.search(r'标注|分割|超像素|SAM|画布|选区', clean, re.I) and re.search(
                 r'(?:创建|新建|新增|添加|删除|清除|移除|修改|编辑|更新|合并|查询|查看|列出)[^，,。；;\n]*标签', clean):
@@ -158,27 +281,43 @@ class AnnotationAuthorization:
             return  # A later processing request does not amend an annotation target.
         # A range/label answer is task selection, not permission to prepare/save.
         selecting = not re.search(QUESTION, clean) and any(
-            not re.search(NEGATION + '|' + QUERY, clause)
-            and (pending is not None or bool(re.search(r'标注|标签', clause)))
+            clause.strip() and not re.search(DENY + '|' + QUERY, clause)
+            and (pending is not None and re.search(r'D\d+|图片|图像|数据|本页|已选',clause,re.I)
+                 or bool(re.search(r'标注|标签', clause)))
             for clause in re.split(r'[，,。；;\n]', clean))
         if not ops and not selecting:
             return
         # Read complete ledger order; D references use the catalogue last shown
         # to the user, not a freshly sorted provider-generated list.
+        selector_text = '，'.join(c for c in clauses(clean)
+                                 if not re.search(DENY + '|' + QUERY, c))
+        scope = explicit_scope(selector_text) if selected_cube_ids is None else None
+        selection_ref = None
+        scoped_ids = []
         with connect_database(self.service.database) as db:
             from spectrumagent.projects import current
-            rows = db.execute('SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid', (current(db),)).fetchall()
+            db.execute('BEGIN')
+            project = current(db)
+            binding = self.service.scope(sid)
+            if binding['scope_kind'] == 'dataset_version':
+                rows = db.execute('SELECT cube_id,content_hash FROM agent_session_member WHERE session_id=? ORDER BY ordinal',
+                                  (sid,)).fetchall()
+            else:
+                rows = db.execute('SELECT id,NULL FROM dataset_registry WHERE project_id=? ORDER BY rowid', (project,)).fetchall()
+            if scope in ('page','matches','chosen'):
+                from .annotation_selection import selected_range
+                selection, selected = selected_range(db,self.service,sid,state,scope)
+                selection_ref = selection.ref
+                scoped_ids = [r['cube_id'] for r in selected]
         all_ids = [r[0] for r in rows]
         catalog_snapshot_id = sha256(json.dumps(all_ids, separators=(',', ':')).encode()).hexdigest()
         names = registry.display_names()
         ids = []
         expected_hashes = {}
-        selector_text = '，'.join(c for c in re.split(r'[，,。；;\n]', unquoted(content))
-                                 if not re.search(NEGATION + '|' + QUERY, c))
         # “全部使用默认参数” describes parameters, not a member selection.
         all_targets = bool(re.search(r'(?:所有|全部)(?:(?:已)?导入的?|的|已登记的?)?(?:数据(?:集)?|样品|图片|图像)|(?:数据(?:集)?|样品|图片|图像)(?:中的?)?(?:所有|全部)', selector_text))
-        excluded = [c for c in re.split(r'[，,。；;\n]', unquoted(content)) if re.search(NEGATION, c)]
-        if EXCLUSION.search(selector_text) or all_targets and any(
+        excluded = [c for c in clauses(clean) if re.search(DENY, c)]
+        if EXCLUSION.search(selector_text) or (all_targets or scoped_ids) and any(
                 re.search(r'(?<![a-zA-Z0-9_-])D\d+(?![a-zA-Z0-9_-])', c, re.I)
                 or any(cube in c or names.get(cube) and names[cube] in c for cube in all_ids) for c in excluded):
             raise DataError('TASK_TARGET_REQUIRED', '当前范围包含排除条件，请明确列出要处理的数据，避免扩大范围')
@@ -194,25 +333,32 @@ class AnnotationAuthorization:
             if type(selected_cube_ids) is not tuple or not selected_cube_ids or len(set(selected_cube_ids)) != len(selected_cube_ids):
                 raise DataError('TASK_TARGET_REQUIRED','请选择非空且不重复的实际数据集范围')
             ids=list(selected_cube_ids)
-        elif ids:
-            pass
-        elif all_targets:
-            ids = all_ids
         else:
-            for cube in all_ids:
-                if cube in selector_text or names.get(cube) and re.search(r'(?<![a-zA-Z0-9_])'+re.escape(names[cube])+r'(?![a-zA-Z0-9_])', selector_text):
-                    ids.append(cube)
-            ids.extend(dataset_references(selector_text, state.get('dataset_catalog', [])))
-            if re.search(r'当前(?:这)?(?:张|幅|图|样品|数据)', selector_text) and workspace and workspace.get('cube_id'):
-                ids.append(workspace['cube_id'])
+            direct = dataset_references(selector_text, state.get('dataset_catalog', []))
+            if not direct and not ids:
+                direct = [cube for cube in all_ids if cube in selector_text or names.get(cube) and re.search(
+                    r'(?<![a-zA-Z0-9_])'+re.escape(names[cube])+r'(?![a-zA-Z0-9_])', selector_text)]
+            if scope == 'current':
+                current_cube = current_image(workspace,state)
+                if not current_cube:
+                    raise DataError('TASK_TARGET_REQUIRED', '请在画布指定当前图片，或明确提供数据编号')
+                scoped_ids = [current_cube]
+            if scoped_ids and (ids or direct) and set(ids or direct) != set(scoped_ids):
+                raise DataError('TASK_TARGET_REQUIRED','指定图片与所选范围不一致，请明确单一范围')
+            if all_targets and (scoped_ids or ids or direct) and set(scoped_ids or ids or direct) != set(all_ids):
+                raise DataError('TASK_TARGET_REQUIRED','全部图片与指定成员不一致，请明确处理范围')
+            ids = scoped_ids or ids or direct or (all_ids if all_targets else [])
             if not ids and annotation_mode(content) and pending and pending['cube_ids']:
                 ids = pending['cube_ids'].copy()
-            if not ids and re.search(r'继续|下一张|逐张', content):
-                old = state.get('operation_authorization') or {}
-                if old.get('boot_id') == self.service.boot_id:
-                    ids = self.service.authorization_records.get(old.get('authorization_id'), {}).get('cube_ids', [])
-            if not ids and state.get('selected_cube_id') and state.get('task_selection_source') == 'user' and re.search(r'继续|默认|分割|逐张|保存', content):
-                ids = [state['selected_cube_id']]
+                selection_ref = pending.get('selection_ref')
+            if not ids and ops and not annotation_mode(content):
+                if re.search(r'这几张|这些|那几张|这批|整批|全部|所有|批量|剩余|上一张|下一张',selector_text):
+                    raise DataError('TASK_TARGET_REQUIRED', '请明确指定当前页、已选图片或完整成员范围')
+                selected = state.get('selected_cube_id')
+                if workspace and workspace.get('cube_id') and (not selected or selected == workspace['cube_id']):
+                    ids = [workspace['cube_id']]
+                elif selected and state.get('task_selection_source') == 'user' and not workspace:
+                    ids = [selected]
         ids = list(dict.fromkeys(ids))
         if not ops and not ids:
             if pending is None:
@@ -227,38 +373,61 @@ class AnnotationAuthorization:
             message = f'请明确要{actions}的数据范围' if actions else '请明确要处理的数据范围'
             raise DataError('TASK_TARGET_REQUIRED', message)
         baselines = {}
+        bound = dict(rows)
         for cube in ids:
+            if bound[cube]:
+                expected_hashes[cube] = bound[cube]
             try:
                 baselines[cube] = source_baseline(registry, cube)
             except (DataError, OSError):
                 baselines[cube] = None  # Unavailable members fail in isolation, never rebound later.
-        if annotation_mode(content) and pending and pending['cube_ids'] == ids:
+        if annotation_mode(content) and pending and pending['cube_ids']:
+            if pending['cube_ids'] != ids:
+                raise DataError('TASK_TARGET_REQUIRED','生成方式与原标注范围不符，请重新选择目标')
             # Mode selection must use the scope captured in the range answer:
             # neither a later import nor a source replacement can inherit it.
             baselines = pending['baselines'].copy()
             expected_hashes = pending['expected_content_hashes'].copy()
             catalog_snapshot_id = pending['catalog_snapshot_id']
+            selection_ref = pending.get('selection_ref')
         selection_id = pending['target_id'] if pending and annotation_mode(content) else None
         selection_request = pending['source_request_id'] if selection_id else request_id
         if not ops or 'prepare' in ops:
             target = {'target_id': str(uuid4()), 'boot_id': self.service.boot_id, 'cube_ids': ids,
                       'baselines': baselines, 'expected_content_hashes': expected_hashes,
-                      'source_request_id': selection_request, 'catalog_snapshot_id': catalog_snapshot_id}
+                      'source_request_id': selection_request, 'catalog_snapshot_id': catalog_snapshot_id,
+                      'selection_ref':selection_ref}
             target['awaiting_mode'] = not ops and bool((pending or {}).get('awaiting_mode') or re.search(r'标注|逐张',clean))
             self.service.annotation_targets[sid] = target
             state['annotation_pending_target'] = {'target_id': target['target_id'], 'member_count': len(ids)}
             selection_id = target['target_id']
         if not ops:
             return
-        previous = self.service.authorization_records.get((state.get('operation_authorization') or {}).get('authorization_id'))
-        parent = None
-        if previous and previous['status'] not in {'invalid','revoked'} and set(previous['cube_ids']) == set(ids) and all(
-                previous['baselines'].get(cube) == baselines[cube] for cube in ids):
-            # Preserve operation-specific consent as an explicit evidence chain;
-            # a later save request does not erase an earlier seed authorization.
-            ops.update(previous['operations'])
-            expected_hashes = {**previous['expected_content_hashes'], **expected_hashes}
-            parent = previous['authorization_id']
+        if len(ids)>1 and ops - {'prepare'}:
+            raise DataError('TASK_TARGET_REQUIRED','画布操作一次只针对一张图片，请明确指定目标')
+        revisions = {}
+        labels = {}
+        if ops - {'open','save','prepare'}:
+            with connect_database(self.service.database) as db:
+                if ops & {'apply','add','diffuse'}:
+                    for label_id,code,name in db.execute(
+                            'SELECT id,code,name FROM label WHERE project_id=? AND deleted_at IS NULL',(project,)):
+                        if any(re.search(r'(?<![A-Za-z0-9_])'+re.escape(v)+r'(?![A-Za-z0-9_])',selector_text)
+                               for v in (code,name) if v):
+                            labels[code] = (label_id,name)
+                for cube in ids:
+                    row = db.execute('SELECT revision FROM annotation_draft WHERE cube_id=?',(cube,)).fetchone()
+                    revisions[cube] = row[0] if row else 0
+        region_ids = []
+        if 'delete' in ops:
+            from .context import resolve_arguments
+            references = re.findall(r'(?<![a-zA-Z0-9])R\d+(?![a-zA-Z0-9])|第\s*[一二三四五六七八九十百\d]+\s*个?(?=区域)',
+                                    selector_text,re.I)
+            region_ids = [resolve_arguments(state,'annotations.edit_region',{'region_id':ref.strip()})['region_id']
+                          for ref in references]
+            if not references:
+                region_ids = [item['id'] for item in state.get('catalogs',{}).get('region',{}).get('items',[])
+                              if item['id'] in selector_text]
         record = {
             'authorization_id': str(uuid4()), 'session_id': sid, 'boot_id': self.service.boot_id,
             'source_request_id': request_id, 'source_user_message_id': (request_id + ':input') if request_id else None,
@@ -269,18 +438,21 @@ class AnnotationAuthorization:
             'operations': sorted(ops), 'baselines': baselines, 'profile': 'annotation-default-v1',
             'expected_content_hashes': expected_hashes,
             'status': 'pending_verification', 'verified_targets': {},
-            'parent_authorization_id': parent,
+            'project': project, 'selection_ref':selection_ref, 'revisions':revisions,
+            'candidate_ref':state.get('candidate_ref'), 'gesture_ref':state.get('gesture_ref'),
+            'view_ref':state.get('view_ref'), 'labels':labels, 'regions':region_ids,
+            'erase_ids':re.findall(r'超像素\s*(?:编号|ID|#)?\s*(\d+)',selector_text,re.I),
+            'force':bool(re.search(r'强制|重新生成|重新分割|重做',selector_text)),
         }
         self.service.authorization_records[record['authorization_id']] = record
-        state['operation_authorization'] = {k:v for k,v in record.items() if k not in {'cube_ids','baselines','expected_content_hashes'}}
+        state['operation_authorization'] = {k:v for k,v in record.items() if k not in {
+            'cube_ids','baselines','expected_content_hashes','revisions','candidate_ref','gesture_ref','view_ref',
+            'labels','erase_ids','regions','force'}}
         state['task_target'] = {'authorization_id': record['authorization_id'], 'member_count': len(ids),
                                 'operations': sorted(ops), 'identity_status': 'pending'}
 
     def require(self, sid, state, name, args, batch=None):
-        operation = {'annotations.prepare': 'prepare', 'annotations.prepare_batch': 'prepare',
-                     'annotations.propose': 'diffuse', 'annotations.draft_confirm': 'save'}.get(name)
-        if name == 'annotations.propose' and args.get('method') == 'sam':
-            operation = 'sam'
+        operation = tool_operation(name,args)
         if operation is None:
             return None
         grant = self.service.authorization_records.get((state.get('operation_authorization') or {}).get('authorization_id'), {})
@@ -292,7 +464,9 @@ class AnnotationAuthorization:
                 receipt = batch.receipts.get(args['retry_of']) if batch else None
                 if not receipt or receipt.get('owner_session_id') != sid:
                     raise DataError('OPERATION_NOT_AUTHORIZED', '父任务不属于本会话')
-                ids = [m['cube_id'] for m in receipt['members']]
+                ids = [m['cube_id'] for m in receipt['items'] if m['status']!='ready']
+                if args.get('cube_ids') and args['cube_ids']!=ids:
+                    raise DataError('OPERATION_NOT_AUTHORIZED','重试范围与原批次未就绪成员不一致')
             elif args.get('dataset_version_id'):
                 ids = [m['cube_id'] for m in self.service.versions.get_frozen(args['dataset_version_id'])['members']]
             else:
@@ -301,6 +475,7 @@ class AnnotationAuthorization:
             ids = [args.get('cube_id')]
         if not ids or not set(ids).issubset(grant['cube_ids']):
             raise DataError('OPERATION_NOT_AUTHORIZED', '工具目标超出用户明确指定的范围')
+        self.check_scope(grant, ids, args)
         for cube in ids:
             if grant['baselines'].get(cube) is None:
                 continue
@@ -311,10 +486,49 @@ class AnnotationAuthorization:
                 raise DataError('SOURCE_CHANGED', '源身份与授权时不一致，请重新明确准备任务')
         return grant
 
+    def check_scope(self, grant, ids, args, db=None):
+        from backend.database import connect_database
+        from spectrumagent import projects
+        if db is None:
+            with connect_database(self.service.database) as connection:
+                connection.execute('BEGIN')
+                return self.check_scope(grant, ids, args, connection)
+        if grant['project'] != projects.current(db):
+            raise projects.denied()
+        if args.get('erase_superpixel') is not None and grant.get('erase_ids')!=[str(args['erase_superpixel'])]:
+            raise DataError('OPERATION_NOT_AUTHORIZED','请明确指定要剔除的一个超像素编号')
+        if args.get('region_id') and grant.get('regions')!=[args['region_id']]:
+            raise DataError('OPERATION_NOT_AUTHORIZED','请用当前画布的区域编号明确指定一个待删除区域')
+        if args.get('force') and not grant.get('force'):
+            raise DataError('OPERATION_NOT_AUTHORIZED','请明确是否重新生成超像素')
+        if args.get('class_code') and (args.get('candidate_ref') or args.get('geometry') or
+                                       args.get('params') or args.get('method')=='diffusion'):
+            code = args['class_code']
+            label = db.execute('SELECT id,name FROM label WHERE project_id=? AND code=? AND deleted_at IS NULL',
+                               (grant['project'],code)).fetchone()
+            if not label or grant['labels']!={code:label}:
+                raise DataError('OPERATION_NOT_AUTHORIZED','请明确指定当前候选的唯一已有类别')
+        if grant.get('selection_ref'):
+            from .annotation_selection import resolve_selection
+            item,_ = resolve_selection(db,self.service.selections,grant['session_id'],
+                                       grant['selection_ref'],require_choice=False)
+            if not set(ids) <= dict(item.members).keys():
+                raise DataError('SESSION_REFERENCE_INVALID','目标已离开原选择范围')
+        for cube in ids:
+            if cube in grant['revisions']:
+                row = db.execute('SELECT revision FROM annotation_draft WHERE cube_id=?',(cube,)).fetchone()
+                revision = row[0] if row else 0
+                if revision != grant['revisions'][cube] or args.get('revision',revision) != revision:
+                    raise DataError('SESSION_REFERENCE_INVALID','标注草稿已更改，请重新核对目标和候选')
+        for key in ('candidate_ref','gesture_ref','view_ref'):
+            value = args.get(key) or (args.get('geometry') or args.get('params') or {}).get(key)
+            if value and grant.get(key) != value:
+                raise DataError('SESSION_REFERENCE_INVALID','画布手势、视图或候选已变化，请重新指认')
+
     def verify_target(self, grant, engine, cube):
         """Bind a single write to content identity before invoking its handler."""
         baseline = grant['baselines'].get(cube)
-        if engine is None or baseline is None:
+        if grant['status'] in ('invalid','revoked') or engine is None or baseline is None:
             raise DataError('SOURCE_CHANGED', '源身份尚未核验，未执行操作')
         identity, signature = engine.source_identity(cube)
         if (signature != tuple(map(tuple, baseline))
@@ -322,6 +536,8 @@ class AnnotationAuthorization:
             grant['status'] = 'invalid'
             raise DataError('SOURCE_CHANGED', '源内容与授权目标不同')
         target = task_target_hash([(cube, identity)])
+        if grant['status'] in ('invalid','revoked'):
+            raise DataError('OPERATION_NOT_AUTHORIZED','原标注授权已失效')
         grant['expected_content_hashes'][cube] = identity
         grant['verified_targets'][target] = [cube]
         grant['status'] = 'active'

@@ -2503,6 +2503,57 @@
         }
       }
     },
+    "/api/v1/datasets/{identifier}/annotations/image-class": {
+      "post": {
+        "tags": [
+          "annotation labels"
+        ],
+        "summary": "Image Class",
+        "operationId": "image_class_api_v1_datasets__identifier__annotations_image_class_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageClassRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/datasets/{identifier}/annotations/undo": {
       "post": {
         "tags": [
@@ -5744,47 +5795,6 @@
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/datasets/{identifier}/annotations/auto/models": {
-      "get": {
-        "tags": [
-          "annotation-auto"
-        ],
-        "summary": "Models",
-        "operationId": "models_api_v1_datasets__identifier__annotations_auto_models_get",
-        "parameters": [
-          {
-            "name": "identifier",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Identifier"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -14139,40 +14149,6 @@
             ],
             "title": "Action"
           },
-          "choice": {
-            "type": "string",
-            "enum": [
-              "manual",
-              "recommendation",
-              "folder"
-            ],
-            "title": "Choice",
-            "default": "manual"
-          },
-          "reference_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reference Id"
-          },
-          "folder_token": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Folder Token"
-          },
           "axis": {
             "type": "string",
             "enum": [
@@ -14200,17 +14176,6 @@
               }
             ],
             "title": "Reason"
-          },
-          "label_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Label Id"
           }
         },
         "additionalProperties": false,
@@ -14245,25 +14210,6 @@
           "view": {
             "$ref": "#/components/schemas/SamView"
           },
-          "model_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model Id"
-          },
-          "class_mapping": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Class Mapping"
-          },
           "edge_trim_radius": {
             "type": "integer",
             "maximum": 10.0,
@@ -14275,7 +14221,8 @@
             "type": "integer",
             "enum": [
               8,
-              16
+              16,
+              24
             ],
             "title": "Points Per Side",
             "default": 8
@@ -14291,6 +14238,17 @@
             "minimum": 4.0,
             "title": "Min Pixels",
             "default": 16
+          },
+          "image_label_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Label Id"
           }
         },
         "additionalProperties": false,
@@ -16815,30 +16773,6 @@
       },
       "Decision": {
         "properties": {
-          "folder_batch": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{32}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Folder Batch"
-          },
-          "reference_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reference Id"
-          },
           "job_ref": {
             "type": "string",
             "title": "Job Ref"
@@ -16852,10 +16786,12 @@
             "type": "string",
             "enum": [
               "adopt",
+              "merge",
               "checked",
               "no_target",
               "discard",
-              "erase"
+              "erase",
+              "expand_limit"
             ],
             "title": "Action"
           },
@@ -17337,18 +17273,6 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Revision"
-          },
-          "class_code": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Class Code"
           },
           "geometry": {
             "anyOf": [
@@ -18539,6 +18463,38 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "ImageClassRequest": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "label_id": {
+            "type": "string",
+            "title": "Label Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "previous",
+          "label_id"
+        ],
+        "title": "ImageClassRequest"
+      },
       "ImageInput": {
         "properties": {
           "kind": {
@@ -18975,6 +18931,11 @@
               }
             ],
             "title": "Review Token"
+          },
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested",
+            "default": false
           },
           "active": {
             "type": "boolean",
@@ -21643,22 +21604,6 @@
             ],
             "title": "Mode"
           },
-          "material_check": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "off",
-                  "check",
-                  "independent"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Material Check"
-          },
           "request_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
@@ -21691,6 +21636,11 @@
                 "type": "null"
               }
             ]
+          },
+          "auto_bands": {
+            "type": "boolean",
+            "title": "Auto Bands",
+            "default": false
           },
           "folder_batch": {
             "anyOf": [
@@ -24220,17 +24170,10 @@
             "title": "Include Suggestions",
             "default": false
           },
-          "directory_confirmation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Directory Confirmation"
+          "narrow_to_ready": {
+            "type": "boolean",
+            "title": "Narrow To Ready",
+            "default": false
           },
           "batch_ref": {
             "anyOf": [

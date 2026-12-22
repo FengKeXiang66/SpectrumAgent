@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 from backend.database import connect_database
 from backend.identity import EngineIdentity
 from spectrumagent.app import create_app
-from spectrumagent.annotation.auto_model import AnnotationModel
+from spectrumagent.annotation import folders, schemes, references
+from test_annotation_quick import scan, authorize
 from spectrumagent.annotation.engines.sam import packed, unpacked
 from spectrumagent.data import DataError
 from test_annotation_auto import masks
@@ -36,17 +37,24 @@ def replace_receipt(service, job):
 class Pair:
     def __init__(self, standards, tmp_path, patch):
         s, app, identity, a, keys, pp, pe, path, manage, args = standards
-        self.a, self.keys, self.path, self.pp = a, keys, path, pp
-        self.b, _ = create(s, tmp_path, 'retry-target', .001)
+        (tmp_path/'source'/'PP').mkdir()
+        a,_ = create(s,tmp_path,'PP/target')
+        self.a, self.keys, self.pp = a, keys, pp
+        self.b, _ = create(s, tmp_path, 'PP/retry-target', .001)
+        self.path = tmp_path/'source'/'ref1.dat'
         self.calls = []
         self.outage = None
         self.before = files(s)
-        self.version = install(manage, args)
-        scope = dict(selected=keys, targets=[a, self.b], standard_id=self.version)
+        self.receipt = authorize(s, dict(scan(s,[a,self.b])['folder_scope'],mode=folders.SPECTRAL))
+        scope = dict(selected=keys,targets=[a,self.b],remaining_only=True,edge_mode='purify')
         self.token = call(s, a, 'preview', **scope)['preview']
         call(s, a, 'freeze', preview=self.token, **scope)
-        self.options = dict(model_id='fixture', class_mapping={'1': pp, '2': pe})
-        self.body = request(scope['targets'], reference_id=self.token, **self.options)
+        self.body = request(scope['targets'], reference_id=self.token)
+        self.body.mode = folders.SPECTRAL
+        self.body.folder_batch = self.receipt['batch_id']
+        self.body.scheme = schemes.template(folders.SPECTRAL)
+        self.body.scheme['steps'][2] = dict(id='sam_purify', version='1', params=dict(source='samples'))
+        self.verify = references.verify
         self.patch = patch
         self.attach(app, identity)
 
@@ -56,13 +64,10 @@ class Pair:
         self.s = s = app.state.automatic_annotation
         s.sam.weight_hash = 'b'*64
 
-        def metadata(identifier):
-            assert identifier == 'fixture'
-            if self.outage == 'archive':
-                raise DataError('EXPERIMENT_ARTIFACT_CHANGED', 'fixture archive missing')
-            classes = {1: 'PE', 2: 'PP'} if self.outage == 'map' else {1: 'PP', 2: 'PE'}
-            return dict(name='fixture', classes=classes, sha256='f'*64, score_definition='vote',
-                        neighborhood=1, wavelengths_nm=list(range(1100, 1140, 5)))
+        def verify(*args,**kwargs):
+            if self.outage in ('library','map'):
+                raise DataError('REFERENCE_INVALID','人工参考样本或映射已变更')
+            return self.verify(*args,**kwargs)
 
         def segment(cube, *args):
             self.calls.append(cube)
@@ -70,14 +75,7 @@ class Pair:
                 raise DataError('SIMULATED', 'first B search failed')
             return masks()
 
-        model = SimpleNamespace(classes_=np.array([1, 2]), config=SimpleNamespace(train=SimpleNamespace()),
-                                decision_function=lambda x, w: np.tile([.97, .03], (len(x), 1)))
-        def prepare(adapter, dataset):
-            adapter.weights = np.eye(8)
-            adapter.scale = adapter.read_multiplier = 1
-        self.patch.setattr(AnnotationModel, 'prepare', prepare)
-        self.patch.setattr(s.archive, 'model_metadata', metadata)
-        self.patch.setattr(s.archive, 'load_model', lambda _: model)
+        self.patch.setattr(references,'verify',verify)
         self.patch.setattr(s, '_masks', segment)
 
     def run(self, parent=None):
@@ -93,7 +91,7 @@ class Pair:
         assert files(self.s) == self.before
         return result
 
-    def failed_retry(self, outage='archive', review=False):
+    def failed_retry(self, outage='library', review=False):
         first = self.run()
         assert [i['status'] for i in first['items']] == ['ready', 'failed']
         self.first = first['job_ref']
@@ -103,7 +101,7 @@ class Pair:
         self.draft = self.s.sessions.drafts.get(self.a)
         self.outage = outage
         held = self.path.with_suffix('.held')
-        if outage == 'csv':
+        if outage == 'file':
             self.path.rename(held)
         try:
             mid = self.run(self.first)
@@ -113,7 +111,7 @@ class Pair:
             assert self.s._load(self.a) == self.original and self.calls == [self.a, self.b]
             return mid['job_ref']
         finally:
-            if outage == 'csv':
+            if outage == 'file':
                 held.rename(self.path)
             self.outage = None
 
@@ -144,8 +142,8 @@ def pair(standards, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('outage,restart,review', [
-    ('archive', False, False), ('archive', True, False),
-    ('archive', True, True), ('csv', True, True), ('map', False, True),
+    ('library', False, False), ('library', True, False),
+    ('library', True, True), ('file', True, True), ('map', False, True),
 ])
 def test_http_restores_only_original_success(pair, workspace, outage, restart, review):
     parent = pair.failed_retry(outage, review)
@@ -182,7 +180,7 @@ def test_skipped_retries_keep_split_and_undo(pair, workspace):
             return original(batch, row)
         with pair.patch.context() as patch:
             patch.setattr(manager, '_retained', pause)
-            pair.outage = 'archive'
+            pair.outage = 'library'
             ref = manager.retry(pair.a, parent)['job_ref']
             try:
                 assert entered.wait(20)
@@ -245,15 +243,19 @@ def test_never_adopt_a_replacement_as_original(pair, change):
     if change in ('same_id_new_round', 'new_job'):
         opts = dict(resegment=True)
         if change == 'same_id_new_round':
-            token = freeze(s, a, pair.keys, standard_id=pair.version)
-            assert token != pair.token
-            opts = dict(reference_id=token, **pair.options)
-        start = request([a], **opts).sam
-        start.revision = s.read(a)['current_revision']
-        ref = s.start(a, start, enqueue=False)['job_ref']
-        s._run(a, ref)
-        assert s.read(a)['status'] == 'ready' and not s.read(a).get('error')
-        assert (ref == pair.original['job_ref']) == (change == 'same_id_new_round')
+            from copy import deepcopy
+            from uuid import uuid4
+            replacement = deepcopy(s._load(a))
+            replacement['request']['reference_id']=str(uuid4())
+            s._store(replacement)
+            assert s.read(a)['reference_issue']
+        else:
+            start = request([a], **opts).sam
+            start.revision = s.read(a)['current_revision']
+            ref = s.start(a, start, enqueue=False)['job_ref']
+            s._run(a, ref)
+            assert s.read(a)['status'] == 'ready' and not s.read(a).get('error')
+            assert (ref == pair.original['job_ref']) == (change == 'same_id_new_round')
     elif change == 'edit_failed':
         draw(s, b, pair.pp, 3)
     elif change == 'source':
@@ -273,9 +275,17 @@ def test_never_adopt_a_replacement_as_original(pair, change):
     original = s._load(target)
     draft = s.sessions.drafts.get(target)
     count = pair.calls.count(target)
-    result = pair.run(parent)
-    assert result['items'][int(target == b)]['status'] == 'failed', result
-    if change in ('revoke', 'map'):
-        assert result['failed_count'] == 2 and s.read(a)['reference_issue']
+    if change == 'revoke':
+        # Revoking a sample invalidates the whole frozen scope before enqueue.
+        with TestClient(pair.app, headers={'Authorization':'Bearer '+pair.identity.token}) as api:
+            response=api.post(f'/api/v1/datasets/{a}/annotations/preparation/retry', json={'job_ref':parent})
+            assert response.status_code==400 and response.json()['error']=='REFERENCE_INVALID'
+        assert pair.manager.read(a)['job_ref']==parent and s.read(a)['reference_issue']
+        assert pair.calls==[a,b]
+    else:
+        result = pair.run(parent)
+        assert result['items'][int(target == b)]['status'] == 'failed', result
+        if change == 'map':
+            assert result['failed_count'] == 2 and s.read(a)['reference_issue']
     assert s._load(target) == original and s.sessions.drafts.get(target) == draft
     assert pair.calls.count(target) == count and files(s) == pair.before

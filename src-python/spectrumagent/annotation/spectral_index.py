@@ -8,7 +8,6 @@ from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
-from scipy import ndimage as ndi
 
 from spectrumagent.data import DataError
 from .band_selection import otsu, reading_limits
@@ -161,6 +160,7 @@ class Segmented:
 def _smooth(values, sigma):
     if not sigma:
         return values
+    from scipy import ndimage as ndi
     good = np.isfinite(values)
     if good.all():
         return ndi.gaussian_filter(values, sigma)
@@ -246,12 +246,12 @@ def propose(ds, params: IndexParameters, indices, check) -> Proposal | None:
     return Proposal(index, valid, selected, highlight_ok, evidence)
 
 
-def _opening(mask, radius):
+def _opening(mask, radius, ndi):
     size = 2 * radius + 1
     return ndi.maximum_filter(ndi.minimum_filter(mask, size), size) if radius else mask
 
 
-def _components(mask, params, *, largest):
+def _components(mask, params, ndi, *, largest):
     labels, _ = ndi.label(mask, structure=ndi.generate_binary_structure(2, 1 if params.connectivity == 4 else 2))
     sizes = np.bincount(labels.ravel())[1:]
     if largest and sizes.size:
@@ -266,7 +266,8 @@ def segment(proposal: Proposal | None, params: ComponentParameters, check) -> Se
     if proposal is None:
         return None
     check()
-    mask = _opening(proposal.selected, params.opening)
+    from scipy import ndimage as ndi
+    mask = _opening(proposal.selected, params.opening, ndi)
     if params.closing:
         size = 2 * params.closing + 1
         mask = ndi.minimum_filter(ndi.maximum_filter(mask, size), size)
@@ -274,13 +275,13 @@ def segment(proposal: Proposal | None, params: ComponentParameters, check) -> Se
     largest = params.components == 'largest'
     if params.fill and not largest:
         mask = ndi.binary_fill_holes(mask)
-    labels, ids = _components(mask & proposal.valid, params, largest=largest)
+    labels, ids = _components(mask & proposal.valid, params, ndi, largest=largest)
     if ids.size > 128:
         raise DataError('AUTO_COMPLEX', '光谱指数选区超过 128 个连通域，请调大最小区域或调整阈值')
     return Segmented(proposal, labels, ids, params)
 
 
-def _validate(body, source: Proposal, params: SpatialParameters, components: ComponentParameters):
+def _validate(body, source: Proposal, params: SpatialParameters, components: ComponentParameters, ndi):
     count = int(body.sum())
     if count < components.min_area or not params.min_area_fraction <= count/body.size <= params.max_area_fraction:
         return None
@@ -310,8 +311,8 @@ def _validate(body, source: Proposal, params: SpatialParameters, components: Com
     core = body
     if source.highlight_ok is not None:
         opening = max(params.highlight_min_opening, round(radius * params.highlight_opening_fraction))
-        cleaned = _opening(body & source.highlight_ok, opening)
-        labels, ids = _components(cleaned, components, largest=True)
+        cleaned = _opening(body & source.highlight_ok, opening, ndi)
+        labels, ids = _components(cleaned, components, ndi, largest=True)
         if not ids.size:
             return None
         core = labels == ids[0]
@@ -335,12 +336,13 @@ def refine(segmented: Segmented | None, params: SpatialParameters, check) -> lis
     result = []
     if segmented is None:
         return result
+    from scipy import ndimage as ndi
     for i in segmented.component_ids:
         check()
         body = segmented.labels == i
         if segmented.settings.fill and segmented.settings.components == 'largest':
             body = ndi.binary_fill_holes(body) & segmented.proposal.valid
-        candidate = _validate(body, segmented.proposal, params, segmented.settings)
+        candidate = _validate(body, segmented.proposal, params, segmented.settings, ndi)
         if candidate is not None:
             result.append(candidate)
     return result
@@ -353,7 +355,11 @@ class InsetParameters(SpatialParameters):
 def relative_inset(segmented, params: InsetParameters, check):
     """Optional refinement. Measure distance inside each object, not across the scene."""
     result = []
-    for item in refine(segmented, params, check):
+    candidates = refine(segmented, params, check)
+    if not candidates:
+        return result
+    from scipy import ndimage as ndi
+    for item in candidates:
         check()
         mask = item['segmentation']
         (window,) = ndi.find_objects(mask, max_label=1)

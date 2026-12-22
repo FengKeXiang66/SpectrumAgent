@@ -24,7 +24,7 @@ export default function FolderNameReview({ records, labels, disabled, confirm, s
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
   const existing = useMemo(() => new Set(labels.map(label => nameKey(label.name))), [labels]);
-  const groups = useMemo(() => folderNames(records, depth), [records, depth]);
+  const groups = useMemo(() => folderNames(records, depth, existing), [records, depth, existing]);
   const missing = useMemo(() => groups.filter(row => !existing.has(nameKey(row.name))), [groups, existing]);
   const offset = Math.min(page, Math.max(0, Math.ceil(missing.length / pageSize) - 1)) * pageSize;
   const visible = missing.slice(offset, offset + pageSize);

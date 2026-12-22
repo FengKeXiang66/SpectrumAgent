@@ -439,7 +439,8 @@ class DatasetRegistry:
                 'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)', page_ids)}
             ready = set()
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='current_run_input'").fetchone():
-                ready = {row[0] for row in db.execute(f'''SELECT p.cube_id FROM preprocess_run p
+                from spectrumagent.preprocess.current import changed_runs
+                candidates = {row[1]:row[0] for row in db.execute(f'''SELECT p.cube_id,p.id FROM preprocess_run p
                     JOIN current_run_input i ON i.run_id=p.id
                     JOIN annotation_confirmation_state c ON c.annotation_version_id=p.annotation_version_id
                     JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision
@@ -448,6 +449,8 @@ class DatasetRegistry:
                     WHERE p.cube_id IN ({placeholders}) AND p.status='succeeded' AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) AND i.annotation_digest=c.document_sha256 AND i.recipe_digest=h.sha256
                     AND v.version_no=(SELECT MAX(n.version_no) FROM preprocess_recipe_version n WHERE n.recipe_id=v.recipe_id)
                     AND p.id=(SELECT n.id FROM preprocess_run n WHERE n.cube_id=p.cube_id AND n.status='succeeded' ORDER BY n.created_at DESC,n.id DESC LIMIT 1)''', page_ids)}
+                stale = changed_runs(db,candidates)
+                ready = {cube for run,cube in candidates.items() if run not in stale}
         names = display_names(labels)
         records, checked = [], {}
         for identifier, payload, raw, key in rows:

@@ -72,6 +72,23 @@ class SessionHistory:
         with connect_database(self.database) as db:
             sessions=[r[0] for r in db.execute('SELECT id FROM agent_session ORDER BY id')]
         for sid in sessions:self.project_legacy(sid)
+        # The claim can survive a crash before the UI receives a task card.
+        # Restore only that missing step, never an answer or confirmation.
+        with connect_database(self.database) as db:
+            if 'request_id' not in {r[1] for r in db.execute('PRAGMA table_info(experiment_inference_task)')}:
+                return
+            missing = db.execute("""SELECT t.session_id,t.request_id FROM experiment_inference_task t
+                JOIN agent_session_request r USING(session_id,request_id)
+                JOIN agent_session s ON s.id=t.session_id AND s.project_id=t.project_id
+                WHERE r.status!='running' AND NOT EXISTS (
+                    SELECT 1 FROM agent_session_event e WHERE e.session_id=t.session_id AND e.request_id=t.request_id
+                    AND e.kind='step' AND json_extract(e.payload_json,'$.tool')='experiments.inference_run')""").fetchall()
+        from spectrumagent.data import DataError
+        for sid, request in missing:
+            try:
+                self.inference_receipt(sid, request)
+            except DataError:
+                continue
 
     def project_legacy(self, sid):
         with connect_database(self.database) as db:
@@ -154,6 +171,10 @@ class SessionHistory:
             db.execute("UPDATE agent_session_request SET status=?,finished_at=?,events_complete=? WHERE session_id=? AND request_id=? AND status='running'",(status,_now(),int(complete),sid,request))
 
     def replay(self, sid, request, old):
+        # start() already compared the original payload hash. The numerical
+        # claim may have committed before the first step reached the stream.
+        if receipt := self.inference_receipt(sid, request):
+            return iter(receipt)
         if old['status'] not in {'completed','failed'} or not old['events_complete']:
             recovered = self.project_receipts(sid, request)
             if recovered:
@@ -162,6 +183,30 @@ class SessionHistory:
         with connect_database(self.database) as db:
             rows=db.execute("SELECT kind,payload_json FROM agent_session_event WHERE session_id=? AND request_id=? AND kind NOT IN ('user','decision') ORDER BY seq",(sid,request)).fetchall()
         return iter((kind,json.loads(payload)) for kind,payload in rows)
+
+    def inference_receipt(self, sid, request):
+        from spectrumagent import projects
+        from spectrumagent.experiments.session_state import inference_receipt
+        with connect_database(self.database) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='experiment_inference_task'").fetchone():
+                return None
+            with projects.bind(projects.session_project(self.database, sid)):
+                result = inference_receipt(db, sid, request=request)
+            if not result:
+                return None
+            payload = dict(seq=1, tool='experiments.inference_run', status='ok',
+                           operation_receipt=True, result_summary=result)
+            if (sid, request) not in self.controls:
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute("""SELECT 1 FROM agent_session_event WHERE session_id=? AND request_id=?
+                        AND kind='step' AND json_extract(payload_json,'$.tool')='experiments.inference_run'""",
+                        (sid, request)).fetchone():
+                    self._append(db, sid, 'step', payload, request, origin='business_receipt',
+                                 source_key='inference:' + request)
+        from .inference_flow import task_answer
+        text, outcome = task_answer(result)
+        return [('step', payload), ('done', dict(content=text, task_result=outcome, step_count=1,
+                                                request_status='finished', reply_status='replied'))]
 
     def project_receipts(self, sid, request):
         """Only committed business facts; never reconstruct a lost model reply."""

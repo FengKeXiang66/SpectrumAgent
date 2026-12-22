@@ -6,11 +6,9 @@ from typing import Annotated, Literal
 import numpy as np
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
-from scipy import ndimage
 
 from spectrumagent.data import DataError
-from spectrumagent.data.readers.header import key_name
-from .spectral_quality import ignore_value, saturation_limit
+from .spectral_quality import reading_limits
 
 
 class Parameters(BaseModel):
@@ -22,18 +20,6 @@ class Parameters(BaseModel):
     min_area: Annotated[StrictInt, Field(ge=1, le=2**31-1)]
     fill: StrictBool
     picks: list[tuple[StrictInt, StrictInt]] = Field(max_length=512)
-
-
-def reading_limits(ds):
-    if np.dtype(ds.dtype).kind == 'c':
-        raise DataError('BAND_SELECTION', '复数图像不支持实数阈值，请选择其他图片')
-    # A floating-point NaN/Inf sentinel is already excluded by isfinite.
-    sentinels = [v for k, v in ds.metadata.items() if key_name(k) == 'dataignorevalue']
-    if len(sentinels) == 1 and isinstance(sentinels[0], list):
-        sentinels = sentinels[0]
-    nonfinite = (np.dtype(ds.dtype).kind == 'f' and len(sentinels) == 1
-                 and str(sentinels[0]).strip().lower().lstrip('+-') in {'nan', 'inf', 'infinity'})
-    return None if nonfinite else ignore_value(ds), saturation_limit(ds)
 
 
 def read_plane(ds, band):
@@ -83,6 +69,7 @@ def segment(plane, params):
     if threshold is None:
         threshold = otsu(values, low, high)
     mask = valid & ((plane > threshold) if params.polarity == 'bright' else (plane <= threshold))
+    from scipy import ndimage
     if params.fill:
         mask = ndimage.binary_fill_holes(mask) & valid
     labels, count = ndimage.label(mask, structure=np.ones((3, 3), bool))

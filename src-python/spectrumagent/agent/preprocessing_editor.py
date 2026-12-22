@@ -51,7 +51,7 @@ def editor_view(tools, sid, kind, cube_id=None):
         if record and record['document']:
             result.update(draft_id=sid, revision=record['revision'],
                           steps=record['document'].get('preprocessing', []),
-                          busy=record['run_status'] == 'running')
+                          busy=not record['active'] or record['run_status'] == 'running')
     else:
         draft = runner.drafts.get(sid)
         if draft:
@@ -94,13 +94,14 @@ def generate(machine, payload):
         runner = base.data_intake.runner
         summary = {'kind': command.kind, 'action': command.action, 'form_id': command.form_id}
         if command.kind == 'classification':
+            machine.tools.resolve('experiments.draft_update')
             if command.action != 'update' or command.draft_id != sid or command.expected_revision is None or command.steps is None:
                 raise DataError('INVALID_REQUEST', '请先打开当前分类方案再提交参数')
             from .tools.experiments import DraftUpdate
             view = base.experiment_dialogue.update(sid, DraftUpdate.model_validate({
                 'expected_revision': command.expected_revision, 'preprocessing': command.steps}))
             summary['revision'] = view['revision']
-            answer = '预处理参数已写入当前训练方案。尚未执行训练；请审阅方案，再单独确认训练或发起 Study。'
+            answer = '已处理预处理参数更新，尚未执行训练。'
         elif command.action == 'open':
             source = None
             if command.recipe_id:
@@ -116,20 +117,16 @@ def generate(machine, payload):
                 if command.steps is None:
                     raise DataError('INVALID_REQUEST', '缺少配方步骤')
                 # Reuse the same typed compiler/axis binding as natural-language edits.
-                from .tools.recipe_drafts import UpdateDraft
+                from .tools.recipe_drafts import EditorUpdate, update_draft
                 flattened = [{'op': s['op'], 'version': s['version'], **s['params']} for s in command.steps
                              if set(s) == {'op', 'version', 'params'} and isinstance(s['params'], dict)]
                 if len(flattened) != len(command.steps):
                     raise DataError('INVALID_REQUEST', '配方步骤格式不合法')
-                args = UpdateDraft.model_validate(dict(draft_id=command.draft_id, expected_revision=command.expected_revision,
+                args = EditorUpdate.model_validate(dict(draft_id=command.draft_id, expected_revision=command.expected_revision,
                     steps=flattened, **({'axis_cube_id': command.axis_cube_id} if command.axis_cube_id else {}),
                     **({'name': command.name} if command.name else {})))
-                from .tool_context import owner_session
-                token = owner_session.set(sid)
-                try:
-                    result = base.invoke('preprocess.draft_update', args.model_dump(exclude_unset=True))
-                finally:
-                    owner_session.reset(token)
+                machine.tools.resolve('preprocess.draft_update')
+                result = update_draft(runner, sid, args)
                 summary.update(draft_id=command.draft_id, revision=result['revision'])
                 answer = '高级配方参数已写入共享草稿。请保存配方后，单独指定样品范围执行预处理。'
             else:
@@ -161,11 +158,14 @@ def generate(machine, payload):
         if command.kind == 'classification':
             dialogue = base.experiment_dialogue
             try:
-                view = dialogue.view(sid)
+                control = getattr(machine, 'control', None)
+                view = dialogue.presented(sid, row['turn_id'], expected_revision=summary['revision'],
+                                          check=control.check if control else None)
                 card = dialogue.draft_presentation(sid, view)
             except (DataError, ValueError, KeyError, TypeError):
                 answer += '参数已保存，但方案摘要暂时无法展示，请查看当前实验方案后继续。'
             else:
+                answer += '\n' + view['plan'] + '\n\n' + view['question']
                 yield machine._step_event(store.add_step(row, 'experiments.draft_presentation', {}, 'ok', card, 0))
                 steps += 1
         outcome = 'replied'

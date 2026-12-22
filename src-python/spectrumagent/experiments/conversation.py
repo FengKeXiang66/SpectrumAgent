@@ -9,8 +9,10 @@ import numpy as np
 from pydantic import ValidationError
 
 from backend.database import connect_database
+from spectrumagent.agent.workflow_rules import training_reviewable
 from spectrumagent.data import DataError
 from .confirmation import command as confirmation_command
+from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint
 from .inference_presentation import band_aggregate_text, explicit_text
@@ -18,8 +20,7 @@ from .inputs import archive_files, enforce_split, sha256, split_check_text, spli
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
 
 
-# Quote paths containing spaces. Bare paths terminate at Chinese punctuation.
-PATHS = re.compile(r'''["“‘'](?P<quoted>(?:[A-Za-z]:[\\/]|/)[^"”’'\r\n]+)["”’']|(?P<bare>[A-Za-z]:[\\/][^\s,，。；;、"“”‘’'<>]+|(?<![\w:/])/(?:[^\s,，。；;、"“”‘’'<>]+))''')
+from .language import PATHS
 CONFIRM = confirmation_command(r'(?:确认(?:方案)?(?:并)?(?:开始)?(?:执行|训练|运行)|按(?:此|这个|上述)方案(?:执行|训练)|开始训练)')
 START = re.compile(r'PLS[-_ ]?DA|训练.*测试|train.*test|训练(?:数据|集)|测试(?:数据|集)|独立测试|数值实验', re.I)
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?(?:数值)?实验[。！!\s]*')
@@ -31,6 +32,11 @@ EXPLAIN_RESULT = re.compile(r'(?:为什么|为何|解释|分析|怎么会|如何
 
 class DraftIssue(ValueError):
     """Controlled explanations, unlike exceptions from local file readers."""
+
+
+RESUME_TRAINING = ('原训练方案已停用。可回复“恢复原训练方案”重新核对输入与划分，'
+                   '也可在寻优结果中采用有效候选。两种操作都需要另行确认训练。')
+CONFIRM_TRAINING = '请核对以上方案；回复“确认训练”启动本次训练测试，或直接说明要修改的内容。'
 
 
 def merge(old, patch):
@@ -399,6 +405,11 @@ def field_name(location):
 
 
 class ExperimentDialogue:
+    # Keep the scientific dependencies behind the already assembled service.
+    describe_plan = staticmethod(describe)
+    native_wavelengths = staticmethod(saved_native_wavelengths_nm)
+    resume_hint = RESUME_TRAINING
+
     def __init__(self, service):
         from .session_state import initialize
         self.service, self.database = service, service.paths.database
@@ -474,9 +485,12 @@ class ExperimentDialogue:
         if db is None:
             with connect_database(self.database) as connection:
                 return self.confirmations(session_id, connection)
-        return [tuple(row) for row in db.execute(
+        items = [tuple(row) for row in db.execute(
             'SELECT flow, revision, plan_id FROM experiment_confirmation WHERE session_id=? ORDER BY flow',
             (session_id,))]
+        return [item for item in items
+                if (item[0] != 'experiment' or item == training_confirmation(db, session_id))
+                and (item[0] != 'inference' or item == inference_confirmation(db, session_id))]
 
     def confirmation(self, session_id, flow=None, db=None):
         items = self.confirmations(session_id, db)
@@ -637,7 +651,9 @@ class ExperimentDialogue:
                 value = match['quoted'] or match['bare']
                 if value not in record['sources'].values():
                     record['sources']['S' + str(len(record['sources']) + 1)] = value
-            active = record['active'] or not pairing and bool(START.search(content) or re.search(r'继续(?:数值)?实验', content))
+            # Source capture and history replay cannot reopen an existing plan.
+            active = record['active'] or (not record['document'] and not pairing and
+                                         bool(START.search(content) or re.search(r'继续(?:数值)?实验', content)))
             db.execute('UPDATE experiment_dialogue SET sources_json=?,active=? WHERE session_id=?',
                        (json.dumps(record['sources'], ensure_ascii=False), int(active), session_id))
         return self.redact(session_id, content)
@@ -690,8 +706,8 @@ class ExperimentDialogue:
             detail = str(error) if str(error).startswith(('目录内同时', 'MAT ')) else '输入不可读或不是受支持的 NPZ 或 MAT；请核对文件、目录及输入类型'
             return {'source_ref': source_ref, 'available': False, 'detail': detail}
 
-    def source_summary(self, session_id):
-        record = self._read(session_id)
+    def source_summary(self, session_id, *, sources=None):
+        record = self._read(session_id) if sources is None else {'sources': sources}
         result = {}
         for ref in record['sources']:
             # Capture itself does not read matrices or recursively scan directories.
@@ -987,7 +1003,7 @@ class ExperimentDialogue:
                        (json.dumps(document, ensure_ascii=False, allow_nan=False), session_id))
             self.clear_confirmation(db, session_id, ('experiment', 'study'))
 
-    def _resumed_training(self, session_id, record, *, archive_id=None, study_only=False):
+    def _resumed_training(self, session_id, record, *, archive_id=None, study_only=False, archive_config=None):
         if self.tasks.active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，请在当前训练结束后修改方案。')
         focus = self.focus(session_id)
@@ -995,7 +1011,7 @@ class ExperimentDialogue:
         model_id = (archive_id or (focus or (None, None))[1] or self.selected(session_id) or
                     (prior_inference or {}).get('document', {}).get('model_id'))
         if not archive_id and record and record['document'] and (record['run_status'] == 'idle' or
-                                                   not model_id or model_id == record['experiment_id']):
+                not model_id or not study_only and model_id == record['experiment_id']):
             base = record['base_experiment_id'] if record['run_status'] == 'idle' else record['experiment_id']
             return {**record, 'active': 1, 'base_experiment_id': base}
         if not model_id:
@@ -1003,6 +1019,8 @@ class ExperimentDialogue:
         from .service import read_json
         document = (read_json(self.service.folder(model_id)/'config.json') if study_only
                     else deepcopy(self.service.get(model_id)['config']))
+        if archive_config is not None and document != archive_config:
+            raise DataError('EXPERIMENT_ARTIFACT_CHANGED','归档配置已变化，请重新选择')
         document.pop('training_sampling',None)
         declared = self.service.sample_evaluations.declared(model_id)
         if declared is not None:
@@ -1036,7 +1054,11 @@ class ExperimentDialogue:
                         value = member.pop(field+'_path', None)
                         if value:
                             member[field+'_ref'] = reference(value)
-        return dict(revision=(record['revision'] if record else 0) + 1, document=document,
+        revision = (record['revision'] if record else 0) + 1
+        if study_only:
+            # Loading an archive solely for a search does not count as editing it.
+            document['resume_pending_revision'] = revision
+        return dict(revision=revision, document=document,
                     sources={ref: path for path, ref in sources.items()}, active=1, reviewed_revision=None,
                     review_turn=None, run_status='idle', experiment_id=None, review_sources_json=None,
                     previous_document_json=None, base_experiment_id=model_id)
@@ -1047,7 +1069,6 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。',
                             latest_revision=current['revision'] if current else 0)
         if previous and record['revision'] == previous['revision']:
-            # Keep the preview identifiable until cancel_preview reports its invalidation.
             db.execute('UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?',
                        (record['base_experiment_id'], session_id))
             return
@@ -1059,25 +1080,69 @@ class ExperimentDialogue:
                     record['revision'], record['base_experiment_id'], session_id))
         self.clear_confirmation(db, session_id, ('experiment', 'study'))
 
-    def resume_training(self, session_id, *, archive_id=None, study_only=False, require_edit=False):
-        previous = self._read(session_id)
-        record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only)
+    @staticmethod
+    def _check_training_change(db, session_id):
+        from .admission import Submission
+        Submission.capture(db, session_id, 'experiment').check_session(db)
+        if db.execute("""SELECT 1 FROM experiment_task WHERE session_id=? AND status IN ('queued','running')
+                         UNION ALL SELECT 1 FROM study_task WHERE session_id=? AND status IN ('queued','running')""",
+                      (session_id, session_id)).fetchone():
+            raise DataError('EXPERIMENT_BUSY', '训练或寻优尚未结束，请先查看任务卡。')
+
+    def resume_training(self, session_id, *, archive_id=None, study_only=False, require_edit=False, summary=None,
+                        expected_revision=None, on_copy=None, archive_config=None):
+        state = self._training_state(session_id)
+        previous, claimed, preview, _ = state
+        if on_copy and (not archive_id or any(state)):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT','会话已有训练方案或待办，请保留原方案并另建会话')
+        if expected_revision is not None and (not previous or previous['revision'] != expected_revision):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练修订已变化，请核对当前方案。')
+        record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only,
+                                        archive_config=archive_config)
         needs_edit = require_edit and record['base_experiment_id'] and (
             not previous or previous['run_status'] == 'succeeded' or previous['revision'] != record['revision'])
         if needs_edit:
             record['document'] = {**record['document'], 'resume_pending_revision': record['revision']}
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            self._check_training_change(db, session_id)
+            if self._training_state(session_id, db) != state:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案或寻优预览已更新，请重新核对。')
+            if on_copy:
+                on_copy(db,record)
             self._save_resumed_training(db, session_id, previous, record)
+            invalidated = bool(require_edit and preview and self.study.discard_preview(db, session_id))
+            if not claimed and record['run_status'] == 'idle':
+                db.execute('''UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,
+                              review_sources_json=NULL WHERE session_id=?''', (session_id,))
+            self.clear_confirmation(db, session_id, 'experiment')
             if needs_edit and previous and previous['revision'] == record['revision']:
                 db.execute('UPDATE experiment_dialogue SET document_json=? WHERE session_id=?',
                            (json.dumps(record['document'], ensure_ascii=False), session_id))
+        if summary is not None:
+            summary.update(revision=record['revision'], study_preview_invalidated=invalidated, draft_changed=False)
         return record['base_experiment_id']
 
-    def view(self, session_id, *, include_changes=True):
-        record = self._read(session_id)
+    def _training_state(self, session_id, db=None):
+        if db is None:
+            with connect_database(self.database) as connection:
+                connection.execute('BEGIN')
+                return self._training_state(session_id, connection)
+        record = self._read(session_id, db)
+        claimed = bool(record and db.execute(
+            'SELECT 1 FROM experiment_task WHERE session_id=? AND revision=?',
+            (session_id, record['revision'])).fetchone())
+        preview = self.study._active_preview(session_id, db)
+        return record, claimed, preview, training_confirmation(db, session_id)
+
+    def view(self, session_id, *, include_changes=True, _state=None):
+        record, claimed, preview, confirmed = _state or self._training_state(session_id)
         if record is None:
             raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供本次训练测试的输入或发起数值实验')
+        awaiting_edit = record['document'].get('resume_pending_revision') == record['revision']
+        editable = training_reviewable(active=record['active'], status=record['run_status'],
+                                       claimed=claimed, preview=False, awaiting_edit=awaiting_edit)
+        reviewable = editable and not preview
         issues, config = [], None
         try:
             config = self._config(record)
@@ -1096,7 +1161,7 @@ class ExperimentDialogue:
         train_config = None
         try:
             train_config = self._config(record, training_only=True)
-            can_study = record['run_status'] == 'idle'
+            can_study = editable
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
         shown = deepcopy(record['document'])
@@ -1136,9 +1201,10 @@ class ExperimentDialogue:
             if shown.get('split_id') and not shown.get('axis'):
                 question += '\n原图没有可直接共用的已确认波长轴。请给出原图波长单位及目标波长网格（起止 nm、步长、映射窗口及最近通道容差）。'
         else:
-            question = '请核对以上方案；回复“确认执行”启动本次训练测试，或直接说明要修改的内容。'
-        awaiting_edit = shown.get('resume_pending_revision') == record['revision']
-        if awaiting_edit:
+            question = CONFIRM_TRAINING if confirmed else '请先重新审阅训练方案，核对输入和划分后再确认训练。'
+        if not record['active'] and record['run_status'] == 'idle' and not claimed:
+            question = RESUME_TRAINING
+        elif awaiting_edit:
             question = ('已切回训练方案编辑（原归档结果保留）。请在右侧或对话中修改预处理、模型或划分参数，'
                         '更新后即可重新确认训练。')
         elif record['run_status'] != 'idle':
@@ -1146,13 +1212,22 @@ class ExperimentDialogue:
                         'running': '本方案已提交，尚无已核验终态；不会自动重复训练。',
                         'cancelled': '本方案已取消，已完成产物保留；请修改方案或明确新建实验后重新确认。',
                         'failed': '上次提交失败。可查询实验结果、修改参数，或明确新建实验后重新核对方案。'}[record['run_status']]
-        return {'revision': record['revision'], 'status': 'needs_input' if issues else 'needs_confirmation',
+        elif claimed:
+            question = '本修订已有训练任务，请查询原任务。修改方案后可重新审阅。'
+        elif preview:
+            question = '当前有待确认的寻优方案。请先处理寻优预览，或回到训练方案编辑。'
+        can_review = bool(config is not None and reviewable)
+        can_run = can_review and confirmed is not None
+        return {'revision': record['revision'], 'active': bool(record['active']),
+                'status': 'needs_confirmation' if can_run else 'needs_review' if can_review else 'needs_input',
                 'plan': self.redact(session_id, plan), 'question': self.redact(session_id, question),
-                'missing_count': len(issues), 'can_run': config is not None and record['run_status'] == 'idle' and not awaiting_edit,
+                'missing_count': len(issues), 'can_review': can_review, 'can_run': can_run,
+                'review_token': confirmed[2] if can_run else None,
                 'run_status': record['run_status'], 'experiment_id': record['experiment_id'], 'can_study': can_study}
 
-    def workspace_selection(self, session_id):
-        document = (self._read(session_id) or {}).get('document') or {}
+    def workspace_selection(self, session_id, *, document=None):
+        if document is None:
+            document = (self._read(session_id) or {}).get('document') or {}
         rows = document.get('workspace_selection') or []
         if not rows:
             return []
@@ -1174,7 +1249,17 @@ class ExperimentDialogue:
     def draft_presentation(self, session_id, view, check=None):
         from . import wavelength_proposal as wavelength
         from .study import group_kind, roi_group_support
-        record = self._read(session_id)
+        record, claimed, preview, confirmed = self._training_state(session_id)
+        if not record or record['revision'] != view['revision']:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请重新审阅当前修订。')
+        ready = bool(view['can_run'] and confirmed and confirmed[2] == view.get('review_token'))
+        stale = view['can_run'] and not ready
+        if not record['active'] and record['run_status'] == 'idle' and not claimed:
+            view.update(active=False, can_run=False, can_review=False, can_study=False, status='needs_input',
+                        review_token=None, question=RESUME_TRAINING)
+        elif stale:
+            view.update(can_run=False, can_review=False, can_study=False, status='needs_input',
+                        review_token=None, question='原审阅已失效，请重新查看当前方案。')
         document = record['document']
         axis = document.get('axis') or {}
         counts = document.get('split_counts')
@@ -1250,7 +1335,7 @@ class ExperimentDialogue:
             summary.append(f"划分核验发现 {len(checks['conflicts'])} 项交叉，请展开核对。")
         if checks and checks['physical_sample_independence'] == 'unknown':
             summary.append('实物独立性未知。')
-        todo = '方案已就绪。可确认训练，或修改当前方案。' if view['can_run'] else view['question']
+        todo = '方案已就绪。可确认训练，或修改当前方案。' if ready else view['question']
         if todo.startswith('请补充或修正：\n'):
             lines = todo.splitlines()
             todo = '\n'.join(lines[:3])
@@ -1260,17 +1345,22 @@ class ExperimentDialogue:
         changes = draft_changes(json.loads(previous) if previous else None, document)
         if (delta := view.get('auto_delta_nm')) is not None:
             changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
-        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'], draft_summary='\n'.join(summary), draft_ready=view['can_run'],
+        result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'], draft_summary='\n'.join(summary),
+                      draft_active=bool(record['active']), draft_ready=ready,
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
+        if preview:
+            result['study_preview_retained'] = True
         if detail and document.get('test'):
             result['draft_split_detail'] = detail
         result.update(input_kind=(document.get('train') or {}).get('kind'), needs_test=not document.get('test'))
         if csv:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
-        if view['can_run'] and record['reviewed_revision'] == record['revision'] == view['revision']:
-            result['draft_review_token'] = record['review_turn']
-        if (not counts and not document.get('workspace_selection')) or record['revision'] != view['revision'] or record['run_status'] != 'idle':
+        if ready:
+            result['draft_review_token'] = confirmed[2]
+        if (stale or not training_reviewable(active=record['active'], status=record['run_status'],
+                claimed=claimed, preview=preview, awaiting_edit=document.get('resume_pending_revision') == record['revision'])
+                or not counts and not document.get('workspace_selection')):
             return dict(result, draft_todo=todo)
 
         unit = document.get('train', {}).get('wavelength_unit')
@@ -1292,7 +1382,7 @@ class ExperimentDialogue:
                 with connect_database(self.database) as db:
                     db.execute('BEGIN IMMEDIATE')
                     current = self._read(session_id, db)
-                    if (current['revision'], current['run_status']) == (record['revision'], 'idle'):
+                    if current == record:
                         db.execute('INSERT OR REPLACE INTO experiment_wavelength_proposal VALUES (?,?,?)',
                                    (session_id, record['revision'], payload))
                         result['wavelength_details'] = payload
@@ -1310,7 +1400,7 @@ class ExperimentDialogue:
                     result.update(study_folds=folds, study_label=f'{folds} 折 · {grouping}{sg}')
                     todo = ('波长已对齐。可先在训练集内比较预处理和潜变量，或直接确认当前训练方案。'
                             if view['can_run'] else '波长已对齐。可先在训练集内比较预处理和潜变量。正式训练测试前须明确测试集。')
-                elif support:
+                elif support and ready:
                     todo = '波长已对齐。至少一个类别的训练分组不足两组。可调整方案，或先运行当前基线。'
             except (OSError, ValueError, KeyError, DataError):
                 pass
@@ -1584,6 +1674,7 @@ class ExperimentDialogue:
                 invalidated_study = self.study.discard_preview(db, session_id)
                 self.clear_confirmation(db, session_id, ('experiment', 'study'))
         view = self.view(session_id, include_changes=changed)
+        view.pop('review_token', None)  # Tool summaries never carry a confirmation credential.
         view['draft_changed'] = changed
         if advice:
             view['draft_advice'] = self.redact(session_id, advice)
@@ -1601,32 +1692,40 @@ class ExperimentDialogue:
             view['unapplied_notes'] = self.redact(session_id, '\n'.join(lines))
         return view
 
-    def presented(self, session_id, turn, *, check=None, include_changes=True):
-        view = self.view(session_id, include_changes=include_changes)
-        if view['can_run']:
-            config = self._config(self._read(session_id))
+    def presented(self, session_id, turn, *, check=None, include_changes=True, expected_revision=None):
+        state = self._training_state(session_id)
+        record, claimed, preview, _ = state
+        if expected_revision is not None and (not record or record['revision'] != expected_revision):
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案已更新，请重新核对最新修订。')
+        view = self.view(session_id, include_changes=include_changes, _state=state)
+        if not turn or not training_reviewable(active=record['active'], status=record['run_status'],
+                claimed=claimed, preview=preview,
+                awaiting_edit=record['document'].get('resume_pending_revision') == record['revision']):
+            return view
+        if view['can_review']:
             try:
+                config = self._config(record)
                 sources, checks = self.review_sources(config, check=check)
                 view.update(split_checks=checks, plan=view['plan']+'\n'+self.redact(session_id, split_check_text(checks)))
                 enforce_split(config.test_usage, checks)
             except (DataError, OSError, ValueError) as error:
                 detail = ('请修正训练／测试划分，或改作开发复现核验。' if isinstance(error, DataError)
                           and error.code == 'EXPERIMENT_SPLIT_OVERLAP' else '无法读取方案中的文件，请核对文件清单。')
-                view.update(can_run=False, status='needs_input', question=detail)
+                view.update(can_review=False, can_run=False, review_token=None, status='needs_input', question=detail)
+        if check:
+            check()
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            current = self._read(session_id, db)
-            if current['revision'] != view['revision'] or current['run_status'] != 'idle':
-                view.update(can_run=False)
+            if self._training_state(session_id, db) != state:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '审阅期间方案或待办已变化，请重新核对。')
+            if view['can_review']:
+                db.execute('UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?',
+                           (view['revision'], turn, json.dumps(sources, ensure_ascii=False), session_id))
+                self.set_confirmation(db, session_id, 'experiment', view['revision'], turn)
+                view.update(can_run=True, review_token=turn, status='needs_confirmation', question=CONFIRM_TRAINING)
             else:
-                if view['can_run']:
-                    db.execute('UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?',
-                               (view['revision'], turn, json.dumps(sources, ensure_ascii=False), session_id))
-                    self.clear_confirmation(db, session_id, 'study')
-                    self.set_confirmation(db, session_id, 'experiment', view['revision'], turn)
-                else:
-                    db.execute('UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?', (session_id,))
-                    self.clear_confirmation(db, session_id, ('experiment', 'study'))
+                db.execute('UPDATE experiment_dialogue SET reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL WHERE session_id=?', (session_id,))
+                self.clear_confirmation(db, session_id, 'experiment')
         return view
 
     def review_sources(self, config, *, check=None):
@@ -1647,14 +1746,14 @@ class ExperimentDialogue:
         sources[str(path.resolve())] = reference.sha256
         return sources, checks
 
-    def cancel(self, session_id) -> bool:
+    def cancel(self, session_id, *, expected_revision=None) -> bool:
         if self.tasks.active(session_id):
             raise DataError('EXPERIMENT_BUSY', '后台训练正在运行，请使用任务卡取消。')
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             closed = db.execute("UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,review_turn=NULL,"
-                                "review_sources_json=NULL WHERE session_id=? AND active=1 AND run_status!='running'",
-                                (session_id,))
+                                "review_sources_json=NULL WHERE session_id=? AND active=1 AND run_status!='running' "
+                                "AND (? IS NULL OR revision=?)", (session_id, expected_revision, expected_revision))
             if not closed.rowcount:
                 return False
             self.study.discard_preview(db, session_id)
@@ -1678,6 +1777,8 @@ class ExperimentDialogue:
             return self.service.get(record['experiment_id'])
         if record['run_status'] != 'idle':
             raise DataError('EXPERIMENT_ALREADY_SUBMITTED', '本方案已提交，先查询已记录结果；不会自动重复训练')
+        if not record['active'] or record['document'].get('resume_pending_revision') == record['revision']:
+            raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案尚未重新审阅，不能执行。')
         target = ('experiment', record['revision'], record['review_turn'])
         if accepted_plan is not None:
             if accepted_plan != target:
@@ -1706,9 +1807,12 @@ class ExperimentDialogue:
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
                 self.clear_confirmation(db, session_id, 'experiment')
             db.execute("UPDATE experiment_dialogue SET run_status='running' WHERE session_id=?", (session_id,))
+            task = db.execute("""SELECT task_id FROM experiment_task WHERE session_id=? AND revision=?
+                AND status IN ('queued','running')""", (session_id, record['revision'])).fetchone() if claim is None else None
             db.execute('DELETE FROM experiment_selection WHERE session_id=?', (session_id,))
         try:
-            options = {'expected_sources': json.loads(record['review_sources_json'])}
+            options = {'expected_sources': json.loads(record['review_sources_json']),
+                       'source_claim': (session_id, record['revision'], task[0] if task else None)}
             if progress is not None:
                 options['progress'] = progress
             if on_detail is not None:

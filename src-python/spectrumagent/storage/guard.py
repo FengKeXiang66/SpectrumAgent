@@ -56,6 +56,60 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def io_path(path):
+    """Adapt an ordinary absolute path only at a filesystem call, never for policy or storage."""
+    path = Path(path)
+    if os.name != 'nt' or not path.is_absolute():
+        return path
+    drive = path.drive
+    if drive.startswith(('\\\\?\\', '\\\\.\\')):
+        return path
+    # Extended syntax bypasses Win32 component normalization. Do not give
+    # special names, ADS or non-normalized paths a different interpretation.
+    reserved = getattr(os.path, 'isreserved', None)
+    if any(part.endswith((' ', '.')) or ':' in part or
+           (reserved(part) if reserved else Path(part).is_reserved()) for part in path.parts[1:]):
+        return path
+    if len(drive) == 2 and drive[0].isascii() and drive[0].isalpha() and drive[1] == ':':
+        return Path('\\\\?\\' + str(path))
+    if drive.startswith('\\\\') and len(drive.split('\\')) == 4:
+        return Path('\\\\?\\UNC\\' + str(path)[2:])
+    return path
+
+
+def _ordinary_name(value):
+    if value[:8].upper() == '\\\\?\\UNC\\':
+        return '\\\\' + value[8:]
+    if value.startswith('\\\\?\\') and value[5:7] == ':\\':
+        return value[4:]
+    return value
+
+
+def resolved_path(path):
+    """Resolve links even below a deep parent, then compare ordinary DOS/UNC paths."""
+    path = Path(path)
+    if os.name != 'nt':
+        return path.resolve()
+    absolute = Path(os.path.abspath(path))
+    physical = io_path(absolute)
+    if physical == absolute:
+        return path.resolve()
+    return Path(_ordinary_name(str(physical.resolve())))
+
+
+@contextmanager
+def logical_errors():
+    try:
+        yield
+    except OSError as error:
+        if os.name == 'nt':
+            for key in ('filename', 'filename2'):
+                value = getattr(error, key, None)
+                if isinstance(value, str):
+                    setattr(error, key, _ordinary_name(value))
+        raise
+
+
 class WriteGuard:
     def __init__(self, root, *, output_root=None, source_roots=(), temp_root=None, archive_root=None,
                  buffer_limit=BUFFER_LIMIT):
@@ -178,7 +232,7 @@ class WriteGuard:
         self.events.append('self_check')
         try:
             self._check_source_overlap()
-            if not (self.root / 'trash').is_dir():
+            if not io_path(self.root / 'trash').is_dir():
                 raise OSError('trash missing')
             for root in self.roots:
                 if root in self.project_outputs.values():
@@ -186,17 +240,22 @@ class WriteGuard:
                 if root == self.output_root and self._output_root_failed:
                     continue
                 try:
-                    if not root.is_dir():
+                    if not io_path(root).is_dir():
                         raise OSError('writable root missing')
                     probe = root / ('.write-guard-' + uuid4().hex)
                     # Only these internal probes use startup; source checks still apply.
-                    self._resolve(probe, 'SELF_CHECK_WRITE', startup=True)
+                    approved = self._resolve(probe, 'SELF_CHECK_WRITE', startup=True)
+                    stream = io_path(approved).open('xb')
                     try:
-                        with probe.open('xb') as stream:
+                        with stream:
                             stream.write(b'write-guard')
-                    finally:
-                        self._resolve(probe, 'SELF_CHECK_DELETE', startup=True, deleting=True)
-                        probe.unlink(missing_ok=True)
+                    except BaseException:
+                        try:
+                            io_path(self._resolve(probe, 'SELF_CHECK_DELETE', startup=True, deleting=True)).unlink(missing_ok=True)
+                        except Exception:
+                            logging.getLogger(__name__).warning('ARTIFACT_CLEANUP_FAILED')
+                        raise
+                    io_path(self._resolve(probe, 'SELF_CHECK_DELETE', startup=True, deleting=True)).unlink(missing_ok=True)
                 except OSError:
                     if root != self.output_root:
                         raise
@@ -221,7 +280,7 @@ class WriteGuard:
 
     def _resolve(self, path, action, *, startup=False, deleting=False):
         try:
-            target = Path(path).resolve()
+            target = resolved_path(path)
             reason = ''
             if not any(target.is_relative_to(root) for root in self.roots):
                 reason = 'WRITE_TO_SOURCE_DENIED'
@@ -231,7 +290,7 @@ class WriteGuard:
                 reason = 'WRITE_TO_SOURCE_DENIED'
             if not startup and self.output_root is not None and target.is_relative_to(self.output_root) and not self.output_root_available:
                 reason = reason or 'OUTPUT_ROOT_UNAVAILABLE'
-            if not startup and any(target.is_relative_to(root) and not root.is_dir() for root in self.project_outputs.values()):
+            if not startup and any(target.is_relative_to(root) and not io_path(root).is_dir() for root in self.project_outputs.values()):
                 reason = reason or 'OUTPUT_ROOT_UNAVAILABLE'
             if not startup and not self.ready:
                 reason = reason or 'STORAGE_SELF_CHECK_FAILED'
@@ -364,7 +423,7 @@ def bootstrap_output_root(paths):
             target = project_directory(output, project)
             try:
                 bind_project_output(paths, project, output)
-                if not (target / 'project.json').is_file():
+                if not io_path(target / 'project.json').is_file():
                     with bind(project):
                         migrate_products(paths, project, None, target, legacy_output=output)
             except OSError:
@@ -374,6 +433,7 @@ def bootstrap_output_root(paths):
         return None
 
 
+@logical_errors()
 def bind_project_output(paths, project, output):
     """Validate and probe one project's new directory without restarting workers."""
     from spectrumagent.storage.workspaces import project_directory
@@ -390,14 +450,17 @@ def bind_project_output(paths, project, output):
         try:
             guard._check_source_overlap()
             # Explicit settings bootstrap: authorize this root before creating it.
-            guard._resolve(target, 'PROJECT_ROOT_CREATE', startup=True)
-            target.mkdir(parents=True, exist_ok=True)
+            approved = guard._resolve(target, 'PROJECT_ROOT_CREATE', startup=True)
+            io_path(approved).mkdir(parents=True, exist_ok=True)
             probe = target / ('.write-guard-' + uuid4().hex)
+            stream = io_path(guard.resolve_write(probe, kind='PROJECT_ROOT_PROBE')).open('xb')
             try:
-                guard.resolve_write(probe, kind='PROJECT_ROOT_PROBE').write_bytes(b'project')
-            finally:
-                if probe.exists():
-                    guard.resolve_delete(probe).unlink()
+                with stream:
+                    stream.write(b'project')
+            except BaseException:
+                discard_uncommitted(probe)
+                raise
+            io_path(guard.resolve_delete(probe)).unlink(missing_ok=True)
         except BaseException:
             if previous is None:
                 guard.project_outputs.pop(project, None)
@@ -421,7 +484,7 @@ def for_database(database):
 
 def _guard_for(path):
     try:
-        target = Path(path).resolve()
+        target = resolved_path(path)
     except (OSError, ValueError, RuntimeError):
         if _current is not None:
             return _current  # Let _resolve record the invalid-path DENY.
@@ -444,11 +507,13 @@ def resolve_delete(path):
 
 
 def mkdir(path, *, parents=False, exist_ok=False):
-    return resolve_write(path, kind='MKDIR').mkdir(parents=parents, exist_ok=exist_ok)
+    with logical_errors():
+        return io_path(resolve_write(path, kind='MKDIR')).mkdir(parents=parents, exist_ok=exist_ok)
 
 
 def unlink(path, *, missing_ok=False):
-    return resolve_delete(path).unlink(missing_ok=missing_ok)
+    with logical_errors():
+        return io_path(resolve_delete(path)).unlink(missing_ok=missing_ok)
 
 
 def rmtree(path):
@@ -460,8 +525,8 @@ def replace(source, destination, *, exclusive=False):
     # even after all its files are closed. Keep the move atomic: one short retry,
     # no copy/delete fallback, permission changes or garbage-collection workaround.
     for attempt in range(2):
-        source_path = resolve_delete(source)
-        destination_path = resolve_write(destination, kind='RENAME_DESTINATION')
+        source_path = io_path(resolve_delete(source))
+        destination_path = io_path(resolve_write(destination, kind='RENAME_DESTINATION'))
         try:
             if exclusive:
                 # Windows rename fails atomically if the destination already exists.
@@ -471,12 +536,68 @@ def replace(source, destination, *, exclusive=False):
                         return source_path.unlink()
                     if destination_path.exists():
                         raise FileExistsError(destination_path)
-                return os.rename(source_path, destination_path)
-            return os.replace(source_path, destination_path)
+                with logical_errors():
+                    return os.rename(source_path, destination_path)
+            with logical_errors():
+                return os.replace(source_path, destination_path)
         except OSError as error:
             if attempt or os.name != 'nt' or getattr(error, 'winerror', None) not in {5, 32, 33}:
                 raise
             sleep(.1)
+
+
+def discard_uncommitted(path):
+    """Best effort only during rollback. Never replace the primary failure."""
+    try:
+        unlink(path, missing_ok=True)
+    except Exception:
+        logging.getLogger(__name__).warning('ARTIFACT_CLEANUP_FAILED')
+
+
+@contextmanager
+def atomic_output(path, *, kind, encoding=None, newline=None, exclusive=False, attempts=1):
+    """Stage in the authorized destination directory. Own a name only after open('x')."""
+    if attempts < 1:
+        raise ValueError('at least one publication attempt is required')
+    target = resolve_write(path, kind=kind)
+    if exclusive and target != resolved_path(Path(path).parent) / Path(path).name:
+        raise FileExistsError(path)
+    with logical_errors():
+        for _ in range(16):
+            temporary = target.with_name('.' + uuid4().hex[:12] + '.tmp')
+            if temporary == target or resolve_write(temporary, kind=kind) != temporary:
+                continue
+            try:
+                stream = io_path(temporary).open('x' if encoding else 'xb', encoding=encoding, newline=newline)
+            except FileExistsError:
+                continue
+            break
+        else:
+            raise FileExistsError('无法创建独占临时文件')
+        try:
+            try:
+                yield stream
+            except BaseException:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                raise
+            stream.close()
+            for attempt in range(attempts):
+                try:
+                    if exclusive:
+                        replace(temporary, target, exclusive=True)
+                    else:
+                        replace(temporary, target)
+                    return
+                except PermissionError as error:
+                    if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt + 1 == attempts:
+                        raise
+                    sleep(.01 * (attempt + 1))
+        except BaseException:
+            discard_uncommitted(temporary)
+            raise
 
 
 @contextmanager

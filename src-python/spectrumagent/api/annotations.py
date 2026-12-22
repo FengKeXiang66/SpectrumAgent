@@ -24,7 +24,6 @@ from spectrumagent.annotation.engines.diffusion import DEFAULT_THRESHOLD, DEFAUL
 from spectrumagent.annotation.session import AnnotationConflict, SessionStore
 from spectrumagent.annotation.projection_io import read_projection_status
 from spectrumagent.annotation.raster import erase_mask, polygon_mask
-from spectrumagent.annotation import scheme_preview
 from spectrumagent.annotation.draft import EraseRuns, Polygon
 from spectrumagent.annotation.gestures import region_from_gesture, select_candidates
 from spectrumagent.agent.tools import SLICParameters, SAMParameters
@@ -346,10 +345,16 @@ class DraftEraseRequest(DraftRegionInput):
     op: Literal["erase"]
 
 
+class ImageClassRequest(Input):
+    revision: Annotated[int, Field(ge=0)]
+    previous: str | None
+    label_id: str
+
+
+
 class DraftPatchRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     revision: Annotated[int, Field(ge=0)]
-    class_code: Annotated[str, Field(min_length=1)] | None = None
     geometry: Polygon | DraftGesture | None = None
     confidence: Literal["high", "medium", "low"] | None = None
     deleted: bool | None = None
@@ -400,6 +405,7 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
 
     @router.post("/datasets/{identifier}/annotations/scheme-preview")
     def preview_scheme(identifier: UUID, request: SchemePreview):
+        from spectrumagent.annotation import scheme_preview
         return scheme_preview.preview(sessions, identifier, request)
 
     # TASK-16：UI 入口已移除，保留供审计与未来复用；TASK-15 不走此路径（它读 exports/ 下的 JSON）。
@@ -467,19 +473,25 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
             sessions._require_segments(state)
             yield state
 
-    def working_view(identifier, *, with_overlay=True, snapshot=None):
+    def working_view(identifier, *, with_overlay=True):
         lease = engine.resources.lease(identifier, required=False, restore=False) if engine.resources else nullcontext()
         with lease, sessions._lock:
             state = sessions._state(identifier)
             with connect_database(store.database) as db:
+                from spectrumagent.annotation.image_class import inspect
+                from spectrumagent.annotation.review import latest
                 project_id = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (str(identifier),)).fetchone()[0]
-            context = {"project_id": project_id, "queue": deepcopy(state.candidates)}
-            if with_overlay:
-                context['draft_revision'] = state.revision
+                target = inspect(db, identifier)
+                job = latest(db, identifier)
+                if job and job.get('image_label_id') and not target['read_only']:
+                    target['label_id'] = job['image_label_id']
+            context = {"project_id": project_id, "queue": deepcopy(state.candidates), "image_class": target}
+            context['draft_revision'] = state.revision
             sam = getattr(sessions, 'sam_engine', None)
             if sam is not None:
                 context['queue'].extend(sam.pending(identifier, state.revision))
-            working = snapshot if snapshot is not None else sessions._working_snapshot(identifier, state=state, copy_map=False)
+            # The queue, palette, revision and pixel statistics must describe one state.
+            working = sessions._working_snapshot(identifier, state=state, copy_map=False)
             if sam is not None and any(item.get('method') == 'sam' for item in context['queue']):
                 # Pixel union, never a sum of overlapping alternative-mask areas.
                 from spectrumagent.annotation.raster import decode_rle
@@ -614,28 +626,32 @@ def make_router(store: LabelStore, engine: SuperpixelEngine, sessions: SessionSt
     def regions(identifier: UUID, request: AnnotationRegionRequest):
         lease = current_segmentation(identifier) if isinstance(request.geometry, SuperpixelGeometry) else (
             engine.resources.lease(identifier, required=False, restore=False) if engine.resources else nullcontext())
-        with lease:
+        with lease as leased, sessions._lock:
             engine.registry.readable(identifier, raw=False)
             if isinstance(request.geometry, EraserGeometry):
                 if request.action != 'erase' or request.label_id is not None:
                     raise DataError('INVALID_REGION_ACTION', '橡皮笔迹仅用于擦除')
-                with sessions._lock:
-                    revision = request.geometry.revision
-                    state = sessions._state(identifier, pending_revision=revision)
-                    mask = erase_mask(request.geometry.erase_runs, state.label_map.shape)
-                    if not (state.label_map[mask] != -1).any():
-                        raise DataError('AUTO_EMPTY', '笔迹没有碰到标注')
-                    snapshot = sessions.edit(identifier, mask, action='erase', expected_revision=revision,
-                                             geometry=request.geometry.model_dump())
-                    return working_view(identifier, with_overlay=False, snapshot=snapshot)
-            state = sessions._state(identifier)
-            snapshot = sessions.edit(identifier, geometry_mask(state, request.geometry),
-                                     action=request.action, label_id=request.label_id, geometry=request.geometry.model_dump())
-            return working_view(identifier, with_overlay=False, snapshot=snapshot)
+                revision = request.geometry.revision
+                state = sessions._state(identifier, pending_revision=revision)
+                mask = erase_mask(request.geometry.erase_runs, state.label_map.shape)
+                if not (state.label_map[mask] != -1).any():
+                    raise DataError('AUTO_EMPTY', '笔迹没有碰到标注')
+            else:
+                state = leased if isinstance(request.geometry, SuperpixelGeometry) else sessions._state(identifier)
+                mask = geometry_mask(state, request.geometry)
+                revision = state.revision
+            sessions.edit(identifier, mask, action=request.action, label_id=request.label_id,
+                          expected_revision=revision, geometry=request.geometry.model_dump(), return_snapshot=False)
+            return working_view(identifier, with_overlay=False)
+
+    @router.post("/datasets/{identifier}/annotations/image-class")
+    def image_class(identifier: UUID, request: ImageClassRequest):
+        sessions.reclassify(identifier, request.revision, request.label_id, request.previous, return_snapshot=False)
+        return working_view(identifier)
 
     @router.post("/datasets/{identifier}/annotations/undo")
     def undo(identifier: UUID):
-        sessions.undo(identifier)
+        sessions.undo(identifier, return_snapshot=False)
         return working_view(identifier)
 
     @router.get("/datasets/{identifier}/annotations/working")

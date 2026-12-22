@@ -41,7 +41,7 @@ POLICY = """根据当前会话摘要和本轮用户原话选择一个工具。�
 """
 
 
-def brief(service,sid,state,memory,task):
+def brief(service,sid,state,memory):
     """Shared UI/model facts. No source paths, handles, credentials or member lists."""
     from spectrumagent.experiments.session_state import _intake
     with connect_database(service.database) as db:
@@ -53,22 +53,37 @@ def brief(service,sid,state,memory,task):
         if not scope:
             return None
         intake = _intake(db,sid,project) if scope[0]=='global' else None
-        imported = intake.imported_count if intake and intake.stage=='imported' else 0
-        saved = intake.ready_count if imported else 0
-        mapped = bool(imported and db.execute("""SELECT 1 FROM folder_mapping m JOIN folder_batch b
-            ON b.id=m.batch_id WHERE b.project_id=? AND m.intake_id=? AND b.undone IS NULL LIMIT 1""",
-            (project,intake.intake_id)).fetchone())
-        labels = db.execute("""SELECT name,count(*) OVER () FROM label WHERE project_id=?
-            AND deleted_at IS NULL AND is_background=0 ORDER BY sort_order,id LIMIT 8""",(project,)).fetchall()
-        approved = db.execute("""SELECT 1 FROM annotation_reference_usage u WHERE u.project_id=?
-            AND u.purpose='reference' AND u.allowed=1 AND (?='global' OR EXISTS (
-            SELECT 1 FROM agent_session_member a WHERE a.session_id=? AND a.cube_id=u.cube_id)) LIMIT 1""",
-            (project,scope[0],sid)).fetchone()
-    pending = state.current()
-    return dict(stage=intake.stage if intake else scope[0],imported=imported,saved=saved,
+        task = None
+        if getattr(service, 'preparation', None):
+            from spectrumagent.annotation.progress import owned_progress_in
+            task = owned_progress_in(db, sid)
+        base = brief_in(db, sid, project, scope[0], intake)
+    return present_brief(base, state, memory, task)
+
+
+def brief_in(db, sid, project, scope, intake):
+    if scope != 'global':
+        intake = None
+    imported = intake.imported_count if intake and intake.stage=='imported' else 0
+    saved = intake.ready_count if imported else 0
+    mapped = bool(imported and db.execute("""SELECT 1 FROM folder_mapping m JOIN folder_batch b
+        ON b.id=m.batch_id WHERE b.project_id=? AND m.intake_id=? AND b.undone IS NULL LIMIT 1""",
+        (project,intake.intake_id)).fetchone())
+    labels = db.execute("""SELECT name,count(*) OVER () FROM label WHERE project_id=?
+        AND deleted_at IS NULL AND is_background=0 ORDER BY sort_order,id LIMIT 8""",(project,)).fetchall()
+    approved = db.execute("""SELECT 1 FROM annotation_reference_usage u WHERE u.project_id=?
+        AND u.purpose='reference' AND u.allowed=1 AND (?='global' OR EXISTS (
+        SELECT 1 FROM agent_session_member a WHERE a.session_id=? AND a.cube_id=u.cube_id)) LIMIT 1""",
+        (project,scope,sid)).fetchone()
+    return dict(stage=intake.stage if intake else scope,imported=imported,saved=saved,
                 remaining=max(0,imported-saved),label_count=labels[0][1] if labels else 0,
                 labels=[clean(r[0])[:40] for r in labels],mapping_record=mapped,
-                reference_authorized=bool(approved),round_selected=bool(state.chosen_round),
+                reference_authorized=bool(approved))
+
+
+def present_brief(base, state, memory, task):
+    pending = state.current()
+    return dict(base, round_selected=bool(state.chosen_round),
                 selected=(memory.get('annotation_chosen') or {}).get('total_count'),
                 browsed=(memory.get('annotation_selection') or {}).get('total_count'),
                 expired=bool(memory.get('annotation_scope_expired')),
@@ -80,8 +95,7 @@ def brief(service,sid,state,memory,task):
 
 def hints(turn):
     state = turn.state
-    task = automatic.progress(turn.service,turn.sid) if getattr(turn.service,'preparation',None) else None
-    facts = brief(turn.service,turn.sid,state,turn.memory,task)
+    facts = brief(turn.service,turn.sid,state,turn.memory)
     if not facts:
         raise projects.denied()
     # Only a recent guidance reply can supply conversational context. Never
@@ -189,17 +203,26 @@ def offline(turn):
 def canvas_requested(text):
     # Only constrain handoff to the old canvas. This does not select a plan or
     # authorize an edit. The original request still has to pass the usual checks.
-    from .authorization import unquoted
-    return bool(re.search(r'人工|手动|手工|点选|画布|工作台|选区|候选|笔画|绘制|涂抹|擦除|超像素|扩散|'
+    from .authorization import annotation_text, canvas_requested as direct_canvas
+    return direct_canvas(text) or bool(re.search(r'人工|手动|手工|点选|工作台|候选|笔画|绘制|涂抹|擦除|'
                           r'核查|保存|撤销|改类|单图|逐张|当前图|这张|第.{1,5}张|(?<![a-z0-9])D\d+(?![a-z0-9])',
-                          unquoted(text),re.I))
+                          annotation_text(text),re.I))
 
 
 def plan_or_delegate(machine,content,delegate):
     """The general agent gets the original user turn, never model-generated text or arguments."""
-    from .authorization import annotation_mode
+    from .authorization import annotation_mode, annotation_text, operations, canvas_requested as direct_canvas
     from .data_intake import IMPORT_REQUEST, PATHS
     text = content.strip()
+    direct = annotation_text(text)
+    if (operations(text) and (direct_canvas(text) or re.search(r'接受候选|拒绝候选|保存标注|撤销标注|删除区域|擦除|标为不确定',direct))
+            and not re.search(r'自动标注|自动分割|批量|提纯|映射|参考轮次|整批|剩余图片',direct)):
+        machine.tools.annotation_delegate = 'canvas'
+        try:
+            yield from delegate()
+        finally:
+            machine.tools.annotation_delegate = None
+        return
     if (not text or PATHS.search(text) or IMPORT_REQUEST.search(text) or annotation_mode(text)
             or machine.tools.service.active_session!=machine.session_id):
         yield from delegate()

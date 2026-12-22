@@ -11,14 +11,15 @@ from pydantic import Field
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.annotation import automatic_preflight as preflight
-from spectrumagent.annotation import folders, material_check, references, schemes
+from spectrumagent.annotation import folders, class_binding, references, schemes
 from spectrumagent.annotation.automatic import AutoStart
 from spectrumagent.annotation.engines.sam import SamView
 from spectrumagent.annotation.preparation import ACTIVE, PrepareStart
 from spectrumagent.data import DataError
 from . import reference_dialogue
 from .annotation_dialogue import LOCK, Review, completed, scope_ref, session_state
-from .annotation_selection import invalid, read_rows, resolve_selection, same_selection
+from .annotation_selection import invalid, read_rows, resolve_selection, same_selection, selected_range
+from .authorization import annotation_text, explicit_scope, current_image, QUESTION, DENY
 from .annotation_status import _directories, _names
 from .mapping_dialogue import mentioned
 from .mapping_tools import clean
@@ -34,11 +35,11 @@ class PlanIntent(ToolInput):
     exclude: str | None = Field(default=None,max_length=512)
     source: Literal['auto','expected','directory','manual'] | None = None
     method: Literal['sam','interior','samples','brush','preset','previous'] | None = None
-    material: Literal['off','check','auto'] | None = None
+    image_class: str | None = Field(default=None, min_length=1, max_length=100)
     use_reference: bool | None = None
     single: bool | None = None
     radius: int | None = Field(default=None,ge=0,le=10)
-    density: Literal[8,16] | None = None
+    density: Literal[8,16,24] | None = None
     minimum: int | None = Field(default=None,ge=4,le=10000)
     question: str = Field(default='',max_length=150)
 
@@ -59,34 +60,39 @@ SHORT = {
     '自动标注当前页':dict(scope='page'),'自动标注全部匹配结果':dict(scope='matches'),
     '自动标注当前图片':dict(scope='current'),'自动标注整个项目':dict(scope='project'),
     '自动标注当前导入批次':dict(operation='start',scope='intake'),'有哪些自动标注方案':dict(operation='capabilities'),
-    '使用 SAM 自动分割':dict(method='sam'),'只生成轮廓，暂时不赋类':dict(source='manual',material='off',use_reference=False,method='sam'),
-    '仅生成待核查轮廓':dict(source='manual',material='off',use_reference=False,method='sam'),
-    '开启材质核对':dict(material='check'),'关闭材质核对':dict(material='off'),
+    '使用 SAM 自动分割':dict(method='sam'), '使用已确认的图片类别':dict(source='expected'),
     '使用刚才的参考轮次':dict(use_reference=True),'使用刚才的参考轮次开始标注':dict(use_reference=True),
     '不使用参考样本':dict(use_reference=False),'每张图只有一个主体':dict(single=True),
     '每张图片只有一个主要物体':dict(single=True),'一张图可能有多个物体':dict(single=False),
     '使用内部取样提纯':dict(method='interior'),'使用人工参考样本提纯':dict(method='samples',use_reference=True),
     '恢复默认设置':dict(operation='defaults'),'调整自动标注方案':dict(operation='adjust'),
     '保留原来的轮廓':dict(operation='verify'),'重新核验本次自动标注结果':dict(operation='verify',scope='task'),
-    '重新分割已选图片':dict(operation='resegment',source='manual',method='sam',single=False,material='off',use_reference=False),
+    '重新分割已选图片':dict(operation='resegment',method='sam',single=False,use_reference=False),
 }
 TASK = {'查看当前任务':'progress','查看任务进度':'progress','现在处理到哪里了':'progress','还有多少张':'progress',
         '自动标注完成了吗':'progress','哪些图片失败了':'errors','为什么失败':'errors','查看失败原因':'errors',
         '有多少张没有检测到目标':'empty','查看本次自动标注结果':'results','重试失败项':'retry_failed',
         '重新处理未检出图片':'retry_empty','重新处理没有检测到目标的图片':'retry_empty','继续未尝试图片':'resume'}
-DEFAULTS = dict(operation='start',source='auto',method='sam',material='auto',use_reference=False,
+DEFAULTS = dict(operation='start',source='auto',method='sam',use_reference=False,
                 single=False,radius=1,density=8,minimum=16)
 PROMPT = """自动标注用 automatic.plan 预览，automatic.task 查询结果或重试预览。任务和计划均不能直接执行。
 只改用户明确提到的字段。scope 默认为 keep；所有匹配用 matches，当前页 page，已选 chosen，当前批次 intake。
 部分图片必须列举 images 的原文名称或 D 编号，指定目录使用 directory，临时排除使用 exclude；类别完整列在 categories。
-只复用原轮廓或重新光谱核对用 verify，明确重新分割用 resegment，提纯方式 method 是 interior 或 samples。
-开启材质核对用 material=check，用户独立性声明永远不能代填。每图一个物体 single=true，边缘内缩 radius 0..10。
+每图一个类别，允许多个物体。categories 仅筛选范围。用户明确指定整批图片的同一类别才可将其原名填入 image_class。
+只复用轮廓用 verify，明确重新分割用 resegment。参考仅用于轮廓提纯，用户独立性声明永远不能代填。单物体 single=true，边缘内缩 radius 0..10。
 任务重试必须区分失败、未检出、未尝试，指定成员用 retry_members。停止只能提示用户明确说停止当前自动标注。
 仅输入中明确提出的目标或变更可用于预览。有歧义用 clarify。"""
 
 
+TASK_CONTROL = re.compile(r'(重试失败项|重新处理未检出图片|继续未尝试图片|重新核验本次自动标注结果) #([a-f0-9]{32})')
+
+
 def offline_choice(turn):
     text = turn.text.strip(' 。？！!?')
+    if control := TASK_CONTROL.fullmatch(text):
+        text = control[1]
+    if match := re.fullmatch(r'(?:自动标注[，, ]*)?(?:整图|全部图片|整批)(?:类别为|标为|设为|指定为)\s*([^、，,。]+)',text):
+        return 'automatic.plan',dict(source='manual',image_class=match[1].strip())
     if text in TASK:
         return 'automatic.task',dict(action=TASK[text])
     if text in SHORT:
@@ -97,10 +103,8 @@ def offline_choice(turn):
         return 'automatic.plan',dict(categories=[s.strip() for s in re.split(r'和|及|、|,|，',text[3:])])
     if text=='边缘处理得干净一点':
         return 'automatic.plan',dict(radius=min(10,(turn.state.auto_draft or {}).get('config',DEFAULTS)['radius']+1))
-    if text in ('重新核验这些图片','使用新的参考轮次重新核对','使用原来的轮廓重新判断材质','不重新分割，只重新检查光谱'):
-        return 'automatic.plan',dict(operation='verify',material='check',use_reference=True)
-    if re.fullmatch('我?补充了.{1,36}样本，?重新检查一下',text):
-        return 'automatic.plan',dict(operation='verify',material='check',use_reference=True)
+    if text in ('重新核验这些图片','使用新的参考轮次重新核对','不重新分割，只重新检查光谱'):
+        return 'automatic.plan',dict(operation='verify')
     if text in ('下一页','上一页') and turn.state.view.get('tool')=='automatic.task':
         if (progress(turn.service,turn.sid) or {}).get('job_ref')!=turn.state.view.get('job_ref'):
             raise invalid('任务已变化，请重新查询。')
@@ -113,6 +117,10 @@ def progress(service,sid,*,request_id=None):
     service.require_active(sid)
     epoch = service.annotation_epoch
     row = service.preparation.read(None,owner=sid,request_id=request_id)
+    return present_progress(service, sid, epoch, row)
+
+
+def present_progress(service, sid, epoch, row):
     if row:
         state = service.annotation_dialogue.get(sid) or session_state(service,sid)
         control = state.control
@@ -123,7 +131,7 @@ def progress(service,sid,*,request_id=None):
             service.require_active(sid,epoch)
             if not state.control or state.control[0]!=row['job_ref']:
                 state.control = (row['job_ref'],uuid4().hex)
-            row['control_ref'] = state.control[1]
+            return dict(row, control_ref=state.control[1])
     return row
 
 
@@ -180,7 +188,11 @@ def resolve_root(turn,db,args,draft):
     memory = turn.memory
     chosen = memory.get('annotation_chosen')
     browse = memory.get('annotation_selection')
-    text = turn.text
+    text = annotation_text(turn.text)
+    requested_scope = explicit_scope(text)
+    if requested_scope and scope not in ('keep',requested_scope):
+        raise invalid('指定的图片与方案范围不一致，请明确选择当前图片、当前页或已选范围。')
+    scope = requested_scope or scope
     if re.search('这几张|这些图|这些数据|刚才那些',text) and scope not in ('page','matches') and not args.images:
         if not chosen or browse and browse['selection_ref']!=chosen['selection_ref'] and not browse.get('choice'):
             raise invalid('请明确选择当前页、全部匹配结果或刚才已选范围。')
@@ -190,7 +202,7 @@ def resolve_root(turn,db,args,draft):
         if chosen and chosen['selection_ref']!=draft['selection']:
             scope='chosen'
         else:
-            return resolve_selection(db,store,sid,draft['root'],check=turn.check)
+            return resolve_selection(db,store,sid,draft['selection'],check=turn.check)
     if scope=='keep':
         if chosen:
             scope='chosen'
@@ -203,16 +215,13 @@ def resolve_root(turn,db,args,draft):
     if scope=='chosen':
         if not chosen or memory.get('annotation_scope_expired'):
             raise invalid('请先明确选择当前页、全部匹配结果或指定图片。')
-        return resolve_selection(db,store,sid,chosen['selection_ref'],check=turn.check)
+        return selected_range(db,service,sid,memory,scope,turn.check)
     parent = None
     if scope in ('page','matches'):
-        if not browse or not re.search('本页|当前页|这页' if scope=='page' else '全部匹配|所有匹配|全部结果|所有结果',text):
+        if requested_scope != scope:
             raise invalid('请先查询并指定当前页或全部匹配。')
-        parent,rows = resolve_selection(db,store,sid,browse['selection_ref'],require_choice=False,check=turn.check)
+        parent,rows = selected_range(db,service,sid,memory,scope,turn.check)
         origin = parent.origin
-        if scope=='page':
-            ids = {c for c,_ in parent.page_members}
-            rows = [r for r in rows if r['cube_id'] in ids]
     else:
         requested = None
         kind = 'session' if turn.machine.tools.work else 'project'
@@ -224,9 +233,10 @@ def resolve_root(turn,db,args,draft):
                 raise invalid('请在任务结束后重新核验。')
             requested = [r['cube_id'] for r in job['items'] if r['status']=='ready']
         elif scope=='current':
-            if not memory.get('selected_cube_id') or not re.search('当前图|当前这张|这张图|本图',text):
+            current = current_image(turn.machine.tools.annotation_workspace,memory)
+            if not current or requested_scope != 'current':
                 raise invalid('请先在工作台指定当前图片。')
-            requested = [memory['selected_cube_id']]
+            requested = [current]
         elif scope=='project':
             if not re.search('当前项目|整个项目|全项目|项目中|项目内|本项目',text) or turn.machine.tools.work:
                 raise invalid('请明确说明是否处理当前项目内的图片。')
@@ -297,7 +307,7 @@ def configuration(turn,args,draft):
     config = deepcopy(draft['config'] if draft and args.operation!='defaults' else DEFAULTS)
     if args.operation in ('start','verify','resegment'):
         config['operation'] = args.operation
-    for key in ('source','method','single','material','radius','density','minimum','use_reference'):
+    for key in ('source','method','single','radius','density','minimum','use_reference'):
         value = getattr(args,key)
         if value is not None:
             config[key] = value
@@ -317,23 +327,26 @@ def configuration(turn,args,draft):
         config['use_reference']=True
     if args.use_reference is False and config['method']=='samples' and args.method is None:
         config['method']='sam'
-    if args.source=='manual' and args.material is None:
-        config.update(material='off',use_reference=False)
-    if args.material=='check' and config['source']=='manual':
-        config['source']='auto'
+    if args.image_class:
+        if args.image_class not in turn.text or args.source not in ('manual',None):
+            raise invalid('请明确指定整批图片使用的一个类别。')
+        config.update(source='manual', image_class=args.image_class)
+    elif args.source and args.source!='manual':
+        config.pop('image_class',None)
+        config.pop('image_label_id',None)
+    if config['source']=='manual' and not config.get('image_class'):
+        raise invalid('请先指定图片类别，例如“整批标为 PP”。')
     if config['operation']=='verify' and config['method'] in ('previous','preset'):
         raise invalid('只重新核验需要原始 SAM 轮廓，无法更换为指数分割。')
     if config['operation']=='resegment':
         if not re.search('重新分割|重新生成轮廓',turn.text) or re.search('不.*分割|保留.*轮廓',turn.text):
             raise invalid('需要明确说明重新分割，并单独确认。')
-        if config['use_reference'] or config['method']!='sam' or config['material']=='check' or config['single']:
+        if config['use_reference'] or config['method']!='sam' or config['single']:
             raise invalid('重新分割只能单独生成普通轮廓，请明确回复“重新分割已选图片”。')
-    if args.material=='check' and args.use_reference is None:
-        config['use_reference']=bool(turn.state.chosen_round)
-    if config['material']=='off' and config['method']!='samples' and args.use_reference is not True:
-        config['use_reference']=False
-    if config['use_reference'] and config['material']=='off' and config['method']!='samples':
-        raise invalid('已关闭材质核对。请先开启核对，或选择人工前景参考提纯。')
+    if config['use_reference'] and not args.method:
+        config['method']='samples'
+    if config['use_reference'] and config['method']!='samples':
+        raise invalid('仅人工参考样本提纯使用参考轮次。')
     return config
 
 
@@ -386,7 +399,19 @@ def build(turn,db,config,rows,request_id,*,reference=None):
         folder_batch = config['folder_batch'] = batches[0][0]
         mode = folders.SPECTRAL
     resegment = config['operation']=='resegment'
-    plan = schemes.template('manual') if resegment else scheme_for(config)
+    if config['source']=='manual':
+        matches = [r[0] for r in db.execute(
+            'SELECT id,code,name FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0',(project,))
+            if config['image_class'] in (r[1],r[2])]
+        if len(matches)!=1 or config.get('image_label_id',matches[0])!=matches[0]:
+            raise invalid('请指定当前项目中唯一的前景类别名称或编码。')
+        config['image_label_id'] = matches[0]
+        mode = None
+        if config['method']!='sam' or config['single']:
+            raise invalid('手动整批指定类别使用普通 SAM 分割，请先选择普通分割。')
+    if resegment:
+        mode,folder_batch = None,None
+    plan = schemes.template('manual') if mode is None else scheme_for(config)
     bindings = dict(db.execute('SELECT cube_id,content_hash FROM agent_session_member WHERE session_id=?',
                                (turn.sid,))) if turn.machine.tools.work else None
     report = preflight.collect(prep,db,rows,config,plan,turn.check,views=turn.views,bindings=bindings)
@@ -403,23 +428,24 @@ def build(turn,db,config,rows,request_id,*,reference=None):
             raise invalid('原任务包含不同主体设置，请分别选择图片，或明确本次使用单主体还是多主体。')
         config['single'] = first['prior_single']
     token = reference['reference_id'] if reference else None
-    policy = config['material']
-    if policy=='auto':
-        checked = {}
-        bases = [m for cube in ids if (m:=material_check.mapping(db,cube,checked))]
-        policy = 'check' if (reference or bases and all(m.get('material_basis') for m in bases)) else 'off'
-    if reference and policy=='check' and reference['qualification']['material']:
-        policy = 'independent'
-    if resegment:
-        mode,policy,folder_batch = None,None,None
     request = PrepareStart(request_id=request_id,method='sam',cube_ids=ids,mode=mode,folder_batch=folder_batch,
-        material_check=policy,single_object=config['single'],scheme=None if resegment else plan,
+        single_object=config['single'],scheme=None if resegment else plan,
         sam=AutoStart(revision=0,view=SamView.model_validate(first['view']),edge_trim_radius=first['radius'],
+                      image_label_id=config.get('image_label_id'),
                       points_per_side=first['density'],min_pixels=first['minimum'],reference_id=token,resegment=resegment))
     if mode and (reference or not config['use_reference']):
         library = references.load(db,token) if token else None
-        material_check.scope(db,ids,mode,folder_batch,library,schemes.purification(plan),policy)
+        class_binding.scope(db,ids,mode,folder_batch,library,schemes.purification(plan))
     return report,request
+
+
+def replace_preview(turn):
+    with LOCK:
+        turn.check()
+        if turn.state.current() is not turn.before or turn.before and turn.before.kind!='automatic':
+            raise invalid('当前方案已经改变，请核对最新卡片。')
+        if turn.before:
+            turn.state.pending = turn.state.card = turn.before = None
 
 
 def preview(turn,args):
@@ -429,7 +455,15 @@ def preview(turn,args):
             '可选普通轮廓、内部取样、人工前景提纯、已校准指数方案。目标笔画在工作台绘制。支持单主体和多物体。')
     if args.operation=='clarify':
         raise invalid(clean(args.question) or '请说明本次范围或需要调整的设置。')
-    text = turn.text
+    text = annotation_text(turn.text)
+    instruction = re.sub(r'(?:不要|不用|暂不|先不|别|不)保存(?:标注)?','',text)
+    if not instruction.strip(' ，,。') or re.search(QUESTION+r'|不要|不用|禁止|暂不|先不|别再|取消|仅查看|只查看|不想|不做|不执行',instruction):
+        raise invalid('未更改自动标注方案，请明确本次要预览的动作和范围。')
+    named = explicit_scope(text)
+    if named and args.scope=='keep':
+        args = args.model_copy(update={'scope':named})
+    if args.operation=='resegment' and not re.search('重新分割|重新生成轮廓',text):
+        raise invalid('重新分割需要本轮明确提出，并在预览后确认。')
     if re.search('只处理|仅处理|只标注|只对|指定图片|前.{1,5}张|第.{1,5}张',text) and (
             not args.images and not args.categories and not args.directory
             and not re.search('这个文件夹|这个目录|这几张|这些图|刚才选择|已选|当前页|本页|当前图|全部匹配|剩余',text)):
@@ -440,13 +474,8 @@ def preview(turn,args):
         raise invalid('请明确要暂时排除的唯一目录。')
     if re.search('不重新分割|只重新(?:检查|核对|核验)|只核验|原来.*轮廓|重新核验|重新核对|重新检查.*光谱|补充.*重新检查',text):
         args = args.model_copy(update={'operation':'verify'})
-    if re.search('(?:开启|打开|启用|进行|需要|要求|执行).{0,4}材质核对',text) and not re.search('不|关闭|禁用',text):
-        args = args.model_copy(update={'material':'check'})
-    if args.operation=='verify' and re.search('核验|核对|检查|判断材质',text) and not re.search('关闭|不核对|仅生成',text):
-        args = args.model_copy(update=dict(material='check',use_reference=True))
-    if args.operation=='verify' and not turn.state.chosen_round and re.search('补充|新.*参考',text):
-        args = args.model_copy(update=dict(material='check',use_reference=True))
     draft = turn.state.auto_draft
+    replace_preview(turn)
     config = configuration(turn,args,draft)
     if args.method:
         config['explicit_method']=True
@@ -474,13 +503,6 @@ def preview(turn,args):
         if args.images or args.scope in ('page','matches','current','task'):
             desc += ' · '+{'page':'当前页','matches':'全部匹配','current':'当前图片','task':'本次已生成候选'}.get(args.scope,'指定图片')
         # Infer the refinement only from an actually selected local round.
-        if config['use_reference'] and turn.state.chosen_round and not config.get('explicit_method'):
-            try:
-                data = references.load(db,turn.state.chosen_round['token'])
-                config['method']='samples' if references.qualification(data)['purification'] else 'sam'
-            except DataError:
-                # Still compute the actual range for choosing a replacement.
-                config['method']='sam'
         desc = desc[:180]
         turn.views = dict((draft or {}).get('views',{}))
         if config['method']=='brush':
@@ -516,39 +538,29 @@ def preview(turn,args):
         with connect_database(turn.service.database) as db:
             db.execute('BEGIN')
             request.sam.reference_id = reference['reference_id']
-            if request.material_check!='off' or config['material']=='auto':
-                request.material_check='independent' if reference['qualification']['material'] else 'check'
             library = references.load(db,request.sam.reference_id)
             try:
-                material_check.scope(db,list(members),request.mode,request.folder_batch,library,
-                                     schemes.purification(request.scheme),request.material_check)
+                class_binding.scope(db,list(members),request.mode,request.folder_batch,library,
+                                     schemes.purification(request.scheme))
             except DataError as exc:
                 blocked = clean(exc.payload.detail)
-    if not blocked and config['material']=='check' and (not reference or not reference['qualification']['material']):
-        blocked = (reference['qualification']['material_reason'] if reference else '尚未选择适用的独立参考轮次')
-    if not blocked and reference and not reference['qualification']['material'] and config['method']!='samples':
-        blocked = reference['qualification']['material_reason'] or '本轮参考不能独立核验材质'
-    independent = request.material_check=='independent'
+    if reference and not reference['qualification']['purification']:
+        blocked = '参考轮次不适用于轮廓提纯'
+    independent = bool(request.sam.reference_id)
     label = {'verify':'仅复用原始轮廓重新核验','start':'自动标注','resegment':'重新分割'}[config['operation']]
-    material = {'check':'仅保留未核验结果','independent':'待确认实物独立性','off':'关闭，结果未核验',None:'仅生成轮廓'}[request.material_check]
     note = (f"{desc}，请求 {len(rows)} 张，可执行 {len(members)} 张，跳过 {len(rows)-len(members)} 张。"
             f"复用原始轮廓 {report['reused']} 张，重新计算 {len(members)-report['reused']} 张。"
-            f"材质核对{material}。")
+            "同一图内的所有物体使用同一类别。")
     if report['missing']:
         note += f"其中 {report['missing']} 张需单独确认重新分割，本次保留原结果。"
     if blocked:
-        note += ' 暂不能开始。'+blocked+'。请选择参考轮次或明确选择仅生成待核查轮廓。'
-    contours_only = not reference and not request.folder_batch and report['unmapped']==len(members)
-    if contours_only:
-        note += ' 本次没有单一预期类别，也未绑定参考轮次。仅生成待核查轮廓，类别需人工指定。'
-    elif not reference:
-        note += ' 没有绑定参考轮次，无法独立核对材质。'
+        note += ' 暂不能开始。'+blocked+'。请更换参考轮次或选择普通 SAM 分割。'
     details = [request.scheme['name'] if request.scheme else 'SAM 重新分割',
         '每图一个主体' if config['single'] else '允许多个物体',
         {'samples':'人工前景提纯','interior':'内部取样提纯'}.get(config['method'],'使用方案原有边缘处理'),
         f"边缘内缩 {config['radius']} px，最小区域 {config['minimum']} px，搜索密度 {config['density']}（已有轮廓沿用原视图和密度）",
-        ('已确认目录关联' if request.folder_batch else '仅生成轮廓，暂不赋类' if contours_only or config['source']=='manual' or not request.mode else
-         f"使用现有预期类别，{report['unmapped']} 张无单一预期，需人工核对")]
+        ('已确认目录关联' if request.folder_batch else '整批图片类别为 '+clean(config['image_class'])
+         if config.get('image_class') else '使用每张图片已确认的唯一类别')]
     if schemes.uses_index(request.scheme):
         details[3] = '使用方案自带的指数、阈值与区域筛选参数，不执行 SAM 搜索。'
     elif config['operation']=='verify':
@@ -563,12 +575,12 @@ def preview(turn,args):
         details.append(f"{reference_dialogue.round_number(reference['reference_id'])} · {q['examples']} 个区域，"
                        f"{reference['objects']} 件实物。"+reference_dialogue.qualification(q))
     review = Review('automatic',dict(project=project,epoch=turn.epoch,boot=turn.service.boot_id,
-        root=root.ref,selection=actual.ref,config=config,request=request,reference=reference,
+        root=root.ref,selection=actual.ref,config=deepcopy(config),request=request,reference=reference,
         report=report,blocked=blocked,independent=independent,declared=False),
         dict(title=label+'方案',note=note,lines=details,issues=skips,total=len(members),workbench=workbench,
              independent=independent,blocked=bool(blocked),operation=config['operation']))
     publish(turn,review)
-    return dict(stage='preview',kind='automatic',total=len(members),skipped=len(rows)-len(members),
+    return dict(stage='blocked' if blocked else 'preview',kind='automatic',total=len(members),skipped=len(rows)-len(members),
                 review_ref=review.ref,message=note+('' if blocked else ' 请核对方案后确认。'))
 
 
@@ -588,11 +600,15 @@ STATUS = dict(queued='已提交，等待执行',running='正在处理',canceling
 
 
 def summary(p):
-    return dict(stage=p['status'],kind='automatic',receipt_ref=p['job_ref'],total=p['total'],
+    stage = p['status']
+    label = STATUS[stage]
+    if stage=='completed' and p['failed']:
+        stage,label = ('failed','全部失败') if p['failed']==p['total'] else ('partial','部分失败')
+    return dict(stage=stage,kind='automatic',receipt_ref=p['job_ref'],total=p['total'],
         ready=p['ready'],failed=p['failed'],empty=p['empty'],
-        message=f"{p['scheme']}，{STATUS[p['status']]}。本次完成 {p['done']}/{p['attempt']} 张，"
-                f"原批次 {p['total']} 张，已生成候选 {p['ready']} 张，未检出 {p['empty']} 张，"
-                f"失败 {p['failed']} 张，待处理或未尝试 {p['pending']} 张。候选仍需人工核查。")
+        message=f"{p['scheme']}，{label}。本次完成 {p['done']}/{p['attempt']} 张，"
+                f"原批次 {p['total']} 张，准备就绪 {p['ready']} 张，未检出 {p['empty']} 张，"
+                f"失败 {p['failed']} 张，待处理或未尝试 {p['pending']} 张。新候选仍需人工核查并显式保存。")
 
 
 def retry_snapshot(turn,job,ids):
@@ -611,10 +627,10 @@ def retry_snapshot(turn,job,ids):
                 raise invalid('参考目标或来源范围已变化。')
             references.check_permissions(db,library,req['cube_ids'])
             references.check_band_versions(db,library)
-        if job.get('material_version'):
-            inputs = material_check.scope(db,req['cube_ids'],req['mode'],req.get('folder_batch'),
-                library,schemes.purification(job['scheme']),req['material_check'])
-            if any(inputs[r['cube_id']]!=r['material_input'] for r in job['items']):
+        if job.get('binding_version'):
+            inputs = class_binding.scope(db,req['cube_ids'],req['mode'],req.get('folder_batch'),
+                library,schemes.purification(job['scheme']))
+            if any(inputs[r['cube_id']]!=r['binding_input'] for r in job['items']):
                 raise invalid('原映射、波段或测量条件已变化。')
         verified,proof,checked = {},{},{}
         weights = prep.automatic._weights() if not schemes.uses_index(job['scheme']) else None
@@ -669,30 +685,50 @@ def task(turn,args):
             db.execute('BEGIN')
             _,rows = read_rows(db,turn.sid,kind='session' if turn.machine.tools.work else 'project',
                                requested=job['request']['cube_ids'],check=turn.check)
-        risks = Counter(r['risk'] for r in rows)
-        result['message'] += (f" 当前总览疑似错放 {risks['conflict']} 张，多材质 {risks['mixed']} 张，"
-            f"未核验 {risks['unverified']} 张，已核验 {risks['verified']} 张，"
-            f"需核查 {sum(bool(r['needs_review']) for r in rows)} 张，"
+        result['message'] += (f" 当前总览需核查 {sum(bool(r['needs_review']) for r in rows)} 张，"
             f"有草稿变更 {sum(bool(r['dirty']) for r in rows)} 张，"
             f"已有正式版本 {sum(bool(r['has_saved_version']) for r in rows)} 张。")
         return result
+    text = annotation_text(turn.text)
+    if re.search(QUESTION+'|'+DENY,text) or not re.search('重试|重新处理|继续|恢复|再试',text):
+        raise invalid('请明确要重试的成员或失败、未检出、未尝试范围。')
+    if not args.images and re.search(r'第.{1,5}张|前.{1,5}张|后.{1,5}张|指定|部分|排除|目录|文件夹',text):
+        raise invalid('请使用原任务中的图片编号明确列出重试范围。')
     label,statuses = RETRY[args.action]
     selected = image_ids(turn,items,args.images) if args.images else set()
+    scope = explicit_scope(text)
+    retry_selection = None
+    if scope:
+        if scope=='current':
+            bounded = {current_image(turn.machine.tools.annotation_workspace,turn.memory)}
+        else:
+            with connect_database(turn.service.database) as db:
+                db.execute('BEGIN')
+                item,rows = selected_range(db,turn.service,turn.sid,turn.memory,scope,turn.check)
+                retry_selection = (scope,item.ref)
+                bounded = {r['cube_id'] for r in rows}
+        if not bounded or None in bounded or not selected<=bounded:
+            raise invalid('请核对原任务中的图片和所选范围。')
+        if not selected:
+            selected = {r['cube_id'] for r in items if r['status'] in statuses and r['cube_id'] in bounded}
+            if not selected:
+                raise invalid('所选范围内没有可重试的图片。')
     if (args.action=='retry_members' or re.search(r'(?<![a-z0-9])D[0-9]+(?![a-z0-9])|指定|这几张|这些图片',turn.text,re.I)) and not selected:
         raise invalid('请说明要重试的具体图片。')
-    if ('失败' in turn.text and statuses!={'failed'} or
-            re.search('未检出|没有检测到',turn.text) and statuses!={'no_candidates'} or
-            re.search('未尝试|未执行',turn.text) and args.action!='resume'):
+    if ('失败' in text and statuses!={'failed'} or
+            re.search('未检出|没有检测到',text) and statuses!={'no_candidates'} or
+            re.search('未尝试|未执行',text) and args.action!='resume'):
         raise invalid('请分别选择失败、未检出或未尝试图片。')
     ids = [r['cube_id'] for r in items if r['status'] in statuses and (not selected or r['cube_id'] in selected)]
     if not ids or selected and set(ids)!=selected:
         raise invalid('没有符合条件的重试成员，或所选图片包含不可重试项。')
+    replace_preview(turn)
     snapshot = retry_snapshot(turn,job,ids)
-    independent = job['request'].get('material_check')=='independent'
+    independent = bool(job['request']['sam'].get('reference_id'))
     note = (f"原批次 {len(items)} 张，本次只处理{label} {len(ids)} 张，其余 {len(items)-len(ids)} 张保持原记录。"
-            f"已生成候选 {p['ready']} 张，失败 {p['failed']} 张，未检出 {p['empty']} 张，未尝试 {p['pending']} 张。")
+            f"准备就绪 {p['ready']} 张，失败 {p['failed']} 张，未检出 {p['empty']} 张，未尝试 {p['pending']} 张。")
     token = job['request']['sam'].get('reference_id')
-    lines = [job['scheme']['name'],'保留原任务顺序、来源、轮廓设置和材质核对配置。']
+    lines = [job['scheme']['name'],'保留原任务顺序、图片类别和轮廓设置。']
     chosen = set(ids)
     if any(r['admission']['cache'] for r in items if r['cube_id'] in chosen):
         lines.append('已绑定原始轮廓的成员仍严格复用，缓存失效时停止该图片。')
@@ -705,7 +741,7 @@ def task(turn,args):
     if selected:
         lines.extend(clean(r['display_name'])[:60] for r in items if r['cube_id'] in selected and len(lines)<10)
     review = Review('automatic',dict(project=job['project_id'],epoch=turn.epoch,boot=turn.service.boot_id,
-        retry=job['job_ref'],ids=ids,snapshot=snapshot,request_id=str(uuid4()),blocked=False,
+        retry=job['job_ref'],retry_selection=retry_selection,ids=ids,snapshot=snapshot,request_id=str(uuid4()),blocked=False,
         independent=independent,declared=False),dict(operation='retry',title='重试'+label,note=note,
         lines=lines,issues=[],total=len(ids),independent=independent,blocked=False))
     publish(turn,review)
@@ -735,8 +771,10 @@ def decision(text,state):
 def verify_card(turn,review):
     turn.check()
     data = review.data
+    draft = turn.state.auto_draft or {}
     if (turn.state.current() is not review or (turn.state.card or {}).get('review_ref')!=review.ref
-            or data['epoch']!=turn.epoch or data['boot']!=turn.service.boot_id or data['blocked']):
+            or data['epoch']!=turn.epoch or data['boot']!=turn.service.boot_id or data['blocked']
+            or not data.get('retry') and any(draft.get(k)!=data[k] for k in ('root','selection','config'))):
         raise invalid('自动标注方案已更换、过期或未满足条件，请重新预览。')
 
 
@@ -757,6 +795,11 @@ def submit(turn,review):
             raise invalid('任务或重试条件已经变化，请重新预览。')
         def retry_guard(db,job):
             guard(db)
+            if data.get('retry_selection'):
+                scope,ref = data['retry_selection']
+                item,rows = selected_range(db,service,sid,turn.machine.store.context(sid),scope,turn.check)
+                if item.ref!=ref or not set(data['ids'])<={r['cube_id'] for r in rows}:
+                    raise invalid('已选重试范围已变化，请重新预览。')
             checked = {}
             if references.digest(job)!=data['snapshot']['job'] or any(
                     preflight.fingerprint(db,c,checked)!=stamp for c,stamp in data['snapshot']['proof'].items()):
@@ -808,7 +851,9 @@ def confirm(turn,action,ref,declare):
         review = state.current()
         if not review or review.ref!=ref or review.kind!='automatic':
             if state.receipt and state.receipt[:2]==(ref,'automatic') and state.receipt[2].get('operation')==action:
-                return dict(state.receipt[2])
+                prior = state.receipt[2]
+                live = turn.service.preparation.read(None,prior['receipt_ref'],owner=turn.sid)
+                return dict(summary(live),operation=action) if live else dict(prior)
             raise invalid('没有对应的自动标注方案，请重新预览。')
         if action=='cancel':
             state.pending = state.card = state.auto_draft = None
@@ -829,8 +874,11 @@ def confirm(turn,action,ref,declare):
     request_id = data['request_id'] if data.get('retry') else str(data['request'].request_id)
     try:
         receipt = submit(turn,review)
-    except Exception:
-        receipt = turn.service.preparation.read(None,owner=turn.sid,request_id=request_id)
+    except Exception as exc:
+        if isinstance(exc,DataError) and exc.code=='IDEMPOTENCY_CONFLICT':
+            raise
+        receipt = turn.service.preparation.read(None,owner=turn.sid,request_id=request_id,
+                                                source_request=turn.machine.request_id)
         if not receipt:
             with LOCK:
                 if state.current() is review:
@@ -838,6 +886,9 @@ def confirm(turn,action,ref,declare):
             raise
     result = turn.business = dict(stage='submitted',kind='automatic',receipt_ref=receipt['job_ref'],
         operation=action,total=review.card['total'],message='已提交自动标注任务，请查看实时进度。候选需另行人工核查。')
+    live = turn.service.preparation.read(None,receipt['job_ref'],owner=turn.sid)
+    if live:
+        result.update(summary(live))
     with LOCK:
         if state.current() is review:
             completed(state,review,result)

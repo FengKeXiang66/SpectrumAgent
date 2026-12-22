@@ -171,7 +171,7 @@ class UnappliedRequest(ToolInput):
 
     @model_validator(mode='after')
     def path_free_feedback(self):
-        from spectrumagent.experiments.conversation import PATHS
+        from spectrumagent.experiments.language import PATHS
         if any(PATHS.search(value) or '\\\\' in value for value in (self.requested, self.reason)):
             raise ValueError('未生效项的摘要与原因须省略本机路径')
         return self
@@ -473,8 +473,13 @@ def register_experiments(registry, dialogue):
             return {'status': 'unavailable', 'answer': '当前会话尚无寻优任务。'}
         summary = {key: state[key] for key in ('study_id', 'status')}
         summary['show_card'] = args.show_card
+        record = dialogue._read(owner)
+        if (record and not record['active'] and record['run_status'] == 'idle'
+                and state.get('revision') == record['revision'] and state['status'] not in ('queued', 'running')):
+            from spectrumagent.experiments.conversation import RESUME_TRAINING
+            summary['training_next_step'] = RESUME_TRAINING
         if state['status'] == 'succeeded':
-            from ..single_loop import redact_values
+            from ..experiment_context import redact_values
             from ..study_lineage import study_lineage
             result = manager.result(owner, state['study_id'])
             summary.update(study_lineage(dialogue, owner, state['study_id'], result))
@@ -510,7 +515,7 @@ def register_experiments(registry, dialogue):
     registry.experiment_dialogue = dialogue
     registry.register('experiments.session_summary', NoArguments,
                       '只读核对本会话真实待办、运行中任务、草稿状态和最近寻优。已关闭草稿不属于待办。',
-                      lambda _: session_summary(dialogue, owner_session.get()))
+                      lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
     registry.register('experiments.data_profile', DataProfileQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
                       '用户指定项目 CSV 时传 table_id。未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
@@ -522,7 +527,7 @@ def register_experiments(registry, dialogue):
                       '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。后台训练只能由用户在任务卡取消。',
                       lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get())})
     registry.register('experiments.draft_resume', AdviceOnly,
-                      '回到已有训练方案编辑，或从已聚焦的归档恢复草稿。保留归档，只切换草稿，不训练。', draft_resume)
+                      '仅用户明确要求恢复或返回编辑时调用。恢复原训练草稿并重新审阅，不采用候选。已完成的归档恢复后须先编辑。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,
                       '只取消本会话待确认的寻优预览。后台任务只能由用户在任务卡取消。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
@@ -531,7 +536,7 @@ def register_experiments(registry, dialogue):
                       '用已保存波段更新训练草稿，不训练。key_bands、frozen_bands 用 experiment_id 派生方案；'
                       'diff_bands 用本会话 profile_id 的原始差异排名更新活跃方案。除冻结整组外须指定 top_n，容差默认 1 nm。', reuse_bands)
     registry.register('experiments.study_adopt', StudyAdoptDraft,
-                      '采用已评测候选并生成正式训练草稿。省略编号时取最近一次成功寻优的最高分候选，不启动训练。', study_adopt)
+                      '仅在用户明确采用已评测候选时生成待审阅训练草稿。仅明确采用最佳候选时可省略候选号。查询和恢复原方案不得调用，不启动训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
     from .inference import register_inference
@@ -547,7 +552,7 @@ def register_experiments(registry, dialogue):
                       lambda args: dialogue.compare(args.first_id, args.second_id))
     def get_draft(_):
         owner = owner_session.get()
-        from ..single_loop import draft_metadata
+        from ..experiment_context import draft_metadata
         return {key: _json(value) if isinstance(value, (dict, list)) else value
                 for key, value in draft_metadata(dialogue, owner).items()}
 

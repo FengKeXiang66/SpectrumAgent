@@ -126,7 +126,7 @@ class InferenceRuns:
             backgrounds = {row[0] for row in db.execute('SELECT id FROM label WHERE is_background=1')}
         return version, backgrounds, snapshot
 
-    def _prepare(self, model_id, cube_id, preprocess_run_id=None, annotation_version_id=None):
+    def _prepare(self, model_id, cube_id, preprocess_run_id=None, annotation_version_id=None, *, evidence=None):
         model = self.models.get(model_id, calibration=True)
         cal, app = model['calibration'], model['applicability']
         version, backgrounds, snapshot = self.references(model, cube_id, preprocess_run_id, annotation_version_id, current=True)
@@ -185,19 +185,34 @@ class InferenceRuns:
         state = np.where(labels < 0, 0, np.where(np.isin(labels, [int(i) for i, v in index.items() if v in backgrounds]), 1, 2)).astype(np.uint8)
         if not np.any(state == 2):
             raise ModelingError("NO_FOREGROUND_PIXELS", "确认版没有前景像素")
+        if evidence is not None:
+            from spectrumagent.preprocess.recipes import annotation_identity
+            evidence['raster'] = annotation_identity(labels, index)
         return model, pipeline, shape, state
 
-    def create(self, model_id, cube_id, preprocess_run_id=None, annotation_version_id=None, *, block_rows=32):
-        model, pipeline, shape, state = self._prepare(model_id, cube_id, preprocess_run_id, annotation_version_id)
+    def create(self, model_id, cube_id, preprocess_run_id=None, annotation_version_id=None, *, block_rows=32, _claim=None):
+        mask_evidence = {}
+        if annotation_version_id:
+            from spectrumagent.provenance import Sources
+            with connect_database(self.database) as db:
+                mask_evidence['save'] = Sources(db).head('annotation', annotation_version_id)
+        model, pipeline, shape, state = self._prepare(model_id, cube_id, preprocess_run_id, annotation_version_id,
+                                                       evidence=mask_evidence)
+        calibration_hash = hashlib.sha256(encode(model['calibration']).encode()).hexdigest()
         cal, app = model["calibration"], model["applicability"]
         dataset, _ = self.registry.readable(cube_id, raw=False)
         source_hashes = {'header': file_sha256(dataset.header_path), 'data': file_sha256(dataset.data_path)}
         statistics_scope = 'annotated_foreground' if annotation_version_id is not None else 'whole_image'
         identifier, created = str(uuid4()), now()
         with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            complete_step = _claim(db) if _claim is not None else None
             db.execute("INSERT INTO inference_run (id,model_id,cube_id,preprocess_run_id,annotation_version_id,status,created_at) "
                        "VALUES (?,?,?,?,?,'pending',?)", (identifier, model_id, cube_id, preprocess_run_id, annotation_version_id, created))
             db.execute("UPDATE inference_run SET status='running' WHERE id=?", (identifier,))
+            from .sources import inference
+            inference(db, identifier, model_id, calibration_hash, cube_id, source_hashes, preprocess_run_id,
+                      annotation_version_id, mask_evidence)
         folder = self.paths.product_root / "inferences" / identifier
         arrays = []
         try:
@@ -271,12 +286,19 @@ class InferenceRuns:
             artifacts = [(kind, folder / name) for kind, name in (
                 ("prediction", "prediction.npy"), ("state", "state.npy"),
                 ("applicability", "applicability.npy"), ("map", "map.json"))]
+            digests = [(kind, path.relative_to(self.paths.product_root).as_posix(), file_sha256(path))
+                       for kind, path in artifacts]
             with connect_database(self.database) as db:
-                for kind, path in artifacts:
+                for kind, relative, digest in digests:
                     db.execute("INSERT INTO inference_artifact (id,run_id,kind,relative_path,sha256,created_at) VALUES (?,?,?,?,?,?)",
-                               (str(uuid4()), identifier, kind, path.relative_to(self.paths.product_root).as_posix(), file_sha256(path), now()))
-                db.execute("UPDATE inference_run SET status='succeeded',stats=?,finished_at=? WHERE id=?",
-                           (encode(stats), now(), identifier))
+                               (str(uuid4()), identifier, kind, relative, digest, now()))
+                changed = db.execute("""UPDATE inference_run SET status='succeeded',stats=?,finished_at=?
+                    WHERE id=? AND model_id=? AND cube_id=? AND created_at=? AND status='running'""",
+                    (encode(stats), now(), identifier, model_id, cube_id, created))
+                if not changed.rowcount:
+                    raise ModelingError('INFERENCE_INTERRUPTED', '原推理任务已结束。')
+                if complete_step:
+                    complete_step(db)
         except Exception as error:
             for array in arrays:
                 array._mmap.close()
@@ -293,7 +315,7 @@ class InferenceRuns:
             code = error.code if isinstance(error, DataError) else "INFERENCE_FAILED"
             detail = f"推理失败（{type(error).__name__}）"
             with connect_database(self.database) as db:
-                db.execute("UPDATE inference_run SET status='failed',error=?,finished_at=? WHERE id=?",
+                db.execute("UPDATE inference_run SET status='failed',error=?,finished_at=? WHERE id=? AND status='running'",
                            (encode({"error": code, "detail": detail}), now(), identifier))
             raise ModelingError(code, detail) from error
         return self.get(identifier)

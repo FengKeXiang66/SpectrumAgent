@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from backend.database import connect_database
+from spectrumagent.annotation import image_class
+from spectrumagent.agent.workflow_rules import check_inputs
 from spectrumagent.data import DataError
 from spectrumagent.api.registry import safe_name
 from spectrumagent.projects import current as current_project
@@ -26,7 +28,8 @@ def confirmed_cube_ids(db):
         'JOIN dataset_registry r ON r.id=c.cube_id '
         'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
         'JOIN annotation_version v ON v.id=c.annotation_version_id '
-        'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current_project(db),))]
+        'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current_project(db),))
+        if image_class.eligible(db, row[0])]
 
 
 @contextmanager
@@ -81,6 +84,8 @@ def restore_selection(dialogue, record):
                 verified_output(path, digest)
                 with np.load(path, allow_pickle=False) as data:
                     labels, counts = np.unique(data['label_map'], return_counts=True)
+                    if len(np.unique(data['label_map'][data['region_map'] > 0])) != 1:
+                        raise DataError('ANNOTATION_NOT_TRAINABLE', '该归档含有不符合一图一类的标注，仅供回看。')
             rows.append(dict(number=number, cube_id=cube, name=safe_name(Path(sources[member['header_ref']]).stem),
                              counts={classes[label]: int(count) for label, count in zip(labels, counts) if label in classes},
                              roi_ref=member['roi_ref'], roi_sha256=digest))
@@ -97,9 +102,14 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
     cube_ids = list(dict.fromkeys(cube_ids))
-    if not cube_ids:
+    missing, _ = check_inputs('training', 'workspace', images=bool(cube_ids))
+    if missing:
         raise DataError('ANNOTATION_REQUIRED', '请先保存至少一张图片的区域标注。')
     captured, catalog, declared = [], {}, {}
+    from spectrumagent.provenance import Sources
+    from spectrumagent.preprocess.recipes import annotation_identity
+    from .sources import workspace_roi, file_key
+    bindings = {}
     from spectrumagent import projects
     with connect_database(dialogue.database) as db:
         for cube in cube_ids:
@@ -109,11 +119,14 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         check()
         lease = sessions.resources.lease(cube, required=False) if sessions.resources else nullcontext()
         with _sample_diagnostic(safe_name(names_by_id.get(cube))), lease, sessions._lock, connect_database(dialogue.database) as db:
-            row = db.execute('SELECT v.snapshot_ref,c.draft_revision,d.revision FROM annotation_confirmation_state c '
+            db.execute('BEGIN')
+            row = db.execute('SELECT v.snapshot_ref,c.draft_revision,d.revision,c.document_sha256,v.id FROM annotation_confirmation_state c '
                 'JOIN annotation_version v ON v.id=c.annotation_version_id '
                 'JOIN annotation_draft d ON d.cube_id=c.cube_id WHERE c.cube_id=? '
                 'AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id)', (cube,)).fetchone()
-            if not row or row[1] != row[2]:
+            missing, _ = check_inputs('training', 'workspace', images=True,
+                                      annotation_version=bool(row and row[1] == row[2]))
+            if missing:
                 raise DataError('ANNOTATION_REQUIRED', '选中的图片有未保存的标注，请保存后重新建立训练方案。')
             base = sessions.paths.snapshots.resolve()
             folder = (base / row[0]).resolve()
@@ -124,6 +137,12 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             snapshot = (folder/'label_map.npz').read_bytes()
             raster = _label_map(snapshot)
             mapping = json.loads((folder/'label_index.json').read_text('utf-8'))
+            from spectrumagent.annotation.confirmation import digest as document_digest
+            label = image_class.training_target(db, cube)
+            doc = json.loads((folder/'annotation.json').read_text('utf-8'))
+            if document_digest(doc) != row[3] or image_class.document_target(db, cube, doc) != label:
+                raise DataError('ANNOTATION_SNAPSHOT_CHANGED', '已保存的标注文档或类别发生变化，请核对。')
+            image_class.validate_map(raster, mapping, label, doc)
             labels = {r[0]: (r[1], bool(r[2]), r[3]) for r in db.execute('SELECT id,name,is_background,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL', (projects.current(db),))}
             declared.update({key: labels[key][0] for key in mapping.values() if key in labels and not labels[key][1]})
             indices = np.unique(raster[raster >= 0])
@@ -138,6 +157,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             # Runtime reader bindings aren't dataclass fields. Retain metadata
             # only and release the source file before opening the next image.
             captured.append((cube, replace(dataset), snapshot, mapping, indices))
+            bindings[cube] = (Sources(db).head('annotation', row[4]), row[4], row[3],
+                              annotation_identity(raster, mapping), file_key(dataset.header_path), file_key(dataset.data_path))
             del raster, dataset
     used = {key for key, (_, background, _) in catalog.items() if not background}
     names = [catalog[key][0] for key in sorted(used)]
@@ -188,6 +209,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         units.add(next((key for key, aliases in WAVELENGTH_UNITS.items() if unit in aliases), None))
         axes.append(np.sort(np.asarray(dataset.wavelengths, float)))
     write_json(root/'manifest.json', {'masks': {Path(sources[row['roi_ref']]).name: row['roi_sha256'] for row in summaries}})
+    masks = [(row['cube_id'], file_key(sources[row['roi_ref']]), row['roi_sha256']) for row in summaries]
     settings = dict(kind='roi_images', members=members, neighborhood=1, sampling_stride=1,
                     evaluation_unit='center_pixel', quality=dict(min_mean=0., min_std=0., max_zero_fraction=1., saturation=None))
     if len(units) == 1 and None not in units:
@@ -209,6 +231,10 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
+        book = Sources(db, owner=owner)
+        for cube, key, sha in masks:
+            projects.require(db, 'cube', cube)
+            workspace_roi(book, root.name, cube, bindings[cube], key, sha)
         db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
                    "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,"
                    "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",

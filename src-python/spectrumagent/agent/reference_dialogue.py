@@ -6,7 +6,7 @@ from time import monotonic
 
 from backend.database import connect_database
 from spectrumagent import projects
-from spectrumagent.annotation import folders, material_check, references as refs
+from spectrumagent.annotation import folders, class_binding, references as refs
 from spectrumagent.data import DataError
 from .annotation_dialogue import LOCK, TTL, Review, scope_ref, session_state
 from .annotation_selection import invalid, same_selection, resolve_selection
@@ -67,7 +67,7 @@ def missing(row):
         return '尚未授权'
     if not declared(row):
         return '缺少真实实物编号'
-    return '' if row.get('material_eligible') else '当前映射或来源不适用'
+    return '' if row.get('reference_eligible') else '当前映射或来源不适用'
 
 
 def describe(row):
@@ -110,16 +110,14 @@ def catalog(turn,args):
     objects = len({declared(r) for r in rows}-{''})
     permitted = sum(authorized(r) for r in rows)
     usable = sum(eligible(r) for r in rows)
-    candidates = sum(r.get('material_eligible',False) for r in rows)
     tests = sum(r['purpose']=='test' for r in rows)
     missing_ids = sum(not declared(r) for r in rows)
     registerable = sum(not r['reason'] and not r['reserved'] for r in rows)
     note = (f'已保存区域 {total} 个，来自 {images} 张图片。人工来源 {manual} 个，可登记 {registerable} 个，实物编号去重 {objects} 个。'
             f'已授权 {permitted} 个，未授权 {total-permitted} 个，独立测试 {tests} 个，缺实物编号 {missing_ids} 个。'
-            f'轮廓提纯候选 {usable} 个，独立材质候选 {candidates} 个，不符合材质候选条件 {total-candidates} 个。'
-            +('需按目标预览校准。' if candidates else '暂不能独立核验材质。'))
+            f'轮廓提纯候选 {usable} 个，需按目标预览校准。')
     if not usable:
-        note += '仍可用 SAM 原始轮廓、内部取样提纯或手动画区。缺少独立参考时材质只能标为未核验。请绘制并保存少量人工区域。'
+        note += '仍可用 SAM 原始轮廓、内部取样提纯或手动画区。'
     if turn.state.chosen_round:
         note += ' 上次选择 '+round_number(turn.state.chosen_round['token'])+'，可查看轮次核实当前适用性。'
     issues = ['区域 · '+clean(k)+f' {n} 个' for k,n in reasons.most_common(4)]
@@ -238,8 +236,8 @@ def configure(turn,args):
 def mapping_stamp(db,targets):
     checked,items = {},[]
     for cube in targets:
-        item = material_check.mapping(db,cube,checked)
-        if item and not material_check.available(item):
+        item = class_binding.mapping(db,cube,checked)
+        if item and not class_binding.available(item):
             raise invalid('目标包含已跳过或映射已失效的图片，请重新查询选择。')
         items.append((cube,item))
     return refs.digest(items)
@@ -270,7 +268,7 @@ def validate_round(service,db,sid,token,targets,*,check=lambda:None,preview=Fals
 
 def qualification(q):
     edge = '可用于轮廓提纯' if q['purification'] else '本轮未启用样本提纯'
-    return edge+'。独立材质核对'+('校准满足条件' if q['material'] else '不可用，'+q['material_reason'])+'。'
+    return edge+'。'
 
 
 def list_rounds(turn,args):
@@ -404,19 +402,21 @@ def round_plan(turn,args):
             raise invalid(preview['params']['reason'] or '没有合格参考区域。仍可使用原始轮廓。')
         data['request'] = req.model_copy(update=dict(action='freeze',preview=preview['preview']))
         q = preview['qualification']
-        skipped = {r['key']:r['reason'] for r in preview['skipped']}
+        exclusions = preview['skipped']
     else:
-        skipped = {}
+        exclusions = verified.get('skipped')
+    skipped = {r['key']:r['reason'] for r in exclusions or ()}
+    exclusion_note = f'质量排除 {len(exclusions)} 个。' if exclusions is not None else '原轮次未记录质量排除数量。'
     kind = 'reuse' if args.operation=='reuse' else 'freeze'
     grouping = verified['params']['grouping'] if kind=='reuse' else args.grouping
-    note = (f"已选目标 {len(targets)} 张，合格参考 {q['examples']} 个，质量排除 {len(skipped)} 个。"
+    note = (f"已选目标 {len(targets)} 张，合格参考 {q['examples']} 个，"+exclusion_note
             +('按实物和批次隔离。' if grouping=='batch' else '按实物隔离。')+qualification(q))
     lines = [f"{number(r)} · {r['name']} · {r['image'][:48]} · 实物 {r['object_id'] or '未登记'} · 批次 {r['batch'] or '未登记'}"
              +(' · '+skipped[r['key']] if r['key'] in skipped else '') for r in samples]
     title = '使用参考轮次 '+round_number(data['token']) if kind=='reuse' else '冻结参考轮次'
     turn.state.publish(Review(kind,data,dict(title=title,note=note,lines=lines,total=len(lines))))
     return dict(stage='preview',kind=kind,total=len(samples),target_count=len(targets),
-                material=q['material'],purification=q['purification'],message=note+'请核对本轮目标与样本。')
+                purification=q['purification'],message=note+'请核对本轮目标与样本。')
 
 
 def apply(turn,review):
@@ -454,7 +454,7 @@ def apply(turn,review):
     store.protect(store.get(data['selection'],turn.sid,data['project']),'round')
     turn.state.chosen_round = dict(token=token,selection=data['selection'],mapping=data['mapping'])
     return dict(stage='completed',kind=review.kind,receipt_ref=round_number(token),total=q['examples'],
-                material=q['material'],purification=q['purification'],
+                purification=q['purification'],
                 message=('已冻结并选择' if review.kind=='freeze' else '已选择')+'轮次 '+round_number(token)+'。'
                         +qualification(q)+'未启动自动标注。')
 

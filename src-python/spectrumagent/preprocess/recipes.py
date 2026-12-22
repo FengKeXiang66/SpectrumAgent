@@ -67,6 +67,29 @@ def pipeline_identity(pipeline, registry=None):
 from spectrumagent import projects
 
 
+def record_save(db, recipe_id, version_id, save_id, digest, *, draft=None):
+    from spectrumagent.provenance import Sources, Use, ref
+    book = Sources(db)
+    evidence = dict(algorithm=RECIPE_HASH_ALGORITHM, pipeline_sha256=digest)
+    inputs = []
+    if draft is not None:
+        owner = draft['owner_session_id']
+        if book.project and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session'").fetchone() and projects.owned(db, 'session', owner):
+            book = Sources(db, owner=owner)
+            # Edits can advance the revision without changing the source save.
+            base = book.head('recipe_base', draft['draft_id']) or ref('recipe_origin', draft['draft_id'])
+            known = book.identity(base).coverage != 'unknown'
+            source = book.record(ref('recipe_draft', draft['draft_id'], draft['revision']),
+                                 evidence, [Use('based_on', base)] if known else [], private=True,
+                                 coverage='complete' if known else 'partial')
+            inputs.append(Use('saved_draft', source))
+    saved = book.record(ref('recipe', version_id, save_id), dict(evidence, recipe_id=str(recipe_id)),
+                        inputs, live=True, coverage='partial' if draft and not inputs else 'complete')
+    if inputs:
+        book.record(ref('recipe_base', draft['draft_id'], draft['revision']+1), {},
+                    [Use('saved_as', saved)], live=True, private=True)
+
+
 class RecipeStore:
     def __init__(self, database, registry=None):
         self.database = Path(database)
@@ -95,6 +118,7 @@ class RecipeStore:
             if not fresh:
                 return submissions.receipt(operation)
             self._create(db, identifier, version_id, timestamp, code, name, description, encoded, note, digest)
+            record_save(db, identifier, version_id, operation['operation_id'], digest)
             result = self._get(db, identifier)
             submissions.finish(db, operation['operation_id'], 'succeeded', result)
         return result
@@ -124,6 +148,7 @@ class RecipeStore:
             if not fresh:
                 return submissions.receipt(operation)
             result = self._update_current(db, row, digest)
+            record_save(db, recipe_id, row['id'], operation['operation_id'], digest)
             submissions.finish(db, operation['operation_id'], 'succeeded', result)
         return result
 

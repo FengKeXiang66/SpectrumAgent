@@ -116,7 +116,11 @@ export function CsvReviewOptions({ card, canAct, choices, setChoices, send }: {
   </form>;
 }
 
-export default function CsvImportCard({ card, sessionId, canAct, send }: {
+import {objectFor,showInteraction} from './workflow-actions';
+import type {WorkflowActions,WorkflowState} from './api';
+
+export default function CsvImportCard({ card, sessionId, canAct, send, view, current, onRefresh }: {
+  view?:WorkflowActions|null; current?:WorkflowState['csv_import']; onRefresh?:()=>Promise<void>;
   card: Scalars; sessionId?: string; canAct: boolean; send: SendAction;
 }) {
   const [revision, setRevision] = useState<Scalars>();
@@ -133,9 +137,9 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
       <p>{card.row_count} 条观测 · {card.feature_count} 个特征</p>
       <div className="work-actions">
         {card.has_target === true && <button className={next === 'training' ? 'draft-primary' : undefined}
-          disabled={!canAct} onClick={() => send({ kind: 'csv_start_training', table_id })}>用此 CSV 新建训练方案</button>}
+          disabled={!canAct||!!view&&!showInteraction(objectFor(view,'training','entry',undefined,'csv'),'prepare')} onClick={() => send({ kind: 'csv_start_training', table_id })}>用此 CSV 新建训练方案</button>}
         <button className={next === 'inference' ? 'draft-primary' : undefined}
-          disabled={!canAct} onClick={() => send({ kind: 'inference_from_csv', table_id })}>用已归档模型预测此表</button>
+          disabled={!canAct||!!view&&!showInteraction(objectFor(view,'inference','entry',undefined,'archive'),'prepare')} onClick={() => send({ kind: 'inference_from_csv', table_id })}>用已归档模型预测此表</button>
         <button type="button" disabled={!canAct}
           onClick={() => send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
       </div>
@@ -147,7 +151,12 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
   const grouped = [columns('sample_col'), columns('batch_col'), columns('source_col')].filter(Boolean).join(' / ');
   const range = typeof card.feature_wavelength_start === 'number' && typeof card.feature_wavelength_end === 'number'
     ? card.feature_wavelength_start + '–' + card.feature_wavelength_end : null;
-  const ready = card.ready === true && typeof card.operation_ref === 'string' && typeof card.review_token === 'string';
+  const row=objectFor(view,'csv','draft',typeof card.draft_revision==='number'?card.draft_revision:undefined,String(card.source_ref));
+  const sameReview=current?.source_ref===card.source_ref && !!current && current.review_token===card.review_token
+    && current.operation_ref===card.operation_ref;
+  const ready = card.ready === true && typeof card.operation_ref === 'string' && typeof card.review_token === 'string'
+    && (!view || showInteraction(row,'confirm') && (current?.source_ref===card.source_ref ? sameReview : typeof card.draft_revision==='number'));
+  canAct=canAct&&(!view||showInteraction(row,'edit'));
   const load = async () => {
     if (!sessionId || loading || typeof card.source_ref !== 'string' || typeof card.expected_sha256 !== 'string') return;
     setLoading(true);
@@ -167,6 +176,7 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
     }
   };
   return <section className="draft-review csv-import-review" aria-label="CSV 导入审阅">
+    {view&&<p className="draft-todo">{!canAct||card.ready&&!ready?'原导入卡已变化，请查看当前映射。':row?.note}</p>}
     <strong>CSV 导入 · {ready ? '待确认' : '待补充'}</strong>
     <p>{layouts[String(card.layout_kind)] ?? 'CSV'} · {card.row_count ?? '—'} 条观测 · {card.column_count ?? '—'} 列</p>
     {!!card.feature_count && <p>波段 {range ?? (String(card.feature_col_start) + '–' + String(card.feature_col_end))} · {card.feature_count} 个 · {card.wavelength_unit ?? '单位待确认'}</p>}
@@ -185,6 +195,7 @@ export default function CsvImportCard({ card, sessionId, canAct, send }: {
       setLoading(true);
       try {
         setRevision(await spectralTables.call<Scalars>('review', {session_id:sessionId, ui_action:action}));
+        await onRefresh?.();
         setChoices({});
         setError('');
       } catch { setError('无法更新任务类型，请核对目标列与文件版本。'); }

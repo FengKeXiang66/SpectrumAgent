@@ -72,19 +72,25 @@ class DraftService:
         raw = json.dumps(document.model_dump(mode='json'), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         return raw
 
-    def active_slot(self, db, project_id, session_id, *, replacing=False):
+    @classmethod
+    def read_active_in(cls, db, project_id, session_id):
         row = db.execute('SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?',
                          (project_id, session_id)).fetchone()
         if not row:
             return None
-        draft = self._read(db, Scope(project_id=project_id, session_id=session_id, draft_id=row[0]))
+        return cls._read(db, Scope(project_id=project_id, session_id=session_id, draft_id=row[0]))
+
+    def active_slot(self, db, project_id, session_id, *, replacing=False):
+        draft = self.read_active_in(db, project_id, session_id)
+        if not draft:
+            return None
         if (draft.provider_id not in ('csv.preprocessing', 'csv.modeling', 'model.prediction')
                 or self.registry.supports(draft.provider_id, draft.field_version)):
             return draft
         # Only a new explicit operation can reuse the slot. Preserve the draft and audit history.
         if replacing:
             db.execute('DELETE FROM configuration_draft_active WHERE project_id=? AND session_id=? AND draft_id=?',
-                       (project_id, session_id, row[0]))
+                       (project_id, session_id, draft.scope.draft_id))
         return None
 
     def create(self, project_id, session_id, *, provider_id, field_version, operation, inputs):

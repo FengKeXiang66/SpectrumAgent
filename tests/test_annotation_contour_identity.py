@@ -9,7 +9,7 @@ from spectrumagent.annotation import contours
 from spectrumagent.annotation.confirmation import Selection, summary
 from spectrumagent.data import DataError
 from spectrumagent.experiments.workspace_training import confirmed_cube_ids
-from test_annotation_refresh import (auto, scene, workspace, model, swap, prepare, act, files,
+from test_annotation_refresh import (auto, scene, workspace, prepare, act, files,
                                      masks, request, waitprep, reopen, ticket, submit)
 from test_annotation_publication import edit
 
@@ -28,7 +28,7 @@ def geometry(job):
 @pytest.mark.parametrize('variation', ['same', 'reverse', 'drop', 'shift', 'score', 'dense'])
 def test_restore_exact_result(auto, monkeypatch, variation):
     service, app, _, cube, label, _ = auto
-    opts, _ = model(service, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     calls = []
     def generate(_, config, check, progress):
         items = pair()
@@ -56,13 +56,13 @@ def test_restore_exact_result(auto, monkeypatch, variation):
     assert (other['cache_key'] == before['cache_key']) == (variation == 'same')
     act(service, cube, 'discard')
     assert contours.cached(service.paths.database, cube, before['cache_key']) == raw
-    assert prepare(app, cube, **swap(opts))['reused_contours']
+    assert prepare(app, cube, **opts)['reused_contours']
     after = service._load(cube)
     assert after['job_ref'] == before['job_ref'] and after['history'] == before['history']
     assert after['statistics'] == before['statistics']
     assert geometry(after) == geometry(before)
     assert after['candidates'][0] == before['candidates'][0]
-    assert after['candidates'][1]['recommendation']['label_id'] == label['id']
+    assert service.read(cube)['candidates'][1]['draft_label_id'] == label['id']
     assert len(calls) == 2 and not files(service)
 
 
@@ -74,7 +74,7 @@ def test_restart_undo_preserves_unreviewed_pixels(auto, monkeypatch, workspace):
     outputs = iter([pair(), pair()[:1]])
     monkeypatch.setattr(service, '_masks', lambda *a: next(outputs))
     prepare(app, cube)
-    act(service, cube, 'accept', 0, label_id=label['id'])
+    act(service, cube, 'accept', 0)
     original = service._load(cube)
     edit(service, cube, label)
     prepare(app, cube, resegment=True)
@@ -94,21 +94,21 @@ def test_restart_undo_preserves_unreviewed_pixels(auto, monkeypatch, workspace):
 
 def test_split_and_refilter_after_discard(auto, monkeypatch):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     outputs = iter([pair(), pair()[::-1]])
     monkeypatch.setattr(s, '_masks', lambda *args: next(outputs))
     prepare(app, cube, **opts)
     act(s, cube, 'split', 0, axis='x', position=50)
-    act(s, cube, 'accept', 2, label_id=label['id'])
+    act(s, cube, 'accept', 2)
     before = s._load(cube)
     prepare(app, cube, resegment=True, **opts)
     act(s, cube, 'discard')
-    assert prepare(app, cube, **swap(opts))['reused_contours']
+    assert prepare(app, cube, **opts)['reused_contours']
     after = s._load(cube)
     assert geometry(after) == geometry(before)
     assert after['statistics'] == before['statistics'] and after['history'] == before['history']
     assert after['candidates'][2] == before['candidates'][2]
-    assert prepare(app, cube, edge_trim_radius=0, **swap(opts))['reused_contours']
+    assert prepare(app, cube, edge_trim_radius=0, **opts)['reused_contours']
     assert s._load(cube)['cache_key'] == before['cache_key']
     act(s, cube, 'discard')
     s.sessions.undo(cube)
@@ -125,7 +125,7 @@ def test_consecutive_rollbacks(auto, monkeypatch, evict):
     outputs = iter([pair(), pair()[:1], pair()[1:] if evict else pair()[:1], pair()])
     monkeypatch.setattr(s, '_masks', lambda *args: next(outputs))
     prepare(app, cube)
-    act(s, cube, 'accept', 0, label_id=label['id'])
+    act(s, cube, 'accept', 0)
     act(s, cube, 'reject', 1)
     act(s, cube, 'checked')
     first = s._load(cube)
@@ -164,7 +164,7 @@ def test_unverifiable_result_blocks_old_ticket(auto, monkeypatch, damage):
     s, app, _, cube, label, _ = auto
     monkeypatch.setattr(s, '_masks', lambda *args: pair())
     prepare(app, cube)
-    act(s, cube, 'accept', 0, label_id=label['id'])
+    act(s, cube, 'accept', 0)
     act(s, cube, 'reject', 1)
     act(s, cube, 'checked')
     old = ticket(s, cube)
@@ -183,7 +183,7 @@ def test_unverifiable_result_blocks_old_ticket(auto, monkeypatch, damage):
         s._store(job)
     assert '重新分割' in s.read(cube)['needs_refresh']
     with pytest.raises(DataError) as invalid:
-        act(s, cube, 'accept', 0, label_id=label['id'])
+        act(s, cube, 'accept', 0)
     assert invalid.value.code == 'AUTO_REFRESH_REQUIRED'
     with pytest.raises(DataError):
         act(s, cube, 'checked')

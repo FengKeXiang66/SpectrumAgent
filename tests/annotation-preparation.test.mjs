@@ -122,35 +122,25 @@ test('a single ready target is reachable when the user started from a sample',as
   }finally{ui.close();}
 });
 
-test('choosing either spectral source requires the corresponding dialog before starting a job',async()=>{
+test('without an image class neither preparation nor resegmentation can start',async()=>{
   const starts=[];
-  const ui=harness({read:async()=>({status:'empty',items:[]}),start:async(_,body)=>{
-    starts.push(body);return {...active,method:'sam'};
-  }},'L2');
-  try{
-    await ui.flush();
-    ui.source('standard');await ui.flush();
-    ui.button('打开外部标准光谱库').props.onClick();await ui.flush();
-    const standard=ui.nodes.find(n=>n.props?.useVersion);
-    assert.ok(standard);
-    standard.props.close();await ui.flush();
-    ui.source('project');await ui.flush();
-    ui.button('核对人工样本').props.onClick();await ui.flush();
-    const ref=ui.nodes.find(n=>n.props?.targets);
-    assert.deepEqual(ref.props.targets.map(t=>t.id),['one','two']);
-    assert.equal(ref.props.standard,undefined);
-    assert.equal(starts.length,0);
-    ref.props.start('confirmed-scope',['one']);await ui.flush();
-    assert.equal(starts.length,1);
-    assert.equal(starts[0].sam.reference_id,'confirmed-scope');
-    assert.deepEqual(starts[0].cube_ids,['one']);
+  const ui=harness({read:async()=>({status:'empty',items:[]}),start:async(_,body)=>starts.push(body)},'L2');
+  try {
+    ui.clearLabel(); await ui.flush();
+    assert.equal(ui.button('开始自动标注 2 张').props.disabled,true);
+    assert.equal(ui.button('重新分割本图').props.disabled,true);
+    assert.doesNotMatch(ui.text,/归档模型|推荐类别|外部标准光谱库/);
+    ui.button('开始自动标注 2 张').props.onClick();await ui.flush();
+    assert.deepEqual(starts,[]);
+    ui.nodes.find(n=>n.props?.['aria-label']==='统一类别').props.onChange({target:{value:'pp'}});
+    await ui.flush();assert.equal(ui.button('开始自动标注 2 张').props.disabled,false);
   }finally{ui.close();}
 });
 
 function harness(api, initial='L1', onJob=()=>{}) {
   const slots=[],pending=[];let at=0,dirty=true,tree;
   const props={id:'one',projectId:'project',records:[{id:'one',display_name:'1'},{id:'two',display_name:'2'}],
-    level:initial,view:{bands:[5,3,1],stretch:'auto'},labels:[],disabled:false,blocked:false,onJob,onNavigate:()=>{}};
+    level:initial,view:{bands:[5,3,1],stretch:'auto'},imageLabel:'pp',labels:[{id:'pp',name:'PP'}],disabled:false,blocked:false,onJob,onNavigate:()=>{}};
   const hooks={
     useState(initial){const i=at++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;
       return [slots[i],v=>{const next=typeof v==='function'?v(slots[i]):v;if(!Object.is(next,slots[i])){slots[i]=next;dirty=true;}}];},
@@ -158,13 +148,14 @@ function harness(api, initial='L1', onJob=()=>{}) {
     useEffect(fn,deps){const i=at++,prev=slots[i];if(!prev||deps.some((d,j)=>!Object.is(d,prev.deps[j])))
       pending.push(()=>{prev?.cleanup?.();slots[i]={deps,cleanup:fn()};});}
   };
+  hooks.useLayoutEffect = hooks.useEffect;
   const results=compile('../src/components/annotation/PreparationResults.tsx',
     name=>name==='react'?hooks:{assignmentNames:{}});
   const loadModule=name=>name==='react'?hooks:
     name.includes('PreparationResults')?results:
     name.includes('preparation-api')?{...client,preparation:api}:
     name.includes('scheme-api')?{...compile('../src/components/annotation/scheme-api.ts',()=>({})),schemes:{check:api.check}}:
-    name.includes('auto-api')?{automatic:{models:async()=>({items:[]}),references:api.references??(async()=>({rows:[],quick_status:{one:'new',two:'new'}}))},defaultClassMapping:()=>({})}:
+    name.includes('auto-api')?{automatic:{references:api.references??(async(_,r)=>({rows:[],quick_status:Object.fromEntries(r.targets.map(id=>[id,'new']))}))}}:
     name.includes('QuickAnnotation')?compile('../src/components/annotation/QuickAnnotation.tsx',loadModule):
     name.includes('api.ts')?{annotations:api}:
     {describeAnnotationError:e=>String(e)};
@@ -188,6 +179,7 @@ function harness(api, initial='L1', onJob=()=>{}) {
     button(label){const found=nodes(tree).find(n=>n.type==='button'&&text(n)===label);assert.ok(found,`Missing button ${label}`);return found;},
     source(value){nodes(tree).find(n=>n.props?.['aria-label']==='类别来源').props.onChange({target:{value}});},
     scope(value){nodes(tree).find(n=>n.props?.['aria-label']==='处理范围').props.onChange({target:{value}});},
+    clearLabel(){props.imageLabel=null;dirty=true;},
     records(items){props.records=items;dirty=true;},
     level(value){props.level=value;dirty=true;},
     get nodes(){return nodes(tree);}, get text(){return text(tree);},
@@ -218,7 +210,7 @@ test('one panel previews selected folders, carries advanced settings and starts 
       folder_scope:{project_id:'project',root:'data',mode:'prefill',cube_ids:['one','two'],rules:[
         {directory:'pe',name:'PE',same_class:true},{directory:'pp',name:'PP',same_class:true}]}}),
     importTreePreview:async body=>{previews.push(body);return {matched:body.cube_ids.length,changes:[],candidates:[],preview_token:'safe'};},
-    importTreeApply:async body=>{applies.push(body);return {batch_id:'batch'};},
+    importTreeApply:async body=>{applies.push(body);return {batch_id:'batch',authorized:1};},
     start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
   },'L2');
   try{
@@ -258,7 +250,7 @@ test('a dark spectral scheme is opt-in and can replace an unreviewed folder cont
       folder_scope:{project_id:'project',root:'eggs',mode:'prefill',cube_ids:['two'],
         rules:[{directory:'fertile',name:'fertile',same_class:true}]}}),
     importTreePreview:async()=>({matched:1,changes:[],candidates:[],preview_token:'safe'}),
-    importTreeApply:async()=>({batch_id:'batch'}),
+    importTreeApply:async()=>({batch_id:'batch',authorized:1}),
     start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
   },'L2');
   const toggle=async(text,checked)=>{
@@ -293,29 +285,19 @@ test('manual samples share scope and freeze only after explicit authorization',a
   const calls=[],starts=[];
   const rows=['a','b','c','d'].map((key,i)=>({key,cube_id:key,label_id:i<2?'pe':'pp',
     unregistered:true,allowed:false,purpose:'exclude',revision:0,object_id:'sample-'+key,batch:''}));
-  const ui=harness({
-    read:async()=>({status:'empty',items:[]}),
-    references:async(_,body)=>{
-      if(body.action==='catalog')return {rows,quick_status:{one:'saved',two:'pending'}};
+  const helpers=compile('../src/components/annotation/QuickAnnotation.tsx',name=>name.includes('auto-api')?{
+    automatic:{references:async(_,body)=>{
       calls.push(body);
       return {preview:'frozen',examples:rows.map(r=>({...r,revision:r.revision+1}))};
-    },
-    start:async(_,body)=>{starts.push(body);return {...active,method:'sam'};}
-  },'L2');
-  try {
-    await ui.flush();
-    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='类别来源').props.value,'project');
-    assert.deepEqual(calls,[]);
-    ui.button('授权并标注 1 张').props.onClick(); await ui.flush();
-    assert.deepEqual(calls.map(c=>c.action),['configure','preview','freeze']);
-    assert.deepEqual(calls[0].changes.map(c=>c.object_id),rows.map(r=>r.object_id));
-    assert.deepEqual(calls[2].targets,['two']);
-    assert.deepEqual(calls.slice(1).map(c=>c.edge_mode), ['spectral','spectral']);
-    assert.deepEqual(calls.slice(1).map(c=>c.angle_limit), [15,15]);
-    assert.deepEqual(starts[0].cube_ids,['two']);
-    assert.equal(starts[0].sam.reference_id,'frozen');
-    assert.equal(starts[0].folder_batch,undefined);
-  } finally {ui.close();}
+    }}}:{});
+  assert.deepEqual(calls,[]);
+  const token=await helpers.freezeSamples('one',{fresh:rows,selected:rows,crossAcquisition:false},['two'],'purify');
+  assert.deepEqual(calls.map(c=>c.action),['configure','preview','freeze']);
+  assert.deepEqual(calls[0].changes.map(c=>c.object_id),rows.map(r=>r.object_id));
+  assert.deepEqual(calls[2].targets,['two']);
+  assert.deepEqual(calls.slice(1).map(c=>c.edge_mode), ['purify','purify']);
+  assert.ok(calls[0].changes.every(c=>c.allowed&&c.purpose==='reference'));
+  assert.equal(token,'frozen');assert.deepEqual(starts,[]);
 });
 
 test('only initiating a batch or retry requests automatic progress following',async()=>{
@@ -367,7 +349,8 @@ test('automatic preparation defaults to remaining images and supports current im
     ui.scope('current');await ui.flush();
     assert.match(ui.text,/核对后可在标注总览批量保存，或在单图中逐张保存/);
     ui.button('开始自动标注').props.onClick();await ui.flush();
-    assert.equal(starts[0].method,'sam');assert.equal(starts[0].sam.model_id,null);
+    assert.equal(starts[0].method,'sam');assert.equal(starts[0].sam.image_label_id,'pp');
+    assert.ok(!('model_id' in starts[0].sam) && !('class_mapping' in starts[0].sam));
     assert.equal(starts[0].sam.edge_trim_radius,1);assert.deepEqual(starts[0].sam.view.bands,[5,3,1]);
     assert.deepEqual(starts[0].cube_ids,['one']);assert.doesNotMatch(JSON.stringify(starts[0]),/"confirm":true/);
   }finally{ui.close();}
@@ -384,7 +367,7 @@ test('scope warns before 1001, accepts 1000 and lists oversized images without s
     ui.button('开始自动标注').props.onClick();await ui.flush();assert.equal(calls.length,0);
     ui.records(all.slice(0,1000));await ui.flush();ui.button('开始自动标注 1000 张').props.onClick();await ui.flush();
     assert.equal(calls[0].cube_ids.length,1000);
-    ui.records([[1000,1000,8],[1001,1000,8],[1,4097,8]].map((shape,i)=>({...all[i],...(i===1?{shape}:{dataset:{shape}})})));
+    ui.records([[1000,1000,8],[1500,1400,8],[1,4097,8]].map((shape,i)=>({...all[i],...(i===1?{shape}:{dataset:{shape}})})));
     await ui.flush();assert.match(ui.text,/跳过 2 张/);assert.match(ui.text,/img1/);
     ui.button('开始自动标注 1 张').props.onClick();await ui.flush();
     assert.deepEqual(calls[1].cube_ids,['0']);
@@ -406,24 +389,18 @@ test('explicit resegmentation needs confirmation and targets only the current im
   }finally{ui.close();if(previous===undefined)delete globalThis.window;else globalThis.window=previous;}
 });
 
-test('missing remembered archive needs an explicit choice before another reference update',async()=>{
+test('old archive preferences are ignored and cannot assign a class',async()=>{
   const before=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
   Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>JSON.stringify({modelId:'lost'})}});
   const starts=[];
   const ui=harness({read:async()=>({items:[],status:'empty'}),start:async(_,v)=>starts.push(v)},'L2');
   try{
-    await ui.flush();
-    assert.match(ui.text,/归档模型已不可用/);
+    ui.clearLabel();await ui.flush();
+    assert.doesNotMatch(ui.text,/归档模型|取消归档参与/);
     assert.equal(ui.button('开始自动标注 2 张').props.disabled,true);
-    ui.source('project');await ui.flush();
-    assert.equal(ui.button('核对人工样本').props.disabled,true);
-    ui.source('standard');await ui.flush();
-    assert.equal(ui.button('打开外部标准光谱库').props.disabled,true);
-    ui.button('打开外部标准光谱库').props.onClick();
+    ui.button('开始自动标注 2 张').props.onClick();await ui.flush();
     assert.equal(starts.length,0);
-    ui.button('取消归档参与').props.onClick();await ui.flush();
-    assert.equal(ui.button('打开外部标准光谱库').props.disabled,false);
-    assert.equal(starts.length,0);
+    assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='统一类别').props.value,'');
   }finally{
     ui.close();
     if(before)Object.defineProperty(globalThis,'localStorage',before);

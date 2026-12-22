@@ -31,16 +31,25 @@ def reuse_ranked_bands(dialogue, owner, args, *, check):
                                          'unapplied_notes') if key in updated}
 
 
-def resume_for_edit(dialogue, owner):
-    dialogue.resume_training(owner, require_edit=True)
-    return {'draft_changed': False, 'study_preview_invalidated': dialogue.study.cancel_preview(owner)}
+def resume_for_edit(dialogue, owner, *, expected_revision=None):
+    summary = {}
+    dialogue.resume_training(owner, require_edit=True, summary=summary, expected_revision=expected_revision)
+    return summary
+
+
+def retained_study(dialogue, owner, previous):
+    """A rejected change leaves a usable card only if its exact ticket survived."""
+    if previous and previous[0] == 'study' and dialogue.confirmation(owner, 'study') == previous:
+        return {'retained_study_preview_id': previous[2]}, '\n上一张寻优方案仍待确认，可以继续使用原卡片上的确认按钮。'
+    return None, ''
 
 
 def training_review(dialogue, owner, turn, summary, *, check, redact, note=None, view=None, title=None):
     """Build a review against the saved revision. Submission remains a separate user action."""
     changed = summary.get('draft_changed')
     if view is None:
-        view = dialogue.presented(owner, turn, check=check, include_changes=changed is not False)
+        view = dialogue.presented(owner, turn, check=check, include_changes=changed is not False,
+                                  expected_revision=summary.get('revision'))
     if 'auto_delta_nm' in summary:
         view['auto_delta_nm'] = summary['auto_delta_nm']
     card = dialogue.draft_presentation(owner, view, check)
@@ -57,7 +66,11 @@ def training_review(dialogue, owner, turn, summary, *, check, redact, note=None,
     if notes := '\n\n'.join(dict.fromkeys(filter(None, (summary.get('draft_notice'), note if note != advice else None)))):
         card['draft_notes'] = redact(notes)
     heading = title or f"当前实验方案（修订 {view['revision']}）：\n"
-    plan = heading + view['plan'] + '\n\n' + view['question']
+    from .workflow_display import plan_notice
+    notice = plan_notice(owner, 'experiment') if card.get('draft_ready') else None
+    if notice:
+        card['draft_todo'] = notice
+    plan = heading + view['plan'] + '\n\n' + (notice or view['question'])
     if 'wavelength_label' in card:
         plan += '\n\n' + card['draft_todo'] + '\n' + card['wavelength_label'] + '\n可回复“采用波长建议”更新方案。'
     answer = '\n\n'.join(filter(None, (unapplied, card.get('draft_advice'), card.get('draft_notes'), plan)))

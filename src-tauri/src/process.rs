@@ -62,6 +62,16 @@ impl ManagedProcess {
         api: Arc<dyn Win32>,
         request: &SpawnRequest,
         stderr_path: Option<&Path>,
+        observer: impl FnMut(&str, u32),
+    ) -> Result<Self, LaunchFailure> {
+        Self::launch_in_workspace(api, request, stderr_path, None, observer)
+    }
+
+    pub(crate) fn launch_in_workspace(
+        api: Arc<dyn Win32>,
+        request: &SpawnRequest,
+        stderr_path: Option<&Path>,
+        roots: Option<(&Path, &Path)>,
         mut observer: impl FnMut(&str, u32),
     ) -> Result<Self, LaunchFailure> {
         let mut parameters = request.parameters().map_err(|error| LaunchFailure {
@@ -71,6 +81,7 @@ impl ManagedProcess {
             cleanup_errors: vec![],
         })?;
         parameters.stderr_path = stderr_path.map(Path::to_owned);
+        parameters.roots = roots.map(|(workspace, permanent)| (workspace.to_owned(), permanent.to_owned()));
         let child = api
             .create_suspended(&parameters)
             .map_err(|error| LaunchFailure {

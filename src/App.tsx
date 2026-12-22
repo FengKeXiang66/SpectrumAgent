@@ -96,6 +96,7 @@ export default function App() {
   const workbenchTicket=useRef(0);
   const [selected, setSelected] = useState<DatasetRecord | null>(null);
   const [resultSelection, setResultSelection] = useState<ResultRef | null>(null);
+  const [rebuildReturn,setRebuildReturn]=useState<{session:string;project:string;cube:string;run:string}|null>(null);
   const [navigationError, setNavigationError] = useState('');
   const [opening, setOpening] = useState(false);
   const openingTicket = useRef(0);
@@ -390,7 +391,7 @@ export default function App() {
   };
   const renderScreen = () => {
     switch (screen) {
-      case 's01': return <S01 session={session} initialTab={assistantTab} />;
+      case 's01': return <S01 session={session} initialTab={assistantTab} onResults={run=>openScreen('s08',undefined,run)} />;
       case 's03': return <>
         {!session.projectId ? <section className="model-panel" aria-label="项目数据">
           <h2>项目数据</h2><p>创建或打开项目后即可导入图像和光谱表。</p>
@@ -421,6 +422,9 @@ export default function App() {
       case 's04': return selected ? <S04 key={selected.id} record={selected} api={datasets} onClose={() => setScreen('s03')} />
         : <section aria-label="S04 数据查看器"><p>请先在数据屏选择数据集。</p><button onClick={() => setScreen('s03')}>返回数据屏</button></section>;
       case 's05': return <>
+        {rebuildReturn&&rebuildReturn.project===session.projectId&&rebuildReturn.session===navigationSession
+          &&rebuildReturn.cube===selected?.id&&session.active?.regression_rebuild?.source===rebuildReturn.run&&
+          <button onClick={()=>openScreen('s08',undefined,rebuildReturn.run)}>返回原训练任务，重新核对保存后的范围</button>}
         <AnnotationOverview key={session.projectId} projectId={session.projectId} projects={session.projects}
           detail={selected?.id} records={overviewRecords}
           datasets={datasets} onReviewQueue={setReviewQueue} versions={overviewChanges} onSaved={annotationsSaved}
@@ -435,6 +439,7 @@ export default function App() {
             void openDataset(id,'s05');
           }}/>
         {selected && <AnnotationWorkbench key={selected.id} record={selected}
+        impactSession={navigationSession} impactEpoch={session.selectionEpoch}
         overviewAction={returnToOverview} reviewQueue={reviewQueue}
         onReviewChange={id=>setOverviewVersions(old=>({...old,[id]:(old[id]??0)+1}))}
         onFolderChange={()=>{
@@ -476,8 +481,14 @@ export default function App() {
           void openDataset(next.id, 's05');
         }} />}
       </>;
-      case 's08': return <ProjectResults key={session.projectId??'none'} projectId={session.projectId} projectName={projectName} generation={status.generation_id}
-        initialResult={resultSelection} onSource={id=>{void openResultSource(id);}} onAssistant={()=>openScreen('s01')}/>;
+      case 's08': return <ProjectResults key={JSON.stringify([session.projectId,navigationSession,session.selectionEpoch])} projectId={session.projectId} projectName={projectName} generation={status.generation_id}
+        initialResult={resultSelection} setSelected={setResultSelection} session={session}
+        onEdit={(cube,run)=>{
+          if(!navigationCurrent()||!navigationSession||!session.projectId||annotationNavigationBlocked.current||opening)return;
+          setRebuildReturn({cube,run,session:navigationSession,project:session.projectId});
+          annotationBatchRef.current=null;setAnnotationBatch(null);setAnnotationTargets(null);setAnnotationMethod('manual');
+          void openDataset(cube,'s05');
+        }} onSource={id=>{void openResultSource(id);}} onAssistant={()=>openScreen('s01')}/>;
       case 's02': return <S02 records={records} catalogPhase={catalog.phase} catalogError={catalog.error} results={dashboard} projectName={projectName} projectId={session.projectId}
         tableCount={overview.data?.projects.find(project=>project.id===session.projectId)?.table_count??session.projects.find(project=>project.id===session.projectId)?.table_count??0} overview={overview} detail={workbenchDetail}
         disabled={session.sessionControlsDisabled||openingProject!==null} openingProject={openingProject} projectError={session.projectError}

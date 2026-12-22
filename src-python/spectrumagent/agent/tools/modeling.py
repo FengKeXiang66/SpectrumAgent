@@ -520,10 +520,15 @@ class ModelingTools:
                             result['fact_'+str(index+1)] = claim['text']
                             result['fact_'+str(index+1)+'_metric_id'] = claim['metric_id']
                 return scalar_summary(result)
+            from ..regression_admission import inference_claim
             if name == 'modeling.classification_infer':
-                row = ops.tasks.submit(arguments.model_id, arguments.cube_ids, arguments.threshold)
+                row = ops.tasks.submit(arguments.model_id, arguments.cube_ids, arguments.threshold,
+                                       _claim=inference_claim(self.database, self.owner(), arguments, name))
+            elif arguments.action == 'retry':
+                row = ops.tasks.retry(arguments.task_id,
+                                      _claim=inference_claim(self.database, self.owner(), arguments, name))
             else:
-                row = (ops.tasks.status if arguments.action == 'get' else ops.tasks.cancel if arguments.action == 'cancel' else ops.tasks.retry)(arguments.task_id)
+                row = (ops.tasks.status if arguments.action == 'get' else ops.tasks.cancel)(arguments.task_id)
             result = {k: row[k] for k in ('task_id', 'evaluation_id', 'status', 'kind', 'total')}
             result.update({'count_'+k: v for k, v in row['counts'].items()})
             for key in ('total_pixels', 'valid_pixels', 'accepted', 'rejected', 'out_of_domain'):

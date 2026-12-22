@@ -169,6 +169,15 @@ class OperatorActions:
         if self._scope(db,owner)!=project:
             image.reject('作用域变化','ACTION_SCOPE_MISMATCH')
         self._input_scope(db,owner,binding['inputs'])
+        if prior is None:
+            from spectrumagent.provenance import Sources, digest as source_digest
+            book = Sources(db, project, owner=owner)
+            saves = source_digest([
+                [book.head('annotation', item['annotation_version_id']) for item in binding['inputs']],
+                [book.head('recipe', item['recipe_version_id']) for item in binding['variants']
+                 if item['recipe_version_id']]])
+            if binding.setdefault('review_saves', saves) != saves:
+                image.reject('卡片上的标注或配方已重新保存，请重新审阅','ACTION_STALE')
         draft=_draft(db,action.plan_id,owner)
         own_add=prior is not None and action.kind=='operator_add_to_plan'
         revision=action.plan_revision+(1 if own_add else 0)
@@ -276,6 +285,8 @@ class OperatorActions:
             recipe,version=str(uuid4()),str(uuid4())
             encoded,digest=pipeline_identity(variant['pipeline'],self.runner.operators)
             self.runner.recipes._create(db,recipe,version,submissions.now(),'action-'+version,'动作固定执行方案',None,encoded,None,digest)
+            from spectrumagent.preprocess.recipes import record_save
+            record_save(db, recipe, version, version, digest)
             execution_draft,confirmation=str(uuid4()),str(uuid4())
             db.execute('''INSERT INTO recipe_draft(draft_id,owner_session_id,revision,source_recipe_version_id,pipeline,validation_result,updated_at)
                 VALUES(?,?,1,?,?,?,?)''',(execution_draft,binding['session_id'],version,encoded,
@@ -290,6 +301,8 @@ class OperatorActions:
                 (confirmation,binding['session_id'],execution_draft,version,digest,submissions.encode(fixed_inputs),
                  submissions.encode({b['cube_id']:b['run_input_fingerprint'] for b in binding['inputs']}),
                  'ui_operator_action:'+identifier,submissions.now()))
+            from spectrumagent.review_sources import bind_preprocess
+            bind_preprocess(db,binding['session_id'],confirmation,1,fixed_inputs)
             for item in binding['inputs']:
                 ordinal+=1
                 db.execute('''INSERT INTO operator_action_member(action_id,member_id,ordinal,variant_id,resource_id,recipe_version_id,confirmation_id,status)

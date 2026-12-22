@@ -4,6 +4,7 @@ export type RegressionDocument = {
   cv_strategy?: 'kfold' | 'loo'; cv_folds?: number; seed?: number; n_components?: number | null; max_components?: number;
 };
 export type RegressionPlanView = {
+  origin?:{source:string;members:{cube:string;role:'train'|'holdout';original:string;run:string}[]}|null;
   revision: number; status: string; document: RegressionDocument; review_digest: string | null; run_id: string | null;
   error: string | null; last_form_id: string | null; last_form_ok: boolean | null;
   members: { cube_id: string; name: string; run_id: string | null; status: string; recipe_name: string | null }[];

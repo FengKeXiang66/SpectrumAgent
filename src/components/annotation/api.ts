@@ -90,6 +90,7 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
     superpixels: (id, p) => forward(requests.superpixels(id, p)),
     diffuse: (id, seed, p) => forward(requests.diffuse(id, seed, p)),
     regions: (id, geometry, action, labelId) => forward(requests.regions(id, geometry, action, labelId)),
+    imageClass: (id, revision, previous, label_id) => forward({op:'image_class',id,body:{revision, previous, label_id}}),
     undo: id => forward(requests.undo(id)), working: id => forward(requests.working(id)),
     validate: id => forward(requests.validate(id)), save: (id, p) => forward(requests.save(id, p)),
     current: id => forward(requests.current(id)),
@@ -108,15 +109,15 @@ export function annotationClient(send: InvokeAnnotation = invoke): AnnotationApi
 }
 export const annotations = annotationClient();
 
-export type SummaryItem = { directory_suggestion?:string; directory_offer?:boolean; cube_id: string; filename: string; issues: string[]; revision: number; spectral_warning?:string;
-  overwrite: boolean; classes: Record<string, number>; regions: number; ignored: string[]; uncertain: number };
-export type SaveSummary = { directory_token?:string|null; operation: string | null; items: SummaryItem[] };
+export type SummaryItem = { cube_id: string; filename: string; issues: string[]; revision: number;
+  overwrite: boolean; classes: Record<string, number>; regions: number; ignored: string[]; uncertain: number; prefilled?: number };
+export type SaveSummary = { operation: string | null; items: SummaryItem[] };
 export type SaveReceipt = { cube_id: string; saved?: import('./types.ts').Saved; error?: string };
 export const publication = {
-  summary: (id: string, cube_ids: string[], note: string, includeSuggestions = false, batchRef?: string, directoryConfirmation?:string) => invoke<SaveSummary>('annotations_forward',
+  summary: (id: string, cube_ids: string[], note: string, includeContours = false, batchRef?: string, narrow = false) => invoke<SaveSummary>('annotations_forward',
     { request: { op: 'auto_summary', id, body: { cube_ids, note: note || null,
-      ...(directoryConfirmation ? {directory_confirmation:directoryConfirmation} : {}),
-      ...(includeSuggestions ? {include_suggestions:true} : {}), ...(batchRef ? {batch_ref:batchRef} : {}) } } }),
+      ...(includeContours ? {include_suggestions:true} : {}), ...(batchRef ? {batch_ref:batchRef} : {}),
+      ...(narrow && batchRef ? {narrow_to_ready:true} : {}) } } }),
   cancel: (id: string, cancel_operation: string) => invoke('annotations_forward',
     { request: { op: 'auto_summary', id, body: { cancel_operation } } }),
   submit: (id: string, summary: SaveSummary) => invoke<{results: SaveReceipt[]}>('annotations_forward',

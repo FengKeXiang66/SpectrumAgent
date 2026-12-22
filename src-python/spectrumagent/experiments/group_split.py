@@ -17,32 +17,18 @@ from .inputs import WAVELENGTH_UNITS, sha256
 from .exclusions import ExclusionRules, read_exclusions
 from .pairing import inventory
 from .service import write_json
+from .language import (SPLIT_PAGE as PAGE, IMAGE, INDIVIDUAL, CONFIRM,
+                       BASELINE_COMMAND, BASELINE, split_requested as requested)
 
 HEADER = re.compile(r'排除规则|原始数据|原图|原始光谱|标注|分组表')
 EXCLUSION = re.compile(r'排除(关键词|前缀)\s*[:：]\s*([^；;。\n]+)')
-PAGE = re.compile(r'(?:查看)?划分明细(?:\s*第?\s*(\d{1,6})\s*页?)?')
 RATIO = re.compile(r'测试(?:集)?(?:占比|比例|占|留出)?\s*(?:改为|改成|设为|为)?\s*(\d+(?:\.\d+)?)\s*[%％]')
 SEED = re.compile(r'(?:随机)?种子\s*[=:：为]?\s*(\d+)')
 HOLD = re.compile(r'(?:指定|留出)测试(?:组|批次)\s*[:：]\s*([^；;。\n]+)')
-IMAGE = '每张图是一件独立实物'
-INDIVIDUAL = re.compile(r'(?:确认)?每(?:张|幅)(?:原)?图(?:像)?(?:都是|对应|是|就是)(?:一件|一个)?(?:不同的?|独立的?)?(?:实物|样品)[。！!\s]*')
-CONFIRM = '确认保存划分'
-BASELINE_COMMAND = '用已保存划分新建基线训练方案'
-BASELINE = re.compile(rf'{BASELINE_COMMAND}(?:[：:\s]+(.+))?')
 HELP = ('请提供原图目录和标注目录，例如：原图在“D:\\数据”，标注在“E:\\标注”，帮我划分训练和测试。'
         'JSON 可提供 sample_id（实物编号）、batch（采集批次），也可以另外提供分组表 CSV。')
 
 
-def requested(text, paths):
-    semantic = paths.sub(' ', text).strip(' 。！!')
-    if (paths.search(text) and re.search('划分|分出训练集|分成训练集|识别新.*样品|新批次', semantic)
-            and '标注' in semantic and re.search('原图|原始数据|原始光谱',semantic)):
-        # Explicit already-assigned input roles still belong to the existing pairing workflow.
-        return not re.search(r'(?:训练|测试)(?:集)?(?:的)?(?:原图|标注|数据)(?:目录)?', semantic)
-    return bool(BASELINE.fullmatch(text.strip(' 。！!')) or
-                semantic in (CONFIRM, '查看划分方案', IMAGE, '按实物划分', '按批次划分', '自动选择测试组')
-                or INDIVIDUAL.fullmatch(semantic) or PAGE.fullmatch(semantic)
-                or semantic.startswith(('划分预览','调整划分','提供分组表','排除规则','排除关键词','排除前缀','清空排除规则','指定测试组','指定测试批次','把测试比例改为','测试占比改为')))
 
 
 def inputs(text, paths):

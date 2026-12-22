@@ -444,6 +444,9 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         _, prior = history.start(session_id, {'content': 'annotation_mode', **body.model_dump()}, body.request_id)
         if prior:
             response = session_service.flow_requests.get((session_id, body.request_id))
+            if not response:
+                from spectrumagent.agent.annotation_flow import flow_receipt
+                _,response = flow_receipt(store.context(session_id),body.request_id,body.cube_ids,body.mode)
             if response:
                 return response
             raise _failure('REQUEST_INTERRUPTED', '原模式请求未完成，请核查任务后发起新请求', 409)
@@ -459,27 +462,10 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         state = store.context(session_id)
         # A structured UI selection is a user action; model tools cannot call
         # this endpoint or supply this evidence in their tool arguments.
-        old = state.get('annotation_flow_request')
-        from spectrumagent.agent.sessions import digest
-        fingerprint = digest({'cube_ids': body.cube_ids, 'mode': body.mode})
-        if old and old['request_id'] == body.request_id:
-            if old['fingerprint'] != fingerprint:
-                raise _failure('IDEMPOTENCY_CONFLICT', '模式请求 ID 已被占用', 409)
-            return old['response']
-        from spectrumagent.agent.authorization import AnnotationAuthorization
         from spectrumagent.agent.annotation_flow import submit_flow as submit_preparation_flow, flow_reply
         history.append(session_id, 'user', {'content': '选择提前生成全部超像素' if body.mode == 'all' else '选择逐张生成超像素'}, body.request_id, body.request_id+':input')
-        authorizer = AnnotationAuthorization(session_service)
-        target = authorizer.pending_target(session_id, state)
-        if target and target['cube_ids']:
-            if body.cube_ids != target['cube_ids']:
-                raise _failure('TASK_TARGET_REQUIRED', '生成范围与已确定的标注范围不一致，请先重新指定范围', 409)
-        text = '提前批量生成' if body.mode == 'all' else '逐张生成'
-        authorizer.capture(session_id, text, None, body.request_id, state,selected_cube_ids=tuple(body.cube_ids))
-        grant = session_service.authorization_records[state['operation_authorization']['authorization_id']]
-        store.save_context(session_id, state)
         response = submit_preparation_flow(session_service, tasks, session_id, body.request_id,
-                                          body.cube_ids, body.mode, state, grant)
+                                          body.cube_ids, body.mode, state)
         history.append(session_id, 'done', flow_reply(response), body.request_id, body.request_id+':task')
         return response
 
@@ -495,6 +481,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def prepare_flow_member(session_id: UUIDText, cube_id: UUIDText, body: TaskSubmit, request: Request):
         queries(request, set())
         session_service.scope(session_id)
+        session_service.require_active(session_id)
         if tasks is None:
             raise _failure('TOOL_NOT_IMPLEMENTED', '分割服务不可用', 409)
         from spectrumagent.agent.authorization import AnnotationAuthorization
@@ -544,11 +531,14 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def retry_task(session_id: UUIDText, task_id: UUIDText, body: TaskRetry, request: Request):
         queries(request, set())
         session_service.scope(session_id)
+        session_service.require_active(session_id)
         if tasks is None:
             raise _failure('TASK_NOT_FOUND', '任务不存在', 404)
         with tasks.lock:
             parent = tasks._owned(session_id, task_id)
             grant = parent['grant']
+            if body.authorization_id and body.authorization_id != grant['authorization_id']:
+                raise _failure('OPERATION_NOT_AUTHORIZED','重试授权不属于原任务',409)
         accepted = tasks.retry(session_id, task_id, body.request_id, grant, body.mode)
         history.append(session_id, 'user', {'content': '重试失败项' if body.mode == 'failed' else '继续未完成的超像素任务'}, body.request_id, body.request_id+':input')
         history.append(session_id, 'done', {'content': '超像素任务已受理。', 'step_count': 0,
@@ -571,7 +561,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
     def create_session(body: CreateSession, request: Request):
         queries(request,set())
         registry = tools()
-        if getattr(registry, "catalogue_version", 1) == 2:
+        if getattr(registry, 'workflow_bound', False):
             try:
                 with connect_database(database) as db, _write(db):
                     ensure_workflow_skill(db, registry)
@@ -649,20 +639,13 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         return session_service.list(kind=kind,dataset_version_id=dataset_version_id,limit=limit,cursor=cursor)
 
     def session_projection(session_id,result):
-        from spectrumagent.agent.annotation_dialogue import live
-        result.update(live(session_service,session_id))
-        intake = getattr(tools(),'data_intake',None)
-        if intake and session_service.active_session == session_id:
-            state = intake.read(session_id)
-            if state:
-                result['current_intake'] = intake.card(state)
         result['effective_tool_count']=len(scoped(session_id).snapshot())
         return result
 
     @router.get('/sessions/{session_id}', responses={200: {'model': SessionWorkflowResponse}})
     def get_session(session_id: UUIDText, request: Request):
         queries(request,set())
-        return session_projection(session_id,session_service.detail(session_id))
+        return session_projection(session_id,session_service.detail(session_id, include_live=True))
 
     @router.get('/sessions/{session_id}/automatic')
     def automatic_progress(session_id: UUIDText, request: Request):
@@ -698,10 +681,10 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         queries(request,{'before','after','limit'})
         return history.page(session_id,before=before,after=after,limit=limit)
 
-    @router.patch('/sessions/{session_id}/selection')
+    @router.patch('/sessions/{session_id}/selection', responses={200: {'model': SessionWorkflowResponse}})
     def select_cube(session_id: UUIDText, body: SessionSelection, request: Request):
         queries(request,set())
-        return session_projection(session_id,session_service.select(session_id,body.cube_id))
+        return session_projection(session_id,session_service.select(session_id,body.cube_id,include_live=True))
 
     @router.get('/sessions/{session_id}/requests/{request_id}')
     def request_state(session_id: UUIDText, request_id: UUIDText, request: Request):

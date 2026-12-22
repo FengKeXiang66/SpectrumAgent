@@ -13,19 +13,99 @@ from spectrumagent.tasks import Caller
 from spectrumagent.tasks.service import digest
 from spectrumagent.csv_store.store import fail, json_value, bounded
 from spectrumagent.contracts.schema_v2 import axis_definition
-from spectrumagent.experiments.classifiers import responses_for
+from spectrumagent.experiments.classifiers import SCORE_DEFINITIONS, responses_for
 
-# The SVM fit cap and optional 1D-CNN leave saved PLS/SVM/RF responses unchanged (LF and CRLF).
+# Raw SHA-256 of experiments/classifiers.py in Git, LF and CRLF respectively.
+# cd3111c^ (a4f2428)
 _CLASSIFIERS_BEFORE_SVM_CAP = frozenset({
     '9dac7252fc0bdb6db2ac4eb31567c58e483d02a2dff8a7e5f656723094428c7b',
     '2a5b1901665660a019d45c47bbd5ff1e88c2ef2f58790f8fb12d47abe1fbf607',
 })
+# cd3111c (5f867ee) only caps fitting.
 _CLASSIFIERS_WITH_SVM_CAP = frozenset({
     '2aace02f549990f1fbfe29789c1331b26d15f9d526f658dbf03a26b602fe88b7',
     '9c4c67acece5611c1d03e9e8d23b50c1bae98ea90a757e5f52c97dbb76deb761',
+})
+# 8f7ad21 (86a6a14) adds the separate cnn1d response branch.
+_CLASSIFIERS_WITH_CNN = frozenset({
     'de335fce4bf39a3c10be9b1c476ee42ca7ff79f191cf90907be87a7bee7e3f8a',
     'f11a9d6baf7d45bee56fdc5994590668b81d855720512eaed6a710cbb3a6edc5',
 })
+# 57cfc62 (abe70df) adds a disjoint plsr/svr/rfr branch.
+_CLASSIFIERS_WITH_REGRESSION = frozenset({
+    '6fef404bad62f89b2f9814c3c71744e6701386bda7dab12e502d20e16bdda8f6',
+    '6e3dc582e179e812dec31f5ccd23de6d5ac5872d3d6e5ed15745f574a15c9073',
+})
+
+# Each pair lists the deployed source and the saved sources it can read.
+# Within one revision only the line endings may differ.
+_CLASSIFIER_READERS = (
+    (_CLASSIFIERS_BEFORE_SVM_CAP, _CLASSIFIERS_BEFORE_SVM_CAP),
+    (_CLASSIFIERS_WITH_SVM_CAP, _CLASSIFIERS_BEFORE_SVM_CAP | _CLASSIFIERS_WITH_SVM_CAP),
+    (_CLASSIFIERS_WITH_CNN, _CLASSIFIERS_BEFORE_SVM_CAP | _CLASSIFIERS_WITH_SVM_CAP | _CLASSIFIERS_WITH_CNN),
+    (_CLASSIFIERS_WITH_REGRESSION, _CLASSIFIERS_BEFORE_SVM_CAP | _CLASSIFIERS_WITH_SVM_CAP
+     | _CLASSIFIERS_WITH_CNN | _CLASSIFIERS_WITH_REGRESSION),
+)
+
+_FITTED_SOURCES = frozenset({'engine_v2.py', 'split.py', 'training_split.py', 'training_models.py',
+                             'training_state.py', 'classifiers.py', 'pipeline.py'})
+_IMPLEMENTATION_FILES = {
+    'csv-model/1': frozenset({'engine.py', 'split.py', 'classifiers.py'}),
+    'csv-model/2': _FITTED_SOURCES,
+    'csv-model/3': _FITTED_SOURCES | {'search_engine.py', 'search_split.py', 'search_models.py'},
+}
+
+
+def _historical_classifier(detail, expected, current):
+    """Use only pinned task artifacts to determine eligibility before loading."""
+    if not any(current in readers and expected in saved for readers, saved in _CLASSIFIER_READERS):
+        return None
+    from sklearn.cross_decomposition import PLSRegression
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.svm import SVC
+
+    record, training, evaluation = detail['record'], detail['training'], detail['evaluation']
+    name = record.get('model')
+    config = training.get('config')
+    if (name not in ('pls', 'svm', 'rf') or not isinstance(config, dict)
+            or config.get('model') != name or evaluation.get('protocol') != record['protocol']
+            or any(item.get('task') != 'classification' for item in (record, config, evaluation))
+            or not record.get('classes') or evaluation.get('classes') != record['classes']):
+        return None
+    estimator = {'pls': PLSRegression, 'svm': SVC, 'rf': RandomForestClassifier}[name]
+    score = SCORE_DEFINITIONS['plsda' if name == 'pls' else name]
+    if (training.get('estimator_class') != estimator.__module__ + '.' + estimator.__qualname__
+            or record.get('score_definition') != score or evaluation.get('score_definition') != score):
+        return None
+    return estimator
+
+
+def _check_implementations(detail):
+    from hashlib import sha256
+    from pathlib import Path
+
+    package = Path(__file__).parents[1]
+    training = detail['training']
+    hashes = training.get('implementation_sha256') if isinstance(training, dict) else None
+    required = _IMPLEMENTATION_FILES.get(detail['record']['protocol'])
+    message = '训练实现与当前后端不同，不能静默改变处理行为'
+    if not isinstance(hashes, dict) or hashes.keys() != required:
+        fail(message, 'PREDICTION_IMPLEMENTATION')
+    compatible_type = None
+    for name, expected in hashes.items():
+        directory = 'experiments' if name in ('classifiers.py', 'pipeline.py') else 'csv_modeling'
+        try:
+            current = sha256((package / directory / name).read_bytes()).hexdigest()
+        except OSError:
+            fail(message, 'PREDICTION_IMPLEMENTATION')
+        if current == expected:
+            continue
+        if name != 'classifiers.py' or not isinstance(expected, str):
+            fail(message, 'PREDICTION_IMPLEMENTATION')
+        compatible_type = _historical_classifier(detail, expected, current)
+        if compatible_type is None:
+            fail(message, 'PREDICTION_IMPLEMENTATION')
+    return compatible_type
 
 
 def same_axis(actual, expected):
@@ -115,19 +195,11 @@ class Models:
                 fail('模型依赖版本与当前后端不同，不能静默加载', 'PREDICTION_ENVIRONMENT')
             # Registered implementation hashes bind scientific behavior as well
             # as package versions; PyInstaller includes these source resources.
-            from pathlib import Path
-            from hashlib import sha256
-            package=Path(__file__).parents[1]
-            sources={p.name:p for p in (package/'csv_modeling').glob('*.py')}
-            sources.update({p.name:p for p in (package/'experiments').glob('*.py')})
-            for name,expected in detail['training']['implementation_sha256'].items():
-                current_sha = sha256(sources[name].read_bytes()).hexdigest() if name in sources else None
-                compatible = (name == 'classifiers.py' and expected in _CLASSIFIERS_BEFORE_SVM_CAP
-                              and current_sha in _CLASSIFIERS_WITH_SVM_CAP)
-                if current_sha is None or (current_sha != expected and not compatible):
-                    fail('训练实现与当前后端不同，不能静默改变处理行为','PREDICTION_IMPLEMENTATION')
+            compatible_type = _check_implementations(detail)
             model = joblib.load(BytesIO(bounded(folder/'model.joblib')))
             if (model.get('protocol') != record['protocol'] or model.get('task') != record['task']
+                    or compatible_type is not None and (model.get('model') != record['model']
+                                                        or type(model.get('estimator')) is not compatible_type)
                     or model.get('input') != record['input'] or model.get('classes') != record['classes']):
                 fail('模型内部身份与登记不符', 'PREDICTION_MODEL_CHANGED')
             data = self.base.store.read(record['table_id'], cache=False)

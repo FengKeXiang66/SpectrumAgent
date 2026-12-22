@@ -7,7 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from io import BytesIO
 from itertools import islice
+from math import isfinite
 import json
+import logging
 from pathlib import Path
 from threading import Event, RLock, Thread
 from time import monotonic, time
@@ -22,13 +24,14 @@ from threadpoolctl import threadpool_limits
 
 from spectrumagent.data import DataError
 from backend.database import connect_database
-from spectrumagent.projects import worker as project_worker
+from spectrumagent import projects
 from spectrumagent.annotation.labels import LABEL_COLORS
 from spectrumagent.annotation.palette import model_colors
 from spectrumagent.data.readers import open_envi
 from spectrumagent.storage import guard as storage
 from . import inference_report
-from .session_state import restore_tasks, update_task
+from .admission import InferenceClaim
+from .session_state import restore_tasks
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .inputs import CheckedStream, file_snapshot, record_source, check_sources, mapping_weights, sha256
 from .mat_io import archive_files, load_archive_arrays, spectra_matrix, wavelengths_nm
@@ -45,7 +48,7 @@ _EXPORT_BLOCK = 1024*1024
 
 def _read_small_export_file(path, item):
     try:
-        with path.open('rb') as source:
+        with storage.io_path(path).open('rb') as source:
             data = source.read(item['bytes']+1)
         inference_report.verify_digest(hashlib.sha256(data).hexdigest(),len(data),item)
         return data
@@ -244,6 +247,13 @@ def npz_values(path, spec, target, check=None):
     return X
 
 
+def _status_files(model):
+    root = model / 'inferences'
+    for path in storage.io_path(root).glob('*/status.json'):
+        # Never pass a filesystem-only namespace to the JSON lock or audit.
+        yield root / path.parent.name / path.name
+
+
 class InferenceService:
     def __init__(self, experiments):
         self.experiments = experiments
@@ -252,14 +262,14 @@ class InferenceService:
         self.report_lock = RLock()
 
     def folder(self, model_id, run_id):
-        from spectrumagent import projects
         with connect_database(self.experiments.paths.database) as db:
             projects.require(db, 'experiment', model_id)
         base = self.experiments.folder(model_id) / 'inferences'
         # Reuse the UUID validator without allowing a path supplied by a caller.
         self.experiments.folder(run_id)
         folder = base / run_id
-        if folder.resolve().parent != base.resolve():
+        if (storage.resolved_path(base) != storage.resolved_path(base.parent) / 'inferences'
+                or storage.resolved_path(folder) != storage.resolved_path(base) / run_id):
             raise DataError('INFERENCE_NOT_FOUND', '推理任务不存在')
         return folder
 
@@ -323,45 +333,257 @@ class InferenceService:
                 **({'input_resampling': applied} if any(applied) else {}),
                 'config_sha256':hashlib.sha256(config.model_dump_json().encode()).hexdigest()}
 
+    def _inspect_review(self, config, reviewed, *, check=None, on_file=None, before_claim=False):
+        current = self.inspect(config, check=check, on_file=on_file, register=False)
+        # Historical reviews hash the entire IMG instead of storing snapshots.
+        legacy = 'images' not in reviewed
+        ignored = {'sources', 'images'} if legacy else {'sources'}
+        if ({k:v for k,v in reviewed.items() if k not in ignored} !=
+                {k:v for k,v in current.items() if k not in ignored}
+                or any(reviewed['sources'].get(k) != v for k,v in current['sources'].items())):
+            raise DataError('INFERENCE_SOURCE_CHANGED', '输入文件、目录成员或模型在审阅后发生变化，请重新核对。')
+        extra = set(reviewed['sources']) - set(current['sources'])
+        images = {item['path'] for item in current['images'].values()
+                  if legacy or item['snapshot']['change_time'] is None}
+        if extra != images - set(current['sources']):
+            raise DataError('INFERENCE_SOURCE_CHANGED', '推理输入摘要与审阅记录不一致，请重新核对。')
+        if extra and before_claim:
+            check_sources({path: reviewed['sources'][path] for path in extra}, check)
+        return current
+
+    def _transition(self, claim, state, *, publish=None, evidence=None):
+        with connect_database(self.experiments.paths.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            changed = claim.transition(db, state, publish=publish)
+            if changed and publish and state['status'] == 'succeeded' and evidence:
+                from .sources import prediction
+                prediction(db, claim, state, evidence)
+            return changed
+
+    def _finish(self, claim, state, folder, evidence=None):
+        try:
+            return self._transition(claim, state, evidence=evidence, publish=lambda: write_json(folder / 'status.json', state))
+        except Exception:
+            # The file may already have been replaced. A failed commit must
+            # never release the step or overwrite a committed terminal row.
+            logging.getLogger(__name__).warning('INFERENCE_STATUS_PUBLISH_FAILED')
+            fallback = dict(state)
+            if state['status'] == 'succeeded':
+                fallback.update(status='interrupted', error='INFERENCE_INTERRUPTED', finished_at=time())
+            return self._transition(claim, fallback)
+
     def submit(self, owner, config, reviewed, *, claim=None):
-        from spectrumagent.agent.step_plan import validate_operation
-        validate_operation(self.experiments.paths.database, owner, 'inference')
+        from .inference_dialogue import InferenceApproval
+        if (not isinstance(claim, InferenceApproval) or claim.dialogue.service is not self
+                or claim.submission.owner != owner or claim.submission.flow != 'inference'):
+            raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '请先审阅推理方案，再单独确认推理。')
+        submission = claim.submission
+        control = submission.request and submission.request.control
         with self.lock:
+            with connect_database(self.experiments.paths.database) as db:
+                if receipt := claim.receipt(db):
+                    return receipt
+                claim.check(db)
             run_id = str(uuid4())
             folder = self.folder(config.model_id, run_id)
             self.experiments.acquire_compute()
+            worker_claim = None
+            staged = []
+            status_written = False
             try:
-                if claim is not None:
-                    claim()
-                storage.mkdir(folder, parents=True)
-                write_json(folder / 'config.json', config.model_dump(mode='json'))
-                write_json(folder / 'review.json', reviewed)
+                # Recheck external inputs outside SQLite. The worker repeats this at use.
+                try:
+                    self._inspect_review(config, reviewed, check=control.check if control else None, before_claim=True)
+                except (DataError, OSError, ValueError, KeyError):
+                    claim.dialogue._invalidate(owner, claim.snapshot[1])
+                    raise
                 state = {'run_id': run_id, 'model_id': config.model_id, 'kind': config.input.kind, 'owner_session_id': owner,
+                         'project_id': submission.project, 'revision': claim.snapshot[1]['revision'],
                          'status': 'queued', 'phase': 'checking', 'checked_files': 0, 'completed_files': 0, 'total_files': len(reviewed['files']),
                          'completed_rows': 0, 'total_rows': 0, 'started_at': time(), 'finished_at': None, 'error': None}
+                with connect_database(self.experiments.paths.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    receipt = claim.receipt(db)
+                    if not receipt:
+                        revision, review_turn = claim.consume(db, config, reviewed, state)
+                        worker_claim = InferenceClaim(submission, run_id, revision, state['started_at'], config.model_id, review_turn)
+                        from spectrumagent.provenance import Sources, ref
+                        Sources(db, submission.project, owner=owner).record(ref('inference_task', run_id),
+                            dict(revision=revision, model_sha256=reviewed.get('model_sha256')), private=True)
+                if receipt:
+                    self.experiments.lock.release()
+                    return receipt
+                storage.mkdir(folder, parents=True)
+                write_json(folder / 'config.json', config.model_dump(mode='json'))
+                staged.append(folder / 'config.json')
+                write_json(folder / 'review.json', reviewed)
+                staged.append(folder / 'review.json')
                 write_json(folder / 'status.json', state)
-                update_task(self.experiments.paths.database, state)
+                status_written = True
                 self.active[(config.model_id, run_id)] = (owner, Event())
-                Thread(target=project_worker(self._work), args=(config, run_id, reviewed, state), daemon=True).start()
-            except Exception:
+                with projects.bind(submission.project):
+                    Thread(target=projects.worker(self._work),
+                           args=(config, run_id, reviewed, state, worker_claim, folder), daemon=True).start()
+            except BaseException as error:
                 self.active.pop((config.model_id, run_id), None)
-                self.experiments.lock.release()
+                try:
+                    if worker_claim is not None:
+                        failed = isinstance(error, Exception)
+                        state.update(status='failed' if failed else 'interrupted', finished_at=time(),
+                                     error='INFERENCE_FAILED' if failed else 'INFERENCE_INTERRUPTED')
+                        if status_written:
+                            self._finish(worker_claim, state, folder)
+                        else:
+                            with connect_database(self.experiments.paths.database) as db:
+                                db.execute('BEGIN IMMEDIATE')
+                                settled = worker_claim.transition(db, state)
+                                if settled and failed:
+                                    reopened = db.execute("""UPDATE inference_draft SET active=1,run_id=NULL,
+                                        reviewed_revision=NULL,review_turn=NULL,review_json=NULL
+                                        WHERE session_id=? AND run_id=? AND revision=? AND review_turn=?
+                                        AND reviewed_revision=revision AND active=0 AND json_extract(document_json,'$.model_id')=?
+                                        AND NOT EXISTS (SELECT 1 FROM experiment_confirmation WHERE session_id=? AND flow='inference')""",
+                                        (owner, run_id, revision, review_turn, config.model_id, owner))
+                                    if reopened.rowcount:
+                                        db.execute("""DELETE FROM experiment_result_focus
+                                            WHERE session_id=? AND flow='inference' AND model_id=? AND run_id=?""",
+                                            (owner, config.model_id, run_id))
+                            if settled and failed:
+                                for path in staged:
+                                    storage.discard_uncommitted(path)
+                except Exception:
+                    logging.getLogger(__name__).warning('INFERENCE_FAILURE_STATUS_WRITE_FAILED')
+                finally:
+                    self.experiments.lock.release()
                 raise
         return {'inference_run_id': run_id, 'model_id': config.model_id, 'status': 'queued'}
 
-    def status(self, model_id, run_id, owner=None):
+    def _state(self, model_id, run_id, *, recovering=False):
+        folder = storage.resolved_path(self.folder(model_id, run_id))
         try:
-            value = read_json(self.folder(model_id, run_id) / 'status.json')
-        except FileNotFoundError:
-            error = DataError('INFERENCE_NOT_FOUND', '推理记录不存在')
-            error.status_code = 404
-            raise error from None
-        value.pop('owner_session_id', None)
+            disk = read_json(inference_report.archive_path(folder, 'status.json'))
+        except (DataError, OSError, ValueError):
+            disk = None
+        if not isinstance(disk, dict) or disk.get('run_id') != run_id or disk.get('model_id') != model_id:
+            disk = None
+
+        with connect_database(self.experiments.paths.database) as db:
+            project = projects.current(db)
+            row = db.execute("""SELECT session_id,model_id,status,project_id,started_at,state_json,revision
+                FROM experiment_inference_task WHERE run_id=?""", (run_id,)).fetchone()
+            if row and (row[1] != model_id or row[3] not in (None, project)):
+                raise projects.denied()
+            sid = row[0] if row else (disk or {}).get('owner_session_id')
+            if not isinstance(sid, str) or not db.execute(
+                    'SELECT 1 FROM agent_session WHERE id=? AND project_id=?', (sid,project)).fetchone():
+                raise projects.denied()
+            projects.require(db, 'experiment', model_id)
+
+        if recovering and row and row[2] not in ('queued','running'):
+            return None
+        started = row[4] if row else None
+        def matches(value):
+            return (isinstance(value, dict) and value.get('model_id') == model_id and value.get('run_id') == run_id
+                    and value.get('owner_session_id', sid if row else None) == sid
+                    and value.get('project_id', project) == project
+                    and (not row or row[6] is None or value.get('revision', row[6]) == row[6])
+                    and (started is None or value.get('started_at') == started)
+                    and value.get('status') in ('queued','running','succeeded','failed','cancelled','interrupted'))
+
+        disk = disk if matches(disk) else None
+        if not row and not disk:
+            raise projects.denied()
+        try:
+            saved = json.loads(row[5]) if row and row[5] else None
+        except ValueError:
+            saved = None
+        saved = saved if matches(saved) and saved['status'] == row[2] else None
+        if disk and saved and disk.get('kind', saved.get('kind')) != saved.get('kind'):
+            disk = None
+        status = row[2] if row else disk['status']
+        live = status in ('queued','running')
+        # A terminal receipt wins over a stale progress file. A file written
+        # before commit cannot by itself certify success of a claimed run.
+        source = saved or {}
+        if disk and disk['status'] == status and (live or not saved):
+            source = disk
+        if (recovering or not row) and live:
+            if (disk and disk['status'] in ('failed','cancelled','interrupted')
+                    and type(disk.get('finished_at')) in (int, float)
+                    and type(disk.get('started_at')) in (int, float)
+                    and 0 < disk['started_at'] <= disk['finished_at'] < 253402300799
+                    and disk.get('owner_session_id') == sid):
+                source, status = disk, disk['status']
+            else:
+                status = 'interrupted'
+        if not row and status == 'succeeded':
+            try:
+                if not disk.get('finished_at') or disk.get('error'):
+                    raise ValueError()
+                self._checked_result(folder, model_id, run_id, disk, legacy=True)
+            except (DataError, OSError, KeyError, TypeError, ValueError, AttributeError):
+                # Leave the archive untouched. Missing evidence is not a
+                # terminal SQLite fact and may be supplied by a later repair.
+                if recovering:
+                    return None
+                status = 'interrupted'
+
+        def timestamp(value):
+            return value if type(value) in (int, float) and 0 < value < 253402300799 and isfinite(value) else None
+
+        start = timestamp(started) or timestamp(source.get('started_at')) or 0
+        finish = timestamp(source.get('finished_at')) if status not in ('queued','running') else None
+        if status == 'interrupted' and not finish:
+            finish = time()
+        kind = source.get('kind')
+        phase = source.get('phase')
+        error = source.get('error')
+        if not isinstance(error, str) or not error.isascii() or not error.replace('_','').isalnum() or len(error)>80:
+            error = None
+        if status == 'interrupted':
+            error = 'INFERENCE_INTERRUPTED'
+        elif status == 'failed':
+            error = error or 'INFERENCE_FAILED'
+        elif status == 'cancelled':
+            error = 'INFERENCE_CANCELLED'
+        else:
+            error = None
+        state = dict(run_id=run_id, model_id=model_id, owner_session_id=sid, status=status,
+                     started_at=start, finished_at=finish, error=error,
+                     kind=kind if kind in ('csv','npz','envi') else None,
+                     phase=phase if phase in ('checking','preparing','predicting','reporting') else 'checking')
+        for field in ('checked_files','completed_files','total_files','completed_rows','total_rows'):
+            count = source.get(field)
+            state[field] = count if type(count) is int and count >= 0 else 0
+        if status == 'succeeded' and source.get('result_sha256'):
+            state['result_sha256'] = source['result_sha256']
+        if status == 'succeeded' and row:
+            try:
+                result = read_json(inference_report.archive_path(folder, 'result.json'))
+                if (result.get('model_id') != model_id or result.get('run_id') != run_id or not result.get('files')
+                        or state.get('result_sha256') and inference_report.result_digest(result) != state['result_sha256']):
+                    raise ValueError()
+            except (DataError, OSError, ValueError, AttributeError, TypeError):
+                state['error'] = 'INFERENCE_RESULT_NEEDS_REVIEW'
+        if recovering and row:
+            state['revision'] = row[6]
+        return state
+
+    def status(self, model_id, run_id, owner=None):
         with self.lock:
+            return self._public_state(self._state(model_id, run_id), owner)
+
+    def _public_state(self, value, owner=None):
+        with self.lock:
+            model_id, run_id = value['model_id'], value['run_id']
+            sid = value.pop('owner_session_id')
+            value.pop('result_sha256', None)
             active = self.active.get((model_id,run_id))
-            value['cancel_requested'] = bool(active and active[1].is_set())
-            value['can_cancel'] = bool(active and active[0] == owner)
-        value['elapsed_seconds'] = max(0, (value['finished_at'] or time()) - value['started_at'])
+            live = bool(active and active[0] == sid and value['status'] in ('queued','running'))
+            value['cancel_requested'] = live and active[1].is_set()
+            value['can_cancel'] = live and sid == owner and not value['cancel_requested']
+        end = value['finished_at'] or (time() if live else value['started_at'])
+        value['elapsed_seconds'] = max(0, end - value['started_at']) if value['started_at'] else 0
         return value
 
     def has_active(self, owner):
@@ -370,38 +592,95 @@ class InferenceService:
 
     def cancel(self, owner, model_id, run_id):
         with self.lock:
+            state = self._state(model_id, run_id)
             active = self.active.get((model_id, run_id))
-            if active and active[0] != owner:
+            if state['owner_session_id'] != owner or active and active[0] != owner:
                 raise DataError('INFERENCE_OWNER_MISMATCH', '只能取消本会话提交的推理任务')
-            if active:
-                active[1].set()
-        return self.status(model_id, run_id, owner)
+            if active and state['status'] in ('queued','running'):
+                with connect_database(self.experiments.paths.database) as db:
+                    changed = db.execute("""UPDATE experiment_inference_task
+                        SET state_json=json_set(state_json,'$.cancel_requested',json('true'))
+                        WHERE run_id=? AND model_id=? AND session_id=? AND project_id=? AND started_at=?
+                        AND status IN ('queued','running')""",
+                        (run_id, model_id, owner, projects.current(db), state['started_at']))
+                    if changed.rowcount:
+                        active[1].set()
+            return self.status(model_id, run_id, owner)
 
     def recover(self):
-        recovered = []
-        for model in self.experiments.archive.folders():
-            for path in (model / 'inferences').glob('*/status.json'):
-                try:
-                    state = json.loads(path.read_text('utf-8'))
-                    if state['status'] in {'queued', 'running'}:
-                        state.update(status='interrupted', finished_at=time(), error='INFERENCE_INTERRUPTED')
-                        write_json(path, state)
-                    if state['run_id'] == path.parent.name and state['model_id'] == model.name and state.get('owner_session_id'):
-                        recovered.append(state)
-                except (OSError, ValueError, KeyError):
-                    continue
-        restore_tasks(self.experiments.paths.database, recovered)
+        database = self.experiments.paths.database
+        with connect_database(database) as db:
+            project_ids = ([r[0] for r in db.execute('SELECT id FROM project')] if projects._maintenance.get()
+                           else [projects.current(db)])
+        # Restrict even the startup scan to the owning project's archive root.
+        with projects.maintenance(enabled=False):
+            for project in project_ids:
+                with projects.bind(project):
+                    with connect_database(database) as db:
+                        pending = set(db.execute("""SELECT model_id,run_id FROM experiment_inference_task t
+                            JOIN agent_session s ON s.id=t.session_id WHERE s.project_id=?
+                            AND (t.project_id IS NULL OR t.project_id=?) AND t.status IN ('queued','running')""",
+                            (project, project)))
+                    try:
+                        for model in self.experiments.archive.folders():
+                            pending.update((model.name, path.parent.name) for path in _status_files(model))
+                    except (OSError, DataError):
+                        logging.getLogger(__name__).warning('INFERENCE_ARCHIVE_SCAN_INCOMPLETE')
+                    for model_id, run_id in pending:
+                        try:
+                            with self.lock:
+                                if (model_id, run_id) in self.active:
+                                    continue
+                                state = self._state(model_id, run_id, recovering=True)
+                                if state and run_id in restore_tasks(database, [state]) and state['status']=='interrupted':
+                                    self._mark_interrupted(state, project)
+                        except (DataError, OSError, ValueError, KeyError, TypeError):
+                            logging.getLogger(__name__).warning('INFERENCE_ARCHIVE_NEEDS_REVIEW')
+
+    def _mark_interrupted(self, state, project):
+        # Only repair the matching live snapshot. Never replace malformed
+        # evidence, other owners' files or a terminal archive.
+        folder = storage.resolved_path(self.folder(state['model_id'],state['run_id']))
+        path = inference_report.archive_path(folder, 'status.json')
+        try:
+            previous = read_json(path)
+        except (FileNotFoundError, ValueError):
+            return
+        if (isinstance(previous, dict) and previous.get('status') in ('queued','running')
+                and previous.get('project_id', project) == project
+                and previous.get('revision', state.get('revision')) == state.get('revision')
+                and all(previous.get(key) == state[key] for key in ('run_id','model_id','owner_session_id','started_at','kind'))):
+            previous.update(status='interrupted', finished_at=state['finished_at'], error='INFERENCE_INTERRUPTED')
+            write_json(path, previous)
+
+    def history_states(self, model_id):
+        model = self.experiments.folder(model_id)
+        with connect_database(self.experiments.paths.database) as db:
+            projects.require(db, 'experiment', model_id)
+            runs = {r[0] for r in db.execute("""SELECT run_id FROM experiment_inference_task t
+                JOIN agent_session s ON s.id=t.session_id WHERE model_id=? AND s.project_id=?
+                AND (t.project_id IS NULL OR t.project_id=s.project_id)""", (model_id, projects.current(db)))}
+        try:
+            runs.update(path.parent.name for path in _status_files(model))
+        except OSError:
+            logging.getLogger(__name__).warning('INFERENCE_ARCHIVE_SCAN_INCOMPLETE')
+        for run_id in runs:
+            try:
+                yield self._state(model_id, run_id)
+            except (DataError, OSError, ValueError):
+                continue
 
     def history(self, model_id):
-        self.experiments.archive.model_metadata(model_id)
-        rows = []
-        for path in (self.experiments.folder(model_id) / 'inferences').glob('*/status.json'):
-            rows.append(self.status(model_id, path.parent.name))
-        return sorted(rows, key=lambda row: row['started_at'], reverse=True)[:20]
+        rows = [self._public_state(state) for state in self.history_states(model_id)]
+        return sorted(rows, key=lambda row: (row['started_at'],row['run_id']), reverse=True)[:20]
 
-    def _work(self, config, run_id, reviewed, state):
-        folder = self.folder(config.model_id, run_id)
-        cancel = self.active[(config.model_id, run_id)][1]
+    def _work(self, config, run_id, reviewed, state, claim, folder):
+        evidence = None
+        with self.lock:
+            active = self.active.get((config.model_id, run_id))
+            if not active or active[0] != claim.submission.owner:
+                return
+            cancel = active[1]
         last_update = 0.
         def check():
             if cancel.is_set():
@@ -412,7 +691,8 @@ class InferenceService:
             check()
             phase_changed = fields.get('phase',state['phase']) != state['phase']
             if state['status'] == 'queued':
-                update_task(self.experiments.paths.database, {**state, 'status':'running'})
+                if not self._transition(claim, {**state, 'status':'running'}):
+                    raise DataError('INFERENCE_INTERRUPTED', '原推理任务已结束。')
             state.update(status='running', **fields)
             now = monotonic()
             checked = fields.get('checked_files')
@@ -433,21 +713,10 @@ class InferenceService:
 
         try:
             progress(phase='checking')
-            current = self.inspect(config, check=check, on_file=lambda count:progress(checked_files=count), register=False)
+            current = self._inspect_review(config, reviewed, check=check,
+                                           on_file=lambda count:progress(checked_files=count))
             sources = dict(current['sources'])
             images = current['images']
-            if 'images' in reviewed:
-                previous = {key:value for key,value in reviewed.items() if key!='sources'}
-                matches = previous == {key:value for key,value in current.items() if key!='sources'}
-                matches = matches and all(reviewed['sources'].get(key)==value for key,value in sources.items())
-            else:
-                # Old drafts recorded every byte hash. Reuse those hashes at each file boundary.
-                previous = {key:value for key,value in reviewed.items() if key!='sources'}
-                matches = previous == {key:value for key,value in current.items() if key not in ('sources','images')}
-                matches = matches and all(reviewed['sources'].get(key)==value for key,value in sources.items())
-                matches = matches and set(reviewed['sources']) == set(sources)|{item['path'] for item in images.values()}
-            if not matches:
-                raise DataError('INFERENCE_SOURCE_CHANGED', '输入文件、目录成员或模型在方案确认后发生变化，请重新核对')
             check()
             model = self.experiments.archive.load_model(config.model_id,check=check)
             model.config = model.config.model_copy(update={'class_colors': model_colors(self.experiments.paths.database, model.config)})
@@ -476,7 +745,7 @@ class InferenceService:
                         responses = np.concatenate(responses)
                         prediction = model.classes_[responses.argmax(axis=1)] if len(model.classes_) else responses[:,0]
                         save_arrays(folder / f'{index}.npz', check=check, prediction=prediction, responses=responses)
-                        with storage.resolve_write(folder / f'{index}.csv', kind='INFERENCE_CSV').open('w', encoding='utf-8-sig', newline='') as stream:
+                        with storage.atomic_output(folder / f'{index}.csv', kind='INFERENCE_CSV', encoding='utf-8-sig', newline='') as stream:
                             writer = csv.writer(CheckedStream(stream,check))
                             scores = [f'response_{int(label)}' for label in model.classes_] if config.input.kind == 'csv' else []
                             if not len(model.classes_):
@@ -525,12 +794,12 @@ class InferenceService:
                                  if config.input.kind=='envi' else ''))}
             if not len(model.classes_):
                 values=[]
-                with storage.resolve_write(folder/'predictions.csv',kind='INFERENCE_CSV').open('w',encoding='utf-8-sig',newline='') as stream:
+                with storage.atomic_output(folder/'predictions.csv',kind='INFERENCE_CSV',encoding='utf-8-sig',newline='') as stream:
                     writer=csv.writer(stream)
                     writer.writerow(['file_index','index','prediction'])
                     for row in rows:
                         idx=row['file_index']
-                        with np.load(folder/f'{idx}.npz',allow_pickle=False) as data:
+                        with np.load(storage.io_path(folder/f'{idx}.npz'),allow_pickle=False) as data:
                             y=data['prediction']
                         values.append(y)
                         writer.writerows((idx,i,v) for i,v in enumerate(y))
@@ -544,7 +813,8 @@ class InferenceService:
                     row['input_resampling'] = method
                 result['note'] += '。输入重采样：' + inference_report.resampling_label(methods)
             result['artifacts'] = {path.name: {'sha256': sha256(path,check), 'bytes': path.stat().st_size}
-                                   for path in folder.iterdir() if path.is_file() and path.name not in {'status.json', 'result.json'}}
+                                   for path in storage.io_path(folder).iterdir() if path.is_file()
+                                   and path.name not in {'status.json', 'result.json'} and not path.name.endswith('.tmp')}
             for info in images.values():
                 verify_image(info,sources[info['path']]['sha256'])
             if config.input.kind == 'csv':
@@ -559,26 +829,30 @@ class InferenceService:
             check()
             if config.input.kind=='envi':
                 try:
-                    inference_report.build_report(folder.resolve(), result, config.model_dump(mode='json'),
+                    inference_report.build_report(storage.resolved_path(folder), result, config.model_dump(mode='json'),
                                                   current['files'], check)
                 except (OSError, DataError) as error:
                     if isinstance(error,DataError) and error.code=='INFERENCE_CANCELLED':
                         raise
                     # The comparison is derived and may be retried after the numerical result is saved.
-                    import logging
                     logging.getLogger(__name__).warning('INFERENCE_REPORT_NOT_GENERATED')
             check()
             write_json(folder / 'result.json', result)
-            state.update(status='succeeded', finished_at=time())
+            digest = inference_report.result_digest(json.loads(json.dumps(result)))
+            from .sources import prediction_inputs
+            evidence = (result['model_sha256'], prediction_inputs(config.input, current, sources))
+            state.update(status='succeeded', finished_at=time(), result_sha256=digest)
         except Exception as error:
             code = error.code if isinstance(error, DataError) else 'INFERENCE_FAILED'
             state.update(status='cancelled' if code == 'INFERENCE_CANCELLED' else 'failed', error=code, finished_at=time())
         finally:
             try:
-                try:
-                    update_task(self.experiments.paths.database, state)
-                finally:
-                    write_json(folder / 'status.json', state)
+                with self.lock:
+                    if state['status'] in ('running','queued'):
+                        state.update(status='interrupted', error='INFERENCE_INTERRUPTED', finished_at=time())
+                    elif state['status'] == 'succeeded' and cancel.is_set():
+                        state.update(status='cancelled', error='INFERENCE_CANCELLED')
+                    self._finish(claim, state, folder, evidence)
             finally:
                 with self.lock:
                     self.active.pop((config.model_id, run_id), None)
@@ -626,7 +900,7 @@ class InferenceService:
         level,left,right,preview,preview_waves=self._image_context(dataset,spec,model.config.wavelengths_nm,progress)
         preview_image=Image.fromarray(preview)
         preview_image.thumbnail((1200,1200),Image.Resampling.NEAREST)
-        with storage.resolve_write(folder/f'{index}_input.png',kind='INFERENCE_PREVIEW').open('wb') as stream:
+        with storage.atomic_output(folder/f'{index}_input.png',kind='INFERENCE_PREVIEW') as stream:
             preview_image.save(CheckedStream(stream,check),format='PNG')
         reasons=np.full((height,width),3,np.uint8)
         reasons[:radius]=4
@@ -677,19 +951,51 @@ class InferenceService:
         save_arrays(folder / f'{index}.npz', check=check, prediction_map=labels, valid_mask=accepted, exclusion_reason=reasons)
         palette = class_palette(model.classes_, model.config.classes, model.config.class_colors)
         image = classification_preview(labels, accepted, reasons, palette)
-        with storage.resolve_write(folder/f'{index}.png',kind='INFERENCE_MAP').open('wb') as stream:
+        with storage.atomic_output(folder/f'{index}.png',kind='INFERENCE_MAP') as stream:
             image.save(CheckedStream(stream,check),format='PNG')
         counts={name:int((reasons==code).sum()) for code,name in ((1,'brightness'),(2,'side_edges'),(3,'quality_or_neighborhood'),(4,'image_boundary'))}
         return labels[accepted], int((~accepted).sum()), height*width, {'shape':[height,width],'edges':{'left':left,'right':right},
                 'exclusion_counts':counts,'preview_wavelengths_nm':preview_waves}
 
+    def _checked_result(self, folder, model_id, run_id, state, *, legacy=False):
+        result = read_json(inference_report.archive_path(folder,'result.json'))
+        if (result.get('run_id') != run_id or result.get('model_id') != model_id
+                or not result.get('files') or not isinstance(result['files'], list)
+                or state.get('kind') and result.get('kind') != state['kind']
+                or state.get('total_files') and len(result['files']) != state['total_files']):
+            raise ValueError()
+        digest = state.get('result_sha256')
+        if digest:
+            if digest != inference_report.result_digest(result):
+                raise ValueError()
+        if legacy or not digest:
+            # Older workers did not pin the result digest. Require the
+            # archived configuration, model and ordered output manifest.
+            config = inference_report.verified_json(folder, result, 'config.json')
+            model = self.experiments.get(model_id)
+            if (config['model_id'] != model_id or config['input']['kind'] != result['kind']
+                    or not result.get('model_sha256') or result['model_sha256'] != model['model_sha256']):
+                raise ValueError()
+            for index, item in enumerate(result['files']):
+                name = f'{index}.npz'
+                if item['file_index'] != index or not result['artifacts'][name]['sha256']:
+                    raise ValueError()
+                path = inference_report.archive_path(folder, name)
+                if storage.io_path(path).stat().st_size != result['artifacts'][name]['bytes']:
+                    raise ValueError()
+        return result
+
     def _saved_result(self, folder, model_id, run_id):
-        if self.status(model_id,run_id)['status'] != 'succeeded':
+        state = self._state(model_id,run_id)
+        if state['status'] != 'succeeded' or state.get('error'):
             raise DataError('INFERENCE_NOT_READY', '推理尚未成功完成')
-        return read_json(inference_report.archive_path(folder,'result.json'))
+        try:
+            return self._checked_result(folder, model_id, run_id, state)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise DataError('INFERENCE_ARTIFACT_CHANGED', '原推理结果缺失或与任务不符，请核对归档。') from None
 
     def result(self, model_id, run_id):
-        folder = self.folder(model_id,run_id).resolve()
+        folder = storage.resolved_path(self.folder(model_id,run_id))
         result = self._saved_result(folder,model_id,run_id)
         if result.get('kind')=='envi' and any('relative_path' not in row for row in result['files']):
             config, files = inference_report.archived_inputs(folder,result)
@@ -698,11 +1004,12 @@ class InferenceService:
         return result
 
     def artifact(self, model_id, run_id, name):
-        folder = self.folder(model_id,run_id).resolve()
+        folder = storage.resolved_path(self.folder(model_id,run_id))
         result = self._saved_result(folder,model_id,run_id)
         item = result['artifacts'].get(name)
         path = inference_report.archive_path(folder,name)
-        if not item or not path.is_file() or sha256(path) != item['sha256']:
+        physical = storage.io_path(path)
+        if not item or not physical.is_file() or sha256(physical) != item['sha256']:
             raise DataError('INFERENCE_ARTIFACT_CHANGED', '推理产物缺失或校验失败')
         return path
 
@@ -710,7 +1017,7 @@ class InferenceService:
         if kind not in {'prediction','input'}:
             raise DataError('INFERENCE_ARTIFACT_CHANGED','不支持的预览类型')
         name=f'{index}.png' if kind=='prediction' else f'{index}_input.png'
-        data = self.artifact(model_id, run_id, name).read_bytes()
+        data = storage.io_path(self.artifact(model_id, run_id, name)).read_bytes()
         if len(data) > 4*1024*1024:
             raise DataError('INFERENCE_RESULT_TOO_LARGE', '分类预览超过显示上限')
         return {'png_base64': base64.b64encode(data).decode('ascii')}
@@ -724,21 +1031,21 @@ class InferenceService:
             return inference_report.build_report(folder,result,config,files)
 
     def prepare_report(self, model_id, run_id):
-        folder = self.folder(model_id,run_id).resolve()
+        folder = storage.resolved_path(self.folder(model_id,run_id))
         result = self._saved_result(folder,model_id,run_id)
         if result['kind']!='envi':
             raise DataError('INFERENCE_REPORT_UNAVAILABLE', '对比报告适用于 ENVI 整图推理')
         items = self._ensure_report(folder,result)
         name = inference_report.REPORT
         try:
-            path = inference_report.archive_path(folder,name)
+            path = storage.io_path(inference_report.archive_path(folder,name))
             inference_report.verify_digest(sha256(path),path.stat().st_size,items[name])
         except (OSError,KeyError,TypeError) as error:
             raise DataError('INFERENCE_ARTIFACT_CHANGED', '对比报告缺失或校验失败') from error
         return {'ready':True}
 
     def export(self, model_id, run_id, *, output=None):
-        folder = self.folder(model_id,run_id).resolve()
+        folder = storage.resolved_path(self.folder(model_id,run_id))
         result = self._saved_result(folder,model_id,run_id)
         artifacts = result['artifacts']
         if result.get('kind')=='envi':
@@ -770,7 +1077,7 @@ class InferenceService:
                         continue
                     digest, size = hashlib.sha256(), 0
                     try:
-                        with path.open('rb') as source, archive.open(member,'w',force_zip64=True) as destination:
+                        with storage.io_path(path).open('rb') as source, archive.open(member,'w',force_zip64=True) as destination:
                             while block := source.read1(_EXPORT_BLOCK):
                                 digest.update(block)
                                 size += len(block)

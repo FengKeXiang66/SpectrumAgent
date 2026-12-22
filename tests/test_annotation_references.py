@@ -55,10 +55,9 @@ def library(auto,tmp_path):
     s,app,identity,_,pp,_ = auto
     pe = LabelStore(s.paths.database).add(SimpleLabelRequest(project_id=pp['project_id'],name='PE',color_hex='#333333'))
     target,_ = create(s,tmp_path,'target')
-    for i in (1,2):
+    for i in (1,2,3,4):
         cube,_ = create(s,tmp_path,'ref'+str(i),.002*i)
-        draw(s,cube,pp['id'],3)
-        draw(s,cube,pe['id'],11)
+        draw(s,cube,pp['id'] if i<=2 else pe['id'],3 if i<=2 else 11)
         assert 'saved' in submit(s,cube,ticket(s,cube))['results'][0]
     catalog = call(s,target)
     assert len(catalog['rows'])==4, catalog
@@ -67,28 +66,54 @@ def library(auto,tmp_path):
     return s,app,identity,target,keys,pp['id'],pe['id']
 
 
+def test_catalog_reuses_only_unchanged_display_rows(library, monkeypatch, tmp_path):
+    s,_,_,target,keys,_,_ = library
+    monkeypatch.delenv('SPECTRUMAGENT_SOURCE_HASH_POLICY',raising=False)
+    s.catalog_previews.clear()
+    reads = []
+    original = s.sam.superpixels.source_identity
+    def counted(cube, **kwargs):
+        reads.append(cube)
+        return original(cube, **kwargs)
+    monkeypatch.setattr(s.sam.superpixels,'source_identity',counted)
+    rows = call(s,target)['rows']
+    assert len(set(reads)) == 2
+    reads.clear()
+    assert call(s,target)['rows'] == rows and not reads
+    call(s,target,'preview',selected=keys,targets=[target])
+    assert {r['cube_id'] for r in rows} <= set(reads)
+    reads.clear()
+    monkeypatch.setenv('SPECTRUMAGENT_SOURCE_HASH_POLICY','strict')
+    assert call(s,target)['rows'] == rows and len(set(reads)) == 2
+    monkeypatch.delenv('SPECTRUMAGENT_SOURCE_HASH_POLICY')
+    path = tmp_path/'source'/'ref1.dat'
+    path.write_bytes(bytes(path.stat().st_size))
+    assert len(call(s,target)['rows']) == 2
+
+
 def test_end_to_end(library,workspace):
     s,app,identity,target,keys,pp,pe = library
     before = files(s)
     token = freeze(s,target,keys)
-    row = prepare(app,target,reference_id=token)
+    with pytest.raises(DataError):
+        prepare(app,target,reference_id=token)
+    row=prepare(app,target,image_label_id=pp)
     assert row['status']=='ready',row
-    first,second = s.read(target)['candidates']
-    assert first['recommendation']['label_id']==pp,first
-    assert second['recommendation']['label_id']==pe
-    assert first['batch_allowed']
+    first,second=s.read(target)['candidates']
+    assert first['draft_label_id']==second['draft_label_id']==pp
+    assert all(c['batch_allowed'] and 'recommendation' not in c for c in (first,second))
     assert files(s)==before
     s,app = reopen(workspace)
-    act(s,target,'accept',0,label_id=pp,choice='recommendation',reference_id=token)
-    act(s,target,'accept',1,label_id=pe,choice='manual')
+    act(s,target,'accept',0)
+    act(s,target,'accept',1)
     act(s,target,'checked')
     assert files(s)==before
     assert submit(s,target,ticket(s,target))['results'][0]['saved']
     assert len(files(s))==len(before)+7
     r1,r2 = [r for r in call(s,target)['rows'] if r['cube_id']==target]
-    assert r1['reason'] and not r2['reason'] and not r2['allowed']
-    doc = s.sessions.drafts.get(target)['document']
-    assert doc['regions'][0]['provenance']['reference_id']==token
+    assert all(r['reason'] and not r['allowed'] and r['label_id']==pp for r in (r1,r2))
+    doc=s.sessions.drafts.get(target)['document']
+    assert all(not r['provenance']['reference_id'] for r in doc['regions'])
 
 
 def test_final_ownership_and_quality(auto,tmp_path):
@@ -115,8 +140,10 @@ def test_final_ownership_and_quality(auto,tmp_path):
     np.testing.assert_allclose(refs[0]['curve'],np.median(data[3:8,3:9],axis=(0,1)))
     np.testing.assert_allclose(refs[1]['curve'],np.median(data[3:8,11:17],axis=(0,1)))
     assert refs[0]['label_id']==refs[1]['label_id']==pp['id']
-    assert prepare(app,target,reference_id=token)['status']=='ready'
-    assert all(not c['recommendation']['label_id'] for c in s.read(target)['candidates'])
+    with pytest.raises(DataError):
+        prepare(app,target,reference_id=token)
+    prepare(app,target,image_label_id=pp['id'])
+    assert all('recommendation' not in c for c in s.read(target)['candidates'])
     assert files(s)==before
 
 
@@ -137,11 +164,12 @@ def test_scope_permission_and_independence(library,tmp_path):
     assert changed['rows'][2]['reserved']
     with pytest.raises(DataError):
         call(s,target,'configure',changes=[p])
-    for selected in ([keys[0]],[keys[1]],[keys[2]]):
+    for selected in ([keys[0]],[keys[2]]):
         with pytest.raises(DataError):
             freeze(s,target,selected)
     with pytest.raises(DataError):
         call(s,target,'freeze',**scope,preview=token)
+    assert freeze(s,target,[keys[1]],grouping='batch')
 
 
 def test_real_api_and_spectra(library):
@@ -156,28 +184,56 @@ def test_real_api_and_spectra(library):
         assert result['params']['comparisons']==4 and 'curve' not in result['examples'][0]
         assert not post(dict(body,action='freeze',preview='0'*64)).is_success
         token=post(dict(body,action='freeze',preview=result['preview'])).json()['preview']
-        assert prepare(app,target,reference_id=token)['status']=='ready'
+        assert prepare(app,target,image_label_id=pp)['status']=='ready'
         j=s.read(target)
         c=j['candidates'][0]
         curves=api.post(url+'preview',json=dict(job_ref=j['job_ref'],candidate_ref=c['candidate_ref'],mode='spectra')).json()
-        np.testing.assert_allclose(curves['median'],PP,atol=1e-6)
-        assert [v['name'] for v in curves['references']]==['PP','PE']
+        np.testing.assert_allclose(curves['mean'],PP,atol=1e-6)
+        assert not curves.get('references') and all(c['draft_label_id']==pp for c in j['candidates'])
         args=dict(job_ref=j['job_ref'],revision=j['current_revision'],candidate_ref=c['candidate_ref'],
                   action='accept',choice='recommendation',label_id=pp)
         assert not api.post(url+'review',json=args).is_success
-        assert api.post(url+'review',json=dict(args,reference_id=token)).is_success
+        assert not api.post(url+'review',json=dict(args,reference_id=token)).is_success
+        assert api.post(url+'review',json={k:v for k,v in args.items() if k not in ('choice','label_id')}).is_success
         c=s.read(target)['candidates'][1]
-        assert not c['batch_allowed'] and c['risk']=='conflict'
-        with pytest.raises(DataError):
-            act(s,target,'adopt',reference_id=token,candidates=[c['candidate_ref']])
+        assert c['batch_allowed'] and c['risk']=='normal'
+        assert not api.post(url+'decide',json=dict(job_ref=j['job_ref'],revision=s.read(target)['current_revision'],
+                       action='adopt',reference_id=token,candidates=[c['candidate_ref']])).is_success
+
+
+def sample_request(s,ids,keys):
+    from test_annotation_quick import authorize,scan
+    from test_annotation_preparation import request
+    from spectrumagent.annotation import folders,schemes
+    receipt=authorize(s,dict(scan(s,ids)['folder_scope'],mode=folders.SPECTRAL))
+    scope=dict(selected=keys,targets=ids,edge_mode='purify',remaining_only=True)
+    token=call(s,ids[0],'preview',**scope)['preview']
+    call(s,ids[0],'freeze',preview=token,**scope)
+    req=request(ids,reference_id=token)
+    req.mode,req.folder_batch=folders.SPECTRAL,receipt['batch_id']
+    req.scheme=schemes.template(folders.SPECTRAL)
+    req.scheme['steps'][2]=dict(id='sam_purify',version='1',params=dict(source='samples'))
+    return req
+
+
+def prepare_with_samples(s,app,target,keys):
+    from test_annotation_preparation import wait
+    req=sample_request(s,[target],keys)
+    token=req.sam.reference_id
+    prep=app.state.annotation_preparation
+    job=wait(prep,target,prep.start(target,req)['job_ref'])
+    assert job['ready_count']==1,job
+    return token
 
 
 @pytest.mark.parametrize('change',['permission','snapshot','binary','overwrite','draft'])
-def test_dependency_stale_rejects_single_and_batch(library,change):
+def test_dependency_stale_rejects_single_and_batch(library,change,tmp_path):
     s,app,_,target,keys,pp,pe = library
-    token=freeze(s,target,keys)
-    assert prepare(app,target,reference_id=token)['status']=='ready'
-    source=call(s,target)['rows'][0]['cube_id']
+    (tmp_path/'source'/'PP').mkdir()
+    target,_=create(s,tmp_path,'PP/new',.0005)
+    token=prepare_with_samples(s,app,target,keys)
+    source_row=next(r for r in call(s,target)['rows'] if r['key']==keys[0])
+    source=source_row['cube_id']
     if change=='permission':
         call(s,target,'configure',changes=[dict(key=keys[0],revision=1,purpose='exclude',allowed=False)])
     if change=='snapshot':
@@ -188,42 +244,40 @@ def test_dependency_stale_rejects_single_and_batch(library,change):
         raw=p.read_bytes()
         p.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
     if change in ('overwrite','draft'):
-        draw(s,source,pp,3)
+        draw(s,source,source_row['label_id'],3)
         if change=='overwrite':
             assert submit(s,source,ticket(s,source))['results'][0]['saved']
     old=files(s)
     j=s.read(target)
-    assert j['reference_issue'] and not j['candidates'][0]['recommendation']['label_id']
+    assert j['reference_issue'] and not j['candidates'][0].get('draft_label_id')
     with pytest.raises(DataError):
-        act(s,target,'accept',0,choice='recommendation',reference_id=token,label_id=pp)
+        act(s,target,'accept',0)
     with pytest.raises(DataError):
-        act(s,target,'adopt',reference_id=token,candidates=[j['candidates'][0]['candidate_ref']])
-    act(s,target,'accept',0,choice='manual',label_id=pe)
+        act(s,target,'adopt',candidates=[j['candidates'][0]['candidate_ref']])
+    assert not s.sessions.drafts.get(target)
     assert files(s)==old
 
 
-def test_explicit_refresh_reuses_masks_keeps_decision_and_undo(library,monkeypatch):
+def test_explicit_refresh_reuses_masks_keeps_decision_and_undo(library,monkeypatch,tmp_path):
     s,app,_,target,keys,pp,pe = library
-    token=freeze(s,target,keys)
-    assert prepare(app,target,reference_id=token)['status']=='ready'
+    (tmp_path/'source'/'PP').mkdir()
+    target,_=create(s,tmp_path,'PP/refresh',.0005)
+    token=prepare_with_samples(s,app,target,keys)
     act(s,target,'reject',0)
     old=s.read(target)
     file_state=files(s)
     monkeypatch.setattr(s,'_masks',lambda *a:pytest.fail('unexpected segmentation'))
     call(s,target,'configure',changes=[dict(key=keys[0],object_id='corrected',purpose='reference',allowed=True,revision=1)])
     assert s.read(target)['reference_issue']
-    updated=freeze(s,target,keys)
-    assert updated!=token
-    result=prepare(app,target,reference_id=updated)
-    assert result['action']=='refreshed' and result['reused_contours']
-    new=s.read(target)
-    assert new['job_ref']==old['job_ref'] and new['candidates'][0]==old['candidates'][0]
-    assert new['reference_id']==updated and new['candidates'][1]['recommendation']['label_id']==pe
+    with lib.connect_database(s.paths.database) as db,pytest.raises(DataError):
+        lib.verify(s,db,target,token)
     with pytest.raises(DataError):
-        act(s,target,'accept',1,label_id=pe,choice='recommendation',reference_id=token)
+        act(s,target,'accept',1)
+    assert s._load(target)['candidates'][0]['status']=='rejected'
     s.sessions.undo(target)
     restored=s.read(target)['candidates'][0]
-    assert restored['status']=='pending' and not restored['recommendation']['label_id']
+    assert restored['status']=='pending' and not restored.get('draft_label_id')
+    assert s.read(target)['job_ref']==old['job_ref']
     assert files(s)==file_state
 
 
@@ -237,11 +291,11 @@ def test_failed_update_keeps_prior_job_and_split(library,monkeypatch):
         raise DataError('INVALID','simulated')
     with monkeypatch.context() as m:
         m.setattr(lib,'match',fail)
-        row=prepare(app,target,reference_id=token)
-        assert row['status']=='failed'
+        with pytest.raises(DataError):
+            prepare(app,target,reference_id=token)
     assert s.read(target)['candidates']==original['candidates']
     newer=freeze(s,target,keys)
-    assert prepare(app,target,reference_id=newer)['reused_contours']
+    assert newer and prepare(app,target)['reused_contours']
     final=s.read(target)
     assert sum(bool(c.get('parent_ref')) for c in final['candidates'])==2
     assert [c['candidate_ref'] for c in original['candidates']]==[c['candidate_ref'] for c in final['candidates']]
@@ -258,7 +312,7 @@ def test_angle_refusals(kind):
     if kind=='tie': data[:]=(PP+PE)/2
     if kind=='mixed': data[0]=PE
     if kind=='few': data[0]=np.nan
-    ds=SimpleNamespace(shape=data.shape, wavelengths=AXIS['wavelength'],fwhm=None,
+    ds=SimpleNamespace(name='synthetic',shape=data.shape, wavelengths=AXIS['wavelength'],fwhm=None,
         metadata=dict(AXIS,value_mode='reflectance',scale_factor=1,scale_applied=True),
         read_region=lambda a,b,c,d:data[a:b,c:d])
     rows=[dict(label_id=name, name=name, key=str(i), image=str(i), region_id='r', object_id=str(i),
@@ -267,7 +321,7 @@ def test_angle_refusals(kind):
     frozen=dict(examples=rows,axis=lib.axis(ds),params=lib.calibrate(rows,'object'))
     if kind=='axis': ds.wavelengths=[]
     if kind=='unit': ds.metadata['wavelength units']='um'
-    if kind=='dn': ds.metadata['value_mode']='raw_dn'
+    if kind=='dn': ds.metadata.update(value_mode='raw_dn',scale_applied=False)
     result=lib.match(frozen,ds,np.ones(data.shape[:2],bool),lambda:None)
     assert result['label_id']==('PP' if kind=='normal' else None)
     if kind=='mixed': assert result['risk']=='mixed'
@@ -279,11 +333,12 @@ def test_angle_refusals(kind):
     assert lib.calibrate(rows,'object')['max_angle'] is None
 
 
-def test_concurrent_read_never_waits_for_preview_lease(library):
+def test_concurrent_read_never_waits_for_preview_lease(library,tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     s,app,_,target,keys,pp,pe=library
-    token=freeze(s,target,keys)
-    prepare(app,target,reference_id=token)
+    (tmp_path/'source'/'PP').mkdir()
+    target,_=create(s,tmp_path,'PP/read',.0005)
+    token=prepare_with_samples(s,app,target,keys)
     # A concurrent preview may hold the session lock before entering the
     # automatic-job lock. Reading a ready receipt must not take it in reverse.
     from spectrumagent import projects
@@ -293,20 +348,16 @@ def test_concurrent_read_never_waits_for_preview_lease(library):
             assert future.result(timeout=6)['reference_id']==token
 
 
-def test_combined_archive_conflict(library,monkeypatch):
-    from test_annotation_evidence import model
+def test_combined_archive_request_rejected_without_side_effects(library,monkeypatch):
+    from pydantic import ValidationError
     s,app,_,target,keys,pp,pe=library
-    label=next(l for l in s.labels(target) if l['id']==pp)
-    label['project_id']=call_project(s,target)
-    opts,_=model(s,label,monkeypatch)
     token=freeze(s,target,keys)
-    assert prepare(app,target,reference_id=token,**opts)['status']=='ready'
-    c=s.read(target)['candidates'][0]
-    assert c['recommendation']['archive']['label_id']==pe
-    assert c['recommendation']['reference']['nearest'][0]['label_id']==pp
-    assert not c['batch_allowed'] and c['risk']=='conflict'
-    with pytest.raises(DataError):
-        act(s,target,'adopt',reference_id=token,candidates=[c['candidate_ref']])
+    before=files(s)
+    monkeypatch.setattr(app.state.experiments.archive,'load_model',lambda *a:pytest.fail('no classifier'))
+    with pytest.raises(ValidationError):
+        prepare(app,target,reference_id=token,model_id='test',class_mapping={'1':pp,'2':pe})
+    assert s.read(target)['status']=='empty'
+    assert not s.sessions.drafts.get(target) and files(s)==before
 
 
 def call_project(s,target):
@@ -320,19 +371,21 @@ def test_background_and_cache_loss_guard(library,monkeypatch):
     before=files(s)
     def background(*args):
         m=masks()[0]
-        m['segmentation'][:]=False
-        m['segmentation'][8:12,2:8]=True
+        m['segmentation'][:]=True
+        m['segmentation'][2:8,4:14]=False
         return [m]
     monkeypatch.setattr(s,'_masks',background)
     token=freeze(s,target,keys)
-    prepare(app,target,reference_id=token)
+    prepare(app,target,image_label_id=pp)
     c=s.read(target)['candidates'][0]
-    assert c['risk']=='background' and not c['recommendation']['label_id']
+    assert c['risk']=='background' and not c['batch_allowed'] and 'recommendation' not in c
     act(s,target,'reject',0)
     newer=freeze(s,target,keys)
     with lib.connect_database(s.paths.database) as db:
         db.execute('DELETE FROM annotation_contour_cache WHERE cube_id=?',(target,))
-    row=prepare(app,target,reference_id=newer)
+    with pytest.raises(DataError):
+        prepare(app,target,reference_id=newer)
+    row=prepare(app,target,image_label_id=pp)
     assert row['status']=='failed'
     assert s.read(target)['candidates'][0]['status']=='rejected'
     assert before==files(s)
@@ -340,7 +393,7 @@ def test_background_and_cache_loss_guard(library,monkeypatch):
 
 def test_object_count_and_batch_block(library):
     s,app,_,target,keys,pp,pe=library
-    call(s,target,'configure',changes=[dict(key=keys[2],object_id='obj0',batch='different',
+    call(s,target,'configure',changes=[dict(key=keys[1],object_id='obj0',batch='different',
                                          revision=1,purpose='reference',allowed=True)])
     assert call(s,target,'preview',selected=keys,targets=[target])['params']['max_angle'] is None
     with pytest.raises(DataError):
@@ -362,7 +415,8 @@ def test_scope_approval_stale_or_wrong_project(library,tmp_path):
         from test_annotation_auto import start
         start(s,foreign,reference_id=token)
     draw(s,target,pp,3)
-    assert prepare(app,target,reference_id=token)['status']=='failed'
+    with pytest.raises(DataError):
+        prepare(app,target,reference_id=token)
     projects = Projects(s.paths.database)
     projects.select(projects.create('隔离的其他项目')['id'])
     with pytest.raises(DataError):
@@ -381,36 +435,43 @@ def test_cancel_refresh_keeps_ready_candidates(library,monkeypatch):
     old=files(s)
     token=freeze(s,target,keys)
     enter,leave=Event(),Event()
-    original=lib.match
-    def pause(*args):
+    from spectrumagent.annotation import contours
+    original=contours.filter_masks
+    def pause(*args,**kwargs):
         enter.set()
         assert leave.wait(10)
-        return original(*args)
-    monkeypatch.setattr(lib,'match',pause)
-    ref=start(s,target,reference_id=token)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(contours,'filter_masks',pause)
+    with pytest.raises(DataError):
+        start(s,target,reference_id=token)
+    from test_annotation_preparation import request,wait as waitprep
+    prep=app.state.annotation_preparation
+    ref=prep.start(target,request([target],image_label_id=pp))['job_ref']
     try:
         assert enter.wait(10)
-        s.cancel(target,ref)
+        prep.cancel(target,ref)
     finally:
         leave.set()
-    result=wait(s,target,ref)
+    assert waitprep(prep,target,ref)['status']=='canceled'
+    result=s.read(target)
     assert result['status']=='ready' and result['candidates']==previous['candidates']
     assert result.get('reference_id') is None and files(s)==old
 
 
-def test_valid_batch_then_label_rename_invalidates(library):
+def test_valid_batch_then_label_rename_invalidates(library,tmp_path):
     s,app,_,target,keys,pp,pe=library
-    token=freeze(s,target,keys)
-    prepare(app,target,reference_id=token)
+    (tmp_path/'source'/'PP').mkdir()
+    target,_=create(s,tmp_path,'PP/rename',.0005)
+    token=prepare_with_samples(s,app,target,keys)
     first=s.read(target)['candidates'][0]
-    act(s,target,'adopt',candidates=[first['candidate_ref']],reference_id=token)
-    assert s.read(target)['candidates'][0]['choice']=='batch'
+    act(s,target,'adopt',candidates=[first['candidate_ref']])
+    assert s.read(target)['candidates'][0]['choice']=='image'
     s.sessions.undo(target)
     with lib.connect_database(s.paths.database) as db:
         db.execute("UPDATE label SET name='Renamed' WHERE id=?",(pp,))
     assert s.read(target)['reference_issue']
     with pytest.raises(DataError):
-        act(s,target,'adopt',candidates=[first['candidate_ref']],reference_id=token)
+        act(s,target,'adopt',candidates=[first['candidate_ref']])
 
 
 def test_no_implicit_proof_and_missing_axis(auto,tmp_path):
@@ -433,23 +494,23 @@ def test_overwrite_trimmed_support_and_invalid_pixel(auto, tmp_path):
     data = np.full((12, 18, 8), .05, np.float32)
     data[2:8, 3:9] = PP
     data[2:8, 11:17] = PE + np.arange(36).reshape(6, 6, 1) * .001
-    data[4, 13, 0] = -.01  # finite but physically invalid reflectance
+    data[4, 13, 0] = -.01  # declared invalid in raw DN
     path = tmp_path/'source'/'support.hdr'
-    envi.save_image(str(path), data, ext='.dat', metadata=AXIS.copy())
+    envi.save_image(str(path), data, ext='.dat', metadata={**AXIS,'data ignore value':-.01})
     cube = str(s.registry.import_path(str(path)).datasets[0].id)
     target, _ = create(s, tmp_path, 'other', .004)
-    draw(s, cube, pe['id'], 3)
+    draw(s,cube,pp['id'],3)
     draw(s, cube, pp['id'], 3)  # first region completely covered
     trimmed = np.zeros((12, 18), bool)
     trimmed[3:7, 12:16] = True  # final support after removing a 1-pixel border
-    s.sessions.edit(cube, trimmed, action='confirm', label_id=pe['id'], source='algorithm')
+    s.sessions.edit(cube, trimmed, action='confirm', label_id=pp['id'], source='algorithm')
     tiny = np.zeros_like(trimmed)
     tiny[9, 2:5] = True
     s.sessions.edit(cube, tiny, action='confirm', label_id=pp['id'])
     assert 'saved' in submit(s, cube, ticket(s, cube))['results'][0]
     before = files(s)
     rows = call(s, target)['rows']
-    assert [(r['label_id'], r['pixels']) for r in rows] == [(pp['id'], 36), (pe['id'], 16), (pp['id'], 3)]
+    assert [(r['label_id'],r['pixels']) for r in rows]==[(pp['id'],36),(pp['id'],16),(pp['id'],3)]
     assert rows[-1]['reason']
     with pytest.raises(DataError):
         configure(s, target, rows)
@@ -477,8 +538,10 @@ def test_remaining_images_omit_work_and_validate_new_jobs(library, tmp_path):
     params = dict(remaining_only=True, selected=keys, targets=[target])
     token = call(s, target, 'preview', **params)['preview']
     call(s, target, 'freeze', preview=token, **params)
-    assert prepare(app, target, reference_id=token)['status'] == 'ready'
-    assert s.read(target)['candidates'][0]['recommendation']['label_id'] == pp
+    with pytest.raises(DataError):
+        prepare(app,target,reference_id=token)
+    assert prepare(app,target,image_label_id=pp)['status']=='ready'
+    assert s.read(target)['candidates'][0]['draft_label_id']==pp
     assert not call(s, target, targets=[target], remaining_only=True)['remaining']
     assert files(s) == before
 

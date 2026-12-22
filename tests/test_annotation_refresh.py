@@ -1,4 +1,5 @@
-"""Cross-operation invariants for L2. Synthetic ENVI, fixed masks and a controllable archive."""
+"""Cross-operation invariants for L2 with one class and fixed synthetic masks."""
+from pydantic import ValidationError
 import base64
 from io import BytesIO
 import json
@@ -38,29 +39,30 @@ def test_deferred_source(auto, monkeypatch, workspace, status, change):
     s, app, _, cube, label, _ = auto
     opts, fake = model(s, label, monkeypatch)
     pe = opts['class_mapping']['2']
-    prepare(app, cube, **opts)
+    prepare(app,cube)
     act(s, cube, status, 0)
-    act(s, cube, 'accept', 1, choice='recommendation', label_id=pe)
+    act(s,cube,'accept',1)
     original = s._load(cube)
     if change == 'archive':
-        fake.decision_function = lambda x, w: np.tile([.95, .05], (len(x), 1))
         new = dict(opts, model_id='another')
     else:
         new = {} if change == 'disable' else swap(opts)
-    assert prepare(app, cube, **new)['action'] == 'refreshed'
+    if new:
+        with pytest.raises(ValidationError):
+            prepare(app,cube,**new)
+    assert prepare(app,cube)['action'] == 'reused'
     s, _ = reopen(workspace)
     current = s._load(cube)
     first, accepted = current['candidates']
     assert accepted == original['candidates'][1]
     assert first['status'] == status and first['reviewed_at'] == original['candidates'][0]['reviewed_at']
-    assert first['recommendation']['label_id'] == (None if not new else label['id'])
-    if not new:
-        assert 'ranking' not in first['recommendation'] and current['model'] is None
+    assert 'recommendation' not in first and 'model' not in current
+    assert current['image_label_id']==label['id']==accepted['reviewed_label_id']
     before = s.sessions.drafts.get(cube)
-    with pytest.raises(DataError):
+    with pytest.raises(ValidationError):
         act(s, cube, 'accept', 0, choice='recommendation', label_id=pe)
     assert s.sessions.drafts.get(cube) == before
-    act(s, cube, 'accept', 0, choice='manual', label_id=label['id'])
+    act(s,cube,'accept',0)
     assert not files(s)
 
 
@@ -69,33 +71,36 @@ def test_configuration_survives_undo(auto, workspace, monkeypatch, decision):
     s, app, _, cube, label, _ = auto
     opts, _ = model(s, label, monkeypatch)
     pe = opts['class_mapping']['2']
-    prepare(app, cube, **opts)
+    prepare(app,cube)
     for i in range(2):
-        act(s, cube, decision, i, **(dict(choice='recommendation', label_id=pe) if decision == 'accept' else {}))
+        act(s,cube,decision,i)
     before = s._load(cube)
-    prepare(app, cube, **swap(opts))
+    with pytest.raises(ValidationError):
+        prepare(app,cube,**swap(opts))
     s, _ = reopen(workspace)
     assert s._load(cube)['candidates'] == before['candidates']
-    assert s._load(cube)['request']['class_mapping'] == swap(opts)['class_mapping']
+    assert s._load(cube)['request']['image_label_id']==label['id']
     s.sessions.undo(cube)
     candidate = s.read(cube)['candidates'][1]
-    assert candidate['status'] == 'pending' and not candidate['batch_allowed']
-    assert 'ranking' not in candidate['recommendation']
+    assert candidate['status']=='pending' and candidate['draft_label_id']==label['id']
+    assert 'recommendation' not in candidate
+    with pytest.raises(ValidationError):
+        act(s,cube,'accept',1,label_id=pe,choice='recommendation')
     with pytest.raises(DataError):
-        act(s, cube, 'accept', 1, label_id=pe, choice='recommendation')
-    with pytest.raises(DataError):
-        act(s, cube, 'adopt', candidates=[candidate['candidate_ref']])
+        act(s,cube,'adopt',candidates=[candidate['candidate_ref']]*2)
     assert not files(s)
 
 
 def test_summary_and_saved_training_state(auto, monkeypatch):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
-    prepare(app, cube, **opts)
+    from test_image_class import other
+    pe = other(s,label)
+    prepare(app,cube)
     act(s, cube, 'adopt', candidates=[c['candidate_ref'] for c in s.read(cube)['candidates']])
     act(s, cube, 'checked')
     old = ticket(s, cube)
-    prepare(app, cube, **swap(opts))
+    s.sessions.reclassify(cube,s.sessions._state(cube).revision,pe['id'],label['id'])
+    act(s,cube,'checked')
     assert 'error' in submit(s, cube, old)['results'][0] and not files(s)
     fresh = ticket(s, cube)
     result = submit(s, cube, fresh)
@@ -108,20 +113,20 @@ def test_summary_and_saved_training_state(auto, monkeypatch):
     with connect_database(s.paths.database) as db:
         assert cube in confirmed_cube_ids(db)
     doc = json.loads(next(data for p, (_, data) in before.items() if p.name == 'annotation.json'))
-    assert all(r['provenance']['class_mapping'] == opts['class_mapping'] for r in doc['regions'])
+    assert all(r['provenance']['reviewed_label_id']==pe['id'] for r in doc['regions'])
 
 
 @pytest.mark.parametrize('action', ['confirm', 'uncertain'])
 @pytest.mark.parametrize('width', [1, 4])
 def test_undo_coverage_and_erase(auto, monkeypatch, workspace, action, width):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     prepare(app, cube, **opts)
     ref = s.read(cube)['candidates'][0]['candidate_ref']
     mask = np.zeros((12, 18), bool)
     mask[3:7, 4:4+width] = True
     s.sessions.edit(cube, mask, action=action, label_id=label['id'])
-    prepare(app, cube, **swap(opts))
+    prepare(app, cube, **opts)
     assert sum(c['pixel_count'] for c in s.read(cube)['candidates']) == 32 - width*4
     s.sessions.edit(cube, mask, action='erase')
     assert sum(c['pixel_count'] for c in s.read(cube)['candidates']) == 32
@@ -132,9 +137,9 @@ def test_undo_coverage_and_erase(auto, monkeypatch, workspace, action, width):
     job = s.read(cube)
     assert job['statistics']['covered'] == job['covered_count'] == 0
     first, second = job['candidates']
-    assert first['candidate_ref'] == ref and first['pixel_count'] == 16 and not first['batch_allowed']
-    assert second['recommendation']['label_id'] == label['id']
-    act(s, cube, 'accept', 1, label_id=label['id'])
+    assert first['candidate_ref']==ref and first['pixel_count']==16
+    assert first['draft_label_id']==second['draft_label_id']==label['id']
+    act(s,cube,'accept',1)
     with pytest.raises(DataError):
         act(s, cube, 'checked')
     assert not summary(s, cube, Selection(cube_ids=[cube]))['operation']
@@ -182,7 +187,7 @@ def test_split_pixels_and_revision(auto, axis, position, action):
 @pytest.mark.parametrize('action', ['reject', 'split'])
 def test_density_discard_and_retry(auto, monkeypatch, workspace, action):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     calls = []
     def generate(*args):
         calls.append(1)
@@ -201,10 +206,7 @@ def test_density_discard_and_retry(auto, monkeypatch, workspace, action):
     s, app = reopen(workspace)
     act(s, cube, 'discard')
     monkeypatch.setattr(s, '_masks', generate)
-    # Attach a deterministic archive to the new process without creating another label.
-    monkeypatch.setattr(s.archive, 'model_metadata', auto[0].archive.model_metadata)
-    monkeypatch.setattr(s.archive, 'load_model', auto[0].archive.load_model)
-    result = prepare(app, cube, **swap(opts))
+    result = prepare(app, cube, **opts)
     after = s._load(cube)
     assert result['reused_contours'] and len(calls) == 3
     assert after['job_ref'] == before['job_ref'] and after['history'] == before['history']
@@ -216,12 +218,12 @@ def test_density_discard_and_retry(auto, monkeypatch, workspace, action):
 
 def test_missing_cache_blocks_unsafe_completion(auto, monkeypatch):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     monkeypatch.setattr(contours, 'CACHE_LIMIT', 1)
     prepare(app, cube, **opts)
     act(s, cube, 'reject', 0)
     ref = s.read(cube)['job_ref']
-    assert prepare(app, cube, **swap(opts))['error']['code'] == 'AUTO_CACHE_MISSING'
+    assert prepare(app, cube, **opts)['error']['code'] == 'AUTO_CACHE_MISSING'
     assert s.read(cube)['job_ref'] == ref
     mask = np.zeros((12, 18), bool)
     mask[3:7, 12:16] = True
@@ -238,54 +240,57 @@ def test_missing_cache_blocks_unsafe_completion(auto, monkeypatch):
 
 def test_mismatched_stored_source_is_not_actionable(auto, monkeypatch):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     prepare(app, cube, **opts)
     job = s._load(cube)
-    job['request']['class_mapping'] = swap(opts)['class_mapping']
+    job['request']['image_label_id']='mismatched'
     s._store(job)
     ref = job['candidates'][0]['candidate_ref']
     shown = s.read(cube)['candidates'][0]
-    assert not shown['batch_allowed'] and 'ranking' not in shown['recommendation']
+    assert not shown['batch_allowed'] and not shown.get('draft_label_id')
     with pytest.raises(DataError):
         act(s, cube, 'adopt', candidates=[ref])
     with pytest.raises(DataError):
-        act(s, cube, 'accept', 0, label_id=opts['class_mapping']['2'], choice='recommendation')
+        act(s,cube,'accept',0)
     assert not s.sessions.drafts.get(cube)
-    act(s, cube, 'accept', 0, label_id=label['id'])
+    job['request']['image_label_id']=label['id']
+    s._store(job)
+    act(s,cube,'accept',0)
     info = s.sessions.drafts.get(cube)['document']['regions'][0]['provenance']
-    assert info['recommendation_source'] == 'none' and info['choice'] == 'manual'
+    assert info['reviewed_label_id']==label['id'] and info['choice']=='image'
     assert not files(s)
 
 
 @pytest.mark.parametrize('action', ['trim', 'split'])
 def test_manual_coverage_keeps_unfinished_decisions(auto, monkeypatch, action):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     prepare(app, cube, **opts)
     act(s, cube, action, 0)
     index = 2 if action == 'split' else 0
     original = s._load(cube)['candidates'][index]
     mask = decode_rle(original['rows'], (12, 18))
     s.sessions.edit(cube, mask, action='uncertain')
-    assert prepare(app, cube, **swap(opts))['action'] == 'refreshed'
+    assert prepare(app, cube, **opts)['action'] == 'refreshed'
     covered = s.read(cube)['candidates'][index]
-    assert covered['pixel_count'] == 0 and not covered['recommendation']['label_id']
+    assert covered['pixel_count']==0 and not covered.get('draft_label_id')
     s.sessions.undo(cube)
     current = s._load(cube)['candidates'][index]
     assert current['rows'] == original['rows'] and current['status'] == original['status']
     assert current.get('parent_ref') == original.get('parent_ref')
-    assert not current.get('batch_allowed') and not files(s)
+    assert current['status']!='pending' or current.get('parent_ref')
+    assert not files(s)
 
 
 def test_empty_refresh_commits_configuration(auto, monkeypatch):
     s, app, _, cube, label, _ = auto
-    opts, _ = model(s, label, monkeypatch)
+    opts = dict(image_label_id=label['id'])
     monkeypatch.setattr(s, '_masks', lambda *a: [])
     prepare(app, cube, **opts)
     ref = s.read(cube)['job_ref']
-    prepare(app, cube, **swap(opts))
+    prepare(app, cube, **opts)
     job = s._load(cube)
-    assert job['request']['class_mapping'] == swap(opts)['class_mapping']
+    assert job['request']['image_label_id']==label['id']
     assert job['job_ref'] == ref and not job['candidates'] and not files(s)
 
 
@@ -308,7 +313,7 @@ def test_cache_upgrade_and_bound():
 def test_missing_cache_after_undo_rejects_checked_and_submit(auto):
     s, app, _, cube, label, _ = auto
     prepare(app, cube)
-    act(s, cube, 'accept', 0, label_id=label['id'])
+    act(s,cube,'accept',0)
     act(s, cube, 'reject', 1)
     act(s, cube, 'checked')
     previous = ticket(s, cube)

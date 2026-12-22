@@ -32,7 +32,8 @@ def test_quick_folder_reuse_before_review_and_skip_edits(auto, tmp_path):
     root = tmp_path/'source'/'plastic'
     ids = [add(s, root, name+'/a.hdr', data) for name in ['pe','pet','pp']]
     before = files(s)
-    first = prepare(app, ids[0])
+    pe = LabelStore(s.paths.database).add(SimpleLabelRequest(project_id=pp['project_id'],name='PE',color_hex='#2288cc'))
+    first = prepare(app, ids[0], image_label_id=pe['id'])
     candidate = s.read(ids[0])['candidates'][0]
     result = scan(s, ids)
     assert result['quick_status'] == dict(zip(ids, ['pending','new','new']))
@@ -48,7 +49,7 @@ def test_quick_folder_reuse_before_review_and_skip_edits(auto, tmp_path):
     assert completed['ready_count'] == 3, completed
     assert completed['items'][0]['auto_job_ref'] == first['auto_job_ref']
     assert s.read(ids[0])['candidates'][0]['candidate_ref'] == candidate['candidate_ref']
-    assert all(s.read(k)['candidates'][0]['folder']['token'] for k in ids)
+    assert all(s.read(k)['candidates'][0]['draft_label_id']==s.read(k)['image_label_id'] for k in ids)
     from spectrumagent.annotation.automatic import AutoPreview
     for cube, name in zip(ids, ['PE', 'PET', 'PP']):
         preview = s.preview(cube, AutoPreview(job_ref=s.read(cube)['job_ref']))
@@ -58,7 +59,8 @@ def test_quick_folder_reuse_before_review_and_skip_edits(auto, tmp_path):
         assert preview['unassigned'] == 0
     assert not scan(s, ids)['remaining']
     assert scan(s, ids)['folder_scope']['cube_ids'] == ids
-    accept(s, ids[0], s.read(ids[0])['candidates'][0]['folder'])
+    from test_annotation_publication import act
+    act(s,ids[0],'accept',0)
     assert scan(s, ids)['folder_scope']['cube_ids'] == ids[1:]
     assert scan(s, ids)['quick_status'][ids[0]] == 'draft'
     assert run(app, ids, receipt)['failed_count'] == 1
@@ -70,7 +72,7 @@ def test_preview_can_take_job_lock_while_generation_waits_for_session(auto, monk
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     s, _, _, cube, _, _ = auto
-    child = s.start(cube, request([cube]).sam, enqueue=False)['job_ref']
+    child = s.start(cube, request([cube], image_label_id=auto[4]['id']).sam, enqueue=False)['job_ref']
     waiting = Event()
     session = s.sessions._lock
 
@@ -119,9 +121,10 @@ def test_quick_sample_refresh_preserves_existing_contours(library):
     args = dict(remaining_only=True, selected=keys, targets=[target])
     token = call(s, target, 'preview', **args)['preview']
     call(s, target, 'freeze', preview=token, **args)
-    row = prepare(app, target, reference_id=token)
-    assert row['status'] == 'ready' and row['auto_job_ref'] == original['auto_job_ref']
-    assert s.read(target)['candidates'][0]['recommendation']['label_id'] == pp
+    with pytest.raises(DataError):
+        prepare(app, target, reference_id=token)
+    assert s.read(target)['job_ref'] == original['auto_job_ref']
+    assert s.read(target)['candidates'][0]['draft_label_id'] == pp
     draw(s, target, pp, 3)
     with pytest.raises(DataError):
         call(s, target, 'preview', **args)
@@ -147,7 +150,10 @@ def test_three_confirmed_examples_and_eight_pending_targets(auto, tmp_path):
             else:
                 targets.append(cube)
     prep = app.state.annotation_preparation
-    task = prep.start(ids[0], request(targets))
+    proposed = scan(s,ids)['folder_scope']
+    initial = request(targets)
+    initial.folder_batch = authorize(s, proposed)['batch_id']
+    task = prep.start(ids[0], initial)
     assert wait(prep, ids[0], task['job_ref'])['ready_count'] == 8
     before = files(s)
     catalog = scan(s, ids)
@@ -157,7 +163,7 @@ def test_three_confirmed_examples_and_eight_pending_targets(auto, tmp_path):
     assert catalog['folder_scope']['cube_ids'] == targets
     batch = run(app, targets, authorize(s, catalog['folder_scope']))
     assert batch['ready_count'] == 8 and all(r['reused_contours'] for r in batch['items'])
-    assert all(s.read(k)['candidates'][0]['folder']['token'] for k in targets)
+    assert all(s.read(k)['candidates'][0]['draft_label_id']==s.read(k)['image_label_id'] for k in targets)
     assert files(s) == before
 
 

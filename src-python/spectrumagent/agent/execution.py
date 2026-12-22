@@ -1,11 +1,16 @@
 """Cooperative request cancellation; execution results are never rolled back."""
 import asyncio
+from dataclasses import dataclass
+
+from spectrumagent.data import DataError
 from threading import Event, Lock
 
 from .tool_policy import NUMERICAL_RUNS
 
 
 def numerical_confirmation(call):
+    if call['name'] == 'modeling.classification_task' and call['arguments'].get('action') == 'retry':
+        return {key: call['arguments'][key] for key in ('task_id', 'evaluation_id')}
     if call['name'] not in NUMERICAL_RUNS:
         return None
     arguments = call['arguments']
@@ -16,6 +21,44 @@ def numerical_confirmation(call):
         if isinstance(arguments.get(key),list):
             summary[key+'_count'] = len(arguments[key])
     return summary
+
+
+def display_only(step, native_names):
+    # Legacy native steps have no call id. Their names must still occupy a slot.
+    return step.get('tool_call_id') is None and step['tool'] not in native_names
+
+
+def public_summary(summary):
+    if isinstance(summary, dict) and 'partial_confirmation_token' in summary:
+        return {k:v for k,v in summary.items() if k!='partial_confirmation_token'}
+    return summary
+
+
+def plan_summary(call):
+    return {key:value for key,value in call['arguments'].items()
+            if key in {'cube_id','revision','class_code','overwrite'} and value is not None}
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    reason: str
+    summary: dict
+
+    @property
+    def public(self):
+        return public_summary(self.summary)
+
+
+def confirmation_for(tool, call):
+    """A plan decision never substitutes for an independent numerical card."""
+    numerical = numerical_confirmation(call)
+    if numerical is None and not tool.human_check:
+        return None
+    summary = plan_summary(call)
+    if numerical is not None:
+        summary.update(numerical)
+    reason = '请核对训练或推理输入，确认后提交。' if numerical is not None else '请核对操作并确认。'
+    return Confirmation(reason, summary)
 
 
 class RequestCancelled(BaseException):

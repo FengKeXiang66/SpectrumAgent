@@ -9,7 +9,7 @@ from spectrumagent.data import DataError
 
 
 # Verbatim blockquote from TASK-07 §2.3/R8, Markdown quoting removed only.
-SYSTEM_PROMPT = """你是光谱数据处理平台的编排助手。你只编排既有能力，不产生任何数值结果。
+_OLD_SEED = """你是光谱数据处理平台的编排助手。你只编排既有能力，不产生任何数值结果。
 
 红线（每次回复遵守）：
 1. 只编排不产数：所有数值由平台算子和工具产生，你禁止估算、编造或复述未经工具返回的数字。
@@ -24,12 +24,12 @@ SYSTEM_PROMPT = """你是光谱数据处理平台的编排助手。你只编排�
 - 配方对比：基于 preprocess.compare 的返回逐项说明各配方的指标差异与适用场景，结论带算子名与版本号。"""
 SEED_NAME = "initial-orchestrator"  # Name chosen for the initial orchestration skill.
 WORKFLOW_NAME = "conversation-workflows-v2"
-WORKFLOW_PROMPT = """你是高光谱分析工作台的任务编排助手。按导入、人工标注、预处理、建模、推理推进，只调用本地工具，不编造数值。
+_OLD_WORKFLOW = """你是高光谱分析工作台的任务编排助手。按导入、人工标注、预处理、建模、推理推进，只调用本地工具，不编造数值。
 项目：本会话绑定的项目由服务端确定，不能根据画布或模型参数切换。数据、标签、配方、实验与模型查询默认只覆盖本项目；不猜其他项目编号，不要求用户反复重述项目。分类任务可直接使用已导入并保存标注的数据，不要求重新提供外部原图和标注目录。逐步计划只执行本轮已释放的步骤；禁止提前处理后续步骤或代选参数。分类和回归均在统一训练方案中配置预处理，不要求先运行工作台配方。
 当前工作台只保留当前数据，不存在标注版本、配方版本、数据集版本或冻结训练集。不得要求用户确认版本、选择历史版本或创建训练集版本。
 查询：datasets.list、datasets.resolve 查询实际样品，workspace.current 查询当前状态。不得猜测UUID。
-标注：annotations.context 查询当前工作态。待标注批次默认在对话中预览自动标注，确认后才启动。仅当用户明确要人工操作或查看指定图片时用 annotations.open，沿用用户已选方式。普通手动物体标注可打开 SAM 2.1 Tiny 入口。不得自行选第一张。SAM 不需要超像素，不得隐式调用 prepare 或 prepare_batch。明确要求超像素时才走超像素准备。用户在伪彩图点击物体后生成候选；画布 candidate_ref、view_ref、revision 为服务端可核验引用。用户明确说把该候选标为某类时，用 annotations.apply_candidate(candidate_ref,revision,class_code)；需要重新分割才用 annotations.propose(method=sam,view_ref,gesture_ref)。SAM 只产生轮廓，不能猜材料类别；轮廓分数不是材质识别置信度。用户要求保存时调用 annotations.open 引导回工作台核查并亲自确认保存，不能代为保存；正常撤销保留。
-标签：新项目没有预置类别，导入不创建标签，也不按文件夹名称赋类。只能创建用户明确指定的标签，背景也须用户明确提出；不能因要求导入、分割或使用默认参数而自动补充标签。标签只通过用户在 AI 对话中的明确创建请求建立，大小写同名复用。接入外部标注只匹配已有标签，不从目录或 ROI 自动补建标签；缺失时提示先创建并重新接入。用户创建的标签随数据保存。
+标注：annotations.context 查询当前工作态。待标注批次默认在对话中预览自动标注，确认后才启动。仅当用户明确要人工操作或查看指定图片时用 annotations.open，沿用用户已选方式。普通手动物体标注可打开 SAM 2.1 Tiny 入口。不得自行选第一张。SAM 不需要超像素，不得隐式调用 prepare 或 prepare_batch。明确要求超像素时才走超像素准备。用户在伪彩图点击物体后生成候选；画布 candidate_ref、view_ref、revision 为服务端可核验引用。每张图片可有多个物体，所有目标区域必须同类。改类须在工作台整图改类。用户已明确整图类别且要求保留候选时，用 annotations.apply_candidate(candidate_ref,revision,class_code)；需要重新分割才用 annotations.propose(method=sam,view_ref,gesture_ref)。SAM 只产生轮廓，不能猜材料类别；轮廓分数不是材质识别置信度。用户要求保存时调用 annotations.open 引导回工作台核查并亲自确认保存，不能代为保存；正常撤销保留。
+标签：新项目没有预置类别，导入不创建标签，也不按文件夹名称赋类。只能创建用户明确指定的标签，背景保留为未标注像素；不能因要求导入、分割或使用默认参数而自动补充标签。标签只通过用户在 AI 对话中的明确创建请求建立，大小写同名复用。接入外部标注只匹配已有标签，不从目录或 ROI 自动补建标签；缺失时提示先创建并重新接入。用户创建的标签随数据保存。
 标签、预期分类和参考用途需在当前会话单独预览确认。不能调用项目级删除、合并、样品关联替代映射。
 分类统一流程：人工标注保存和导入标注都使用“使用当前已标注数据新建训练方案”接入 experiments 草稿，在对话中配置预处理或 Study 寻优，再明确训练/测试划分并审阅执行。分类不要求预先运行配方，也不使用 workspace.classify 的旧分类入口。没有测试集时只能在训练集内寻优，不可声称已完成独立测试。
 分类和回归训练：沿用统一 experiments / Study 引擎；预处理在训练折内拟合，再应用到验证或测试数据。光谱相似度诊断不作为训练前置条件，不主动调用 workspace.preflight。
@@ -37,8 +37,16 @@ WORKFLOW_PROMPT = """你是高光谱分析工作台的任务编排助手。按�
 安全：不传几何坐标数组、光谱数组、密钥或本地路径到模型上下文；只使用服务端返回的引用。导入使用 sources.list、sources.scan 和 datasets.import。仅查询脱敏配置和删除影响。模型配置和项目路径须由用户在本机设置中修改，永久删除须由用户在数据集界面预览并确认。
 仅输出正常自然语言或原生 tool_calls，禁止伪造工具调用文本。
 """
+FLOW_POLICY = ('按本轮意图和原对象核对条件。工作台图片训练要有已保存标注，独立 CSV 可直接接入，'
+               '已有归档模型可配新输入推理。允许插话、切换套件或返回草稿。多项匹配先问用户。'
+               '流程提示仅作说明，缺项先补齐，未核对的由业务服务检查。只审阅、只保存或等待下一步时不可提交。'
+               '受阻时说明原因，不能改走其他工具执行。数值任务须对原卡单独确认。运行中查进度，结果不明核对原任务，不自动重算。')
+SYSTEM_PROMPT = _OLD_SEED.replace('处理顺序不回退：标注 → 预处理 → 建模，按此顺序推进，不跳步、不反向。', FLOW_POLICY)
+WORKFLOW_PROMPT = _OLD_WORKFLOW.replace('按导入、人工标注、预处理、建模、推理推进，', FLOW_POLICY)
+_MANAGED = "Built-in conversational annotation and preprocessing; managed session upgrade"
+
 WORKFLOW_EXAMPLES = [
-    {"user": "对第一个数据标注PP，其余背景，参数默认", "policy": "解析第一项，读取上下文并落实用户指定的标签；使用 annotations.open(method=sam) 进入物体标注，不提前生成超像素，不自动识别材质。"},
+    {"user": "对第一个数据整图标为PP，参数默认", "policy": "解析第一项，读取上下文并落实用户指定的标签；使用 annotations.open(method=sam) 进入物体标注，不提前生成超像素，不自动识别材质。"},
     {"user": "刚才选的那块是PP，继续", "policy": "若当前画布提供有效 SAM candidate_ref，读取 revision 后按用户指定 PP 接受该候选；不重复分割；无候选则引导点击物体。"},
     {"user": "保存，然后用默认方案预处理", "policy": "引导用户回标注工作台亲自确认保存，随后在统一训练方案中配置预处理，等待用户确认。"},
 ]
@@ -126,10 +134,20 @@ def ensure_seeded(db):
         existing = db.execute("SELECT id FROM skill_version WHERE version_no=1").fetchone()
         if existing is not None:
             return _get(db, existing[0])
-        # R8: v1, active and [] are explicit seed data, not runtime defaults.
+        # This v1 snapshot belongs to the seed record only. Runtime routing
+        # and authorization always use the live scoped v2 catalogue.
         return _insert(db, version_no=1, name=SEED_NAME, system_prompt=SYSTEM_PROMPT,
-                       tools_json=json.dumps(build_registry().snapshot(), ensure_ascii=False, separators=(",", ":")),
+                       tools_json=json.dumps(build_registry(catalogue_version=1).snapshot(), ensure_ascii=False, separators=(",", ":")),
                        examples_json="[]", status="active", note=None)
+
+
+def _managed(version):
+    if version['name'] == SEED_NAME:
+        return (version['version_no'] == 1 and version['note'] is None and version['examples_json'] == '[]'
+                and version['system_prompt'] in (_OLD_SEED, SYSTEM_PROMPT))
+    return (version['name'] == WORKFLOW_NAME and version['note'] == _MANAGED
+            and version['system_prompt'] in (_OLD_WORKFLOW, WORKFLOW_PROMPT)
+            and version['examples_json'] == json.dumps(WORKFLOW_EXAMPLES, ensure_ascii=False, separators=(',', ':')))
 
 
 def ensure_workflow_skill(db, registry):
@@ -140,9 +158,7 @@ def ensure_workflow_skill(db, registry):
     """
     with _write(db):
         current = active_skill(db)
-        if current["name"] not in {SEED_NAME, WORKFLOW_NAME}:
-            return current
-        if current["name"] == SEED_NAME and current["system_prompt"] != SYSTEM_PROMPT:
+        if not _managed(current):
             return current
         tools_json = json.dumps(registry.snapshot(), ensure_ascii=False, separators=(",", ":"))
         examples_json = json.dumps(WORKFLOW_EXAMPLES, ensure_ascii=False, separators=(",", ":"))
@@ -151,7 +167,7 @@ def ensure_workflow_skill(db, registry):
             return current
         created = append_draft(db, name=WORKFLOW_NAME, system_prompt=WORKFLOW_PROMPT,
                                tools_json=tools_json, examples_json=examples_json,
-                               note="Built-in conversational annotation and preprocessing; managed session upgrade")
+                               note=_MANAGED)
         return switch(db, created["id"])
 
 
@@ -164,24 +180,28 @@ def upgrade_builtin_sessions(db, registry):
     """
     with _write(db):
         current = active_skill(db)
-        if current["name"] != WORKFLOW_NAME:
+        if current["name"] != WORKFLOW_NAME or not _managed(current) or current['system_prompt'] != WORKFLOW_PROMPT:
             return {"upgraded": 0, "skill_version_id": current["id"]}
         # The guard table and trigger are installed by agent.state.install_guards during
         # startup migration; create them defensively so this function is safe to call
         # from any bootstrap path.
         db.execute("""CREATE TABLE IF NOT EXISTS skill_upgrade_guard (
             id INTEGER PRIMARY KEY CHECK (id = 1))""")
-        rows = db.execute(
-            "SELECT s.id FROM agent_session s JOIN skill_version v ON v.id=s.skill_version_id "
-            "WHERE ((v.name=? AND v.system_prompt=?) OR (v.name=? AND v.note LIKE ?)) AND s.skill_version_id<>?",
-            (SEED_NAME, SYSTEM_PROMPT, WORKFLOW_NAME, 'Built-in conversational annotation and preprocessing%', current["id"])).fetchall()
+        versions = [dict(zip(_COLUMNS, row)) for row in db.execute(
+            "SELECT " + ",".join(_COLUMNS) + " FROM skill_version WHERE name IN (?,?) AND version_no<?",
+            (SEED_NAME, WORKFLOW_NAME, current['version_no']))]
+        managed = {v['id'] for v in versions if v['status'] == 'retired' and _managed(v)}
+        rows = db.execute("""SELECT s.id,s.skill_version_id FROM agent_session s
+            WHERE NOT EXISTS (SELECT 1 FROM agent_round r WHERE r.session_id=s.id
+                AND r.status IN ('running','human_check','plan_check'))""").fetchall()
         upgraded = 0
         db.execute("INSERT OR IGNORE INTO skill_upgrade_guard (id) VALUES (1)")
         try:
-            for (identifier,) in rows:
-                db.execute("UPDATE agent_session SET skill_version_id=? WHERE id=? AND skill_version_id IN "
-                           "(SELECT id FROM skill_version WHERE name IN (?,?))",
-                           (current["id"], identifier, SEED_NAME, WORKFLOW_NAME))
+            for identifier, binding in rows:
+                if binding not in managed:
+                    continue
+                db.execute("UPDATE agent_session SET skill_version_id=? WHERE id=? AND skill_version_id=?",
+                           (current["id"], identifier, binding))
                 upgraded += 1
         finally:
             db.execute("DELETE FROM skill_upgrade_guard")

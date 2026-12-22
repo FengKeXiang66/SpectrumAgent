@@ -21,6 +21,14 @@ test('project folder candidates merge case, skip missing images and support expl
   assert.deepEqual(names.reviewedNames([' PS ', 'ps', 'PP', ''], new Set(['pp'])), ['PS']);
 });
 
+test('mixed and reference ancestors cannot preselect a nested category', () => {
+  for (const parent of ['mixed', '混装样品', '背景', 'PP+PE']) {
+    const rows = [source('/data/PP/a.hdr'), source('/data/'+parent+'/PP/b.hdr')];
+    assert.deepEqual(names.folderNames(rows), [{ name:'PP', count:2, suggested:false }]);
+  }
+});
+
+
 function compile(file, resolve) {
   const source = readFileSync(new URL('../src/components/annotation/' + file, import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, {fileName: file, compilerOptions: {

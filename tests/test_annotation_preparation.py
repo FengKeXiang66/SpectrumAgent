@@ -38,11 +38,35 @@ def request(ids, method='sam', **configuration):
         sam=AutoStart(revision=0, view={'bands': [5,3,1]}, min_pixels=4, **configuration) if method == 'sam' else None)
 
 
+def test_per_image_auto_bands_and_manual_batch_bounds(auto, tmp_path):
+    automatic, app, _, cube, _, _ = auto
+    service = app.state.annotation_preparation
+    path = tmp_path/'source'/'short.hdr'
+    envi.save_image(str(path), np.ones((12,18,4), dtype=np.float32), ext='.dat')
+    short = str(app.state.dataset_registry.import_path(str(path)).datasets[0].id)
+    config = request([cube, short], image_label_id=auto[4]["id"])
+    try:
+        with pytest.raises(DataError) as err:
+            service.start(cube, config)
+        assert err.value.code == 'INVALID_BANDS'
+        assert automatic._load(cube) is None
+        config.auto_bands = True
+        started = service.start(cube, config)
+        job = wait(service, cube, started['job_ref'])
+        assert job['ready_count'] == 2, job
+        assert automatic._load(cube)['request']['view']['bands'] == [6, 4, 1]
+        assert automatic._load(short)['request']['view']['bands'] == [3, 2, 1]
+        assert config.sam.view.bands == [5, 3, 1]
+        assert service.start(cube, config)['job_ref'] == job['job_ref']
+    finally:
+        service.executor.shutdown(wait=True)
+
+
 def test_zero_candidates_are_not_reported_ready_and_can_be_retried(auto,monkeypatch):
     automatic,app,_,cube,_,_=auto;service=app.state.annotation_preparation
     monkeypatch.setattr(automatic,'_masks',lambda *args:[])
     try:
-        started=service.start(cube,request([cube]));job=wait(service,cube,started['job_ref'])
+        started=service.start(cube,request([cube], image_label_id=auto[4]['id']));job=wait(service,cube,started['job_ref'])
         assert job['ready_count'] == 0 and job['empty_count'] == 1 and job['processed_count'] == 1
         assert job['items'][0]['status'] == 'no_candidates' and job['failed_count'] == 0
         monkeypatch.setattr(automatic,'_masks',lambda *args:masks())
@@ -58,7 +82,7 @@ def test_http_batch_reuses_candidates_without_accepting_or_losing_reviews(auto, 
     try:
         with TestClient(app, headers={'Authorization': 'Bearer '+identity.token}) as client:
             root = f'/api/v1/datasets/{cube}/annotations/preparation'
-            body = request([cube, second]).model_dump(mode='json')
+            body = request([cube, second], image_label_id=auto[4]['id']).model_dump(mode='json')
             started = client.post(root+'/start', json=body)
             assert started.status_code == 200, started.text
             ref = started.json()['job_ref']
@@ -71,8 +95,8 @@ def test_http_batch_reuses_candidates_without_accepting_or_losing_reviews(auto, 
             child = automatic.read(cube, job['items'][0]['auto_job_ref'])
             candidate = child['candidates'][0]['candidate_ref']
             automatic.review(cube, AutoReview(job_ref=child['job_ref'], candidate_ref=candidate, revision=0,
-                                             action='accept', label_id=label['id']))
-            new = service.start(cube, request([cube,second]))
+                                             action='accept'))
+            new = service.start(cube, request([cube,second], image_label_id=auto[4]['id']))
             reused = wait(service, cube, new['job_ref'])
             assert [r['action'] for r in reused['items']] == ['reused','reused']
             assert automatic.read(cube)['candidates'][0]['status'] == 'accepted'
@@ -80,7 +104,7 @@ def test_http_batch_reuses_candidates_without_accepting_or_losing_reviews(auto, 
             assert 'source_hash' not in reused['items'][0]
             assert 'request' not in reused
             # A different configuration requires fresh candidates, excluding human labels.
-            new = service.start(cube, request([cube], edge_trim_radius=0))
+            new = service.start(cube, request([cube], image_label_id=auto[4]['id'], edge_trim_radius=0))
             assert wait(service,cube,new['job_ref'])['items'][0]['action'] == 'generated'
             assert automatic.sessions._state(cube).revision == 1
     finally: service.executor.shutdown(wait=True)
@@ -100,7 +124,7 @@ def test_sam_superpixels_and_legacy_endpoints_share_one_execution_lane(auto, tmp
     monkeypatch.setattr(automatic,'_masks',blocked)
     runner = None
     try:
-        started = service.start(cube,request([cube,second]))
+        started = service.start(cube,request([cube,second], image_label_id=auto[4]['id']))
         assert entered.wait(8)
         progress = service.read(cube, started['job_ref'])
         assert progress['current_cube_id'] == cube and progress['processed_count'] == 0
@@ -109,7 +133,7 @@ def test_sam_superpixels_and_legacy_endpoints_share_one_execution_lane(auto, tmp
         # A legacy preparation request is queued on the same worker and cannot overlap.
         runner = Thread(target=lambda: app.state.superpixel_engine.preparation_tasks.run_sync(legacy_ran.set))
         runner.start()
-        single = automatic.start(third,AutoStart(revision=0,view={'bands':[5,3,1]},min_pixels=4))
+        single = automatic.start(third,AutoStart(revision=0,view={'bands':[5,3,1]},min_pixels=4,image_label_id=auto[4]['id']))
         assert not legacy_ran.wait(.1)
         assert calls == [cube]
         service.cancel(cube,started['job_ref']); release.set()
@@ -136,7 +160,7 @@ def test_failed_only_retry_preserves_ready_results_and_source_snapshot(auto, tmp
         return masks()
     monkeypatch.setattr(automatic,'_masks',generate)
     try:
-        initial = service.start(cube,request([cube,second]))
+        initial = service.start(cube,request([cube,second], image_label_id=auto[4]['id']))
         job = wait(service,cube,initial['job_ref'])
         assert (job['ready_count'],job['failed_count']) == (1,1)
         child = job['items'][0]['auto_job_ref']
@@ -209,7 +233,7 @@ def test_generation_allows_edits_and_detects_concurrent_revision(auto, monkeypat
         edited.set()
     thread=None
     try:
-        started=service.start(cube,request([cube])); assert entered.wait(8)
+        started=service.start(cube,request([cube], image_label_id=auto[4]['id'])); assert entered.wait(8)
         thread=Thread(target=edit);thread.start()
         assert edited.wait(2), 'Background inference must not hold the global editing lock'
         release.set();result=wait(service,cube,started['job_ref'])
@@ -231,7 +255,7 @@ def test_retry_reports_changed_successful_sources_instead_of_claiming_ready(auto
         return masks()
     monkeypatch.setattr(automatic,'_masks',generate)
     try:
-        first=service.start(cube,request([cube,second]));assert wait(service,cube,first['job_ref'])['ready_count'] == 1
+        first=service.start(cube,request([cube,second], image_label_id=auto[4]['id']));assert wait(service,cube,first['job_ref'])['ready_count'] == 1
         dataset,_=service.registry.get(cube)
         with open(dataset.data_path,'r+b') as stream: stream.write(np.float32(.321).tobytes())
         retried=service.retry(cube,first['job_ref']);result=wait(service,cube,retried['job_ref'])
@@ -245,12 +269,12 @@ def test_scope_and_receipts_cannot_cross_projects(auto, tmp_path, workspace):
     automatic, app, _, cube, _, _ = auto
     service = app.state.annotation_preparation
     try:
-        started = service.start(cube,request([cube]))
+        started = service.start(cube,request([cube], image_label_id=auto[4]['id']))
         wait(service,cube,started['job_ref'])
         manager = projects.Projects(workspace.database)
         foreign = manager.create('foreign'); manager.select(foreign['id'])
         other = extra_cube(app,tmp_path,'foreign')
         with pytest.raises(DataError) as error: service.read(other,started['job_ref'])
         assert error.value.code == 'PREPARATION_NOT_FOUND'
-        with pytest.raises(DataError): service.start(other,request([other,cube]))
+        with pytest.raises(DataError): service.start(other,request([other,cube], image_label_id=auto[4]['id']))
     finally: service.executor.shutdown(wait=True)

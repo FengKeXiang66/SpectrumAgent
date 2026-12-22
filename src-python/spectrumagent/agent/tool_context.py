@@ -9,6 +9,7 @@ class DraftBinding:
 
 
 draft_binding = ContextVar('recipe_draft_binding', default=None)
+preprocess_review = ContextVar('preprocess_review', default=None)
 owner_session = ContextVar('tool_owner_session', default=None)
 owner_turn = ContextVar('tool_owner_turn', default=None)
 request_control = ContextVar('tool_request_control', default=None)

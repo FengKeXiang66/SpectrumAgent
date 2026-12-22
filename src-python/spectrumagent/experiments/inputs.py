@@ -117,6 +117,8 @@ class Samples:
     unit: str
     excluded: int = 0
     sampling: dict | None = None
+    # Resolved ENVI binaries, including implicit header references. In-memory only.
+    member_data: tuple = ()
 
 
 def mapping_weights(source, target, window, nearest_tolerance):
@@ -315,6 +317,7 @@ def image_samples(spec, target, classes, progress=None):
 
     arrays, labels, origins, manifest, excluded = [], [], [], {}, 0
     candidates = []
+    member_data = []
     for file_index, member in enumerate(spec.members, 1):
         def report(rows_done=0, rows_total=None):
             if progress:
@@ -326,7 +329,7 @@ def image_samples(spec, target, classes, progress=None):
         explicit = source_path(member.data_path) if member.data_path else None
         dataset = open_envi(header, explicit, raw=True)
         report(rows_total=dataset.shape[0])
-        record_source(dataset.data_path, manifest, progress)
+        member_data.append(str(record_source(dataset.data_path, manifest, progress)))
         if spec.neighborhood > min(dataset.shape[:2]):
             raise DataError("EXPERIMENT_ROI_INVALID", "空间邻域大于图像尺寸")
         source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == "um" else 1)
@@ -335,6 +338,8 @@ def image_samples(spec, target, classes, progress=None):
             raise DataError("EXPERIMENT_AXIS_INVALID", "声明单位与HDR波长单位冲突")
         weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
         regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"])
+        if len(np.unique(truth[regions > 0])) > 1:
+            raise DataError('ANNOTATION_NOT_TRAINABLE', '同一图片的所有 ROI 必须使用同一类别。')
         center_mask = regions > 0
         radius = spec.neighborhood // 2
         order = None
@@ -406,8 +411,11 @@ def image_samples(spec, target, classes, progress=None):
     if not labels:
         raise DataError("EXPERIMENT_INPUT_INVALID", "没有通过ROI邻域与质量检查的中心")
     if candidates:
-        return _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress)
-    return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit, excluded)
+        output = _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress)
+    else:
+        output = Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit, excluded)
+    output.member_data = tuple(member_data)
+    return output
 
 
 def load_input(spec, target, classes, progress=None):

@@ -110,7 +110,7 @@ def aggregate(parts, classes, definition, declared_sources=None):
     protocol = FIXED_COHORT_PROTOCOL if fixed else PROTOCOL
     abstention = min(classes)-1  # Internal metric sentinel, never a predicted class.
     if mode == 'MIXED':
-        return dict(protocol=protocol, status='not_applicable', reason='一图多物／混合材质，不存在唯一整图类别，实物级评价不适用。',
+        return dict(protocol=protocol, status='not_applicable', reason='一图多物，缺少可验证的逐实物对应关系，实物级评价不适用。',
                     definition=definition, total_objects=None, roles={})
     mappings = {row['source_ref']: row['sample_id'] for row in definition.get('mapping', [])}
     groups, image_truth, sample_truth, sides = {}, defaultdict(set), defaultdict(set), defaultdict(set)

@@ -9,15 +9,17 @@ import AssistantSidebar from '../components/assistant/AssistantSidebar';
 import ExperimentHistory from '../components/assistant/ExperimentHistory';
 import WorkViewer, { type ViewerTarget } from '../components/assistant/WorkViewer';
 import WorkflowGuidePanel from '../components/assistant/WorkflowGuidePanel';
+import PreprocessingEditorCard from '../components/assistant/PreprocessingEditorCard';
+import RegressionPlanCard from '../components/assistant/RegressionPlanCard';
 import SpectralTablesPanel from '../components/assistant/SpectralTablesPanel';
 import { type GuideTaskStatuses, type GuideTaskUpdate } from '../components/assistant/workflow-guide';
 import { useSidebarResize } from '../components/assistant/useSidebarResize';
 
 import { SampleEvaluationRevisions, sampleEvaluationRevisions } from '../components/assistant/ExperimentResults';
 
-const tabs = {guide:'对话', tables:'项目光谱表', history:'历史与模型', viewer:'查看器', context:'上下文'} as const;
+const tabs = {guide:'对话', tables:'项目光谱表', history:'历史与模型', recipe:'配方', regression:'回归方案', viewer:'查看器', context:'上下文'} as const;
 type WorkTab = keyof typeof tabs;
-export default function S01({ session, initialTab = 'guide' }: { session: AssistantSession; initialTab?: 'guide' | 'tables' }) {
+export default function S01({ session, initialTab = 'guide',onResults }: { session: AssistantSession; initialTab?: 'guide' | 'tables';onResults(run?:string):void }) {
   const { enabled, state, runtime, workspace, selected, selectedChoice, displayName, choices } = session;
   const [tab,setTab] = useState<WorkTab>(initialTab);
   const [collapsed,setCollapsed] = useState(false);
@@ -33,13 +35,14 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     void sampling.act({kind:'sampling_open'});
   }
   const onTaskStatus = useCallback<GuideTaskUpdate>((owner, id, status, experimentId) => {
+    if(owner!==sessionId||!session.isCurrentEpoch(session.selectionEpoch))return;
     setTaskStatuses(previous => {
       const tasks = previous.owner === owner ? previous.tasks : {};
       const archive = experimentId ?? undefined;
       return tasks[id]?.status === status && tasks[id]?.experimentId === archive
         ? previous : {owner, tasks: {...tasks, [id]: {status, experimentId: archive}}};
     });
-  }, []);
+  }, [sessionId,session.selectionEpoch]);
   const projectView=viewer?.project===session.projectId&&(viewer?.target.kind==='local_file'||viewer?.target.kind==='spectral_table');
   useEffect(()=>{setViewer(prev=>prev?.project===session.projectId?prev:null);},[session.projectId]);
   const previousSession = useRef(sessionId);
@@ -88,6 +91,11 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
           sampling={sampling} onOpenExtraction={openSampling}/>
       </div>
       {tab!=='guide'&&<div className="work-panel assistant-main-view">
+        {tab==='recipe'&&<PreprocessingEditorCard key={sessionId+':'+session.selectionEpoch} session={session}
+          kind="recipe" onClose={()=>openTab('guide')}/>}
+        {tab==='regression'&&(session.active?.regression_rebuild?.status==='draft'?
+          <button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>继续核对重建范围，组装完整方案</button>:
+          <RegressionPlanCard key={sessionId+':'+session.selectionEpoch} session={session} onClose={()=>openTab('guide')}/>)}
         {tab==='tables'&&(session.projectId?<SpectralTablesPanel key={session.projectId+':'+session.selectionEpoch}
           session={session} onViewTable={(tableId,name)=>openViewer({kind:'spectral_table',tableId,name})}
           onSampling={openSampling} onConversation={()=>openTab('guide')}/>:<p>请先创建或选择项目。</p>)}
@@ -126,7 +134,14 @@ export default function S01({ session, initialTab = 'guide' }: { session: Assist
     {!collapsed&&<div className="assistant-sidebar-resizer" {...sidebarResize.separatorProps}/>}
     <aside className="assistant-s01-right" id={sidebarResize.sidebarId} aria-label="工作侧栏" hidden={collapsed}>
       <header className="work-tabs"><strong>引导与算子</strong><button type="button" aria-label="收起工作侧栏" onClick={()=>setCollapsed(true)}>收起</button></header>
-      <div className="work-panel"><WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
+      <div className="work-panel">
+        <section aria-label="从项目结果继续">
+          {session.active?.regression_rebuild&&<button onClick={()=>onResults(session.active?.regression_rebuild?.source)}>
+            {session.active.regression_rebuild.status==='assembled'?'查看原任务与完整回归方案':'查看原任务并继续回归重建'} · 修订 {session.active.regression_rebuild.revision}
+          </button>}
+          <button onClick={()=>onResults()}>选择历史训练结果</button>
+        </section>
+        <WorkflowGuidePanel key={session.projectId+':'+(sessionId??'new')} session={session}
         tasks={tasks} onFill={fillComposer} onSampling={openSampling} samplingHidden={sampling.hidden}/></div>
     </aside>
     </div>

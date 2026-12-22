@@ -50,6 +50,12 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if 'partial_confirmation_token' in raw:
+        from .execution import public_summary
+        raw = _json(public_summary(json.loads(raw)))
+    if tool == 'experiments.study_prepare':
+        return _json({key:value for key,value in json.loads(raw).items()
+                      if key in ('training_revision','task_type','study_overview','study_fold_note','error')})
     if tool not in {'workspace.current', 'datasets.list', 'preprocess.recipes'}:
         return raw
     return _json(_workbench_summary(tool, json.loads(raw)))
@@ -63,7 +69,10 @@ def _scalar_summary(value):
             'page','page_count','page_size','has_more','empty','expires_at'}}
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'review_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename', 'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref', 'draft_token', 'expected_sha256', 'geometry', 'spectra'}
+            and key not in {'review_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename',
+                            'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref',
+                            'draft_token', 'expected_sha256', 'geometry', 'spectra', 'study_preview_id',
+                            'retained_study_preview_id', 'inference_card_json', 'restart_token'}
             and not _egress_blocked({key: item})}
 
 

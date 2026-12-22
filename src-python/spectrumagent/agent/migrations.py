@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS agent_plan_action (
   id         TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES agent_session(id),
   round_id   TEXT NOT NULL REFERENCES agent_round(id),
-  action     TEXT NOT NULL,   -- reject|skip|rollback，approve 不记账（无动作即批准）
+  action     TEXT NOT NULL,   -- approve|reject|skip|rollback，旧记录可能未记录批准
   seq_ref    INTEGER,         -- 目标 calls 序号（1 起），reject 为 NULL（整计划）
   reason     TEXT NOT NULL,   -- 用户原因原文，禁空
   created_at TEXT NOT NULL
@@ -130,7 +130,7 @@ def migrate(db):
     for statement in DDL.split(";"):
         if statement.strip():
             db.execute(statement)
-    # TASK-07b R3: session-level opt-in to skip all confirmation gates.
+    # Retain the legacy field for history only. It grants no execution permission.
     # SQLite ADD COLUMN has no IF NOT EXISTS; guard via PRAGMA (idempotent).
     columns = {row[1] for row in db.execute("PRAGMA table_info(agent_session)")}
     if "auto_confirm" not in columns:

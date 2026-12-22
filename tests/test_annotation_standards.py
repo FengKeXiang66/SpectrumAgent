@@ -14,7 +14,8 @@ def standards(monkeypatch, tmp_path, request):
     if getattr(request, 'param', None)=='dense':
         monkeypatch.setitem(AXIS,'fwhm',[4]*8)
     for key, value in {'sensor type':'Test-1','physical quantity':'reflectance',
-                       'measurement conditions':'lab','preprocessing':'none'}.items():
+                       'measurement conditions':'lab','preprocessing':'none',
+                       'imaging mode':'reflection','calibration status':'white_dark'}.items():
         monkeypatch.setitem(AXIS, key, value)
     s, app, identity, target, keys, pp, pe = request.getfixturevalue('library')
     path = tmp_path/'source'/'curves.csv'
@@ -81,25 +82,26 @@ def test_http_publication_and_curves(standards,workspace):
         assert len(ext['checks'])==4 and len(ext['plot']['series'])==7
         np.testing.assert_allclose(ext['plot']['series'][0]['values'], PP, atol=1e-12)
         ref = post('references',action='freeze',preview=plan['preview'],**scope).json()['preview']
-        assert prepare(app,t,reference_id=ref)['status']=='ready'
+        assert not post('start',**dict(revision=0,view={'bands':[5,3,1]},image_label_id=pp,reference_id=ref)).is_success
+        assert prepare(app,t,image_label_id=pp)['status']=='ready'
         job=s.read(t)
         a,b=job['candidates']
-        assert a['recommendation']['project']['label_id']==pp and b['recommendation']['label_id']==pe
+        assert a['draft_label_id']==b['draft_label_id']==pp and 'recommendation' not in a
         assert a['batch_allowed'] and b['batch_allowed']
         curve=post('preview',mode='spectra',job_ref=job['job_ref'],candidate_ref=a['candidate_ref']).json()
-        np.testing.assert_allclose(curve['references'][0]['values'],PP)
-        np.testing.assert_allclose(curve['references'][1]['values'],PE)
+        np.testing.assert_allclose(curve['mean'],PP,atol=1e-6)
+        assert not curve.get('references')
         assert post('decide',job_ref=job['job_ref'],action='adopt',revision=job['current_revision'],
-                    candidates=[a['candidate_ref']],reference_id=ref).is_success
+                    candidates=[a['candidate_ref']]).is_success
     s,app = reopen(workspace)
-    act(s,t,'accept',1,choice='manual',label_id=pp)
+    act(s,t,'accept',1)
     act(s,t,'checked')
     assert files(s)==before
     assert submit(s,t,ticket(s,t))['results'][0]['saved']
     assert len(files(s))==len(before)+7
     prov = s.sessions.drafts.get(t)['document']['regions'][0]['provenance']
-    assert prov['recommendation_source']=='external_standard'
-    assert prov['recommendation']['standard']['id']==token and prov['reference_id']==ref
+    assert prov['choice']=='image' and prov['reviewed_label_id']==pp
+    assert 'recommendation' not in prov and prov['reference_id'] is None
 
 
 def test_insufficient_and_incorrect_mapping(standards):
@@ -120,8 +122,8 @@ def test_invalidated_before_adoption(standards,change):
     s,app,_,t,keys,pp,pe,path,manage,args=standards
     token=install(manage,args)
     ref=freeze(s,t,keys,standard_id=token)
-    assert prepare(app,t,reference_id=ref)['status']=='ready'
-    a=s.read(t)['candidates'][0]
+    with std.refs.connect_database(s.paths.database) as db:
+        assert std.refs.verify(s,db,t,ref)['external']
     before=files(s)
     if change=='moved':
         path.rename(path.with_suffix('.old'))
@@ -131,11 +133,11 @@ def test_invalidated_before_adoption(standards,change):
         manage('revoke',revision=token)
     if change=='new':
         install(manage,dict(args,revision=token))
-    assert s.read(t)['reference_issue']
+    with std.refs.connect_database(s.paths.database) as db, pytest.raises(DataError):
+        std.refs.verify(s,db,t,ref)
     with pytest.raises(DataError):
-        act(s,t,'accept',0,choice='recommendation',label_id=pp,reference_id=ref)
-    with pytest.raises(DataError):
-        act(s,t,'adopt',reference_id=ref,candidates=[a['candidate_ref']])
+        prepare(app,t,reference_id=ref)
+    assert not s.sessions.drafts.get(t) and not s._load(t)
     assert files(s)==before
 
 
@@ -147,7 +149,8 @@ def test_incompatible_header(field,value):
     from types import SimpleNamespace
     metadata = dict(AXIS, value_mode='reflectance',scale_factor=1,scale_applied=True)
     metadata.update({'sensor type':'model','measurement conditions':'lab',
-                     'physical quantity':'reflectance','preprocessing':'none'})
+                     'physical quantity':'reflectance','preprocessing':'none',
+                     'imaging mode':'reflection','calibration status':'white_dark'})
     ds=SimpleNamespace(name='sample',metadata=metadata,shape=(1,1,8),wavelengths=AXIS['wavelength'],fwhm=None)
     meta=dict(instrument='model',conditions='lab')
     spec=std.refs.axis(ds)
@@ -197,50 +200,55 @@ def test_independent_test_and_stale_preview(standards):
     call(s,t,'configure',changes=[dict(key=keys[0],revision=1,purpose='test',allowed=False)])
     with pytest.raises(DataError):
         call(s,t,'freeze',preview=plan['preview'],**scope)
-    assert prepare(app,t,reference_id=ref)['status']=='failed'
-
-
-def test_external_combined_archive(standards,monkeypatch):
-    from test_annotation_evidence import model
-    from test_annotation_references import call_project
-    s,app,_,t,keys,pp,pe,path,manage,args=standards
-    label=next(l for l in s.labels(t) if l['id']==pp)
-    label['project_id']=call_project(s,t)
-    opts,_=model(s,label,monkeypatch)
-    token=freeze(s,t,keys,standard_id=install(manage,args))
-    assert prepare(app,t,reference_id=token,**opts)['status']=='ready'
-    c=s.read(t)['candidates'][0]
-    rec=c['recommendation']
-    assert rec['archive']['label_id']==pe and rec['project']['label_id']==pp
-    assert rec['reference']['nearest'][0]['label_id']==pp and not rec['label_id']
-    assert c['risk']=='conflict' and not c['batch_allowed']
+    with std.refs.connect_database(s.paths.database) as db, pytest.raises(DataError):
+        std.refs.verify(s,db,t,ref)
     with pytest.raises(DataError):
-        act(s,t,'adopt',reference_id=token,candidates=[c['candidate_ref']])
+        prepare(app,t,reference_id=ref)
+
+
+def test_external_standard_cannot_authorize_an_archive(standards,monkeypatch):
+    from pydantic import ValidationError
+    s,app,_,t,keys,pp,pe,path,manage,args=standards
+    token=freeze(s,t,keys,standard_id=install(manage,args))
+    before=files(s)
+    monkeypatch.setattr(app.state.experiments.archive,'load_model',lambda *a:pytest.fail('no classifier'))
+    for mapping in ({'1':pp,'2':pe},{'1':pe,'2':pp}):
+        with pytest.raises(ValidationError):
+            prepare(app,t,reference_id=token,model_id='test',class_mapping=mapping)
+    assert s.read(t)['status']=='empty' and not s.sessions.drafts.get(t)
+    assert files(s)==before
 
 
 def test_continuous_stop_restart_and_update(standards,tmp_path,workspace,monkeypatch):
     from test_annotation_reference_retry_chain import request, wait, stop_on_first, masks
     from test_annotation_references import create
     s,app,_,a,keys,pp,pe,path,manage,args=standards
-    b,_=create(s,tmp_path,'second',.01)
+    from test_annotation_references import sample_request
+    from spectrumagent.annotation import contours
+    (tmp_path/'source'/'PP').mkdir()
+    a,_=create(s,tmp_path,'PP/start',.0005)
+    b,_=create(s,tmp_path,'PP/second',.01)
     before=files(s)
     assert prepare(app,b)['status']=='ready'
-    act(s,b,'split',0,axis='x',position=50)
-    original=s.read(b)
+    original=s._load(b)
     scope=dict(selected=keys,targets=[a,b],standard_id=install(manage,args))
     token=call(s,a,'preview',**scope)['preview']
     call(s,a,'freeze',preview=token,**scope)
+    with pytest.raises(DataError):
+        app.state.annotation_preparation.start(a,request([a,b],reference_id=token))
+    req=sample_request(s,[a,b],keys)
     manager=app.state.annotation_preparation
-    def fail(*args):
+    def fail(*args,**kw):
         raise DataError('AUTO_FAILED','injected')
     with monkeypatch.context() as patch:
         patch.setattr(s,'_masks',fail)
-        patch.setattr(std,'combine',fail)
-        first=manager.start(a,request([a,b],reference_id=token))['job_ref']
+        patch.setattr(contours,'filter_masks',fail)
+        first=manager.start(a,req)['job_ref']
         assert [r['status'] for r in wait(manager,a,first)['items']]==['failed','failed']
     middle=stop_on_first(s,app,a,first,monkeypatch)
     last=stop_on_first(s,app,a,middle,monkeypatch)
-    assert s.read(b)['candidates']==original['candidates']
+    assert s._load(b)['candidates']==original['candidates']
+    assert s.read(b)['needs_refresh'] and not any(c['batch_allowed'] for c in s.read(b)['candidates'])
     s,app=reopen(workspace)
     manager=app.state.annotation_preparation
     with pytest.raises(DataError):
@@ -252,7 +260,8 @@ def test_continuous_stop_restart_and_update(standards,tmp_path,workspace,monkeyp
     monkeypatch.setattr(s,'_masks',segment)
     result=wait(manager,a,manager.retry(a,last)['job_ref'])
     assert result['ready_count']==2 and calls==[a]
-    assert s.read(b)['reference_id']==s.read(a)['reference_id']==token
+    assert s.read(b)['reference_id']==s.read(a)['reference_id']==req.sam.reference_id
+    act(s,b,'split',0,axis='x',position=50)
     assert sum(bool(c.get('parent_ref')) for c in s.read(b)['candidates'])==2
     s.sessions.undo(b)
     assert len(s.read(b)['candidates'])==2 and files(s)==before
@@ -282,15 +291,21 @@ def test_dense_band_integration_and_unknown(standards,tmp_path):
     assert not plan['external']['reason']
     np.testing.assert_allclose(plan['external']['plot']['series'][0]['values'],PP,atol=1e-12)
     ref=call(s,a,'freeze',preview=plan['preview'],**scope)['preview']
-    assert prepare(app,a,reference_id=ref)['status']=='ready'
-    c=s.read(a)['candidates'][0]
-    assert c['batch_allowed'] and 'FWHM' in c['recommendation']['standard']['alignment']
+    with std.refs.connect_database(s.paths.database) as db:
+        external=std.refs.verify(s,db,a,ref)['external']
+    assert external['transform']['widths']==[4]*8
+    assert prepare(app,a,image_label_id=pp)['status']=='ready'
+    assert 'recommendation' not in s.read(a)['candidates'][0]
     foreign,_=create(s,tmp_path,'unknown',.18)
     token=freeze(s,foreign,keys,standard_id=version)
-    assert prepare(app,foreign,reference_id=token)['status']=='ready'
-    other=s.read(foreign)['candidates'][0]
-    assert not other['batch_allowed'] and not other['recommendation']['label_id']
-    assert '未知材料' in other['recommendation']['reason']
+    with std.refs.connect_database(s.paths.database) as db:
+        verified=std.refs.verify(s,db,foreign,token)
+    ds=s.registry.readable(foreign)[0]
+    mask=np.zeros((12,18),bool)
+    mask[2:8,3:9]=True
+    measurement=std.refs.match(verified,ds,mask,lambda:None)
+    assert not measurement['label_id'] and measurement['risk']!='normal'
+    assert not s._load(foreign)
     assert files(s)==before
 
 
@@ -309,7 +324,7 @@ def test_http_revocation_cannot_be_replayed(standards):
     before=files(s)
     version=install(manage,args)
     ref=freeze(s,t,keys,standard_id=version)
-    assert prepare(app,t,reference_id=ref)['status']=='ready'
+    assert prepare(app,t,image_label_id=pp)['status']=='ready'
     job=s.read(t)
     first=job['candidates'][0]['candidate_ref']
     common=dict(job_ref=job['job_ref'],revision=job['current_revision'],reference_id=ref)
@@ -325,7 +340,9 @@ def test_http_revocation_cannot_be_replayed(standards):
         assert post('decide',action='adopt',candidates=[first],**common).status_code in (400,409)
         assert post('review',action='accept',choice='recommendation',candidate_ref=first,
                     label_id=pp,**common).status_code in (400,409)
-        assert post('review',action='accept',choice='manual',candidate_ref=first,
-                    label_id=pe,**common).is_success
-    assert s.read(t)['candidates'][0]['reviewed_label_id']==pe
+        assert not post('review',action='accept',choice='manual',candidate_ref=first,
+                        label_id=pe,**common).is_success
+        assert post('review',action='accept',candidate_ref=first,job_ref=job['job_ref'],
+                    revision=job['current_revision']).is_success
+    assert s.read(t)['candidates'][0]['reviewed_label_id']==pp
     assert files(s)==before

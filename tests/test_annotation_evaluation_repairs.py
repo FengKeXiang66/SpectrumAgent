@@ -48,7 +48,7 @@ def test_preview_and_old_token_recheck(standards, field, workspace, monkeypatch)
     target = scope['targets'][0]
     target['batches'] = {k:'Target' for k in target['instances']}
     preview = send('preview', scope=scope)
-    assert preview['basis']['methods']['project']['groups'] == dict(object_id=4, batch=2)
+    assert preview['basis']['methods']['project']['groups'] == dict(object_id=4, batch=4)
     assert preview['basis']['groups'] == dict(object_id=2, batch=1)
     rows = [r for r in call(s, t)['rows'] if r['key'] in keys]
     for i, r in enumerate(rows):
@@ -79,12 +79,14 @@ def test_preview_and_old_token_recheck(standards, field, workspace, monkeypatch)
 def test_cross_batch_repeated_reference_and_conflicting_labels(library):
     s, app, _, t, keys, pp, pe = library
     rows = call(s, t)['rows']
-    rows[2]['object_id'] = rows[0]['object_id'].upper()
-    configure(s, t, [rows[2]])
+    same = next(r for r in rows[1:] if r['label_id']==rows[0]['label_id'])
+    same['object_id'] = rows[0]['object_id'].upper()
+    configure(s, t, [same])
     with pytest.raises(DataError, match='跨多个批次'):
         call(s, t, 'preview', selected=keys, targets=[t], grouping='batch')
-    rows[1]['object_id'] = rows[0]['object_id'].upper()
-    configure(s, t, [rows[1]])
+    other = next(r for r in rows if r['label_id']!=rows[0]['label_id'])
+    other['object_id'] = rows[0]['object_id'].upper()
+    configure(s, t, [other])
     with pytest.raises(DataError, match='类别不一致'):
         call(s, t, 'preview', selected=keys, targets=[t])
 
@@ -159,15 +161,18 @@ def test_score_only_effective_keys(standards, tmp_path, workspace, monkeypatch, 
     s, app, _, t, keys, pp, pe, path, manage, args = standards
     ps = LabelStore(s.paths.database).add(SimpleLabelRequest(
         project_id=call_project(s, t), name='PS', color_hex='#770000'))['id']
-    # A third image has two foreground regions plus an unrelated, unselected region.
-    x, _ = create(s, tmp_path, 'more', .003)
+    # One representative object of each class, plus an unselected region.
+    x, _ = create(s, tmp_path, 'more-pp', .003)
+    y, _ = create(s, tmp_path, 'more-pe', .007)
     draw(s, x, pp, 3)
-    draw(s, x, pe, 11)
+    draw(s, y, pe, 11)
     mask = np.zeros((12, 18), bool)
     mask[9:, :4] = True
-    s.sessions.edit(x, mask, action='confirm', label_id=pp if variant == 'same_label' else ps)
-    assert submit(s, x, ticket(s, x))['results'][0]['saved']
-    source = [r for r in call(s, t)['rows'] if r['cube_id'] == x]
+    s.sessions.edit(x, mask, action='confirm', label_id=pp)
+    for cube in (x, y):
+        assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
+    extras = [r for r in call(s, t)['rows'] if r['cube_id'] in (x, y)]
+    source = sorted(extras, key=lambda r: (-r['pixels'], r['name']))
     for i, r in enumerate(source):
         r.update(object_id='extra'+str(i), batch='third')
     configure(s, t, source if variant == 'authorized' else source[:2])
@@ -192,14 +197,16 @@ def test_score_only_effective_keys(standards, tmp_path, workspace, monkeypatch, 
     method = report['basis']['methods']['project']
     assert calls.count(set(selected)) == 2
     assert {r['key'] for r in method['examples']} == set(selected)
-    assert len(method['examples']) == 6 and method['groups'] == dict(object_id=6, batch=3)
+    assert len(method['examples']) == 6 and method['groups'] == dict(object_id=6, batch=5)
     assert set(method['labels']) == {pp, pe}
     issue = 'unknown_reject' if variant == 'reject' else 'unknown_accept'
     for key, result in report['summary']['methods'].items():
         assert {r['label'] for r in result['classes']} == {pp, pe}
-        assert sum(r['actual'] for r in result['classes']) == 1
-        assert result['counts']['known'] == result['counts']['unknown'] == result['counts'][issue] == 1
-        assert not result['counts'].get('wrong')
+        unknown = 1 if variant=='explicit' else 2
+        assert sum(r['actual'] for r in result['classes']) == 2-unknown
+        assert result['counts']['known']==2-unknown
+        assert result['counts']['unknown']==result['counts'][issue]==unknown
+        assert result['counts'].get('wrong',0)==int(variant=='explicit')
         first = report['detail']['methods'][key]['matches'][0]
         assert first['truth'] is None and first['issues'] == [issue]
         assert first['guess'] == (None if variant == 'reject' else pp)

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.workflow_rules import review_issue
 from spectrumagent.clarification.schema import Scope
 from spectrumagent.data import DataError
 from spectrumagent.tasks import Caller
@@ -325,6 +326,7 @@ class ChatCsvImport:
             try:
                 review = self.intake.prepare(caller,body)
                 native = {k:review[k] for k in ('operation_ref','review_token','draft_token') if k in review}
+                native['revision'] = review['draft'].get('revision')
             except (DataError,ValueError,OSError) as error:
                 self.abandon_failed_preparation(caller, reference)
                 code = error.code if isinstance(error,DataError) else 'CSV_INPUT_INVALID'
@@ -335,6 +337,8 @@ class ChatCsvImport:
                        needs_confirmation_json=json.dumps(list(missing),ensure_ascii=False),
                        blocking_reasons_json=json.dumps(list(missing.values()),ensure_ascii=False))
         card = dict(summary,expected_sha256=probe['sha256'])
+        if native.get('revision') is not None:
+            card['draft_revision'] = native['revision']
         if summary['ready']:
             card.update(operation_ref=native['operation_ref'],review_token=native['review_token'])
         state.update(spec=spec,native=native,card=card)
@@ -351,7 +355,7 @@ class ChatCsvImport:
         ref, raw = row
         state = json.loads(raw)
         card = state['card']
-        if card.get('review_token') != token:
+        if review_issue(token, card.get('review_token')):
             conflict('导入凭据已失效，请重新审阅。')
         native = state.get('native') or {}
         if native.get('imported'):

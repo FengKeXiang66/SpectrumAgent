@@ -4,11 +4,11 @@ import json
 
 from spectrumagent.data import DataError
 from .tool_context import DraftBinding
-from .tool_policy import DraftFact, Effect, V2_POLICIES
+from .tool_policy import DraftFact, Effect, V2_POLICIES, validated_arguments
 
 
 def stale():
-    return DataError("DRAFT_BINDING_CHANGED", "原草稿或执行依据已变化，请重新核对方案")
+    return DataError("DRAFT_BINDING_CHANGED", "草稿或执行依据缺失或已变化，请拒绝旧卡并重新核对方案")
 
 
 def _receipt(call, steps):
@@ -54,9 +54,78 @@ class Group:
         return DraftBinding(target)
 
 
-def decide_group(tools, calls, *, resumed=None, start=0, steps=()):
+def review_calls(tools, row):
+    """Check the entire persisted proposal, including skipped and completed slots."""
+    from .local_admin import require_agent_access
+    from .llm import require_safe_record
+    from .open_access import MAX_TOOL_CALLS
+    from .tool_policy import is_retired
+    from .execution import numerical_confirmation
+    calls = json.loads(row['calls_json'])
+    if not isinstance(calls, list) or not calls or any(
+            not isinstance(c, dict) or not isinstance(c.get('name'), str)
+            or not isinstance(c.get('arguments'), dict)
+            or not isinstance(c.get('id'), str) or not c['id'] for c in calls):
+        raise DataError('INVALID_REQUEST', '原计划缺少调用身份或参数，请拒绝旧卡后重新审阅。')
+    require_agent_access(c['name'] for c in calls)
+    require_safe_record(row['calls_json'])
+    if len(calls) > MAX_TOOL_CALLS:
+        raise DataError('TOOL_SEQUENCE_LIMIT', '原计划超出当前工具上限，请拒绝后重新审阅。')
+    if len({c['id'] for c in calls}) != len(calls):
+        raise DataError('INVALID_REQUEST', '原计划的调用身份重复，请拒绝后重新审阅。')
+    bindings = json.loads(row.get('draft_bindings_json') or '{}')
+    if not isinstance(bindings, dict):
+        raise stale()
+    for index, call in enumerate(calls):
+        name = call['name']
+        if is_retired(name) or name not in V2_POLICIES:
+            raise DataError('TOOL_NOT_FOUND', '原计划包含已停用的工具，请拒绝旧卡后重新审阅。')
+        policy = tools.resolve(name).policy
+        args = validated_arguments(tools, name, call['arguments'])
+        if policy.count_as == 'draft' and not args.get('draft_id') and str(index) not in bindings:
+            raise stale()
+        # Compatibility reads and independently confirmed numerical operations
+        # retain their contracts. A historical plan cannot enable hidden mutations.
+        effect = policy.effect(args)
+        cancellation = effect is Effect.CONTROL and args.get('action') == 'cancel'
+        if policy.hidden and effect.writes and not cancellation and numerical_confirmation(call) is None:
+            raise DataError('OPERATION_NOT_AUTHORIZED', '该历史操作只能在专用入口处理，请拒绝旧卡。')
+    return calls
+
+
+def resume_offset(db, row, pending, group, steps):
+    """Match one native prefix, counting neither displays nor a pending call twice."""
+    from .execution import display_only
+    from .open_access import MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
+    calls = group.calls
+    names = {call['name'] for call in calls}
+    offset = 0
+    for step in steps:
+        if step['status'] == 'rejected':
+            continue
+        if pending and display_only(step, names) and step['status'] == 'ok' and step['tool'] not in V2_POLICIES:
+            continue
+        call = calls[offset] if pending and offset < len(calls) else None
+        if (not call or step['tool'] != call['name']
+                or step['tool_call_id'] not in (None, call['id'])
+                or json.loads(step['arguments_json']) != call['arguments']
+                or step['status'] != ('human_check_pending' if step['id'] == pending['id'] else 'ok')):
+            raise DataError('INVALID_REQUEST', '已执行步骤与原计划不符，请拒绝旧卡并核对执行记录。')
+        offset += 1
+    if pending and (not offset or steps[-1] != pending):
+        raise DataError('INVALID_REQUEST', '确认对象已变化，请核对当前卡片。')
+    batches, count = db.execute("""SELECT COUNT(DISTINCT r.id), COUNT(s.id)
+        FROM agent_round r LEFT JOIN agent_step s ON s.round_id=r.id AND s.session_id=r.session_id
+        WHERE r.session_id=? AND COALESCE(r.turn_id,r.id)=?""",
+        (row['session_id'], row.get('turn_id') or row['id'])).fetchone()
+    if batches > MAX_WORKFLOW_BATCHES or count + len(calls) - offset > MAX_WORKFLOW_STEPS:
+        raise DataError('AGENT_BUDGET_EXCEEDED', '原任务超出当前执行上限，请核对已有进度后重新审阅。')
+    return offset
+
+
+def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=False):
     """Simulate only changes to draft identity/source. Keep all domain gates."""
-    effective = (tools.preflight_group(calls) if hasattr(tools, "preflight_group")
+    effective = (list(tools.preflight_group(calls)) if hasattr(tools, "preflight_group")
                  else [c["arguments"] for c in calls])
     effects, bindings = [], {}
     saved = json.loads(resumed.get("draft_bindings_json") or "{}") if resumed else None
@@ -77,9 +146,11 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=()):
                 fact = current
             else:
                 # Never classify a historical call using today's current pointer.
-                if slot not in saved and not args.get("new_plan"):
+                if slot not in saved:
                     raise stale()
-                target = saved.get(slot)
+                target = saved[slot]
+                if args.get('new_plan') and target is not None:
+                    raise stale()
                 bindings[slot] = target
                 if target is None:
                     effects.append(Effect.WRITE)
@@ -123,14 +194,24 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=()):
             if rule == "save_recipe":
                 saves[args["draft_id"]] = call, args.get("recipe_id")
         effects.append(effect)
+    if experiment:
+        for index, (call, effect) in enumerate(zip(calls, effects)):
+            policy = tools.resolve(call["name"]).policy
+            if policy.experiment and effect.writes and (
+                    index != len(calls)-1 or any(e is not Effect.READ for e in effects[:index])):
+                raise DataError('EXPERIMENT_TOOL_PROTOCOL', '请先查询输入，最后只调用一个方案写入工具。')
+    from .authorization import scope_query
+    if any(e.writes for e in effects) and any(
+            scope_query(call['name'], call['arguments']) or scope_query(call['name'], args)
+            for call, args in zip(calls, effective, strict=True)):
+        raise DataError('OPERATION_NOT_AUTHORIZED', '请单独查询图片范围，本组未执行任何操作')
     return Group(calls, effects, bindings, start, dependencies)
 
 
 def _key(tools, name, arguments):
     # Include defaults even for old rows. Patches retain omission vs explicit null.
     tool = tools.resolve(name)
-    args = tools.validate(name, arguments).model_dump(
-        mode="json", exclude_unset=name.startswith("experiments.") or name == "modeling.regression_plan_update")
+    args = validated_arguments(tools, name, arguments)
     return tool.policy.repeat_key(args)
 
 
@@ -138,8 +219,6 @@ def check_repeat(machine, turn_id, call, effect):
     name = call["name"]
     key = _key(machine.tools, name, call["arguments"])
     limit = 2 if effect is Effect.READ else 1
-    if effect.writes and hasattr(machine.tools, "explicit_repeat_limit"):
-        limit = machine.tools.explicit_repeat_limit(name)
     for batch in machine.store.turn_rounds(machine.session_id, turn_id):
         steps = machine.store.steps(machine.session_id, batch["id"])
         for step in steps:

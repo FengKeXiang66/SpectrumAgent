@@ -73,27 +73,32 @@ def prefill(store, args, **rule):
     return plan(store,args,mode='prefill', rules=[dict(directory='训练集/批次A/PP',same_class=True,**rule)])[1]
 
 
+def run_folder(app, cube, receipt):
+    from test_annotation_quick import run
+    job = run(app, [cube], receipt)
+    assert job['ready_count']==1, job
+    return app.state.automatic_annotation.read(cube)
+
+
 def accept(s,cube,proposal):
-    return act(s,cube,'accept',0,label_id=proposal['label_id'],choice='folder',folder_token=proposal['token'])
+    assert proposal['label_id']==s.read(cube)['image_label_id']
+    return act(s,cube,'accept',0)
 
 
 def test_folder_review_and_persistence(case,auto,workspace):
     store,args,cube=case
     s,app,_,_,pp,_=auto
-    prepare(app,cube)
-    before=s._load(cube)
     batch=store.apply_tree(prefill(store,args))
-    assert s._load(cube)==before and not files(s)
+    before=run_folder(app,cube,batch)
+    assert not files(s)
     s,app=reopen(workspace)
-    info=s.read(cube)['candidates'][0]['folder']
+    info=s.read(cube)['folder_check']
     assert info['label_id']==pp['id'] and info['batch_id']==batch['batch_id']
+    assert s.read(cube)['candidates']==before['candidates']
     accept(s,cube,info)
     s.sessions.undo(cube)
     assert s.read(cube)['candidates'][0]['status']=='pending'
-    accept(s,cube,s.read(cube)['candidates'][0]['folder'])
-    folders.undo(store,FolderUndo(project_id=pp['project_id'],batch_id=batch['batch_id']))
-    first,second=s.read(cube)['candidates']
-    assert first['status']=='accepted' and 'folder' not in second
+    accept(s,cube,s.read(cube)['folder_check'])
     act(s,cube,'reject',1)
     act(s,cube,'checked')
     op=ticket(s,cube)
@@ -103,11 +108,13 @@ def test_folder_review_and_persistence(case,auto,workspace):
     assert submit(s,cube,op)['results'][0]['saved']
     saved=files(s)
     region=json.loads(next(data for p,(_,data) in saved.items() if p.name=='annotation.json'))['regions'][0]
-    assert region['source']=='folder' and region['provenance']['folder']['batch_id']==batch['batch_id']
-    assert region['provenance']['recommendation_source']=='folder'
+    assert region['source']=='folder' and region['provenance']['expected_folder']['batch_id']==batch['batch_id']
+    assert region['provenance']['choice']=='image'
+    assert folders.undo(store,FolderUndo(project_id=pp['project_id'],batch_id=batch['batch_id']))['removed']==0
     with connect_database(s.paths.database) as db:
         assert cube in confirmed_cube_ids(db)
-    store.apply_tree(plan(store,args,rules=[dict(directory=info['directory'],name='新材料')])[1])
+    with pytest.raises(DataError):
+        store.apply_tree(plan(store,args,rules=[dict(directory=info['directory'],name='新材料')])[1])
     s.sessions.working(cube)
     with connect_database(s.paths.database) as db:
         assert cube in confirmed_cube_ids(db)
@@ -117,20 +124,17 @@ def test_folder_review_and_persistence(case,auto,workspace):
 def test_conflict_replay_mapping_and_undo(case,auto,monkeypatch):
     store,args,cube=case
     s,app,_,_,pp,_=auto
-    opts,_=model(s,pp,monkeypatch)
-    prepare(app,cube,**opts)
+    other = store.add(SimpleLabelRequest(project_id=pp['project_id'],name='PE',color_hex='#2266aa'))
+    prepare(app,cube,image_label_id=other['id'])
     original=s._load(cube)
-    store.apply_tree(prefill(store,args))
-    c=s.read(cube)['candidates'][0]
-    assert c['folder']['conflict'] and not c['batch_allowed'] and 'token' not in c['folder']
     with pytest.raises(DataError):
-        act(s,cube,'adopt',candidates=[c['candidate_ref']])
-    assert prepare(app,cube,**swap(opts))['reused_contours']
-    info=s.read(cube)['candidates'][0]['folder']
-    assert info['token']
-    store.apply_tree(plan(store,args)[1])
+        store.apply_tree(prefill(store,args))
+    assert not s.sessions.sample_labels()
+    assert s._load(cube)==original
+    candidate = s.read(cube)['candidates'][0]
+    assert candidate['draft_label_id']==other['id'] and 'recommendation' not in candidate
     with pytest.raises(DataError):
-        accept(s,cube,info)
+        s.sessions.assign_samples(pp['project_id'],[cube],pp['id'],'manual')
     assert s._load(cube)['job_ref']==original['job_ref'] and not files(s)
 
 
@@ -205,9 +209,10 @@ def test_chinese_multiple_folders_and_exclusion(case,auto):
     assert cube not in assigned
     _,again=plan(store,args,depth=1,cube_ids=[cube,*extra],rules=rules)
     assert store.apply_tree(again)['created_samples']==0
-    with pytest.raises(DataError):
-        plan(store,args,cube_ids=[extra[2]],mode='prefill',
+    ambiguous,_=plan(store,args,cube_ids=[extra[2]],mode='prefill',
              rules=[dict(directory='混合',label_id=pp['id'],same_class=True)])
+    assert not ambiguous['matched'] and not ambiguous['candidates'][0]['same_class']
+    assert extra[2] not in assigned
     assert not files(s)
 
 
@@ -271,15 +276,17 @@ def test_assistant_uses_identical_scope_and_ticket(case,auto):
         with pytest.raises(DataError) as e:
             app.state.agent_tools.invoke(action,args)
         assert e.value.code=='TOOL_NOT_FOUND'
-    tools=ToolRegistry()
-    register_interactive(tools,database=s.paths.database)
-    result=tools.invoke('labels.tree_preview',args|dict(depth=3))
+    # The retired assistant write entry must stay closed. Exercise the signed
+    # request through the same service used by the authorized workbench.
+    with pytest.raises(ValueError, match='retired tool'):
+        register_interactive(ToolRegistry(),database=s.paths.database)
+    result=store.import_tree(ImportTreeScope(**args,depth=3))
     assert result['matched']==1
     request=dict(args,depth=3,preview_token=result['preview_token'])
     with pytest.raises(DataError):
-        tools.invoke('labels.tree_apply',request|dict(cube_ids=[other]))
+        store.apply_tree(ImportTreeApply(**(request|dict(cube_ids=[other]))))
     assert not s.sessions.sample_labels()
-    assert tools.invoke('labels.tree_apply',request)['created_samples']==1
+    assert store.apply_tree(ImportTreeApply(**request))['created_samples']==1
     assert list(s.sessions.sample_labels())==[cube] and not files(s)
 
 
@@ -317,9 +324,7 @@ def test_real_relink_requires_new_preview(case,auto,tmp_path):
     from spectrumagent.api.relink import RelinkRequest,relink_sources
     store,args,cube=case
     s,app,_,_,pp,data=auto
-    prepare(app,cube)
-    store.apply_tree(prefill(store,args))
-    prior=s.read(cube)['candidates'][0]['folder']
+    prior=run_folder(app,cube,store.apply_tree(prefill(store,args)))['folder_check']
     _,pending=plan(store,args)
     old=Path(args['root'])/'训练集/批次A/PP'
     moved=Path(args['root'])/'训练集/批次A/PE'
@@ -329,7 +334,7 @@ def test_real_relink_requires_new_preview(case,auto,tmp_path):
     assert not draft['applied']
     result=relink_sources(s.registry,req.model_copy(update=dict(preview_token=draft['preview_token'],accept_partial=True)))
     assert result['applied']
-    assert not s.read(cube)['candidates'][0]['folder'].get('token')
+    assert s.read(cube)['needs_refresh']
     with pytest.raises(DataError):
         accept(s,cube,prior)
     with pytest.raises(DataError):
@@ -340,7 +345,7 @@ def test_real_relink_requires_new_preview(case,auto,tmp_path):
     assert s.sessions.sample_labels()[cube][0]['id']==pp['id'] and not files(s)
 
 
-def test_mixed_and_flat_background_are_hints_only(case,auto):
+def test_ambiguous_parent_is_skipped_and_flat_background_never_publishes(case,auto):
     store,args,cube=case
     s,app,_,_,pp,data=auto
     root=Path(args['root'])
@@ -348,46 +353,52 @@ def test_mixed_and_flat_background_are_hints_only(case,auto):
     flat=add(s,root,'训练集/批次A/PP/纯背景.hdr',np.ones_like(data))
     result,req=plan(store,args,cube_ids=[mixed,flat],depth=2,mode='prefill',rules=[
         dict(directory='训练集/批次A/PP',label_id=pp['id'],same_class=True)])
-    store.apply_tree(req)
-    for member in [mixed,flat]:
-        prepare(app,member)
-        job=s.read(member)
-        assert job['folder']['name']=='PP'
-        assert all(c['folder']['reason'] and 'token' not in c['folder'] for c in job['candidates'])
+    assert result['matched']==1
+    receipt=store.apply_tree(req)
+    assert mixed not in s.sessions.sample_labels()
+    assert s.read(mixed)['status']=='empty'
+    assert receipt['created_samples']==1
+    from test_annotation_quick import run
+    outcome=run(app,[flat],receipt)
+    assert outcome['processed_count']==1
+    assert not s.sessions.drafts.get(flat)
     assert not files(s)
 
 
 def test_old_tokens_after_class_change_and_rejection(case,auto):
     store,args,cube=case
     s,app,_,_,pp,data=auto
-    prepare(app,cube)
-    store.apply_tree(prefill(store,args))
-    proposal=s.read(cube)['candidates'][0]['folder']
+    proposal=run_folder(app,cube,store.apply_tree(prefill(store,args)))['folder_check']
     accept(s,cube,proposal)
     before=s._load(cube)
-    next_batch=store.apply_tree(prefill(store,args,name='新类'))
-    assert next_batch['created_labels']==1
-    other=s.sessions.sample_labels()[cube][-1]
-    act(s,cube,'accept',0,label_id=other['id'])
+    with pytest.raises(DataError):
+        store.apply_tree(prefill(store,args,name='新类'))
+    other=store.add(SimpleLabelRequest(project_id=pp['project_id'],name='新类',color_hex='#557799'))
+    s.sessions.reclassify(cube,s.read(cube)['current_revision'],other['id'],pp['id'])
     assert s.read(cube)['candidates'][0]['choice']=='reclassified'
     s.sessions.undo(cube)
     assert s._load(cube)['candidates'][0]==before['candidates'][0]
     s.sessions.undo(cube)
+    from spectrumagent.annotation.automatic import AutoReview
     with pytest.raises(DataError):
-        accept(s,cube,proposal)
+        s.review(cube,AutoReview(job_ref=before['job_ref'], revision=before['base_revision'],
+                             candidate_ref=before['candidates'][0]['candidate_ref'],action='accept'))
     act(s,cube,'reject',0)
     assert s.read(cube)['candidates'][0]['status']=='rejected' and not files(s)
 
-def test_merge_into_existing_target_preserves_link(case,auto):
+def test_conflicting_sample_assignment_and_merge_preserve_original_link(case,auto):
     store,args,cube=case
     s,_,_,_,pp,_=auto
     batch=store.apply_tree(plan(store,args)[1])
     other=store.add(SimpleLabelRequest(project_id=pp['project_id'],name='独立人工标签',color_hex='#557799'))
-    s.sessions.assign_samples(pp['project_id'],[cube],other['id'],'manual')
+    with pytest.raises(DataError):
+        s.sessions.assign_samples(pp['project_id'],[cube],other['id'],'manual')
+    assert len(s.sessions.sample_labels()[cube])==1
     store.merge(other['id'],pp['id'])
     undo=FolderUndo(project_id=pp['project_id'],batch_id=batch['batch_id'])
-    assert folders.undo(store,undo)['removed']==0
     assert s.sessions.sample_labels()[cube][0]['id']==pp['id']
+    assert folders.undo(store,undo)['removed']==1
+    assert cube not in s.sessions.sample_labels()
 
 
 def test_no_unselected_root_members_or_legacy_preview(case,auto,tmp_path):
@@ -424,33 +435,27 @@ def test_duplicate_normalized_labels_require_explicit_id(case,auto):
     assert plan(store,args)[0]['candidates'][0]['label_id']==other['id']
 
 
-def test_changed_label_disables_authorization_and_preserves_model(case,auto,monkeypatch):
+def test_changed_label_invalidates_authorization_without_touching_geometry(case,auto):
     store,args,cube=case
     s,app,_,_,pp,_=auto
-    opts,_=model(s,pp,monkeypatch)
-    prepare(app,cube,**swap(opts))
-    store.apply_tree(prefill(store,args))
-    original=s.read(cube)['candidates'][0]
-    assert original['folder']['token']
+    original=run_folder(app,cube,store.apply_tree(prefill(store,args)))['folder_check']
+    candidates=s._load(cube)['candidates']
     store.update(pp['id'],name='新名称')
-    current=s.read(cube)['candidates'][0]
-    assert current['recommendation']==original['recommendation']
-    assert not current['folder'].get('token')
+    assert s.read(cube)['needs_refresh']
+    assert s._load(cube)['candidates']==candidates
     with pytest.raises(DataError):
-        accept(s,cube,original['folder'])
+        accept(s,cube,original)
     assert not files(s)
 
 
 def test_suggestion_does_not_survive_cache_loss_or_manual_overlap(case,auto):
     store,args,cube=case
     s,app,_,_,pp,_=auto
-    prepare(app,cube)
-    store.apply_tree(prefill(store,args))
-    suggestion=s.read(cube)['candidates'][0]['folder']
+    suggestion=run_folder(app,cube,store.apply_tree(prefill(store,args)))['folder_check']
     mask=np.zeros((12,18),bool)
     mask[4,5]=True
     s.sessions.edit(cube,mask,action='confirm',label_id=pp['id'])
-    assert not s.read(cube)['candidates'][0]['folder'].get('token')
+    assert not s.read(cube)['can_prefill']
     with pytest.raises(DataError):
         accept(s,cube,suggestion)
     s.sessions.undo(cube)
@@ -464,13 +469,14 @@ def test_folder_palette_then_discard_restores_exact_confirmed_draft(case,auto,wo
     store,args,cube=case
     s,app,_,_,pp,_=auto
     prepare(app,cube)
-    act(s,cube,'accept',0,label_id=pp['id'])
+    act(s,cube,'accept',0)
     act(s,cube,'reject',1)
     act(s,cube,'checked')
     submit(s,cube,ticket(s,cube))
     original=s.sessions.drafts.get(cube)['document']
     saved=files(s)
-    store.apply_tree(plan(store,args,rules=[dict(directory='训练集/批次A/PP',name='新材料')])[1])
+    with pytest.raises(DataError):
+        store.apply_tree(plan(store,args,rules=[dict(directory='训练集/批次A/PP',name='新材料')])[1])
     assert prepare(app,cube,resegment=True)['action']=='generated'
     s,app=reopen(workspace)
     act(s,cube,'discard')
@@ -491,12 +497,12 @@ def test_prefill_requires_explicit_confirmation_per_directory(case,auto):
     assert not s.sessions.sample_labels()
     result=store.apply_tree(prefill(store,args))
     assert result['authorized']==1 and result['created_samples']==2
-    for key in (cube,extra):
-        assert s.read(key)['status']=='empty'
-        prepare(app,key)
-        item=s.read(key)['candidates'][0]
-        assert bool(item['folder'].get('token'))==(key==cube)
-        assert item['status']=='pending'
+    from test_annotation_quick import run
+    with pytest.raises(DataError):
+        run(app,[cube,extra],result)
+    assert s.read(extra)['status']=='empty'
+    run_folder(app,cube,result)
+    assert all(c['draft_label_id']==pp['id'] and c['status']=='pending' for c in s.read(cube)['candidates'])
     assert not files(s)
 
 

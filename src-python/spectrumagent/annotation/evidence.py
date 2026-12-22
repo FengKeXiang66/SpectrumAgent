@@ -68,6 +68,10 @@ def detail(service, cube, job, request, shape):
     if not refs or job['status'] != 'ready' or any(ref not in available for ref in refs):
         raise DataError('AUTO_DETAIL', '候选不可用，请刷新')
     if request.mode == 'thumbnails':
+        # Never reinterpret a retired frozen view using a different stretch.
+        # The verified overlay and region counts can still be shown without it.
+        if job['request']['view'].get('stretch', 'auto') not in ('auto', 'none'):
+            return dict(images={})
         if service.sessions.resources:
             service.sessions.resources.ensure(int(np.prod(shape))*48,cube=str(cube))
         rgb = service.sam._render(cube, SamView.model_validate(job['request']['view']))
@@ -77,25 +81,10 @@ def detail(service, cube, job, request, shape):
         service.sessions.resources.ensure(8*shape[1]*data.shape[2]*24, cube=str(cube))
     candidate = available[refs[0]]
     mask = decode_rle(candidate.get('check_rows', candidate['rows']), shape)
-    token = (candidate.get('origin') or {}).get('reference_id')
-    reference = candidate['recommendation'].get('reference')
-    reflectance = False
-    if token:
-        from backend.database import connect_database
-        from . import references
-        with connect_database(service.paths.database) as db:
-            frozen = references.verify(service, db, str(cube), token)
-        reflectance = references.is_reflectance(frozen, data)
-        if frozen['axis']['mode'] == 'raw_dn':
-            data, _ = service.registry.readable(cube)
-        data = references.quality.selected(data, frozen['axis'])
-    curves = _curves(data, mask, bool(token), reflectance=reflectance)
-    if token and reference and reference['nearest']:
-        indices = np.linspace(0, data.shape[2]-1, len(curves['axis']), dtype=int)
-        examples = {r['key']: r for r in frozen.get('external', frozen)['examples']}
-        curves['references'] = [dict(name=r['name'], values=np.asarray(examples[r['key']]['curve'])[indices].tolist())
-                                for r in reference['nearest']]
-        _, stats = references.pixels(data, np.argwhere(mask), lambda: None, reflectance=reflectance)
-        curves['median'] = np.asarray(stats['curve'])[indices].tolist()
-        curves['reference_id'] = token
+    # Respect declared invalid pixels in the shape diagnostics even without a reference round.
+    from .spectral_quality import physical_ceiling
+    # Calibrated transmittance also has a ceiling of one.
+    reflectance = (data.metadata['measurement']['values']['quantity'] == 'reflectance'
+                   and physical_ceiling(data) == 1)
+    curves = _curves(data, mask, project_reference=True, reflectance=reflectance)
     return dict(candidate_ref=refs[0], **curves)

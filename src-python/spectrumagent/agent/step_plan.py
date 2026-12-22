@@ -1,7 +1,7 @@
 """Persist explicitly numbered user instructions; release one step at a time."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 from uuid import uuid4
@@ -9,6 +9,7 @@ from uuid import uuid4
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from .execution import RequestControl
+from .plan_rules import UNBOUND, execution_step, permission, reply_can_finish, requires_training, step_state
 
 
 MARKER = re.compile(r'【第\s*([0-9一二三四五六七八九十]+)\s*步】')
@@ -25,6 +26,7 @@ class StepRequest:
     project: str | None = None
     desktop: str | None = None
     scope: tuple | None = None
+    inference_review: tuple | None = field(default=None, repr=False)
 
     @contextmanager
     def bind(self):
@@ -95,7 +97,8 @@ def prepare(database, sid, content, busy=False):
         with connect_database(database) as db:
             db.execute('DELETE FROM agent_step_plan WHERE session_id=?', (sid,))
         return '逐步计划已取消。', None
-    if record['waiting'] and NEXT.fullmatch(content.strip()):
+    state = step_state(record)
+    if state in ('waiting', 'last') and NEXT.fullmatch(content.strip()):
         if busy:
             raise DataError('PLAN_BUSY', '本步后台任务尚未结束，请先核对任务状态；没有进入下一步')
         next_step = record['step']+1
@@ -103,7 +106,7 @@ def prepare(database, sid, content, busy=False):
         if requested and number(requested[1]) != next_step+1:
             raise DataError('PLAN_STEP_BOUNDARY', '请先确认并完成当前步骤，不能跳步')
         steps = record['document']['steps']
-        if next_step >= len(steps):
+        if state == 'last':
             raise DataError('PLAN_FINISHED', '已到最后一步，没有后续步骤')
         with connect_database(database) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -126,86 +129,54 @@ def wait(database, sid, record):
 
 
 def wait_in(db, sid, record):
-    if read_in(db, sid) != record:
+    if not record or record['waiting'] or read_in(db, sid) != record:
         return False
     db.execute('UPDATE agent_step_plan SET waiting=1 WHERE session_id=? AND revision=?', (sid, record['revision']))
     return True
 
 
-# Only an affirmative instruction in the released step permits submission.
-# A mention of training (e.g. in a plan title, question or later step) is insufficient.
-_TRAIN = re.compile(
-    r'(?:请)?(?:现在|立即|本步)?(?:明确)?(?:按(?:当前|已审阅的?)?(?:回归)?方案)?'
-    r'(?:(?:确认|允许|同意|批准)(?:并)?)?(?:开始|执行|启动|进行|运行|提交|开展|发起)?'
-    r'(?:当前|本次|该)?(?:已审阅的?)?(?:正式)?(?:回归(?:模型)?)?训练(?:任务|方案)?'
-    r'(?:并(?:测试|评估|报告结果))?[！!]*')
-_TRAIN_ACTION = re.compile(r'确认|允许|同意|批准|开始|执行|启动|进行|运行|提交|开展|发起|正式训练|训练并测试')
-_RESTRICTED = re.compile(
-    r'不|禁止|别|勿|暂停|暂缓|取消|仅|只|查询|查看|询问|是否|如何|[?？]|如果|假如|能否|'
-    r'下一步|下步|后续|以后|之后再|稍后|等.*确认|第.+步')
-
-
-def requires_training(record):
-    text = re.sub(r'\s+', '', record['document']['steps'][record['step']])
-    return not _RESTRICTED.search(text) and any(
-        _TRAIN.fullmatch(part) and _TRAIN_ACTION.search(part) for part in re.split(r'[，,；;。]', text))
+def validate_release(record, flow, *, expected=UNBOUND, admitted=UNBOUND):
+    gate = permission(record, flow, expected=expected, admitted=admitted)
+    if gate.allowed:
+        return
+    if gate.state == 'replaced':
+        detail = '逐步计划已变化，请核对当前步骤后再确认。'
+    elif flow == 'regression':
+        detail = '当前步骤未明确允许回归训练，请核对逐步计划后再确认。'
+    else:
+        detail = '数值任务超出当前获准步骤；没有提交'
+    raise DataError('PLAN_STEP_BOUNDARY', detail)
 
 
 def validate_regression(record):
-    if record and not requires_training(record):
-        raise DataError('PLAN_STEP_BOUNDARY', '当前步骤未明确允许回归训练，请核对逐步计划后再确认。')
-
-
-# Match a complete directive, never a keyword embedded in a question, a
-# hypothetical clause, a review title or a quoted instruction.
-_SUBMIT = (r'(?:请)?(?:现在|立即|本步)?(?:明确)?(?:按(?:当前|已审阅的?)?(?:实验|寻优|训练)?方案)?'
-           r'(?:(?:确认|允许|同意|批准)(?:并)?)?(?:开始|执行|启动|进行|运行|提交|开展|发起)?'
-           r'(?:当前|本次|该)?(?:已审阅的?)?')
-_EXPERIMENT = re.compile(_SUBMIT + r'(?:(?:实验|分类|模型)?(?:正式)?|正式(?:实验|分类|模型))训练(?:任务)?(?:并(?:测试|评估|报告结果))?')
-_STUDY = re.compile(_SUBMIT + r'(?:探索性)?(?:模型|参数|超参数)?(?:寻优|Study)(?:任务)?', re.I)
-_OPTIONS = re.compile(r'(?:实物评分|一图一物|(?:折数|潜变量|种子)[:：]?\d+(?:[-至]\d+)?|\d+折)')
-_REPORT = re.compile(r'(?:并)?(?:报告|汇报|展示)(?:实际|任务|训练|寻优)?(?:进度|状态|结果)')
-
-
-def execution_step(record):
-    if not record:
-        return None
-    text = re.sub(r'\s+', '', record['document']['steps'][record['step']])
-    command, *details = re.split(r'[，,；;。]', text.rstrip('。！!'))
-    if not _TRAIN_ACTION.search(command):
-        return None
-    if _EXPERIMENT.fullmatch(command) and all(_REPORT.fullmatch(d) for d in details):
-        return 'experiment'
-    if _STUDY.fullmatch(command) and all(_OPTIONS.fullmatch(d) or _REPORT.fullmatch(d) for d in details):
-        return 'study'
+    validate_release(record, 'regression')
 
 
 def validate_execution(record, flow):
-    if record and (record['waiting'] or execution_step(record) != flow):
-        raise DataError('PLAN_STEP_BOUNDARY', '数值任务超出当前获准步骤；没有提交')
+    validate_release(record, flow)
+
+
+def validate_tool_in(db, sid, name):
+    if name not in {'modeling.regression_plan_execute', 'modeling.regress', 'experiments.study_execute',
+                    'experiments.study_submit', 'workspace.preprocess'}:
+        return
+    record = read_in(db, sid)
+    if name == 'workspace.preprocess':
+        if record and re.search(r'不(?:执行|训练)|只.*(?:保存|草稿)|新建.*方案',
+                                record['document']['steps'][record['step']]):
+            raise DataError('PLAN_STEP_BOUNDARY', '该操作超出当前获准步骤；没有执行')
+        return
+    request = current_request(sid)
+    flow = 'regression' if name.startswith('modeling.') else 'study'
+    validate_release(record, flow, admitted=request.record if request else UNBOUND)
 
 
 def validate_tool(database, sid, name):
-    record = read(database, sid)
-    if name in {'modeling.regression_plan_execute', 'modeling.regress'}:
-        return validate_regression(record)
-    if not record:
-        return
-    text = record['document']['steps'][record['step']]
-    if name in {'experiments.study_execute', 'experiments.study_submit'}:
-        return validate_execution(record, 'study')
-    training_write = name == 'workspace.preprocess'
-    if training_write and re.search(r'不(?:执行|训练)|只.*(?:保存|草稿)|新建.*方案', text):
-        raise DataError('PLAN_STEP_BOUNDARY', '该操作超出当前获准步骤；没有执行')
+    with connect_database(database) as db:
+        validate_tool_in(db, sid, name)
 
 
 def validate_operation(database, sid, flow):
     """Native numerical submission paths obey the gate too, not just tools."""
-    record = read(database, sid)
-    if flow in {'experiment', 'study'}:
-        return validate_execution(record, flow)
-    if not record:
-        return
-    text = record['document']['steps'][record['step']]
-    if flow != 'inference' or not re.search(r'(?:推理|预测)', text) or re.search(r'不(?:执行|训练|推理)|只.*(?:保存|草稿)', text):
-        raise DataError('PLAN_STEP_BOUNDARY', '数值任务超出当前获准步骤；没有提交')
+    request = current_request(sid)
+    validate_release(read(database, sid), flow, admitted=request.record if request else UNBOUND)

@@ -1,5 +1,9 @@
 """Pure, versioned task outcome rules; runtime memory is not projected in L0."""
-from .workflow import RECOVERABLE
+RECOVERABLE = frozenset({"DRAFT_REVISION_CONFLICT", "SUPERPIXELS_REQUIRED", "LABEL_NOT_FOUND", "LABEL_REMOVED", "GESTURE_NOT_FOUND",
+               "GESTURE_EXPIRED", "GESTURE_NOT_CURRENT", "CANDIDATE_STALE", "SEGMENTATION_STALE", "CANDIDATE_NOT_FOUND", "ANNOTATION_VERSION_REQUIRED"})
+SOURCE_ERRORS = {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}
+REVISION_CONFLICTS = {'EXPERIMENT_DRAFT_CONFLICT', 'INFERENCE_DRAFT_CONFLICT'}
+RECOVERABLE = RECOVERABLE | SOURCE_ERRORS | REVISION_CONFLICTS
 
 
 TASK_RESULTS = ("working", "needs_input", "needs_review", "succeeded", "failed", "cancelled", "modeling_succeeded")
@@ -61,6 +65,9 @@ def evaluate_task(state, artifacts):
         return 'failed'
     if batch in {'need_version', 'need_scope', 'blocked'}:
         return 'needs_input'
+    if artifacts.get('last_status')=='review_required' or (
+            state.get('stage')=='annotation' and state.get('next_action')=='review_annotation'):
+        return 'needs_review'
     requested = set(state.get('requested_stages') or ())
     if 'modeling' in requested and not requested & {'annotation', 'save'}:
         return _modeling_result(state)

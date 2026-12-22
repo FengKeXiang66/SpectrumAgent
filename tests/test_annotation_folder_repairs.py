@@ -15,8 +15,8 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.workspace_training import confirmed_cube_ids
 from test_annotation_auto import masks
 from test_annotation_folders import (
-    accept, act, add, auto, case, files, model, plan, prefill, prepare, reopen,
-    scene, submit, swap, ticket, workspace,
+    accept, act, add, auto, case, files, plan, prefill, prepare, reopen,
+    scene, submit, ticket, workspace, run_folder,
 )
 
 
@@ -40,7 +40,7 @@ def test_publish_original_document_after_other_image_gains_label(case, auto, wor
         assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
     if mode != 'manual':
         prepare(app, cube)
-        act(s, cube, 'accept', 0, label_id=pp['id'])
+        act(s,cube,'accept',0)
         act(s, cube, 'reject', 1)
         act(s, cube, 'checked')
     before = s.sessions.drafts.get(cube)
@@ -98,50 +98,43 @@ def test_batch_receipts_span_palette_change(case, auto):
 
 
 @pytest.mark.parametrize('change', ['erase', 'uncertain', 'cover', 'background', 'reclassify', 'confirmed'])
-def test_directory_promise_checks_visible_materials(case, auto, workspace, monkeypatch, change):
+def test_folder_selection_cannot_reclassify_existing_regions(case, auto, workspace, change):
+    from test_image_class import other
     store, args, cube = case
     s, app, _, _, pp, _ = auto
-    opts, _ = model(s, pp, monkeypatch)
-    pe = opts['class_mapping']['2']
+    pe = other(s,pp)['id']
     bg = store.add(CustomRequest(project_id=pp['project_id'], name='背景', code='BG', tree_path='材料',
                                  color_hex='#334455', is_background=True))['id']
+    batch=store.apply_tree(prefill(store,args))
+    job=run_folder(app,cube,batch)
+    assert job['image_label_id']==pp['id']
     s.sessions.edit(cube, patch(), action='confirm', label_id=pp['id'])
-    if change == 'confirmed':
-        s.sessions.edit(cube, patch(12), action='confirm', label_id=pe)
-        assert submit(s, cube, ticket(s, cube))['results'][0]['saved']
-    old = files(s)
-    prepare(app, cube, **swap(opts))
-    store.apply_tree(prefill(store, args))
-    info = s.read(cube)['candidates'][0]['folder']
-    if change == 'confirmed':
-        s, _ = reopen(workspace)
-        assert 'token' not in s.read(cube)['candidates'][0]['folder'] and files(s) == old
-        return
-    assert info['token']
-    if change == 'reclassify':
-        act(s, cube, 'accept', 1, label_id=pp['id'])
-        act(s, cube, 'accept', 1, label_id=pe)
-    else:
-        s.sessions.edit(cube, patch(12), action='confirm', label_id=pe)
-    s, _ = reopen(workspace)
-    s.sessions.working(auto[3])
-    current = s.read(cube)['candidates'][0]
-    assert current['folder']['conflict'] and 'token' not in current['folder']
-    assert not current['batch_allowed'] and current['recommendation']['label_id'] == pp['id']
-    before = s.sessions.drafts.get(cube)
-    with pytest.raises(DataError):
-        accept(s, cube, info)
-    with pytest.raises(DataError):
-        act(s, cube, 'adopt', candidates=[current['candidate_ref']])
-    assert s.sessions.drafts.get(cube) == before
-    if change == 'reclassify':
+    if change=='confirmed':
+        act(s,cube,'accept',0)
+        act(s,cube,'reject',1)
+        act(s,cube,'checked')
+        assert submit(s,cube,ticket(s,cube))['results'][0]['saved']
+    old=files(s)
+    before=s.sessions.drafts.get(cube)
+    for invalid in (pe,bg):
+        with pytest.raises(DataError):
+            s.sessions.edit(cube,patch(12),action='confirm',label_id=invalid)
+    assert s.sessions.drafts.get(cube)==before
+    if change=='reclassify':
+        act(s,cube,'accept',1)
+        s.sessions.reclassify(cube,s.read(cube)['current_revision'],pe,pp['id'])
+        assert s.read(cube)['image_label_id']==pe and not s.read(cube).get('folder_check')
+        assert s.sessions.sample_labels()[cube][0]['id']==pp['id']
         s.sessions.undo(cube)
-    elif change in ('background', 'cover'):
-        s.sessions.edit(cube, patch(12), action='confirm', label_id=bg if change == 'background' else pp['id'])
-    else:
-        s.sessions.edit(cube, patch(12), action=change)
-    assert s.read(cube)['candidates'][0]['folder']['token']
-    assert not files(s)
+    elif change in ('erase','uncertain'):
+        s.sessions.edit(cube,patch(),action=change)
+    elif change=='cover':
+        s.sessions.edit(cube,patch(12),action='confirm',label_id=pp['id'])
+    s,_=reopen(workspace)
+    current=s.read(cube)
+    assert current['image_label_id']==current['folder_check']['label_id']==pp['id']
+    assert all(c.get('draft_label_id',pp['id'])==pp['id'] and 'recommendation' not in c for c in current['candidates'])
+    assert files(s)==old
 
 
 @pytest.mark.parametrize('order', ['012', '021', '102', '120', '201', '210'])
@@ -149,10 +142,11 @@ def test_last_dependent_releases_only_its_own_links(case, auto, workspace, order
     store, args, cube = case
     s, app, _, _, pp, data = auto
     other = add(s, Path(args['root']), '训练集/批次A/PP/002.hdr', data)
-    prepare(app, cube)
     scopes = [[cube, other], [cube], [cube, other]]
     batches = [store.apply_tree(prefill(store, dict(args, cube_ids=ids))) for ids in scopes]
-    proposal = s.read(cube)['candidates'][0]['folder']
+    from test_annotation_quick import run
+    assert run(app,scopes[2],batches[2])['ready_count']==2
+    proposal=s.read(cube)['folder_check']
     remaining = set(range(3))
     for i in map(int, order):
         before = set(s.sessions.sample_labels())
@@ -163,7 +157,7 @@ def test_last_dependent_releases_only_its_own_links(case, auto, workspace, order
         assert receipt == undo(store, args, batches[i])
         assert set(s.sessions.sample_labels()) == expected
         if 2 not in remaining:
-            assert 'folder' not in s.read(cube)['candidates'][0]
+            assert s.read(cube)['needs_refresh']
             with pytest.raises(DataError):
                 accept(s, cube, proposal)
         if len(remaining) == 1:

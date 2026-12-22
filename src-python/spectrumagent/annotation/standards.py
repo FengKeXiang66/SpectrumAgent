@@ -1,5 +1,6 @@
 """Immutable, project-local external spectra. No training or publication side effects."""
 import csv
+import zlib
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -123,8 +124,12 @@ def latest(db, project):
     if not row:
         return None, None
     token, previous, blob = row
-    data = unpacked(blob) if blob else None
-    if refs.digest([project, previous, data]) != token:
+    try:
+        data = unpacked(blob) if blob is not None else None
+        recorded = refs.digest([project, previous, data])
+    except (zlib.error, TypeError, ValueError) as exc:
+        raise DataError('REFERENCE_INVALID', '外部标准库版本记录无法读取，已保留原记录，请重新核对') from exc
+    if recorded != token:
         refs.fail(STALE)
     return token, data
 
@@ -221,15 +226,6 @@ def request(service, cube, req):
 
 def compatible(ds, meta, spec):
     actual = refs.axis(ds, indices=spec.get('indices'))
-    if actual['unit'] == spec['unit'] and actual['fwhm'] != spec['fwhm']:
-        if actual['fwhm'] is None or spec['fwhm'] is None:
-            refs.fail(ds.name+' 与本机样品的 FWHM 带宽声明不完整，请核对头文件')
-        for i, (width, expected) in enumerate(zip(actual['fwhm'], spec['fwhm']), 1):
-            if width != expected:
-                unit = actual['unit']
-                channel = spec['indices'][i-1]+1 if 'indices' in spec else i
-                refs.fail(f'{ds.name} 第 {channel} 通道 FWHM 带宽换算为 {width:g} {unit}，'
-                          f'本机样品为 {expected:g} {unit}，请核对带宽及单位')
     refs.compatible(actual, spec, ds.name)
     declaration = actual['measurement']
     refs.require_reflectance(declaration, ds.name, external=True)
@@ -325,7 +321,7 @@ def validate(service, db, data, token):
     meta = lib['summary']['metadata']
     local, spec, params = data['examples'], data['axis'], data['params']
     for cube in {r['cube_id'] for r in local} | set(data['targets']):
-        ds, _ = service.registry.readable(cube)
+        ds, _ = service.registry.readable(cube, db=db)
         compatible(ds, meta, spec)
     if len(lib['curves'])*len(spec['wavelengths']) > 1_000_000:
         refs.fail('对齐后曲线过多，请减少选入曲线')
@@ -382,8 +378,11 @@ def report(data):
 
 def verify(db, data):
     ext = data['external']
+    if not isinstance(ext, dict) or not ext.get('examples') or not isinstance(ext.get('source'), dict):
+        refs.fail('冻结轮次缺少外部标准谱或来源凭据，请重新核对标准库')
     source = ext['source']
-    if ext['reason'] or source['algorithm'] != METHOD or data['params']['reason']:
+    if ('reason' not in ext or ext['reason'] or source.get('algorithm') != METHOD
+            or not source.get('id') or not source.get('sha256') or data['params']['reason']):
         refs.fail(STALE)
     lib = active_version(db, data['project'], source['id'])
     if lib['sha256'] != source['sha256']:
@@ -397,8 +396,8 @@ def combine(data, ds, mask, check, local):
     if rec['label_id']:
         if not local['label_id'] or rec['label_id'] != local['label_id']:
             rec.update(label_id=None, risk='conflict', reason='外部标准与项目参考谱未达成一致，请逐项判断')
-            if local['reference'].get('passed') is False:
-                rec['reason'] += '；' + local['reason']
         else:
             rec['reason'] = '外部标准与项目参考谱一致，仍需人工核查'
+    if not local['label_id'] and local['reason'] and local['reason'] != rec['reason']:
+        rec['reason'] += '；项目参考谱：' + local['reason']
     return rec

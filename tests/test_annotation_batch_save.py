@@ -8,16 +8,27 @@ import numpy as np
 from spectrumagent.annotation import projection
 from spectrumagent.preprocess import run
 from test_annotation_prefill import auto, scene, workspace, library, summary, submit
-from test_annotation_references import create, freeze, prepare
+from test_annotation_references import create, call
+from test_annotation_quick import authorize, scan
+from test_annotation_preparation import request, wait
+from spectrumagent.annotation import folders, schemes
 
 
 def test_preview_reference_hashes_are_local_and_submit_rechecks(library, tmp_path, monkeypatch):
-    service, app, _, first, keys, _, _ = library
-    second, _ = create(service, tmp_path, 'another', .0001)
-    ids = [first, second]
-    for cube in ids:
-        token = freeze(service, cube, keys)
-        assert prepare(app, cube, reference_id=token)['status'] == 'ready'
+    service, app, _, _, keys, _, _ = library
+    (tmp_path/'source'/'PP').mkdir()
+    ids = [create(service, tmp_path, 'PP/'+name, .0001*i)[0] for i,name in enumerate(('first','second'))]
+    receipt = authorize(service, dict(scan(service,ids)['folder_scope'], mode=folders.SPECTRAL))
+    scope = dict(remaining_only=True, edge_mode='purify', selected=keys, targets=ids)
+    token = call(service,ids[0],'preview',**scope)['preview']
+    call(service,ids[0],'freeze',preview=token,**scope)
+    req = request(ids,reference_id=token)
+    req.mode, req.folder_batch = folders.SPECTRAL, receipt['batch_id']
+    req.scheme = schemes.template(folders.SPECTRAL)
+    req.scheme['steps'][2] = dict(id='sam_purify', version='1', params=dict(source='samples'))
+    prep = app.state.annotation_preparation
+    job = wait(prep,ids[0],prep.start(ids[0],req)['job_ref'])
+    assert job['ready_count']==2, job
     original = run.file_sha256
     calls = Counter()
     def counted(path):

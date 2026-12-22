@@ -1,6 +1,7 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPreviewQueue } from '../datasets/thumbnails.ts';
 import type { CatalogRecord, DatasetTransport, Preview } from '../datasets/types.ts';
+import { oversizedImage } from './QuickAnnotation.tsx';
 import { annotations } from './api.ts';
 import { describeAnnotationError, type Label, type SamView } from './types.ts';
 import { orderedLabels } from './working.ts';
@@ -31,7 +32,15 @@ type Card = {
   status?: Status; error?: string;
 };
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-const ungrouped = '混合/未分组';
+function groupKey(card: Card) {
+  if (card.folder) return card.folder.id;
+  if (card.status === 'read_only') return 'historical';
+  if (oversizedImage(card.record)) return 'oversized';
+  return card.summary?.mixed ? 'mixed' : 'unlinked';
+}
+const groupTitles: Record<string,string> = {
+  historical: '历史只读', oversized: '超出自动标注尺寸', mixed: '混合目录', unlinked: '未关联目录类别',
+};
 const png = 'data:image/png;base64,';
 
 const Picture = memo(function Picture({ card, loader, disabled, open }: {
@@ -50,8 +59,9 @@ const Picture = memo(function Picture({ card, loader, disabled, open }: {
   }, [loader, record.available]);
   useEffect(() => {
     setBase(undefined); setBaseError('');
-    if (visible && record.available) return loader.base(record.id, record.source_path, setBase, e => setBaseError(describeAnnotationError(e)));
-  }, [visible, loader, record.id, record.source_path, record.available]);
+    if (visible && record.available) return loader.base(record.id, record.source_path, setBase,
+      e => setBaseError(describeAnnotationError(e)), record.shape[2]);
+  }, [visible, loader, record.id, record.source_path, record.available, record.shape[2]]);
   useEffect(() => {
     setOverlay(undefined); setMaskError('');
     if (visible && record.available && summary?.overlay && status !== 'processing') {
@@ -72,7 +82,7 @@ const Picture = memo(function Picture({ card, loader, disabled, open }: {
     </span>
     <strong>{record.display_name}</strong>
     <span className="ao-location" title={summary?.reason}>{summary?.risk && status===summary.status ? riskNames[summary.risk]+' · ' : ''}
-      {summary?.incomplete && '范围不完整 · '}{summary?.deferred && '稍后 · '}{directory} · {folder?.name ?? (summary?.mixed ? '混合目录' : '未分组')}</span>
+      {summary?.deferred && '稍后 · '}{directory} · {folder?.name ?? groupTitles[groupKey(card)]}</span>
     <span className="ao-counts">
       {current?.legend.map(item => <span key={item.color+item.name}>
         <i style={{backgroundColor:item.color}}/>{item.name} × {item.count}
@@ -100,12 +110,13 @@ function PreparationSheet({ records, loader, projectId, onClose, onJob, onOpen, 
   useEffect(() => () => guard.current(false), []);
   useEffect(() => {
     let live = true;
+    setView(null); setError('');
     const fail = (e:unknown) => { if (live) setError(describeAnnotationError(e)); };
     void annotations.labels(projectId).then(tree => { if (live) setLabels(orderedLabels(tree)); }, fail);
     const cancel = loader.base(anchor.id, anchor.source_path, image => {
       if (image.bands) setView({bands:image.bands, stretch:'auto', ...DEFAULT_LUT});
-      else setError('无法读取自动伪彩波段');
-    }, fail);
+      else setError('批量自动标注需要三个不同的有效波段，可打开图片查看单波段。');
+    }, fail, anchor.shape[2]);
     return () => { live = false; cancel(); };
   }, [anchor, loader, projectId]);
   return <Sheet title="自动标注" close={() => { if (!starting) onClose(); }}>
@@ -201,13 +212,12 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
     return Array.from(names,([path,name])=>[path,repeated.has(name)?name+' · '+path.slice(0,9):name] as const);
   },[cards]);
   const categories = useMemo(() => new Map(cards.map(card =>
-    [card.folder?.id ?? 'mixed', card.folder?.name ?? ungrouped])), [cards]);
+    [groupKey(card), card.folder?.name ?? groupTitles[groupKey(card)]])), [cards]);
   const filtered = useMemo(() => {
     const result = cards.filter(card => (!status || card.status === status ||
-        status==='unavailable' && !card.record.available ||
-        status==='incomplete' && card.summary?.incomplete && card.status===card.summary.status) &&
+        status==='unavailable' && !card.record.available) &&
       (!directoryFilter || card.path===directoryFilter) &&
-      (!category || (card.folder?.id ?? 'mixed') === category) &&
+      (!category || groupKey(card) === category) &&
       (!query || [card.record.display_name, card.directory, card.folder?.name].join(' ').toLocaleLowerCase().includes(query)));
     if(sort==='priority') result.sort((a,b)=>(a.summary?.priority??99)-(b.summary?.priority??99));
     if (sort === 'name') result.sort((a,b) => collator.compare(a.record.display_name,b.record.display_name));
@@ -250,7 +260,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
     if(!mountGrid)return null;
     const groups = new Map<string, Card[]>();
     for (const card of matches) {
-      const key = flat ? 'all' : card.folder?.id ?? 'mixed';
+      const key = flat ? 'all' : groupKey(card);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(card);
     }
@@ -269,7 +279,9 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
           <span>待核查 {items.filter(c=>c.summary?.needs_review && c.status===c.summary.status).length}</span><span>已保存 {count('saved')}</span>
           <span>未检出 {count('empty')}</span><span>失败 {count('failed')}</span>
         </button>}
-        {!folded && key === 'mixed' && <p>混合、多类或尚未关联的目录不指定类别。可在数据页核对目录关联。</p>}
+        {!folded && key === 'oversized' && <p>超出自动标注尺寸限制，可打开图片手动标注。</p>}
+        {!folded && key === 'unlinked' && <p>尚未关联目录类别，可在数据页核对关联或打开图片选择整图类别。</p>}
+        {!folded && key === 'mixed' && <p>混合目录会跳过自动赋类。可打开图片，核对后手动选择整图类别。</p>}
         {!folded && <div className="ao-grid">{items.map(card=>
           <Picture key={card.record.id} card={card} loader={loader} disabled={disabled} open={open}/>)}</div>}
       </section>;
@@ -313,7 +325,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
         </select>
         <input type="search" aria-label="搜索图片或文件夹" placeholder="搜索图片、文件夹或类别" value={search} onChange={e=>setSearch(e.target.value)}/>
         <select aria-label="标注状态" value={status} onChange={e=>setStatus(e.target.value)}>
-          <option value="">全部状态</option><option value="incomplete">核查范围不完整</option>
+          <option value="">全部状态</option>
           <option value="unavailable">源文件不可用</option>
           {Object.entries(statuses).map(([key,name])=><option key={key} value={key}>{name}</option>)}
         </select>
@@ -348,7 +360,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
     </div>
     {saveScope && !detail && <SaveDialog id={saveScope.images[0].id} intent="batch" images={saveScope.images}
       initialIds={saveScope.images.slice(0,1000).map(image=>image.id)} batchRef={saveScope.batchRef}
-      note="" includeSuggestions disabled={disabled} cancel={()=>setSaveScope(undefined)}
+      note="" includeContours disabled={disabled} cancel={()=>setSaveScope(undefined)}
       complete={async (results, done)=>{
         const saved = results.filter(row=>row.saved?.export.ok).map(row=>row.cube_id);
         onSaved(saved);

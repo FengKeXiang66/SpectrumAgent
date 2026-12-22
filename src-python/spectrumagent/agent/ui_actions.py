@@ -48,18 +48,22 @@ class IntakeLabels(ToolInput):
 
 class ExperimentCancel(ToolInput):
     kind: Literal['experiment_cancel']
+    revision: Revision | None = None
 
 
 class ExperimentResume(ToolInput):
     kind: Literal['experiment_resume']
+    revision: Revision | None = None
 
 
 class StudyCancel(ToolInput):
     kind: Literal['study_cancel']
+    study_preview_id: Uuid | None = None
 
 
 class InferenceCancel(ToolInput):
     kind: Literal['inference_cancel']
+    revision: Revision | None = None
 
 
 class ConfirmAction(ToolInput):
@@ -282,7 +286,7 @@ def label(action):
         return '创建标签：' + '、'.join(names[:10]) + suffix
     index = action.get('candidate_id')
     if kind == 'study_adopt':
-        return '采用最高分方案新建正式训练' if index is None else f'采用候选 {index}'
+        return '采用最高分候选并审阅训练方案' if index is None else f'采用候选 {index}'
     if kind == 'intake_select_mode':
         return '按未标注直接导入' if action['mode'] == 'unlabeled' else '按已有标注导入'
     if kind == 'study_switch_target':
@@ -364,6 +368,20 @@ def dispatch(machine, action):
     if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'} and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
+    if kind in ('csv_start_training', 'inference_from_csv', 'intake_start_training', 'study_from_archive'):
+        from .session_facts import machine_facts
+        from .workflow_rules import decide, subjects
+        from .workflow_display import describe
+        from .router import _answer
+        domain, source = {'csv_start_training': ('training', 'csv'), 'inference_from_csv': ('inference', 'archive'),
+                          'intake_start_training': ('training', 'workspace'),
+                          'study_from_archive': ('study', 'archive')}[kind]
+        facts = machine_facts(machine)
+        entry = next(n.target for n in subjects(facts) if n.target.kind == 'entry'
+                     and n.target.domain == domain and n.target.reference == source)
+        gate = decide(facts, 'prepare', entry)
+        if gate.phase in ('blocked', 'needs_input', 'choose'):
+            return _answer(machine, content, describe(gate))
     if kind == 'apply_explicit_bands' and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
     if kind == 'data_profile_run':
@@ -409,12 +427,48 @@ def dispatch(machine, action):
     if kind == 'sample_evaluation_submit':
         return sample_evaluation(machine, command=Form.model_validate({k: v for k, v in action.items() if k != 'kind'}))
     if kind in {'experiment_confirm', 'inference_confirm', 'study_confirm'}:
-        # Older buttons can omit a reference. Bind the server selection now,
-        # while still requiring any supplied revision and token to match.
-        flow = kind.removesuffix('_confirm')
-        target = machine.tools.experiment_dialogue.confirmation(machine.session_id, flow)
-        handler = inference if flow == 'inference' else experiment
-        return handler(machine, content, ui_action=action, confirmation=target)
+        from .router import confirmation_route
+        return confirmation_route(machine, machine.tools.experiment_dialogue, content,
+                                  kind.removesuffix('_confirm'), action=action)
+    if kind in {'experiment_cancel', 'experiment_resume', 'inference_cancel', 'study_cancel',
+                'study_switch_target', 'study_auto_start', 'study_adopt'}:
+        from .session_facts import machine_facts
+        from .workflow_rules import decide, subjects
+        from .workflow_display import describe
+        from .router import _answer
+        facts = machine_facts(machine)
+        domain = 'training' if kind.startswith('experiment') else kind.split('_')[0]
+        category, operation = 'draft', 'close'
+        if kind == 'study_auto_start':
+            category, operation = 'entry', 'prepare'
+        elif kind == 'study_adopt':
+            category, operation = 'task', 'adopt'
+        elif kind == 'study_switch_target':
+            operation = 'edit'
+        elif kind == 'experiment_resume':
+            operation = 'edit' if facts.workflow.training and facts.workflow.training.active else 'resume'
+        ref = 'training' if category == 'entry' else action.get('study_preview_id') or action.get('study_id')
+        target = next((n.target for n in subjects(facts) if n.target.domain == domain
+                       and n.target.kind == category and (ref is None or ref == n.target.reference)), None)
+        if target:
+            if action.get('revision') is not None and action['revision'] != target.revision:
+                return _answer(machine, content, '原修订已变化，请重新查看对应方案。')
+            gate = decide(facts, operation, target)
+            if gate.phase in ('blocked', 'needs_input', 'choose'):
+                return _answer(machine, content, describe(gate))
+            if category == 'draft':
+                action = {**action, 'revision': target.revision}
+                if domain == 'study':
+                    action['study_preview_id'] = target.reference
+        elif not (kind == 'study_adopt' or kind == 'experiment_resume' and action.get('revision') is None):
+            return _answer(machine, content, '原方案已变化或关闭，请核对当前卡片。')
+        # Older Study archives are outside the live window. Their exact ID
+        # still goes through result ownership and candidate verification.
+    if kind == 'inference_cancel':
+        draft = machine.tools.experiment_dialogue.inference.read(machine.session_id)
+        if not draft or draft['revision'] != action.get('revision'):
+            return _answer(machine, content, '推理方案已变化，请核对当前卡片。')
+        return inference(machine, content, ui_action=action, expected_draft=draft)
     if kind.startswith('inference_'):
         return inference(machine, content, ui_action=action)
     return experiment(machine, content, ui_action=action)

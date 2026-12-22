@@ -6,8 +6,21 @@ from . import step_plan
 
 
 DIRECT = 'modeling.regress'
+INFER = 'modeling.infer'
 EXECUTE = 'modeling.regression_plan_execute'
-UNBOUND = object()
+UNBOUND = step_plan.UNBOUND
+
+
+def is_inference(name, values):
+    return (name in (INFER, 'modeling.classification_infer')
+            or name == 'modeling.classification_task' and values.get('action') == 'retry')
+
+
+def numerical_flow(name, values):
+    if name in (DIRECT, EXECUTE):
+        return 'regression'
+    if is_inference(name, values):
+        return 'inference'
 
 
 def require_session(db, sid):
@@ -26,10 +39,8 @@ def require_session(db, sid):
 def released_step(db, sid, request, expected=UNBOUND):
     """Only new submissions need a released step. None pins absence."""
     current = step_plan.read_in(db, sid)
-    if ((request is not None and request.record != current)
-            or (expected is not UNBOUND and expected != current)):
-        raise DataError('PLAN_STEP_BOUNDARY', '逐步计划已变化，请核对当前步骤后再确认。')
-    step_plan.validate_regression(current)
+    step_plan.validate_release(current, 'regression', expected=expected,
+                               admitted=request.record if request is not None else UNBOUND)
     if request is not None and request.control is not None:
         request.control.check()
     return current
@@ -44,7 +55,40 @@ def require_numerical(db, sid, request, name, args):
           AND r.status='running' AND s.status='human_check_pending'
         """, (request.check_id, sid, name)).fetchone()
     if not row or type(args).model_validate_json(row[0]) != args:
+        if is_inference(name, args.model_dump()):
+            raise DataError('INFERENCE_CONFIRMATION_REQUIRED', '请核对并确认本次推理的数值卡。')
         raise DataError('INVALID_REQUEST', '请核对并确认本次回归训练的数值卡。')
+    import json
+    from spectrumagent.review_sources import numerical_approval_current
+    if numerical_approval_current(db,sid,request.check_id,name,json.loads(row[0])) is False:
+        raise DataError('REVIEW_STALE','原数值卡的输入已变化，请重新核对并确认。')
+
+
+def preflight_inference(db, sid, values):
+    from spectrumagent.experiments.admission import Submission
+    submission = Submission.capture(db, sid, 'inference')
+    submission.check_session(db)
+    submission.check_step(db)
+    projects.check_document(db, values)
+    return submission
+
+
+def inference_claim(database, sid, args, name=INFER):
+    """Bind the native cube prediction to its own pending numerical card."""
+    values = args.model_dump()
+    with connect_database(database) as db:
+        db.execute('BEGIN')
+        submission = preflight_inference(db, sid, values)
+        require_numerical(db, sid, submission.request, name, args)
+
+    def claim(db):
+        submission.check_session(db)
+        submission.check_step(db)
+        projects.check_document(db, values)
+        require_numerical(db, sid, submission.request, name, args)
+        return submission.complete_step
+
+    return claim
 
 
 def preflight_direct(db, sid, values, *, numerical=None, expected=UNBOUND):

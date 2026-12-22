@@ -119,6 +119,18 @@ def saturation_limit(ds):
         return None
 
 
+def reading_limits(ds):
+    if np.dtype(ds.dtype).kind == 'c':
+        raise DataError('BAND_SELECTION', '复数图像不支持实数阈值，请选择其他图片')
+    # A floating-point NaN/Inf sentinel is already excluded by isfinite.
+    sentinels = [v for k, v in ds.metadata.items() if key_name(k) == 'dataignorevalue']
+    if len(sentinels) == 1 and isinstance(sentinels[0], list):
+        sentinels = sentinels[0]
+    nonfinite = (np.dtype(ds.dtype).kind == 'f' and len(sentinels) == 1
+                 and str(sentinels[0]).strip().lower().lstrip('+-') in {'nan', 'inf', 'infinity'})
+    return None if nonfinite else ignore_value(ds), saturation_limit(ds)
+
+
 def physical_ceiling(ds):
     info = ds.metadata['measurement']
     values = info['values']
@@ -135,6 +147,30 @@ def physical_ceiling(ds):
 def bad_band_list(ds):
     flags = [v for k, v in ds.metadata.items() if key_name(k) in ('bbl', 'badbandslist')]
     return flags[0] if len(flags) == 1 and isinstance(flags[0], list) and len(flags[0]) == ds.shape[2] else None
+
+
+def valid_display_pixels(reader, values, indices):
+    """Check reader units without modifying the samples passed to map_values."""
+    metadata = getattr(reader, 'metadata', {})
+    ignore, limit = reading_limits(reader) if hasattr(reader, 'dtype') and hasattr(reader, 'metadata') else (None, None)
+    ceiling = physical_ceiling(reader) if metadata.get('measurement') else None
+    valid = np.isfinite(values)
+    if ignore is not None:
+        valid &= values != ignore
+    if limit is not None:
+        valid &= values < limit
+    if ceiling is not None:
+        valid &= (values >= 0) & (values <= ceiling * 1.000001)
+    # SelectedBands keeps the full header. Only the flags need projecting here:
+    # read_subimage and the caller already translate the pixel and result indices.
+    source = reader.source if isinstance(reader, SelectedBands) else reader
+    flags = bad_band_list(source) if metadata else None
+    if flags:
+        for i, index in enumerate(indices):
+            original = reader.indices[index] if isinstance(reader, SelectedBands) else index
+            if str(flags[original]).strip() == '0':
+                valid[..., i] = False
+    return valid
 
 
 def diagnose(ds):

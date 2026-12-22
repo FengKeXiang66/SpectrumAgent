@@ -12,12 +12,7 @@ from .inputs import roi_maps, sha256
 
 ROLES = ('训练', '测试')
 DIRECTORY_KEYS = [role + kind for role in ROLES for kind in ('原图', '标注')]
-CAPABILITY = ('本机实验流程支持已有 ENVI 原图和外部 ROI 标注 JSON，也支持已整理好的训练和测试 NPZ。'
-              '原图与标注优先按 source_hdr 只读配对。标准 LabelMe 标注或路径迁移时可在指定原图目录用 imagePath 匹配。'
-              '核对 HDR、IMG 和 shapes 中的区域与材质标签，列出缺失和异常。'
-              '可分轮提供目录和用途。已有训练与测试划分时可显式配对，未划分时可先按已确认的实物、批次或原图分组划分。'
-              '后续可按需进行波长对齐、从标注区域取谱，仅用训练集自动比较预处理与模型参数（Study），审阅并确认显式实验训练和测试方案，'
-              '再用归档模型做 ENVI 整图或 NPZ 批量推理。')
+from .language import CAPABILITY, PAIRING_PAGE as PAGE, PREPARE_REPLAY, REPLAY, pairing_requested as requested
 ACCEPT = re.compile(r'(?:对[的，,、 ]*|好[的，,、 ]*)?(?:按这个关系检查|先检查(?:一下)?|先看看|开始配对|检查一下|可以检查|确认配对|运行只读配对预览)|对|好|可以')
 EDIT = '调整目录用途'
 APPROVE = '按这个关系检查'
@@ -49,18 +44,10 @@ def mentioned_roles(text):
         fields[key].append(ref[0].upper())
         cursor = ref.end()
     return fields
-PAGE = re.compile(r'(?:查看)?(配对明细|未配对原图|配对异常)(?:\s*第?\s*(\d{1,6})\s*页?)?[。！!\s]*')
-REPLAY = re.compile(r'^\s*(?:请)?(?:核验中心取谱|按中心清单(?:重新)?取谱)(?=$|[\s，,：:；;。！!“"])')
 TRAIN_COMMAND = '用本次配对结果新建训练方案'
-PREPARE_REPLAY = '用本次取谱结果新建训练方案'
 HELP = '请在同一条消息中列出：训练原图：路径；测试原图：路径；训练标注：路径；测试标注：路径。多目录用顿号分隔，含空格的路径请加双引号。可选：来源清单：CSV路径。'
 
 
-def requested(content, path_pattern):
-    text = path_pattern.sub(' ', content)
-    return bool(content.strip(' 。！!') == PREPARE_REPLAY or REPLAY.match(content) or PAGE.fullmatch(text.strip()) or '配对预览' in text or
-                (re.search(r'(?:训练|测试)(?:集)?(?:的)?标注(?:目录|文件夹)', text)
-                 and path_pattern.search(content)))
 
 
 def directories(content, path_pattern):

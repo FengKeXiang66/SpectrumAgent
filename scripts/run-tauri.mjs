@@ -53,6 +53,15 @@ export function initializeMsvc() {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
     if (['dev', 'build'].includes(process.argv[2])) initializeMsvc();
+    if (process.argv[2] === 'build') {
+      // Only this CLI process and its descendants. The installed host also
+      // constructs its own engine environment on every launch.
+      for (const name of ['SPECTRUM_ENGINE_EXE', 'SPECTRUMAGENT_DEV_PYTHON',
+        'SPECTRUMAGENT_OPEN_ACCESS', 'SPECTRUM_ACCEPTANCE_PROBE']) {
+        delete process.env[name];
+      }
+      process.env.CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS = 'false';
+    }
     const cli = join(require.resolve('@tauri-apps/cli/package.json'), '..', 'tauri.js');
     require(cli);
   } catch (error) {

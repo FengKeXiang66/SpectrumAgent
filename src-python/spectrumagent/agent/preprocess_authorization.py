@@ -101,6 +101,36 @@ def capture(database,sid,content,state,request_id):
         'inputs':[dict(cube_id=cube,annotation_version_id=annotations[cube],recipe_version_id=chosen[0]) for cube in cubes]}
 
 
+def workspace_inputs(db, args):
+    """Resolve a current-workspace selection on the caller's SQLite snapshot."""
+    from spectrumagent.data import DataError
+    from spectrumagent.projects import check_document
+    check_document(db, args)
+    recipe = db.execute("""SELECT id FROM preprocess_recipe_version WHERE recipe_id=?
+                           ORDER BY version_no DESC LIMIT 1""", (args['recipe_id'],)).fetchone()
+    if not recipe or len(set(args['cube_ids'])) != len(args['cube_ids']):
+        raise DataError('PREPROCESS_REFERENCES_REQUIRED', '请核对样品范围和配方后重新审阅。')
+    members = []
+    for cube in args['cube_ids']:
+        saved = db.execute('SELECT annotation_version_id FROM annotation_confirmation_state WHERE cube_id=?',
+                           (cube,)).fetchone()
+        if not saved:
+            raise DataError('ANNOTATION_REQUIRED', '请先在工作台核查并确认保存标注。')
+        members.append(dict(cube_id=cube, annotation_version_id=saved[0], recipe_version_id=recipe[0]))
+    return members
+
+
+def bind_waiting_inputs(db, sid, round_id, calls, *, waiting):
+    """Only calls that can run after a pause need a durable selection."""
+    from .execution import numerical_confirmation
+    for call in calls:
+        if waiting and call['name'] == 'workspace.preprocess':
+            from spectrumagent.review_sources import bind_preprocess
+            bind_preprocess(db, sid, round_id + ':' + call['id'], 1, workspace_inputs(db, call['arguments']))
+        if not waiting and numerical_confirmation(call) is not None:
+            waiting = True
+
+
 def selected_inputs(state,content):
     selection=state.get('preprocess_selection')
     if not selection or selection.get('source_digest')!=sha256(content.encode()).hexdigest():

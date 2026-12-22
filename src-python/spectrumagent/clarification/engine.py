@@ -6,6 +6,7 @@ from typing import Any, Callable
 from pydantic import TypeAdapter, ValidationError
 
 from spectrumagent.data import DataError
+from spectrumagent.agent.workflow_rules import proposal_issue
 from .schema import Draft, Issue, Parameter, Patch, Problem, Proposal
 
 
@@ -217,8 +218,8 @@ def transition(document, registry, *, scope, expected_revision, changes=None, so
     _, fields = registry.get(d.provider_id, d.field_version)
     known = {f.name for f in fields}
     if accept_proposal:
-        if not d.proposal:
-            fail('DRAFT_PROPOSAL_REQUIRED', '当前修订没有待核对更新。')
+        if issue := proposal_issue(d.status != 'cancelled', d.proposal is not None):
+            fail(issue, '当前修订没有待核对更新。')
         changes = Patch(scope=scope, expected_revision=expected_revision, changes=d.proposal.changes)
         source, evidence = 'user', 'user reviewed explicit field changes at revision '+str(d.revision)
     if changes is not None:

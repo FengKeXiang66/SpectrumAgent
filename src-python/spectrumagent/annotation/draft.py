@@ -193,7 +193,8 @@ class DraftStore:
             resources.ensure(allocation, cube=str(cube_id))
             return self._change_checked(cube_id, revision, change, allocation=allocation, before_write=before_write)
 
-    def _change_checked(self, cube_id, revision, change, *, allocation=0, on_write=None, before_write=None):
+    def _change_checked(self, cube_id, revision, change, *, allocation=0, on_write=None, before_write=None,
+                        whole=False, discard=False):
         cube_id = str(cube_id)
         self.registry.get(cube_id)
         if type(revision) is not int or revision < 0:
@@ -207,8 +208,17 @@ class DraftStore:
             if resources is not None:
                 resources.ensure((len(row[1].encode('utf-8'))*32 if row else 65536)+allocation,cube=cube_id)
             document = json.loads(row[1]) if row else self.empty(cube_id)
+            from . import image_class
+            from spectrumagent import projects
+            projects.require(db, 'cube', cube_id)
+            image_class.require_editable(db, cube_id, document)
             document, result = change(document, revision + 1)
             document = self.validate(cube_id, document)
+            before = json.loads(row[1]) if row else None
+            if discard:
+                image_class.document_target(db, cube_id, document)
+            else:
+                image_class.validate_edit(db, cube_id, before, document, whole=whole)
             if resources is not None:
                 from .segmentation_resources import unique_bytes
                 resources.ensure(unique_bytes(document)*3+allocation,cube=cube_id)
@@ -265,7 +275,9 @@ class DraftStore:
                             allocation=len(json.dumps(geometry).encode('utf-8'))*32+8192)
 
     def patch(self, cube_id, region_id, revision, patch):
-        if not patch or set(patch) - {"class_code", "geometry", "confidence", "deleted"}:
+        if 'class_code' in patch:
+            raise invalid("单个区域不能改类，请使用整图改类")
+        if not patch or set(patch) - {"geometry", "confidence", "deleted"}:
             raise invalid("patch 字段不在白名单内")
         if "deleted" in patch and type(patch["deleted"]) is not bool:
             raise invalid()
@@ -282,13 +294,6 @@ class DraftStore:
             else:
                 if region["op"] != "add" and {"class_code", "confidence"} & set(patch):
                     raise invalid("uncertain/erase 禁传 class_code/confidence")
-                if "class_code" in patch:
-                    if (region.get("provenance") or {}).get("method") == "automatic_l2":
-                        raise invalid("请在自动标注中展开「修改已采纳类别」，改类后重新完成整图核查")
-                    index = next((c["index"] for c in document["classes"] if c["code"] == patch["class_code"]), None)
-                    if index is None:
-                        raise DataError("LABEL_NOT_FOUND", "项目中没有该类 code")
-                    region["class_index"] = index
                 if "geometry" in patch:
                     geometry = patch["geometry"]
                     if isinstance(geometry, dict) and "gesture_ref" in geometry:

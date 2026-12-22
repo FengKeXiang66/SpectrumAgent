@@ -100,8 +100,8 @@ def test_finish_explains_insufficient_classes(application, client, tmp_path, mon
     sid, base, _ = imported(application, tmp_path, 2, prepare_training=False)
     no_llm(monkeypatch)
     cubes = application.state.agent_tools.data_intake.read(sid)['ready_ids']
-    with connect_database(base.database) as db:
-        db.execute("UPDATE label SET is_background=1 WHERE name='pet'")
+    # Select one image with two foreground ROIs of the same class.
+    cubes=cubes[:1]
     events = action(client, sid, 'annotation_complete', cube_ids=cubes)
     assert '两个名称互异' in events[-1]['content']
     assert base._read(sid) is None

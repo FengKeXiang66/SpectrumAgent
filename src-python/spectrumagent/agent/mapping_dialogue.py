@@ -235,10 +235,23 @@ def edit(turn,scope,old,args,rows):
 
 def plan(turn,args):
     from spectrumagent.api.annotations import MappingRequest
+    from .authorization import annotation_text, explicit_scope
     if turn.machine.tools.work or not turn.intake.get('imported_ids') or turn.intake.get('mode')!='unlabeled':
         raise invalid('批次映射需要全局会话中已导入的未标注批次。手动创建项目标签可单独进行。')
     if args.operation=='clarify':
         raise invalid(clean(args.question) or '请明确分类依据或需要调整的类别。')
+    direct = annotation_text(turn.text)
+    if args.operation!='view':
+        scope_name = explicit_scope(direct)
+        if not direct.strip() or scope_name in ('current','page'):
+            raise invalid('映射只能预览整个导入批次，请明确要处理的批次。')
+        if scope_name=='chosen' and not turn.memory.get('annotation_chosen'):
+            raise invalid('请先明确选择图片，不能用浏览结果代替已选范围。')
+        if scope_name=='matches':
+            displayed = turn.memory.get('annotation_selection') or {}
+            chosen = turn.memory.get('annotation_chosen') or {}
+            if not displayed or chosen and displayed['selection_ref']!=chosen['selection_ref']:
+                raise invalid('请先选择全部匹配结果，再核对是否为完整导入批次。')
     if re.search(r'只看|仅查看|看看|查看|显示|查询|列出|有哪些|多少|[?？]',turn.text) and args.operation!='view':
         raise invalid('本次只查看。请指定类别或异常类型。')
     if (args.scope in ('subset','project') or re.search(

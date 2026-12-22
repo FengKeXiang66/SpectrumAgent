@@ -322,6 +322,10 @@ class TaskProtocol:
                 reject('TASK_STATE_CONFLICT', '未开始任务不能直接写入终态。',identifier)
             payload = resolution.model_dump(mode='json')
             submissions.finish(db,identifier,resolution.state,payload)
+            if (resolution.state == 'succeeded' and resolution.result and resolution.result.outputs
+                    and resolution.result.outputs[0].kind in ('csv_dataset_file','csv-supervised-model','saved-model-prediction')):
+                from spectrumagent.csv_store.sources import complete
+                complete(db, caller, identifier, resolution.result)
             ledger.event(db,identifier,'completed',resolution=payload)
 
     def reconcile(self, caller, identifier):

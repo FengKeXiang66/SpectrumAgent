@@ -52,6 +52,29 @@ def _archived_config(dialogue, model_id):
     return config
 
 
+def _training_origin(dialogue, owner, model_id, document, study_id, result):
+    link = origin(document, study_id, result)
+    if not link:
+        return None
+    from spectrumagent.provenance import Sources, ref
+    with connect_database(dialogue.database) as db:
+        projects.require(db, 'experiment', model_id)
+        book = Sources(db, owner=owner)
+        run = ref('experiment', model_id)
+        # Selection links precede the (potentially very large) member list.
+        page = book.upstream(run, limit=3)
+        choices = [use.source for use in page.items if use.role == 'selected_candidate']
+        if choices:
+            study = book.identity(ref('study', study_id))
+            published = book.identity(ref('experiment_model', model_id))
+            if (choices != [ref('study_candidate', study_id, link['candidate_id'])]
+                    or published.coverage == 'unknown' or study.coverage == 'unknown'):
+                raise ValueError('采纳记录与归档来源不一致')
+            if study.coverage == 'partial':
+                link['evidence'] = '结构化采纳记录，寻优来源不完整'
+    return link
+
+
 def inference_origin(dialogue, owner, model_id, run_id):
     facts = {'model_id': model_id, 'run_id': run_id, 'study_origin': '无法确认'}
     try:
@@ -63,7 +86,7 @@ def inference_origin(dialogue, owner, model_id, run_id):
             with connect_database(dialogue.database) as db:
                 projects.require(db, 'study', study_id)
             result = dialogue.study.result(owner, study_id)
-            link = origin(document, study_id, result)
+            link = _training_origin(dialogue, owner, model_id, document, study_id, result)
             if link:
                 facts.update(link, study_origin='已找到来源')
     except (DataError, OSError, ValueError, KeyError, TypeError):
@@ -94,7 +117,7 @@ def study_lineage(dialogue, owner, study_id, result):
     incomplete = len(tasks) > 20
     for model_id, revision in tasks[:20]:
         try:
-            link = origin(_archived_config(dialogue, model_id), study_id, result)
+            link = _training_origin(dialogue, owner, model_id, _archived_config(dialogue, model_id), study_id, result)
         except (DataError, OSError, ValueError, KeyError, TypeError):
             incomplete = True
             continue

@@ -73,7 +73,7 @@ def test_metric_denominators():
 
 def publish(s, t, pp, pe):
     draw(s,t,pp,3)
-    draw(s,t,pe,11)
+    draw(s,t,pp,11)
     assert submit(s,t,ticket(s,t))['results'][0]['saved']
 
 
@@ -132,7 +132,7 @@ def test_http_two_methods_readonly_restart(standards, workspace):
         assert report['summary']['geometry']['matched']==2
         assert set(report['summary']['methods'])=={'project','external'}
         for method in report['summary']['methods'].values():
-            assert method['counts']['correct']==2
+            assert (method['counts']['correct'], method['counts']['wrong'])==(1,1)
         assert send('locate',run=report['run'])['png_base64']
     app = create_app(workspace,EngineIdentity())
     s = app.state.automatic_annotation
@@ -247,16 +247,14 @@ def test_original_preparation_retry_and_draft_unchanged(standards,monkeypatch,tm
     b,_=create(s,tmp_path,'failed',.02)
     publish(s,t,pp,pe)
     manager=app.state.annotation_preparation
-    ref=dict(selected=keys,targets=[a,b],standard_id=install(manage,args))
-    token=call(s,a,'preview',**ref)['preview']
-    call(s,a,'freeze',preview=token,**ref)
+    install(manage,args)
     def segment(cube,*args):
         if cube==b:
             raise DataError('SIMULATED','first B')
         return masks()
     with monkeypatch.context() as m:
         m.setattr(s,'_masks',segment)
-        parent=manager.start(a,request([a,b],reference_id=token))['job_ref']
+        parent=manager.start(a,request([a,b],image_label_id=pp))['job_ref']
         assert wait(manager,a,parent)['failed_count']==1
     act(s,a,'reject',1)
     draw(s,a,pp,3)
@@ -326,32 +324,31 @@ def test_per_image_failure_and_partial_subset(library,monkeypatch,tmp_path):
     assert r['summary']['effort']['per100_seconds']==4500
 
 
-def test_archive_and_both_angles_same_candidates(standards,monkeypatch):
-    from test_annotation_evidence import model
+def test_offline_angles_same_candidates_without_archive(standards,monkeypatch):
+    from pydantic import ValidationError
     s,app,_,t,keys,pp,pe,path,manage,args=standards
     publish(s,t,pp,pe)
-    label=next(l for l in s.labels(t) if l['id']==pp)
-    label['project_id']=call_project(s,t)
-    opts,_=model(s,label,monkeypatch)
+    monkeypatch.setattr(app.state.experiments.archive,'load_model',lambda *a:pytest.fail('no archive'))
     calls=[]
     monkeypatch.setattr(s,'_masks',lambda *args: calls.append(1) or masks())
     send=evaluation(s,t)
     scope=scope_for(send,t,selected=keys,standard_id=install(manage,args))
-    scope['search'].update(opts)
+    with pytest.raises(ValidationError):
+        send('preview',scope=dict(scope,search=dict(scope['search'],model_id='x',class_mapping={'1':pp})))
     result=run_scope(send,scope)
-    assert result['basis']['methods']['archive']['limitation']
+    assert 'archive' not in result['basis']['methods']
     methods=result['summary']['methods']
-    assert set(methods)=={'project','external','archive'} and calls==[1]
+    assert set(methods)=={'project','external'} and calls==[1]
     assert all(m['counts']['matched']==2 for m in methods.values())
 
 
 def test_saved_decisions_and_manual_addition(library):
     s,app,_,t,keys,pp,pe=library
-    assert prepare(app,t)['status']=='ready'
-    act(s,t,'accept',0,choice='manual',label_id=pp)
-    act(s,t,'accept',0,choice='manual',label_id=pe)
+    assert prepare(app,t,image_label_id=pp)['status']=='ready'
+    act(s,t,'accept',0)
+    s.sessions.reclassify(t,s.sessions._state(t).revision,pe,pp)
     act(s,t,'reject',1)
-    draw(s,t,pp,11)
+    draw(s,t,pe,11)
     act(s,t,'checked')
     assert submit(s,t,ticket(s,t))['results'][0]['saved']
     before=snapshot(s)
@@ -382,19 +379,21 @@ def test_real_rf_holdout_and_archive_change(standards,tmp_path):
     model=app.state.experiments.run(ExperimentConfig.model_validate(config))['experiment_id']
     send=evaluation(s,t)
     scope=scope_for(send,t,selected=keys,standard_id=install(manage,args))
-    # Reverse the mapping deliberately. Both high-vote errors must remain visible.
-    scope['search'].update(model_id=model,class_mapping={'1':pe,'2':pp})
+    from pydantic import ValidationError
     before=snapshot(s)
+    with pytest.raises(ValidationError):
+        send('preview',scope=dict(scope,search=dict(scope['search'],model_id=model,class_mapping={'1':pe,'2':pp})))
     report=run_scope(send,scope)
-    assert report['summary']['methods']['archive']['counts']['high_vote']==2
-    assert report['summary']['methods']['project']['counts']['correct']==2
-    assert report['summary']['methods']['external']['counts']['correct']==2
+    assert 'archive' not in report['summary']['methods']
+    for source in ('project','external'):
+        counts=report['summary']['methods'][source]['counts']
+        assert (counts['correct'],counts['wrong'])==(1,1)
     token=send('preview',scope=scope)['token']
     artifact=app.state.experiments.artifact(model,'model.joblib').resolve()
     assert artifact.is_relative_to(tmp_path.resolve())
     artifact.rename(artifact.with_suffix('.held'))
-    with pytest.raises(DataError):
-        send('start',scope=scope,token=token)
+    # The archived classifier cannot affect replay, including after preview.
+    assert finish(send,send('start',scope=scope,token=token)['run'])['status']=='completed'
     assert snapshot(s)==before
 
 

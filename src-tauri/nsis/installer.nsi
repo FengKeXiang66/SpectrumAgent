@@ -76,6 +76,10 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var InstallStage
+Var MovedBackend
+Var MovedDesktop
+AllowSkipFiles off
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -652,6 +656,24 @@ Section WebView2
 SectionEnd
 
 Section Install
+  ; The database, credentials and archives live outside the installation.
+  ; Refuse a custom /D or restored location inside either user-data tree.
+  GetFullPathName $0 "$INSTDIR"
+  StrCpy $0 "$0\"
+  GetFullPathName $1 "$LOCALAPPDATA\SpectrumAgent"
+  StrCpy $1 "$1\"
+  StrLen $2 $1
+  StrCpy $3 $0 $2
+  ${If} $3 == $1
+    Abort "Choose a program folder outside SpectrumAgent data."
+  ${EndIf}
+  GetFullPathName $1 "$LOCALAPPDATA\${BUNDLEID}"
+  StrCpy $1 "$1\"
+  StrLen $2 $1
+  StrCpy $3 $0 $2
+  ${If} $3 == $1
+    Abort "Choose a program folder outside WebView data."
+  ${EndIf}
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -660,16 +682,97 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Copy main executable
+  ; Extract beside the installed files before switching either executable.
+  ; A fresh directory also excludes stale DLLs and optional models on /UPDATE.
+  System::Call 'kernel32::GetCurrentProcessId() i .r0'
+  StrCpy $InstallStage "$INSTDIR\.spectrum-install-$0"
+  System::Call 'kernel32::CreateDirectoryW(w "$InstallStage", p 0) i .r1'
+  ${If} $1 != 1
+    Abort "Cannot create a private staging folder. Check the installation directory."
+  ${EndIf}
+  SetOutPath "$InstallStage"
+  SetOverwrite on
+  ClearErrors
   File "${MAINBINARYSRCPATH}"
-
-  ; Copy resources
   {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
+    CreateDirectory "$InstallStage\\{{this}}"
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
   {{/each}}
+  IfErrors install_incomplete
+  IfFileExists "$InstallStage\${MAINBINARYNAME}.exe" 0 install_incomplete
+  IfFileExists "$InstallStage\resources\backend\app.exe" 0 install_incomplete
+  SetOutPath "$INSTDIR"
+  CreateDirectory "$INSTDIR\resources"
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\resources") i .r0'
+  IntOp $0 $0 & 0x400
+  ${If} $0 != 0
+    Abort "Cannot install through a linked resources directory."
+  ${EndIf}
+  StrCpy $MovedBackend 0
+  StrCpy $MovedDesktop 0
+  ClearErrors
+  ${If} ${FileExists} "$INSTDIR\resources\backend\*.*"
+    IfFileExists "$INSTDIR\resources\backend\app.exe" 0 install_conflict
+    IfFileExists "$INSTDIR\uninstall.exe" 0 install_conflict
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\resources\backend") i .r0'
+    IntOp $0 $0 & 0x400
+    ${If} $0 != 0
+      Goto install_conflict
+    ${EndIf}
+    CreateDirectory "$InstallStage\previous\resources"
+    Rename "$INSTDIR\resources\backend" "$InstallStage\previous\resources\backend"
+    IfErrors install_conflict
+    StrCpy $MovedBackend 1
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    Rename "$INSTDIR\${MAINBINARYNAME}.exe" "$InstallStage\previous-desktop.exe"
+    IfErrors restore_previous
+    StrCpy $MovedDesktop 1
+  ${EndIf}
+  Rename "$InstallStage\resources\backend" "$INSTDIR\resources\backend"
+  IfErrors restore_previous
+  Rename "$InstallStage\${MAINBINARYNAME}.exe" "$INSTDIR\${MAINBINARYNAME}.exe"
+  IfErrors 0 install_switched
+  ClearErrors
+  Rename "$INSTDIR\resources\backend" "$InstallStage\resources\backend"
+  IfErrors restore_failed
+
+  restore_previous:
+    ClearErrors
+    ${If} $MovedBackend == 1
+      Rename "$InstallStage\previous\resources\backend" "$INSTDIR\resources\backend"
+      IfErrors restore_failed
+    ${EndIf}
+    ${If} $MovedDesktop == 1
+      Rename "$InstallStage\previous-desktop.exe" "$INSTDIR\${MAINBINARYNAME}.exe"
+      IfErrors restore_failed
+    ${EndIf}
+  install_conflict:
+    Abort "Cannot switch the installed backend. Close SpectrumAgent and check $InstallStage."
+  restore_failed:
+    Abort "Restore incomplete. Preserve $InstallStage for manual recovery."
+  install_incomplete:
+    Abort "Incomplete application files. Previous installation retained."
+  install_switched:
+    ; Only files replaced by this package are retired. Leave unrecognized
+    ; files in the isolated previous tree, outside the live import path.
+    ${If} $MovedBackend == 1
+      {{#each resources}}
+        Delete "$InstallStage\previous\\{{this.[1]}}"
+      {{/each}}
+      {{#each resources_ancestors}}
+        RMDir "$InstallStage\previous\\{{this}}"
+      {{/each}}
+      RMDir "$InstallStage\previous"
+    ${EndIf}
+    ${If} $MovedDesktop == 1
+      Delete "$InstallStage\previous-desktop.exe"
+    ${EndIf}
+    RMDir "$InstallStage\resources"
+    RMDir "$InstallStage"
+    ClearErrors
 
   ; Copy external binaries
   {{#each binaries}}
@@ -797,7 +900,7 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Delete the app directory and its content from disk
+  ; Remove installed files by name only. Preserve workspace and archive roots.
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
@@ -881,8 +984,8 @@ Section Uninstall
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   ${EndIf}
 
-  ; Delete app data if the checkbox is selected
-  ; and if not updating
+  ; Explicit opt-in only for WebView data under the bundle identifier.
+  ; Never target LOCALAPPDATA\SpectrumAgent or external project workspaces.
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     ; Clear the install location $INSTDIR from registry

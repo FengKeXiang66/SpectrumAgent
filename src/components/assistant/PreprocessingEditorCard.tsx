@@ -3,6 +3,8 @@ import { agent } from './api';
 import type { AssistantSession } from './useSession';
 import PipelineEditor from '../preprocess/PipelineEditor';
 import { compilePipeline } from '../preprocess/pipeline';
+import { currentWorkspace, type ImpactSummary as Impact } from '../preprocess/current';
+import { ImpactSummary } from '../preprocess/ImpactSummary';
 import type { Step } from '../preprocess/types';
 import { editorNames } from '../preprocess/operator-catalog';
 import { draftEvents, recipeEvents } from '../preprocess/recipe-events';
@@ -30,6 +32,23 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
   const edited = useRef(false); edited.current = dirty;
   const disabled = busy || !session.canSend || !!session.state.pending;
   const scopeTargets = targets.filter(id => session.records.some(row => row.id === id && (!('available' in row) || row.available !== false)));
+  const [impact,setImpact]=useState<Impact>();
+  const impactTicket=useRef(0);
+  useEffect(()=>{
+    setImpact(undefined);
+    return ()=>{impactTicket.current++;};
+  },[data,steps,recipeId,axisId,session.selectionEpoch,session.projectId,session.active?.id]);
+  const previewImpact=async()=>{
+    if(!data?.recipe_id||!session.active||!session.projectId)return;
+    const ticket=++impactTicket.current;
+    setImpact(undefined);setError('');
+    try{
+      const pipeline=dirty?compilePipeline(steps as Step[],data.axis,axisId?data.bands:Number.MAX_SAFE_INTEGER):{steps:data.steps as Step[]};
+      const result=await currentWorkspace.impact({kind:'recipe',project_id:session.projectId,
+        session_id:session.active.id,id:data.recipe_id,pipeline:{steps:pipeline.steps}});
+      if(ticket===impactTicket.current&&session.isCurrentEpoch(session.selectionEpoch))setImpact(result);
+    }catch{if(ticket===impactTicket.current)setError('无法预览影响，请核对当前草稿及波长轴参数。');}
+  };
   const accept = (next: EditorState) => { setData(next); setSteps(next.steps); setName(next.name); setRecipeId(next.recipe_id ?? ''); setDirty(false); setStale(false); };
   const read = async (axis = axisId) => {
     const ticket = ++serial.current;
@@ -119,6 +138,9 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
           onChange={next => { setSteps(next); setDirty(true); }} />
       </>}
       <button type="submit" disabled={disabled || !dirty || !!data.busy}>提交参数到当前草稿</button>
+      {kind==='recipe'&&data.recipe_id&&<><button type="button" disabled={disabled||stale||recipeId!==data.recipe_id}
+        onClick={()=>void previewImpact()}>预览当前参数的保存影响</button>
+        {impact&&<ImpactSummary data={impact} preview/>}</>}
       {kind === 'recipe' && <button type="button" disabled={disabled || dirty || !name.trim()} onClick={() => void submit('save')}>保存当前配方（不执行）</button>}
     </form> : !busy && <p>{kind === 'classification' ? (regression ? '当前还没有训练方案，请先在对话中配置训练来源。' : '当前还没有分类训练方案，请先在对话中选择已标注数据或配置训练来源。') : '请选择已有配方，或新建空白草稿。'}</p>}
     {kind === 'recipe' && <fieldset disabled={disabled}><legend>后续处理范围</legend>

@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from backend.database import connect_database
 from spectrumagent.annotation.automatic import AutoPreview, AutoReview
-from spectrumagent.annotation.auto_model import AnnotationModel
 from spectrumagent.annotation.labels import LabelStore, SimpleLabelRequest
 from spectrumagent.data import DataError
 from test_annotation_auto import auto, scene, workspace, masks, wait, start
@@ -18,24 +17,17 @@ from test_annotation_preparation import request, wait as waitprep
 
 def prepare(app, cube, **kwargs):
     service = app.state.annotation_preparation
+    if not kwargs.get('image_label_id'):
+        links = app.state.annotation_sessions.sample_labels().get(cube, [])
+        kwargs['image_label_id'] = links[0]['id'] if len(links)==1 else next(
+            (r[0] for r in app.state.annotation_sessions.drafts.labels(cube) if r[2]=='PP'),None)
     job = service.start(cube, request([cube], **kwargs))
     return waitprep(service, cube, job['job_ref'])['items'][0]
 
 
 def model(s, label, monkeypatch):
-    other = LabelStore(s.paths.database).add(SimpleLabelRequest(
-        project_id=label['project_id'], name='PE', color_hex='#2266aa'))
-    meta = dict(name='sample', classes={1:'PP',2:'PE'}, sha256='f'*64, score_definition='vote',
-                neighborhood=1, wavelengths_nm=list(range(8)))
-    fake = SimpleNamespace(classes_=np.array([1,2]), config=SimpleNamespace(train=SimpleNamespace()),
-        decision_function=lambda X, w: np.tile([.03, .97], (len(X),1)))
-    monkeypatch.setattr(s.archive, 'model_metadata', lambda _: meta)
-    monkeypatch.setattr(s.archive, 'load_model', lambda _: fake)
-    def compatible(self, dataset):
-        self.weights = np.eye(8)
-        self.scale = self.read_multiplier = 1
-    monkeypatch.setattr(AnnotationModel, 'prepare', compatible)
-    return dict(model_id='test', class_mapping={'1':label['id'], '2':other['id']}), fake
+    # Obsolete request shape, used only to check fail-closed compatibility.
+    return dict(model_id='test', class_mapping={'1':label['id'], '2':str(uuid4())}), None
 
 
 def test_cache_switch_and_review(auto, monkeypatch):
@@ -46,14 +38,15 @@ def test_cache_switch_and_review(auto, monkeypatch):
     prepare(app, cube)
     act(s, cube, 'reject', 0)
     old = s.read(cube)
-    row = prepare(app, cube, **options)
-    assert len(calls) == 1 and row['action'] == 'refreshed'
+    for mapping in (options['class_mapping'], dict(reversed(list(options['class_mapping'].items())))):
+        with pytest.raises(ValidationError):
+            prepare(app,cube,model_id='test',class_mapping=mapping)
+    assert prepare(app,cube)['action'] == 'reused'
     current = s.read(cube)
     assert current['job_ref'] == old['job_ref']
     assert current['candidates'][0] == old['candidates'][0]
-    assert current['candidates'][1]['recommendation']['class_votes'] == {'1':0, '2':16}
-    options['class_mapping'] = dict(zip(('2','1'),options['class_mapping'].values()))
-    assert prepare(app, cube, **options)['action'] == 'refreshed'
+    assert current['candidates'][1]['draft_label_id']==label['id']
+    assert 'recommendation' not in current['candidates'][1]
     assert len(calls) == 1
     s.sessions.undo(cube)
     assert s.read(cube)['candidates'][0]['status'] == 'pending'
@@ -67,11 +60,48 @@ def test_cache_switch_and_review(auto, monkeypatch):
     assert not files(s)
 
 
-def test_evidence_on_demand(auto):
+def test_previous_search_is_readable_but_not_selectable():
+    from spectrumagent.annotation.automatic import AutoStart, StoredAutoStart
+    from spectrumagent.annotation.contours import candidate_limit
+    data = request([str(uuid4())]).sam.model_dump() | {'points_per_side': 32}
+    assert StoredAutoStart.model_validate(data).points_per_side == 32
+    with pytest.raises(ValidationError):
+        AutoStart.model_validate(data)
+    assert [candidate_limit(n) for n in (8, 16, 24, 32)] == [128, 128, 512, 1024]
+
+
+def test_fine_search_has_distinct_contours_and_reuses_only_same_search(auto, monkeypatch):
+    s, app, _, cube, _, _ = auto
+    calls = []
+    monkeypatch.setattr(s, '_masks', lambda *args: calls.append(args[1].points_per_side) or masks())
+    prepare(app, cube)
+    prepare(app, cube, points_per_side=24)
+    prepare(app, cube, points_per_side=24, edge_trim_radius=0)
+    assert calls == [8, 24]
+    assert s.read(cube)['statistics']['density'] == 24
+    prepare(app, cube)
+    assert calls == [8, 24, 8]
+    assert not files(s)
+
+
+def test_fine_evaluation_accepts_sam_preview_progress(auto, monkeypatch):
+    from spectrumagent.annotation.evaluation import predict
+    s, _, _, cube, _, _ = auto
+    def search(cube, request, check, progress):
+        progress(8, '自动搜索物体', 576, 'preview')
+        return masks()
+    monkeypatch.setattr(s, '_masks', search)
+    _, stats, _ = predict(s, cube, request([cube], points_per_side=24).sam, None,
+                          {'methods': {}}, lambda: None, spectral=None)
+    assert stats['density'] == 24
+    assert not files(s)
+
+
+def test_evidence_on_demand(auto, monkeypatch):
     s, app, identity, cube, label, data = auto
     job = wait(s,cube,start(s,cube))
     first = job['candidates'][0]
-    assert first['risk'] == 'unknown' and not first['batch_allowed']
+    assert first['risk'] == 'normal' and first['batch_allowed'] and first['draft_label_id']==label['id']
     assert 'rows' not in first and 'curve' not in first
     with TestClient(app, headers={'Authorization':'Bearer '+identity.token}) as client:
         path = f'/api/v1/datasets/{cube}/annotations/auto/preview'
@@ -84,6 +114,21 @@ def test_evidence_on_demand(auto):
         thumbs = client.post(path,json=dict(job_ref=job['job_ref'],mode='thumbnails',
             candidates=[first['candidate_ref']])).json()
         assert list(thumbs['images']) == [first['candidate_ref']]
+        reads = []
+        original = s.sam.superpixels.source_identity
+        def counted(key, **kwargs):
+            reads.append(key)
+            return original(key, **kwargs)
+        monkeypatch.setattr(s.sam.superpixels, 'source_identity', counted)
+        combined = client.post(path,json=dict(args,mode='overlay',candidates=[first['candidate_ref']]))
+        assert combined.is_success, combined.text
+        assert combined.json()['images'] == thumbs['images'] and len(reads) == 1
+        def no_thumbnail_budget(*args):
+            from spectrumagent.data import DataError
+            raise DataError('CACHE_MEMORY_BUDGET', '缩略图预算不足')
+        monkeypatch.setattr(s.sam, '_render', no_thumbnail_budget)
+        fallback = client.post(path,json=dict(args,mode='overlay',candidates=[first['candidate_ref']]))
+        assert fallback.json() == {**combined.json(), 'images': {}}
     assert not files(s)
 
 
@@ -101,6 +146,11 @@ def test_search_cap_and_filters(count):
     assert len(rows)==min(count,128)
     assert stats['at_limit'] == (count>=128)
     assert stats['unprocessed'] == max(0,count-128)
+    if count > 128:
+        fine = request([str(uuid4())], points_per_side=24).sam
+        rows, stats = filter_masks(items,np.ones((80,96),bool),fine,lambda:None)
+        assert len(rows) == count and not stats['at_limit'] and stats['unprocessed'] == 0
+        assert stats['density'] == 24
 
 
 def test_split_and_undo(auto):
@@ -117,7 +167,7 @@ def test_split_and_undo(auto):
     act(s, cube, 'split', 0, axis='y', position=50)
     act(s, cube, 'reject', 1, reason='杂物')
     for index in (2, 3):
-        act(s, cube, 'accept', index, label_id=label['id'])
+        act(s, cube, 'accept', index)
     act(s, cube, 'checked')
     op = ticket(s, cube)
     assert not files(s)
@@ -132,7 +182,7 @@ def test_split_and_undo(auto):
         info = region['provenance']
         assert info['parent_ref'] == decisions[0]['candidate_ref']
         assert info['auto_candidate_ref'] in decisions[0]['split_at']['children']
-        assert info['choice'] == 'manual' and info['recommendation_source'] == 'none'
+        assert info['choice'] == 'image' and 'recommendation_source' not in info
         assert info['segmentation_source'] == 'manual_split'
 
 
@@ -144,7 +194,7 @@ def test_reject_unsafe_batch(auto,status,risk):
     job=s._load(cube)
     c=job['candidates'][0]
     c.update(status=status,risk=risk,batch_allowed=True)
-    c['recommendation']['label_id']=label['id']
+    assert job['image_label_id']==label['id']
     s._store(job)
     with pytest.raises(DataError):
         act(s,cube,'adopt',candidates=[c['candidate_ref']])
@@ -162,44 +212,42 @@ def test_scope_limits():
     ([10,0],[9,1],10,'normal'), ([10,0],[5.1,4.9],10,'conflict'),
     ([10,0],[2,8],10,'conflict'), ([10,0],[4,1],10,'unknown'),
     ([3,0],[3,0],10,'unknown'), ([6,4],[6,4],10,'mixed'), ([0,0],[0,0],10,'unknown')])
-def test_category_evidence(votes,scores,n,risk):
-    from spectrumagent.annotation.auto_model import vote_evidence
-    rec=vote_evidence([1,2],{'1':'pp','2':'pe'},np.array(votes),scores,n,'uncalibrated_pls_response')
-    assert rec['risk']==risk and rec['distance_status']=='unavailable'
-    assert rec['label_id']==('pp' if risk=='normal' else None)
+def test_no_category_vote_can_change_an_image(votes,scores,n,risk):
+    with pytest.raises(ValidationError):
+        AutoReview(job_ref='a-'+'a'*32,candidate_ref='ac-'+'b'*32,revision=0,action='accept',
+                   recommendation=dict(risk=risk,class_votes=votes,scores=scores,valid_pixels=n,label_id='pe'))
 
 
 def test_unanimous_background_and_low_quality(auto, monkeypatch):
     s, _, _, cube, label, _ = auto
-    options, _ = model(s,label,monkeypatch)
     mask=np.ones((12,18),bool)
     mask[2:8,4:14]=False
     monkeypatch.setattr(s,'_masks',lambda *a:[dict(segmentation=mask,predicted_iou=.99,stability_score=.99)])
-    job=wait(s,cube,start(s,cube,**options))
+    job=wait(s,cube,start(s,cube))
     c=job['candidates'][0]
-    assert c['recommendation']['agreement']==1 and c['risk']=='background'
-    assert not c['batch_allowed'] and not c['recommendation']['label_id']
+    assert c['risk']=='background' and 'recommendation' not in c
+    assert not c['batch_allowed']
     with pytest.raises(DataError):
         act(s,cube,'adopt',candidates=[c['candidate_ref']])
     mask[:]=False
     mask[2:8,3:9]=True
     monkeypatch.setattr(s,'_masks',lambda *a:[dict(segmentation=mask,predicted_iou=.7,stability_score=.9)])
-    c=wait(s,cube,start(s,cube,points_per_side=16,**options))['candidates'][0]
+    c=wait(s,cube,start(s,cube,points_per_side=16))['candidates'][0]
     assert c['risk']=='segmentation' and not c['batch_allowed']
     assert not files(s)
 
 
-def test_accept_recommendation_audit(auto, monkeypatch):
+def test_accept_image_class_audit(auto, monkeypatch):
     s, app, _, cube, label, _ = auto
-    options, _=model(s,label,monkeypatch)
-    job=wait(s,cube,start(s,cube,**options))
-    rec=job['candidates'][0]['recommendation']
-    assert rec['label_id']==options['class_mapping']['2'] and rec['ranking'][1]['label_id']==label['id']
-    with pytest.raises(DataError):
-        act(s,cube,'accept',0,label_id=label['id'],choice='recommendation')
-    act(s,cube,'accept',0,label_id=rec['label_id'],choice='recommendation')
+    pe=LabelStore(s.paths.database).add(SimpleLabelRequest(project_id=label['project_id'],name='PE',color_hex='#2266aa'))
+    monkeypatch.setattr(app.state.experiments.archive,'load_model',lambda *a:pytest.fail('no classifier'))
+    job=wait(s,cube,start(s,cube))
+    assert 'recommendation' not in job['candidates'][0]
+    with pytest.raises(ValidationError):
+        act(s,cube,'accept',0,label_id=pe['id'],choice='recommendation')
+    act(s,cube,'accept',0)
     accepted=s.read(cube)['candidates'][0]
-    assert prepare(app,cube)['action']=='refreshed'
+    assert prepare(app,cube)['action']=='reused'
     assert s.read(cube)['candidates'][0]==accepted
     act(s,cube,'exclude',1,reason='支架')
     act(s,cube,'checked')
@@ -210,18 +258,19 @@ def test_accept_recommendation_audit(auto, monkeypatch):
     doc=json.loads(next(data for p,(_,data) in before.items() if p.name=='annotation.json'))
     assert len(doc['regions'])==1
     info=doc['regions'][0]['provenance']
-    assert info['choice']=='recommendation' and info['classification_model_id']=='test'
-    assert info['recommendation']['class_votes']==rec['class_votes']
+    assert info['choice']=='image' and info['reviewed_label_id']==label['id']
+    assert 'recommendation' not in info and 'classification_model_id' not in info
     meta=json.loads(next(data for p,(_,data) in before.items() if p.name=='scene.meta.json'))
     audit=meta['review_audit']
     assert audit['operation']==op.operation and audit['decisions'][1]['reason']=='支架'
-    assert audit['decisions'][0]['origin']['model_id']=='test'
+    assert 'origin' not in audit['decisions'][0] and 'model_id' not in audit
+    assert audit['image_label_id']==label['id']==audit['decisions'][0]['reviewed_label_id']
     with connect_database(s.paths.database) as db:
         source, geometry, count = db.execute('select source,geometry,pixel_count from annotation').fetchone()
         origins = json.loads(geometry)['origins']
-        assert source == 'model' and count == sum(v['pixels'] for v in origins.values()) == 16
-        assert origins[doc['regions'][0]['region_id']]['choice'] == 'recommendation'
-    act(s,cube,'accept',0,label_id=label['id'])
+        assert source == 'manual' and count == sum(v['pixels'] for v in origins.values()) == 16
+        assert origins[doc['regions'][0]['region_id']]['choice'] == 'image'
+    s.sessions.reclassify(cube,s.sessions._state(cube).revision,pe['id'],label['id'])
     act(s,cube,'checked')
     update=ticket(s,cube)
     assert files(s)==before
@@ -235,20 +284,21 @@ def test_accept_recommendation_audit(auto, monkeypatch):
 def test_late_refresh_preserves_review(auto,monkeypatch,outcome):
     from threading import Event
     s, app, _, cube, label, _ = auto
-    options, fake=model(s,label,monkeypatch)
+    from spectrumagent.annotation import contours
+    original = contours.filter_masks
     prepare(app,cube)
-    act(s,cube,'accept',0,label_id=label['id'])
+    act(s,cube,'accept',0)
     old=s.read(cube)
     entered,release=Event(),Event()
-    def block(X,w):
+    def block(*args,**kwargs):
         entered.set()
         assert release.wait(12)
         if outcome=='error':
-            raise ValueError('classification failure')
-        return np.tile([.1,.9],(len(X),1))
-    fake.decision_function=block
+            raise ValueError('contour refresh failure')
+        return original(*args,**kwargs)
+    monkeypatch.setattr(contours,'filter_masks',block)
     service=app.state.annotation_preparation
-    ref=service.start(cube,request([cube],**options))['job_ref']
+    ref=service.start(cube,request([cube],image_label_id=label['id']))['job_ref']
     try:
         assert entered.wait(12)
         if outcome=='edit':
@@ -304,23 +354,18 @@ def test_legacy_cache_and_uncertain_pixels(auto,monkeypatch):
     assert not files(s)
 
 
-def test_outside_archived_training_scale():
+def test_outside_archived_training_scale_cannot_autolabel(auto):
     from sklearn.preprocessing import StandardScaler
     scaler=StandardScaler().fit(np.array([[.1,.2],[.11,.21],[.09,.19]]))
-    model=SimpleNamespace(config=SimpleNamespace(train=SimpleNamespace()),classes_=np.array([1,2]),
-        pipeline=SimpleNamespace(steps=[SimpleNamespace(op='standard_scale')],fitted=[scaler]),
-        decision_function=lambda X,w:np.tile([1.,0.],(len(X),1)))
-    meta=dict(classes={1:'PP',2:'PE'},wavelengths_nm=[700,800],score_definition='rf_tree_vote_fraction',neighborhood=1)
-    archive=SimpleNamespace(model_metadata=lambda _:meta,load_model=lambda _:model)
-    classifier=AnnotationModel(archive,'x',[{'id':'p'},{'id':'e'}],{'1':'p','2':'e'})
-    dataset=SimpleNamespace(wavelengths=[700,800],metadata={'wavelength units':'nm'},
-        read_region=lambda y,b,x,r:np.full((b-y,r-x,2),.9))
-    classifier.prepare(dataset)
-    rec=classifier.classify(dataset,np.ones((5,6),bool),lambda:None)
-    assert rec['agreement']==1 and rec['outlier_fraction']==1 and not rec['label_id']
+    values=scaler.transform(np.full((30,2),.9))
+    assert np.all(np.abs(values)>3)
+    service,_,_,cube,label,_=auto
+    with pytest.raises(ValidationError):
+        start(service,cube,model_id='x',class_mapping={'1':label['id']})
+    assert service.read(cube)['status']=='empty' and not files(service)
 
 
-@pytest.mark.parametrize('shape',[(1,4097,8),(1001,1000,8)])
+@pytest.mark.parametrize('shape',[(1,4097,8),(1500,1400,8)])
 def test_size_limit_is_explicit(auto, monkeypatch, shape):
     s,_,_,cube,_,_=auto
     from spectrumagent.annotation.automatic import AutoStart
@@ -358,7 +403,7 @@ def test_cache_view_change_and_old_receipt(auto,monkeypatch):
     calls=[]
     monkeypatch.setattr(s,'_masks',lambda *a:calls.append(1) or masks())
     prepare(app,cube)
-    act(s,cube,'accept',0,label_id=label['id'])
+    act(s,cube,'accept',0)
     act(s,cube,'reject',1)
     act(s,cube,'checked')
     old=ticket(s,cube)

@@ -230,9 +230,19 @@ impl EngineSupervisor {
         data_root: PathBuf,
         api: Arc<dyn Win32>,
     ) -> io::Result<(SupervisorHandle, Receiver<SupervisorEvent>)> {
-        // DEV ONLY milestone02 source entry. The existing release branch below
-        // is byte-for-byte unchanged; explicit test/dev overrides still win.
-        #[cfg(debug_assertions)]
+        Self::start_desktop(selection, data_root.clone(), data_root, api)
+    }
+
+    pub fn start_desktop(
+        selection: EngineSelection,
+        data_root: PathBuf,
+        permanent_root: PathBuf,
+        api: Arc<dyn Win32>,
+    ) -> io::Result<(SupervisorHandle, Receiver<SupervisorEvent>)> {
+        if !data_root.is_absolute() || !permanent_root.is_absolute() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "工作区和持久目录必须为绝对路径"));
+        }
+        #[cfg(all(debug_assertions, not(feature = "custom-protocol")))]
         if selection.source == "resolved_resource" {
             return Self::start_inner(
                 SupervisorConfig {
@@ -242,9 +252,12 @@ impl EngineSupervisor {
                 api,
                 false,
                 "development_python",
+                Some(permanent_root),
             );
         }
-        let invalid_shape = !selection.valid_shape();
+        let invalid_shape = !selection.valid_shape()
+            || (selection.source == "resolved_resource"
+                && !selection.exe.ends_with("resources/backend/app.exe"));
         let source = selection.source;
         Self::start_inner(
             SupervisorConfig {
@@ -257,6 +270,7 @@ impl EngineSupervisor {
             api,
             invalid_shape,
             source,
+            Some(permanent_root),
         )
     }
 
@@ -266,7 +280,7 @@ impl EngineSupervisor {
         config: SupervisorConfig,
         api: Arc<dyn Win32>,
     ) -> io::Result<(SupervisorHandle, Receiver<SupervisorEvent>)> {
-        Self::start_inner(config, api, false, "constructor_injection")
+        Self::start_inner(config, api, false, "constructor_injection", None)
     }
 
     fn start_inner(
@@ -274,6 +288,7 @@ impl EngineSupervisor {
         api: Arc<dyn Win32>,
         invalid_shape: bool,
         selection_source: &'static str,
+        permanent_root: Option<PathBuf>,
     ) -> io::Result<(SupervisorHandle, Receiver<SupervisorEvent>)> {
         let log = ShellLog::new(&config.data_root)?;
         let initial = Snapshot {
@@ -305,6 +320,7 @@ impl EngineSupervisor {
             smoke_generation: None,
             pending_cleanup_errors: Vec::new(),
             stderr_path: None,
+            permanent_root,
             invalid_shape,
             selection_source,
         };
@@ -323,6 +339,7 @@ impl EngineSupervisor {
 }
 
 struct Actor {
+    permanent_root: Option<PathBuf>,
     invalid_shape: bool,
     selection_source: &'static str,
     config: SupervisorConfig,
@@ -418,7 +435,9 @@ impl Actor {
             "engine_stderr_capture",
             json!({"generation_id":generation,"stderr_path":stderr,"startup_timeout_s":STARTUP_TIMEOUT.as_secs()}),
         );
-        ManagedProcess::launch_observed(self.api.clone(), &self.config.process, Some(&stderr),
+        let roots = self.permanent_root.as_deref()
+            .map(|root| (self.config.data_root.as_path(), root));
+        ManagedProcess::launch_in_workspace(self.api.clone(), &self.config.process, Some(&stderr), roots,
             |event, pid| self.log(event, json!({"generation_id":generation,"pid":pid})))
     }
 

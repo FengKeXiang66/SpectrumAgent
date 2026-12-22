@@ -10,9 +10,9 @@ from .mapping_tools import clean
 from .tool_context import owner_session, request_control, selection_store
 
 
-FLAGS = ('status','risk','available','needs_review','incomplete','deferred','has_saved_version',
+FLAGS = ('status','risk','available','needs_review','deferred','has_saved_version',
          'preparation_status')
-FILTERS = (*FLAGS,'directory','directory_ref','expected','detected','all_same_name')
+FILTERS = (*FLAGS,'directory','directory_ref','expected','all_same_name')
 
 
 def _directory(value):
@@ -57,10 +57,6 @@ def _matches(row, args, directories):
     expected = (row['folder'] or {}).get('name','')
     if args.expected and expected.casefold() != args.expected.strip().casefold():
         return False
-    if args.detected and not any(b.casefold() == args.detected.strip().casefold()
-            and (not args.expected or a.casefold() == args.expected.strip().casefold())
-            for a,b in row['conflicts']):
-        return False
     return True
 
 
@@ -75,17 +71,16 @@ def _names(db, rows):
 def _summary(db, item, rows, args):
     page, size = item.page, item.page_size
     visible = rows[(page-1)*size:page*size]
-    counts, reasons, groups, pairs = Counter(), Counter(), Counter(), Counter()
+    counts, reasons, groups = Counter(), Counter(), Counter()
     directories = {}
     for row in rows:
         state, risk = row['status'], row['risk']
         counts[state] += 1
         if risk:
             counts[risk] += 1
-        for key in ('needs_review','deferred','incomplete','available','has_saved_version'):
+        for key in ('needs_review','deferred','available','has_saved_version'):
             counts[key] += int(row[key])
-        pairs.update(tuple(pair) for pair in row['conflicts'])
-        if risk in ('mixed','conflict','unverified'):
+        if risk == 'segmentation':
             groups[row['directory_ref']] += 1
             directories[row['directory_ref']] = row['directory']
         reason = row['reason'] or {'whole':'尚需整图核查','empty':'未检出目标','failed':'准备失败',
@@ -114,9 +109,9 @@ def _summary(db, item, rows, args):
         result['notice'] = '没有匹配图片，停止操作，不得回退到其他范围'
     elif result['ambiguous']:
         result['notice'] = '后续指代不明确时请确认当前页、全部结果或指定成员'
-    for key in ('saved','needs_review','mixed','conflict','unverified','verified','incomplete','available',
+    for key in ('saved','needs_review','segmentation','available',
                 'has_saved_version','deferred','new','whole','checked','draft','failed','empty','no_target',
-                'processing','canceled','skipped','stale','legacy','pending'):
+                'processing','canceled','skipped','stale','legacy','read_only','pending'):
         result[key+'_count'] = counts[key]
     examples = sorted((r for r in rows if r['needs_review'] and (
         not args.example_risk or r['risk']==args.example_risk)),key=lambda r:r['priority'])[:5]
@@ -132,13 +127,13 @@ def _summary(db, item, rows, args):
         result[prefix+'directory'] = clean(row['directory'])[:56]
         result[prefix+'expected'] = clean((row['folder'] or {}).get('name',''))[:32]
     # Optional compatibility observations come after the complete page.
-    for prefix,counter in [('directory',groups),('conflict_pair',pairs),('reason',reasons)]:
+    for prefix,counter in [('directory',groups),('reason',reasons)]:
         for i,(key,n) in enumerate(counter.most_common(5),1):
             if prefix == 'directory':
                 label = clean(directories[key])[:56]
                 result[f'directory_{i}_ref'] = key
             else:
-                label = ' → '.join(clean(v)[:36] for v in key) if isinstance(key,tuple) else clean(key)[:72]
+                label = clean(key)[:72]
             result[f'{prefix}_{i}'] = label
             result[f'{prefix}_{i}_count'] = n
     for i,row in enumerate(examples,1):
@@ -147,7 +142,7 @@ def _summary(db, item, rows, args):
                                                 row['directory_ref'],row['risk'] or row['status']))
     compact_fields = iter(('availability_reason','directory','expected','name'))
     while len(json.dumps(result,ensure_ascii=False,separators=(',',':')).encode()) > 8192:
-        key = next((k for k in reversed(result) if re.match(r'(example|directory|conflict_pair|reason)_\d+',k)),None)
+        key = next((k for k in reversed(result) if re.match(r'(example|directory|reason)_\d+',k)),None)
         if not key:
             # Keep IDs, directory references and states for the complete page.
             field = next(compact_fields,None)

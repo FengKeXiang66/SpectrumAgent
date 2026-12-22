@@ -373,6 +373,17 @@ class LabelStore:
                 error = DataError('LABEL_IN_USE', '该标签已用于标注或样品关联，无法从数据接入卡删除。')
                 error.status_code = 409
                 raise error
+            from .image_class import inspect, codes
+            if db.execute('SELECT 1 FROM annotation WHERE label_id=? AND pixel_count>0 LIMIT 1', (str(label_id),)).fetchone():
+                raise DataError('LABEL_IN_USE', '已保存标注引用此类别，不能删除')
+            protected = set()
+            for cube, text in db.execute('SELECT d.id,a.document_json FROM dataset_registry d '
+                    'LEFT JOIN annotation_draft a ON a.cube_id=d.id WHERE d.project_id=?', (label['project_id'],)):
+                if inspect(db, cube)['read_only']:
+                    protected.add(cube)
+                    if label['code'] in codes(json.loads(text) if text else None) or db.execute(
+                            'SELECT 1 FROM sample_label WHERE cube_id=? AND label_id=?', (cube, str(label_id))).fetchone():
+                        raise DataError('LABEL_IN_USE', '历史只读标注引用该类别，不能删除')
             # No restore path: only immutable class metadata for saved results survives.
             db.execute("UPDATE label SET deleted_at=?,shortcut_key=NULL WHERE id=?", (now(), str(label_id)))
             db.execute("DELETE FROM label_alias WHERE label_id=?", (str(label_id),))
@@ -386,6 +397,8 @@ class LabelStore:
             from .raster import rasterize, encode_rle
             import numpy as np
             for cube_id, text, revision, payload in drafts:
+                if cube_id in protected:
+                    continue
                 document = json.loads(text)
                 removed = {item['index'] for item in document['classes'] if item['code'] == label['code']}
                 mask = None
@@ -416,6 +429,13 @@ class LabelStore:
                 error = DataError("LABEL_IN_USE", "标签仍被草稿引用，不能合并", references={"draft": drafts})
                 error.status_code = 409
                 raise error
+            if db.execute('SELECT 1 FROM annotation WHERE label_id=? LIMIT 1', (str(source_id),)).fetchone():
+                raise DataError('LABEL_IN_USE', '已保存标注引用该类别，不能合并')
+            from .image_class import inspect
+            for (cube,) in db.execute('SELECT cube_id FROM sample_label WHERE label_id=?', (str(source_id),)):
+                info = inspect(db, cube)
+                if info['read_only'] or info['conflict'] or info['region_count']:
+                    raise DataError('LABEL_IN_USE', '关联标注或冲突标签不能合并')
             counts = {}
             for table in ("annotation", "sample_spectrum"):
                 counts[table] = db.execute(f"UPDATE {table} SET label_id=? WHERE label_id=?",

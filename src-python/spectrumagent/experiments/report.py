@@ -55,7 +55,8 @@ def regression_plots(folder,train,test,predictions):
             ax.set_ylabel('预测值', fontproperties=font)
         ax.legend(prop=font)
         file='regression_residuals.png' if residual else 'regression_scatter.png'
-        fig.savefig(storage.resolve_write(folder/file,kind='EXPERIMENT_PLOT'))
+        with storage.atomic_output(folder/file,kind='EXPERIMENT_PLOT') as stream:
+            fig.savefig(stream, format='png')
 
 
 def metrics(y, prediction, classes, extras):
@@ -239,7 +240,7 @@ def importance_plot(importance, path, title):
     axes[-1].set_xlabel("Wavelength (nm)")
     for axis in axes:
         axis.grid(alpha=.2)
-    figure.savefig(path, dpi=140)
+    figure.savefig(path, dpi=140, format='png')
 
 
 def curve_plot(curves, path, title):
@@ -258,7 +259,7 @@ def curve_plot(curves, path, title):
     ax.set(title=title, xlabel="Wavelength (nm) / component index", ylabel="Mean +/- population SD")
     ax.legend(prop=_label_font(row['name'] for row in curves['classes'] if row['mean'] is not None))
     ax.grid(alpha=.2)
-    figure.savefig(path, dpi=140)
+    figure.savefig(path, dpi=140, format='png')
 
 
 def split_warning_banner(test_usage, checks):

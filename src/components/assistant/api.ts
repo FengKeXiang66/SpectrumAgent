@@ -60,7 +60,7 @@ export type ExperimentHistory = {items:ArchivedExperiment[];total:number;offset:
 export type ExperimentComparison = {task_type?:'classification'|'regression';first:string;second:string;comparable:boolean;checks:Record<string,boolean>;
   metrics:Record<'train'|'test',ExperimentScore>[];note:string};
 export type InferenceStatus = {run_id:string;model_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
-  kind:'npz'|'envi'|'csv';phase:string;checked_files?:number;completed_files:number;total_files:number;completed_rows:number;total_rows:number;elapsed_seconds:number;
+  kind:'npz'|'envi'|'csv'|null;phase:string;checked_files?:number;completed_files:number;total_files:number;completed_rows:number;total_rows:number;elapsed_seconds:number;
   error:string|null;can_cancel:boolean;cancel_requested:boolean};
 export type InferenceResult = {distribution?:Record<string,number>;task_type?:'classification'|'regression';run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi'|'csv';classes:Record<string,string>;colors:Record<string,string>;
   excluded_files?:{file:string;reason:string}[];
@@ -178,6 +178,16 @@ export type ProjectDeletionPreview = Project & {dataset_count:number;session_cou
 export type CreateSessionInput = { scope?: Scope; request_id?: string; project_id?:string };
 export type Availability = { available_members: number | null; total_members: number; availability_checked_at: string | null;
   availability_status: 'available' | 'partial' | 'unavailable' | 'unknown' };
+export type WorkflowTarget = {
+  domain:string; kind:'task'|'draft'|'entry'|'approval'|'archive'|'step';
+  reference:string|null; revision:number|null; label:string;
+};
+export type WorkflowHint = {
+  action:string; phase:'available'|'reviewable'|'needs_input'|'domain_check'|'choose'|'blocked'|'awaiting_confirmation'|'eligible_for_claim';
+  reason:string; note:string; missing:string[]; unchecked:string[]; requires_confirmation:boolean; recovery:string[];
+};
+export type WorkflowObject = WorkflowTarget & {status:string|null; note:string; primary:string; actions:WorkflowHint[]};
+export type WorkflowActions = {objects:WorkflowObject[]; choices:WorkflowTarget[]; selection?:WorkflowHint|null};
 export type WorkflowState = {
   sampling?:'review'|'running'|'succeeded'|'failed'|null;
   stage: 'sampling_review'|'sampling_running'|'empty'|'data_intake'|'csv_review'|'csv_imported'|'training_draft_incomplete'|'training_draft_ready'|
@@ -187,7 +197,7 @@ export type WorkflowState = {
   training_draft: {task_type?:'classification'|'regression';active:boolean;revision:number;ready:boolean;review_token?:string|null;has_preprocessing:boolean;needs_test:boolean;
     input_kind:string|null;run_status:string;experiment_id:string|null;task_id:string|null} | null;
   study: {study_id:string;status:string;preview_pending:boolean;candidate_count:number|null;exploratory?:boolean} | null;
-  inference: {active:boolean;revision:number;ready:boolean;review_token?:string|null;run_status:string;run_id:string|null;envi?:boolean} | null;
+  inference: {active:boolean;revision:number;ready:boolean;review_token?:string|null;run_status:string;run_id:string|null;envi?:boolean;cancel_requested?:boolean} | null;
   csv_import: {pending:boolean;ready:boolean;source_ref:string;table_id:string|null;operation_ref:string|null;review_token:string|null} | null;
   data_intake: {intake_id:string;stage:string;imported_count:number;ready_count:number;paired_count:number;missing_labels:string[]} | null;
   latest_experiment_id: string | null;
@@ -213,6 +223,8 @@ export type AnnotationBrief = {
   task:Pick<AutomaticProgress,'status'|'operation'|'total'|'done'|'failed'|'empty'>|null;
 };
 export type SessionDetail = Availability & { workflow_state?: WorkflowState; project_id?:string; project_name?:string; id: string; title: string; created_at: string; updated_at: string; boot_id: string;
+  workflow_actions?: WorkflowActions|null;
+  regression_rebuild?: {source:string;revision:number;status:'draft'|'assembled'};
   annotation_brief?:AnnotationBrief|null;
   annotation_card?:AnnotationCard; automatic_task?:AutomaticProgress|null; mapping_paused?:boolean; current_intake?:import('./DataIntakeCard').DataIntake;
   annotation_target_request?:string|null;

@@ -5,6 +5,7 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {edgeTrimRadius} from '../src/components/annotation/samEdgeTrim.ts';
+import {displayRequest} from '../src/components/annotation/display/display.ts';
 
 // Execute the production callbacks, including its failure and selection handling.
 const source=ts.createSourceFile('AnnotationWorkbench.tsx',readFileSync(new URL(
@@ -17,6 +18,15 @@ function callback(name){
   }
   visit(source);assert.ok(result);return result;
 }
+test('manual RGB starts on the automatic SAM view until a channel changes',()=>{
+  const mode=new Function('activeMode','displayRgb',`return ${callback('previewMode')}`);
+  const preview=(selected,rgb)=>displayRequest(mode(selected,rgb),7,rgb,'auto',448);
+  assert.deepEqual(preview('rgb'),preview('auto'));
+  assert.equal(preview('rgb',[354,217,90]).bands,'354,217,90');
+  assert.equal(preview('auto',[354,217,90]).bands,'auto');
+  assert.equal(preview('single').band,7);
+});
+
 const actual=ts.transpileModule(`const changeEdgeTrim=${callback('changeEdgeTrim')}; const edit=${callback('edit')};`,{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 function workbench({candidate={candidate_ref:'old',revision:4,pixel_count:24},failure=false,busy=false}={}){

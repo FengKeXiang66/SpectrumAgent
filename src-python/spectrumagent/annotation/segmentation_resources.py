@@ -108,7 +108,7 @@ class SegmentationResources:
     def _compact_undo(state):
         # Each entry already owns the exact authoritative annotation document.
         # Rasterizing it reproduces the map; discard only that redundant array.
-        state.undo_stack=deque(((doc,None) for doc,_ in state.undo_stack),maxlen=state.undo_stack.maxlen)
+        state.undo_stack=deque(((doc,None,change) for doc,_,change in state.undo_stack),maxlen=state.undo_stack.maxlen)
 
     def _evict(self,cube):
         cached=self.engine.cache.get(cube)

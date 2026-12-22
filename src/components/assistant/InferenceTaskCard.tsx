@@ -15,7 +15,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
   useEffect(()=>{
     if(!enabled)return;
     let active=true;let timer:ReturnType<typeof setTimeout>;
-    setError('');
+    setError('');setStatus(null);setResult(null);
     const poll=async()=>{
       try {
         const value=await agent.inferenceStatus(sessionId,modelId,runId);
@@ -23,7 +23,7 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
         if(value.run_id!==runId||value.model_id!==modelId)throw new Error('任务身份不一致');
         setStatus(value);
         onStatus?.(sessionId,runId,value.status);
-        if(value.status==='succeeded') {
+        if(value.status==='succeeded'&&!value.error) {
           const saved=await agent.inferenceResult(sessionId,modelId,runId);
           if(active){if(saved.run_id!==runId||saved.model_id!==modelId)throw new Error('结果身份不一致');setResult(saved);}
         } else if(!terminal.has(value.status))timer=setTimeout(()=>void poll(),750);
@@ -59,7 +59,10 @@ export default function InferenceTaskCard({sessionId,modelId,runId,enabled,onVie
     {status&&<p>{phases[status.phase]??status.phase}；{status.phase==='checking'?'已核对':'已完成'} {status.phase==='checking'?(status.checked_files??0):status.completed_files}/{status.total_files} 个文件。
       {status.total_rows>0&&`当前文件已处理 ${status.completed_rows}/${status.total_rows} ${status.kind==='envi'?'图像行':'条光谱'}。`}</p>}
     {status?.cancel_requested&&!terminal.has(status.status)&&<p role="status">已请求取消，等待当前数据批次结束。</p>}
-    {status?.error&&<p role="alert">{status.error}。已完成产物保留；不将部分结果报告为完整成功。</p>}
+    {status?.status==='interrupted'&&<p role="alert">原任务已中断，请核对归档。系统不会自动重算，重试需重新审阅并确认。</p>}
+    {status?.error==='INFERENCE_RESULT_NEEDS_REVIEW'&&<p role="alert">原任务已完成，但结果文件缺失或与回执不符，请核对归档。</p>}
+    {status?.status==='failed'&&<p role="alert">推理失败（{status.error}）。已保存的产物保留，重试需重新审阅并确认。</p>}
+    {status?.status==='cancelled'&&<p role="status">后台任务已停止，已保存的产物保留。</p>}
     {error&&<p role="alert">{error}<button disabled={!enabled} onClick={()=>setRefresh(x=>x+1)}>重新查询</button></p>}
     {status?.can_cancel&&!terminal.has(status.status)&&<button disabled={!enabled||status.cancel_requested} onClick={async()=>{
       try{setStatus(await agent.cancelInference(sessionId,modelId,runId));}catch{setError('取消请求未确认，请重新查询。');}
@@ -106,7 +109,7 @@ export function InferenceHistory({sessionId,modelId,enabled,onView}:{sessionId:s
   return <details open={open} onToggle={e=>setOpen(e.currentTarget.open)}><summary>该模型的推理记录（最近20条）</summary>
     {open&&<><button disabled={!enabled} onClick={()=>setRefresh(x=>x+1)}>刷新推理记录</button>{error&&<p role="alert">{error}</p>}
       {!rows.length&&<p>暂无推理记录。</p>}{rows.map(row=><button key={row.run_id} disabled={!enabled||selecting}
-        aria-pressed={selected===row.run_id} onClick={()=>void focus(row.run_id)}>{row.run_id.slice(0,8)} · {labels[row.status]}</button>)}
+        aria-pressed={selected===row.run_id} onClick={()=>void focus(row.run_id)}>{row.run_id.slice(0,8)} · {row.cancel_requested?'已请求取消':labels[row.status]}{row.error==='INFERENCE_RESULT_NEEDS_REVIEW'?' · 待核对':''}</button>)}
       {selected&&<InferenceTaskCard key={selected} sessionId={sessionId} modelId={modelId} runId={selected} enabled={enabled} onView={onView}/>}</>}
   </details>;
 }

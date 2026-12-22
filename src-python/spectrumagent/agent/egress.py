@@ -158,7 +158,7 @@ class _Inspection:
         if not isinstance(data, dict):
             return data is not None and type(data) not in (int, float, bool)
         for name, value in data.items():
-            if not isinstance(name, str) or self.text(name, depth):
+            if not isinstance(name, str) or self.text(name, depth, pattern=kind == "patternProperties"):
                 return True
             child = ""
             if kind == "request" and name == "tools":
@@ -180,13 +180,16 @@ class _Inspection:
             elif kind == "schema":
                 if name in {"properties", "$defs", "definitions"}:
                     child = "properties"
+                elif name == "patternProperties":
+                    # Each key is a regex and each value is a subschema.
+                    child = "patternProperties"
                 elif name in _SCHEMA_CHILDREN:
                     child = "schema"
                 elif name in _SCHEMA_LISTS:
                     child = "branches"
                 elif name == "pattern":
                     child = "pattern"
-            elif kind == "properties":
+            elif kind in {"properties", "patternProperties"}:
                 child = "schema"
             sensitive = bool(_SECRET_FIELD.fullmatch(name.strip()))
             present = value is not None and value != ""

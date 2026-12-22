@@ -74,6 +74,10 @@ class ProjectResults:
             tasks = [(r[0], document(r[1])) for r in db.execute(
                 'SELECT t.session_id,t.snapshot FROM experiment_task t JOIN agent_session s ON s.id=t.session_id WHERE s.project_id=?', (project,))]
             studies = [r[0] for r in db.execute("SELECT resource_id FROM project_resource WHERE project_id=? AND kind='study'", (project,))]
+            regression_owners = dict(db.execute("""SELECT t.id,s.id FROM training_run t
+                JOIN agent_session s ON s.id=json_extract(CASE WHEN json_valid(t.model_params)
+                    THEN t.model_params END,'$.reviewed_plan.session_id')
+                WHERE s.project_id=? AND t.task='regression'""",(project,)))
             operations = db.execute('''SELECT o.operation_id,o.status,o.created_at,i.session_id,i.document_json
                 FROM business_operation o JOIN business_operation_intent i USING(operation_id)
                 WHERE i.project_id=? ORDER BY o.created_at,o.operation_id''', (project,)).fetchall()
@@ -99,16 +103,10 @@ class ProjectResults:
                     phase=item.get('phase'), metrics={'test_accuracy': item.get('test_accuracy')})
             except (DataError, OSError, ValueError, KeyError):
                 add('experiment', identifier, 'training', '实验归档不可读', 'unreadable', session=sid)
-            for path in (folder / 'inferences').glob('*/status.json'):
-                try:
-                    state = document(path.read_text('utf-8'))
-                    # folder() checks both UUIDs and the parent model's project.
-                    self.dialogue.inference.service.folder(identifier, path.parent.name)
-                    add('inference', path.parent.name, 'inference', '模型推理 · '+identifier[:8],
-                        state.get('status', 'unreadable'), state.get('started_at'), state.get('owner_session_id'),
-                        parent_id=identifier, phase=state.get('phase'))
-                except (DataError, OSError, ValueError):
-                    continue
+            for state in self.dialogue.inference.service.history_states(identifier):
+                add('inference', state['run_id'], 'inference', '模型推理 · '+identifier[:8],
+                    state['status'], state.get('started_at') or '', state['owner_session_id'],
+                    parent_id=identifier, phase=state.get('phase'))
         for sid, task in tasks:
             if task.get('experiment_id') in archived:
                 continue
@@ -130,7 +128,7 @@ class ProjectResults:
         # Keep already-saved image regression results discoverable; no new training path.
         for run in self.state.training_runs.list():
             add('legacy_model', run['id'], 'training', '影像'+('回归' if run['task']=='regression' else '分类')+' · '+run['id'][:8],
-                run['status'], run.get('created_at'), protocol=run.get('training_protocol'))
+                run['status'], run.get('created_at'), regression_owners.get(run['id']), protocol=run.get('training_protocol'))
         return sorted(rows, key=lambda r: (r['created_at'], r['key']), reverse=True)
 
     def listing(self, project, *, offset=0, limit=20, category=None, status=None, search=''):
@@ -191,7 +189,45 @@ class ProjectResults:
             with connect_database(self.database) as db:
                 record = self.state.task_protocol._record(db, caller, identifier)
                 data = dict(parameters=intent['parameters'], receipt=ledger.receipt(db, record))
-        return dict(project_id=project, item=row, data=data)
+        return dict(project_id=project, item=row, data=data, impact=self._impact(project,row))
+
+    def _impact(self, project, row):
+        """Only enrich a requested terminal detail, never discovery or live polling."""
+        from .impact import assess_product
+        from .impact_display import display, unavailable
+        from .provenance import Sources, ref
+        import sqlite3
+        identifier = row['id']
+        kind = row['kind']
+        sessions = getattr(self.state,'agent_sessions',None)
+        owner = getattr(sessions,'active_session',None)
+        epoch = getattr(sessions,'annotation_epoch',None)
+        if owner != row.get('session_id') or row.get('session_archived'):
+            owner = None
+        try:
+            with connect_database(self.database) as db:
+                db.execute('BEGIN')
+                book = Sources(db,project,owner=owner)
+                if kind == 'experiment_task':
+                    task = db.execute("""SELECT snapshot FROM experiment_task WHERE task_id=?
+                        AND session_id=? AND status='succeeded'""",(identifier,row['session_id'])).fetchone()
+                    identifier = document(task[0]).get('experiment_id') if task else None
+                    if not identifier or not projects.owned(db,'experiment',identifier):
+                        return unavailable()
+                    kind = 'experiment'
+                domain = {'legacy_model':'training','experiment':'experiment','study':'study',
+                          'inference':'experiment_result','extraction':'csv_table'}.get(kind)
+                if not domain or (kind in ('study','inference') and not owner):
+                    return unavailable()
+                key = ref(domain,identifier)
+                if book.identity(key).coverage == 'unknown':
+                    return unavailable()
+                result = display(book,assess_product(book,key))
+                if owner:
+                    sessions.require_active(owner,epoch)
+                return result
+        except (DataError,ValueError,TypeError,KeyError,sqlite3.OperationalError):
+            return unavailable()
 
     def plot(self, project, kind, identifier, name):
         row = self.find(project, kind, identifier)

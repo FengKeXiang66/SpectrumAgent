@@ -129,6 +129,8 @@ def load_data(registry, paths, rows, sample_groups=None):
         verified = dict(zip(sources, (current["header"], current["data"])))
         source_fingerprints = {p.relative_to(source_base).as_posix(): verified[p] for p in sorted(verified)}
         expected = input_fingerprint(cube, source_fingerprints, row["annotation"]["id"]+":"+annotation_identity(label_map,mapping), len(selected))
+        from .sources import capture
+        capture(row, hashes, label_map, mapping)
         if expected != row["run"]["input_fingerprint"]:
             raise ModelingError("TRAINING_REFERENCE_CHANGED", "当前源和标注身份与预处理引用不一致")
         counts = dict(invalid_spectra=len(selected)-n_valid, unlabeled=int(np.count_nonzero(label_map == -1)),
@@ -333,11 +335,17 @@ def train(engine, rows, *, cv_folds, seed, threshold, maximum, manual, ipls, pro
     params = {"n_samples": len(np.unique(groups)), "n_pixels_used": len(y), "evaluation_protocol": protocol,
               "confidence_threshold": threshold, "operator": {"name": "train_plsda", "version": 2}}
     with connect_database(engine.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        if control:
+            from .sources import check_job_inputs
+            check_job_inputs(db,control.binding)
         db.execute("INSERT INTO training_run (id,cube_ids,annotation_version_ids,preprocess_run_ids,task,target,cv_strategy,"
                    "cv_folds,seed,model_family,model_params,status,created_at,split_strategy) VALUES (?,?,?,?,'classification',"
                    "'label','group_kfold',?,?,'plsda',?,'running',?,'none')",
                    (identifier, encode([r["cube_id"] for r in rows]), encode([r["annotation"]["id"] for r in rows]),
                     encode([r["run"]["id"] for r in rows]), cv_folds, seed, encode(params), stamp()))
+        from .sources import training
+        training(db, identifier, rows)
         db.executemany("INSERT INTO training_fold VALUES (?,?,?,?,?,?,?)",
                        [(str(uuid4()), identifier, f["fold_index"], len(f["train_idx"]), len(f["test_idx"]),
                          encode(f["train_groups"]), encode(f["test_groups"])) for f in outer])

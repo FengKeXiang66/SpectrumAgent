@@ -81,10 +81,12 @@ def test_folder_purification_reuses_sam_and_saves_only_after_confirmation(auto, 
     prep = app.state.annotation_preparation
     monkeypatch.setattr(service, '_masks', lambda *a: [
         dict(segmentation=mask, predicted_iou=.94, stability_score=.97)])
-    raw = prep.start(ids[0], request(ids))
+    raw_request = request(ids)
+    raw_request.folder_batch = authorize(service, scan(service, ids)['folder_scope'])['batch_id']
+    raw = prep.start(ids[0], raw_request)
     assert wait(prep, ids[0], raw['job_ref'])['ready_count'] == 2
     monkeypatch.setattr(service, '_masks', lambda *a: pytest.fail('SAM should be cached'))
-    monkeypatch.setattr(references, 'combine', lambda *a, **kw: pytest.fail('no spectral classifier'))
+    monkeypatch.setattr(references, 'match', lambda *a, **kw: pytest.fail('no spectral classifier'))
     receipt = authorize(service, dict(scan(service, ids)['folder_scope'], mode=folders.SPECTRAL))
     scheme = schemes.template(folders.SPECTRAL)
     scheme['steps'][2] = dict(id='sam_purify', version='1', params=dict(source='interior'))
@@ -101,16 +103,17 @@ def test_folder_purification_reuses_sam_and_saves_only_after_confirmation(auto, 
     assert jobs[1]['folder_check']['label_id'] != pp['id']
     for job, item in zip(jobs, items):
         # A purified contour is not evidence that the material matches its folder.
-        assert item['material']['status'] == 'unverified'
-        assert item['material']['expected_id'] == job['folder_check']['label_id']
-        assert not item.get('draft_label_id') and not item.get('folder', {}).get('token')
-        assert not item['batch_allowed'] and 'reference' not in item['recommendation']
+        assert 'material' not in item and 'recommendation' not in item
+        assert item['draft_label_id'] == job['image_label_id'] == job['folder_check']['label_id']
+        assert item['purification']['source']=='interior'
         assert abs(item['pixel_count']-target.sum()) < 20
     assert files(service) == before and not service.sessions.drafts.get(ids[0])
     selection = confirmation.Selection(cube_ids=ids, batch_ref=task['job_ref'], include_suggestions=True)
-    assert not confirmation.summary(service, ids[0], selection)['operation']
+    pending = confirmation.summary(service, ids[0], selection)
+    assert all(row['prefilled'] for row in pending['items']) and files(service) == before
+    confirmation.summary(service, ids[0], confirmation.CancelSummary(cancel_operation=pending['operation']))
     for cube, job in zip(ids, jobs):
-        act(service, cube, 'accept', 0, label_id=job['folder_check']['label_id'])
+        act(service, cube, 'accept', 0)
     preview = service.preview(ids[0], AutoPreview(job_ref=jobs[0]['job_ref']))
     decide(service, ids[0], Decision(action='erase', job_ref=jobs[0]['job_ref'], revision=preview['revision'],
         erase_box=[46, 46, 50, 50], erase_key=preview['erase_key']))
@@ -124,6 +127,6 @@ def test_folder_purification_reuses_sam_and_saves_only_after_confirmation(auto, 
     assert (service.sessions.working(ids[1])['label_map'][46:50, 46:50] >= 0).all()
     for cube, job in zip(ids, jobs):
         region = service.sessions.drafts.get(cube)['document']['regions'][0]
-        assert region['source'] == 'manual'
+        assert region['source'] == 'folder'
         assert region['provenance']['expected_folder']['label_id'] == job['folder_check']['label_id']
         assert region['provenance']['purification']['algorithm'] == purification.VERSION

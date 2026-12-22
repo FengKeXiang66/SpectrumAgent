@@ -46,13 +46,12 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
           {card.operation!=='retry' && <>
             <button onClick={()=>send('查看参考轮次')}>查看参考轮次</button>
             {card.blocked && <button onClick={()=>send('查看参考样本')}>查看参考样本</button>}
-            {card.blocked && !!card.total && <button onClick={()=>send('仅生成待核查轮廓')}>仅生成待核查轮廓</button>}
             {!!card.workbench?.length && <details><summary>在工作台核对图片</summary>
               {card.workbench.map(row=><button key={row.id} onClick={()=>void session.openAnnotation([row.id],'sam')}>{row.name}</button>)}
             </details>}
             <details><summary>调整方案</summary><div className="work-actions">
               {['每张图只有一个主体','一张图可能有多个物体','使用内部取样提纯','使用人工参考样本提纯',
-                '使用刚才的参考轮次','开启材质核对','关闭材质核对','恢复默认设置'].map(text=>
+                '使用人工参考样本提纯','使用已确认的图片类别','恢复默认设置'].map(text=>
                 <button key={text} onClick={()=>send(text)}>{text}</button>)}
             </div></details>
           </>}

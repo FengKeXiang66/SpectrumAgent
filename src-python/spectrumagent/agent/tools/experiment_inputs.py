@@ -1,0 +1,216 @@
+"""Bindings and argument schemas for the experiment tools used in conversations."""
+import json
+from typing import Annotated, Literal
+
+from pydantic import Field, FiniteFloat
+
+from backend.database import connect_database
+from spectrumagent.data import DataError
+from spectrumagent.experiments.language import PATHS
+from ..experiment_context import redact_values
+from ..llm import ABSOLUTE_FRAGMENT, _json
+from ..tool_context import owner_session
+from . import NoArguments, Reference, ToolInput
+from .experiments import ExperimentId
+
+
+SourceRef = Annotated[str, Field(pattern=r'^S[1-9][0-9]*$')]
+Sources = Annotated[list[SourceRef], Field(min_length=1)]
+
+
+class PairingPreview(ToolInput):
+    train_images: Sources
+    train_annotations: Sources
+    test_images: Sources
+    test_annotations: Sources
+    manifest: SourceRef | None = None
+
+
+class GroupSplitPreview(ToolInput):
+    images: Sources | None = None
+    annotations: Sources | None = None
+    groups: SourceRef | None = None
+    exclusions: SourceRef | None = None
+    group_by: Literal['sample', 'batch'] | None = None
+    one_image_one_sample: bool | None = None
+    test_percent: Annotated[FiniteFloat, Field(gt=0, lt=100)] | None = None
+    seed: Annotated[int, Field(ge=0, le=2**32 - 1)] | None = None
+
+
+class ExplainResult(ToolInput):
+    experiment_id: ExperimentId | None = None
+    topic: Literal['result', 'coefficients', 'inference'] = 'result'
+
+
+class WorkspaceTrainingPrepare(ToolInput):
+    cube_ids: Annotated[list[Reference], Field(min_length=1)] | None = None
+    no_defaults: bool = False
+
+
+def archived_result_facts(result):
+    from spectrumagent.experiments.inputs import split_check_text
+    metrics = {}
+    for role in ('train', 'test'):
+        score = result['metrics'][role]
+        if 'rmse' in score:
+            metrics[role] = {k:score[k] for k in ('n','r2','rmse','mae','bias','rpd','purpose') if k in score}
+            continue
+        labels = score['confusion_labels']
+        metrics[role] = {key: score[key] for key in ('n', 'correct', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')
+                         if key in score}
+        metrics[role]['confusion'] = {'labels': labels, 'rows': [
+            {'true_label': label, 'counts': row} for label, row in zip(labels, score['confusion'])]}
+    config = result['config']
+    model = config['model']
+    return {'experiment_id': result['experiment_id'], 'task_type':config.get('task_type','classification'), 'metrics': metrics, 'classes': config['classes'],
+            'model': {'kind': 'plsda', **model}, 'preprocessing': config['preprocessing'],
+            'split_check_text': split_check_text(result.get('split_checks'), show_conflicts=False)}
+
+
+def register_tools(registry, dialogue):
+    from spectrumagent.experiments import group_split, pairing
+    from ..experiment_flow import explain_result
+
+    def sources(owner, specified):
+        record = dialogue._read(owner)
+        if not record and specified:
+            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '请先提供本机输入源')
+        try:
+            return {key: [dialogue._source(record, ref) for ref in refs] for key, refs in specified.items() if refs}
+        except ValueError:
+            raise DataError('EXPERIMENT_SOURCE_INVALID', '输入源不可读，请核对本轮引用',
+                            available_refs='、'.join(record['sources'])) from None
+
+    def pair(args):
+        owner = owner_session.get()
+        fields = sources(owner, {'训练原图': args.train_images, '训练标注': args.train_annotations,
+                                 '测试原图': args.test_images, '测试标注': args.test_annotations,
+                                 '清单': [args.manifest] if args.manifest else []})
+        answer = dialogue.pairing_answer(owner, '', fields=fields)
+        if not answer.startswith('ENVI 原图与标注配对预览'):
+            return {'answer': dialogue.redact(owner, answer), 'paired_training_available': False}
+        return {'answer': dialogue.redact(owner, answer), 'pairing_preview_id': dialogue.pairing_preview_id(owner),
+                'paired_training_available': pairing.TRAIN_COMMAND in answer,
+                **({'center_action': 'verify_centers'} if '可发送“核验中心取谱”' in answer else {})}
+
+    def paired_training(_):
+        dialogue.prepare_paired_baseline(owner_session.get())
+        return {'status': 'draft'}
+
+    def workspace_training(args):
+        from spectrumagent.experiments.workspace_training import confirmed_cube_ids, prepare
+        from ..tool_context import request_control
+
+        owner = owner_session.get()
+        intake = registry.data_intake
+        with connect_database(dialogue.database) as db:
+            targets = confirmed_cube_ids(db) if args.cube_ids is None else args.cube_ids
+        control = request_control.get()
+        prepare(dialogue, intake.registry, intake.sessions, owner, targets,
+                control.check if control else lambda: None, no_defaults=args.no_defaults)
+        return {'status': 'draft'}
+
+    def split(args):
+        owner = owner_session.get()
+        fields = sources(owner, {'原图': args.images, '标注': args.annotations,
+                                 '分组表': [args.groups] if args.groups else [],
+                                 '排除规则': [args.exclusions] if args.exclusions else []})
+        preferences = {target: value for target, value in (
+            ('mode', args.group_by), ('individual', args.one_image_one_sample),
+            ('ratio', args.test_percent), ('seed', args.seed)) if value is not None}
+        try:
+            answer, status = group_split.answer(dialogue, owner, '', PATHS,
+                                               source_fields={k: list(map(str, v)) for k, v in fields.items()},
+                                               preferences=preferences)
+        except (ValueError, OSError) as error:
+            return {'answer': dialogue.redact(owner, str(error)), 'split_ready': False}
+        return {'answer': dialogue.redact(owner, answer), 'split_ready': status == 'ready',
+                'split_id': group_split.current_split_id(dialogue, owner)}
+
+    def explain(args):
+        owner = owner_session.get()
+        if args.topic == 'inference':
+            if args.experiment_id:
+                raise DataError('TOOL_ARGS_INVALID', '查询会话推理结果请省略训练实验编号。')
+            answer = explain_result(dialogue, owner, '', inference_only=True)
+            return {'topic': 'inference', 'answer': dialogue.redact(owner, answer)}
+        focus = dialogue.focus(owner)
+        if args.topic == 'coefficients':
+            result = (dialogue.service.get(args.experiment_id) if args.experiment_id else
+                      dialogue.service.get(focus[1]) if focus and focus[0] == 'experiment' else dialogue.result(owner))
+            if not result or result.get('status') != 'succeeded':
+                return {'topic': 'coefficients', 'answer': '请先选择一项已完成的归档实验。'}
+            identifier = result['experiment_id']
+            config = result['config']
+            processing = ' → '.join(step['op'] for step in config['preprocessing']) or '无'
+            importance = result.get('wavelength_importance')
+            if importance and importance['method'] == 'plsda_vip':
+                lines = [f"归档实验 {result['experiment_id'][:8]} · PLS-DA 回归系数与 VIP",
+                         f"预处理 {processing} · 潜变量 {config['model']['n_components']}",
+                         f"VIP ≥ 1.0 的波段 {importance['above_one_count']} / {importance['band_count']}。",
+                         'Top-10 VIP 波长与分值']
+                lines.extend(f"{row['wavelength_nm']:g} nm · VIP {row['vip']:.6g}"
+                             for row in importance['top_wavelengths'][:10])
+                details = {}
+                detail_name = 'wavelength_importance.json'
+                if detail_name in result.get('artifacts', {}):
+                    artifact = dialogue.service.artifact(result['experiment_id'], detail_name)
+                    details = json.loads(artifact.read_text(encoding='utf-8'))
+                weights = []
+                for group in details.get('coefficients_by_class', []):
+                    peak = max(zip(details['wavelengths_nm'], group['coefficients']), key=lambda item: abs(item[1]), default=None)
+                    if peak:
+                        wave, coefficient = peak
+                        weights.append(f"{group['name']} {wave:g} nm（{coefficient:.6g}）")
+                if weights:
+                    lines.append('各类绝对值最大的回归系数波段 · ' + '、'.join(weights))
+                lines.append('系数使用拟合尺度，VIP 汇总波段贡献。完整曲线见实验结果卡。')
+            else:
+                model = config['model']
+                kind = model.get('kind', 'plsda')
+                from spectrumagent.experiments.classifiers import MODEL_NAMES
+                model_name = MODEL_NAMES[kind]
+                if kind == 'svm':
+                    kernel_name = {'linear': '线性', 'rbf': 'RBF 核'}.get(model.get('kernel'), '')
+                    model_name = f'{kernel_name} {model_name}'.strip()
+                lines = [f'归档实验 {identifier[:8]} · {model_name}', f'预处理 {processing}']
+                score_label = {'rf_gini_importance': '基尼重要性', 'plsr_vip':'PLSR VIP', 'svr_linear_weight':'线性 SVR 权重', 'rfr_importance':'随机森林回归重要性', 'svm_linear_weight': '权重范数'}
+                label = score_label.get((importance or {}).get('method'))
+                if label:
+                    lines.append(f"共 {importance['band_count']} 个波段。Top-10 重要波长与{label}")
+                    lines.extend(f"{row['wavelength_nm']:g} nm · {label} {row['score']:.6g}"
+                                 for row in importance['top_wavelengths'][:10])
+                    lines.append('完整重要性图见实验结果卡。')
+                else:
+                    lines.append('本实验未生成逐波段重要性。')
+                    if kind == 'cnn1d':
+                        from spectrumagent.experiments.cnn1d import NO_LINEAR_WEIGHTS
+                        lines.append(NO_LINEAR_WEIGHTS)
+                    elif any(step['op'] == 'pca' for step in config['preprocessing']):
+                        lines.append('PCA 分量属于变换后的特征空间，无法直接对应原始波长权重。')
+                    elif kind in ('svm','svr') and model.get('kernel') == 'rbf':
+                        lines.append(f'RBF 核 {kind.upper()} 无直接对应原始波长的线性权重。')
+            return {'topic': 'coefficients', 'answer': '\n'.join(lines), 'archived_experiment_id': identifier, 'status': 'succeeded'}
+        if not args.experiment_id and (focus is None or focus[0] == 'inference'):
+            inference = dialogue.inference.read(owner) if focus is None else None
+            if focus or inference and inference['run_id']:
+                return {'topic': 'result', 'answer': dialogue.redact(owner, explain_result(dialogue, owner, '', inference_only=True))}
+        identifier = args.experiment_id or (focus[1] if focus else None)
+        result = dialogue.service.get(identifier) if identifier else dialogue.result(owner)
+        if not result or result.get('status') != 'succeeded':
+            return {'topic': 'result', 'answer': '请先选择一项已完成的训练测试实验，或查询已完成的推理结果。'}
+        facts = redact_values(archived_result_facts(result),
+                              lambda value: ABSOLUTE_FRAGMENT.sub('本地输入源', dialogue.redact(owner, value)))
+        return {'topic': 'result', 'facts_json': _json(facts)}
+
+    registry.register('experiments.pairing_preview', PairingPreview,
+                      '预览用户给定的训练和测试 ENVI / ROI 配对。只接收当前 S 引用，不启动计算。', pair)
+    registry.register('experiments.paired_training_prepare', NoArguments,
+                      '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
+    registry.register('experiments.workspace_training_prepare', WorkspaceTrainingPrepare,
+                      '使用当前项目已确认的区域标注新建草稿。指定样品时传目录核验后的实际 cube_ids；全部已确认标注才省略。'
+                      '用户要求不用默认值时传 no_defaults=true。只建草稿，等待用户另行确认，不启动训练。', workspace_training)
+    registry.register('experiments.group_split_preview', GroupSplitPreview,
+                      '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
+    registry.register('experiments.explain_result', ExplainResult,
+                      '解读实验指标或关键波段。推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)

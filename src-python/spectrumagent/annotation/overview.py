@@ -14,7 +14,7 @@ from pydantic import Field
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from . import folders, material_check, references
+from . import folders, class_binding, image_class, references
 from .automatic import UNRESOLVED
 from .draft import Input
 from .engines.sam import unpacked
@@ -71,8 +71,6 @@ def _progress(db, cube, job, state, pending, current, checked, rounds):
     """Read-only triage. Never grants a prefill or publication ticket."""
     reason = ''
     risk = None
-    evidence = None
-    pairs = set()
     deferred = False
     if state == 'new' and current and current['status'] in ('skip', 'stale'):
         state = 'skipped' if current['status'] == 'skip' else 'stale'
@@ -80,52 +78,30 @@ def _progress(db, cube, job, state, pending, current, checked, rounds):
         expected = job.get('folder_check') or {}
         candidates = job['candidates']
         deferred = any(c['status']=='later' for c in candidates)
-        if expected.get('material_version'):
-            evidence = material_check.summary(candidates)
-            live = material_check.live(db, cube, job, expected, checked, current=current)
-            reason = material_check.evidence_issue(job) or ''
-            if live != expected:
-                reason = material_check.STALE
-            token = job['request'].get('reference_id')
-            if token and not reason:
-                if token not in rounds:
-                    try:
-                        rounds[token] = _round_targets(db, token)
-                    except (DataError, KeyError, TypeError, ValueError):
-                        rounds[token] = {}
-                if rounds[token].get(cube) != job['baseline']:
-                    reason = references.STALE
-            if reason and (pending or any(c.get('choice') in ('batch','folder') for c in candidates)):
-                state = 'stale'
-            elif evidence and pending:
-                risk = evidence['primary_status']
-                if risk == 'reviewed':
-                    risk = None
-                by_ref = {c['candidate_ref']:c for c in candidates}
-                for c in candidates:
-                    m = c.get('material')
-                    if not m or material_check.resolved(c, by_ref):
-                        continue
-                    if m['status'] == 'conflict':
-                        pairs.add((expected.get('name',''), m.get('detected_name','')))
-                    if not reason and m['status'] == risk and risk != 'verified':
-                        reason = m.get('reason','')
-                if risk == 'mixed':
-                    reason = '疑似多材质，请逐区处理'
-                elif evidence['review_required'] and not reason:
-                    reason = '核查范围不完整'
-                if any(c['status']=='split' and not material_check.resolved(c,by_ref) for c in candidates):
-                    reason = reason or '拆分子区域尚未全部核查'
-        elif expected or not job.get('generator_version'):
-            if state == 'pending':
-                state = 'legacy'
+        if not job.get('image_label_id'):
+            state, reason = 'legacy', '旧版轮次，请查看历史标注或重新准备'
+        elif expected.get('binding_version') and class_binding.live(
+                db, cube, job, expected, checked, current=current) != expected:
+            state, reason = 'stale', class_binding.STALE
+        elif (job.get('request') or {}).get('reference_id'):
+            token = job['request']['reference_id']
+            if token not in rounds:
+                try:
+                    rounds[token] = _round_targets(db, token)
+                except (DataError, KeyError, TypeError, ValueError):
+                    rounds[token] = {}
+            if rounds[token].get(cube) != job['baseline']:
+                state, reason = 'stale', references.STALE
+        if state == 'pending':
+            issue = next((c for c in candidates if c['status'] in UNRESOLVED and not c.get('batch_allowed')), None)
+            if issue:
+                risk, reason = 'segmentation', issue.get('reason') or '请核查轮廓'
         if state == 'pending' and not pending:
             state = 'whole'
     needs = state in ('pending','whole','empty','legacy','stale','draft')
-    priority = {'mixed':0, 'conflict':1, 'unverified':2, 'verified':5}.get(risk, 3 if needs else 9)
+    priority = 1 if risk else 3 if needs else 9
     return dict(status=state, risk=risk, needs_review=needs, deferred=deferred,
-                priority=priority + (10 if deferred else 0), reason=reason,
-                conflicts=sorted(pairs), material=evidence)
+                priority=priority + (10 if deferred else 0), reason=reason)
 
 
 def _preparing(db, project):
@@ -171,7 +147,12 @@ def _rows(db, ids, *, thumbnail_only=False, cache=None):
                EXISTS(SELECT 1 FROM sample_label s WHERE s.project_id=d.project_id
                       AND s.cube_id=d.id AND s.label_id=i.label_id),
                d.payload,d.raw,d.header_key,ss.signature,m.revision,bs.revision,
-               (SELECT e.batch_id FROM folder_expectation e WHERE e.cube_id=d.id ORDER BY e.rowid DESC LIMIT 1)
+               (SELECT e.batch_id FROM folder_expectation e WHERE e.cube_id=d.id ORDER BY e.rowid DESC LIMIT 1),
+               (SELECT COUNT(DISTINCT an.label_id)>1 OR COUNT(an.label_id)>COUNT(active.id)
+                FROM annotation an LEFT JOIN label active ON active.id=an.label_id
+                  AND active.project_id=d.project_id AND active.deleted_at IS NULL AND active.is_background=0
+                WHERE an.version_id=v.id AND an.pixel_count>0),
+               subject.id,subject.name,subject.color_hex
         FROM dataset_registry d
         LEFT JOIN dataset_source_signature ss ON ss.cube_id=d.id
         LEFT JOIN dataset_measurement m ON m.cube_id=d.id
@@ -188,11 +169,16 @@ def _rows(db, ids, *, thumbnail_only=False, cache=None):
         LEFT JOIN folder_batch b ON b.id=i.batch_id AND b.project_id=d.project_id
         LEFT JOIN label l ON l.id=i.label_id AND l.project_id=d.project_id
             AND l.deleted_at IS NULL AND l.is_background=0
+        LEFT JOIN label subject ON subject.project_id=d.project_id AND subject.deleted_at IS NULL
+            AND subject.is_background=0 AND subject.id=(
+                SELECT min(s.label_id) FROM sample_label s
+                WHERE s.project_id=d.project_id AND s.cube_id=d.id HAVING count(*)=1)
         WHERE d.project_id=? AND d.id IN (SELECT value FROM json_each(?))
         """, (project, json.dumps(ids)))
     for (cube, header, revision, version, confirmed, digest, ref, status, payload,
          mapped, live, same, mode, undone, name, color, batch, label, attached, matches,
-         registration, raw, header_key, signature, measurement, bands, expectation) in rows:
+         registration, raw, header_key, signature, measurement, bands, expectation, read_only,
+         sample_id, sample_name, sample_color) in rows:
         available, availability_reason, source_stamp, _ = DatasetRegistry.source_status(
             registration, raw, cache.setdefault('sources', {}), header_key)
         header = header if isinstance(header, str) else ''
@@ -202,15 +188,30 @@ def _rows(db, ids, *, thumbnail_only=False, cache=None):
         dirty = revision > 0 and not saved
         job = unpacked(payload) | dict(status=status, job_ref=ref) if ref else None
         state, pending = _status(job, revision, saved, dirty)
-        current = material_check.mapping(db, cube, checked)
+        current = class_binding.mapping(db, cube, checked)
         progress = _progress(db, cube, job, state, pending, current, checked, rounds)
         linked = (name and mode and live and not undone and header == mapped and matches)
         mixed = (attached > 1 or any(folders.kind(part) == '混合目录' for part in Path(header).parent.parts)
                  or (mode in ('prefill', folders.SPECTRAL) and not same))
         folder = dict(id=label, name=name, color=color) if linked and not mixed else None
-        if current and current.get('label_id'):
+        # Use the actual image class for the gallery and the agent's class
+        # filter. A manual save may have superseded an old folder mapping.
+        draft = image_class.inspect(db, cube) if dirty and not read_only else None
+        target_id = (job or {}).get('image_label_id') or (draft or {}).get('label_id')
+        if read_only or (draft and draft['read_only']):
+            state, pending, folder = 'read_only', 0, None
+            progress.update(status=state, needs_review=False, risk=None, deferred=False,
+                            reason=image_class.READ_ONLY, priority=9)
+        elif target_id:
+            target = db.execute('SELECT id,name,color_hex FROM label WHERE project_id=? AND id=? '
+                                'AND deleted_at IS NULL AND is_background=0', (project, target_id)).fetchone()
+            if target:
+                folder = dict(id=target[0], name=target[1], color=target[2])
+        elif sample_id:
+            folder = dict(id=sample_id, name=sample_name, color=sample_color)
+        elif current and current.get('label_id'):
             folder = dict(id=current['label_id'], name=current['name'], color='#64748b')
-        # Refreshes can replace recommendations without changing the job ref.
+        # Refreshes can replace masks without changing the job ref.
         stamp = sha256(payload or b'')
         spectral = bool(pending and (job.get('request', {}).get('reference_id') or job.get('folder_check')))
         if current:
@@ -253,12 +254,8 @@ def _rows(db, ids, *, thumbnail_only=False, cache=None):
         # The transient queue state is independent of the thumbnail cache key.
         queued = preparing.get(cube)
         if queued and (state == 'new' or queued=='processing' and state in ('empty','pending','failed','canceled')):
-            summary.update(status=queued, risk=None, needs_review=False, priority=9, conflicts=[],
-                           reason='', deferred=False, material=None)
-        evidence = summary.get('material') or {}
-        summary['incomplete'] = bool(evidence.get('incomplete') and evidence.get('review_required'))
-        if not summary['material']:
-            summary.pop('material')
+            summary.update(status=queued, risk=None, needs_review=False, priority=9,
+                           reason='', deferred=False)
         yield summary, job
 
 
@@ -300,7 +297,7 @@ def thumbnail(service, identifier):
                 'SELECT id,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL',
                 (projects.current(db),))}
         shape = auto.registry.get(cube)[0].shape[:2]
-        # Read the live suggestions under the same lock as the candidate masks.
+        # Read the image class under the same lock as the candidate masks.
         view = auto._describe(cube, job) if row['pending'] else None
     if view and (view['current_revision'] != row['revision']
                  or auto.sam.superpixels.source_identity(cube)[0] != job['baseline']):
@@ -340,7 +337,7 @@ def region_legend(shape, document, job, view, labels, rgba=None):
         displayed = {c['candidate_ref']: c for c in view['candidates']}
         for candidate in job['candidates']:
             item = displayed[candidate['candidate_ref']]
-            if item['status'] in UNRESOLVED and not item.get('angle_skipped'):
+            if item['status'] in UNRESOLVED:
                 pending += 1
                 entry = labels.get(item.get('draft_label_id'), neutral)
                 if rgba is None:

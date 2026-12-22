@@ -27,8 +27,8 @@ def source(tmp_path, count=2):
                         ext='.dat', metadata={'wavelength': [1000, 1010, 1020, 1030, 1040, 1050], 'wavelength units': 'nm'})
         doc = dict(source_hdr=str(header), imagePath=header.with_suffix('.png').name,
                    imageHeight=8, imageWidth=8, shapes=[
-                       dict(label='pe', shape_type='rectangle', points=[[0, 0], [2, 7]]),
-                       dict(label='pet', shape_type='polygon', points=[[4, 0], [7, 0], [7, 7], [4, 7]]),
+                       dict(label=('pe','pet','pet','pe')[i%4], shape_type='rectangle', points=[[0, 0], [2, 7]]),
+                       dict(label=('pe','pet','pet','pe')[i%4], shape_type='polygon', points=[[4, 0], [7, 0], [7, 7], [4, 7]]),
                    ])
         (annotations / f'plastic{i}.json').write_text(json.dumps(doc), 'utf-8')
     return images, annotations
@@ -308,6 +308,20 @@ def test_training_prerequisite_keeps_failed_intake_out_of_reply(application, tmp
     assert intake.read(sid) == failed_card
 
 
+def test_multiclass_roi_is_rejected_before_import(application, tmp_path):
+    images, annotations = source(tmp_path, 1)
+    path = annotations/'plastic0.json'
+    doc = json.loads(path.read_text('utf-8'))
+    doc['shapes'][1]['label'] = 'pet'
+    path.write_text(json.dumps(doc),'utf-8')
+    sid, send = session(application)
+    send(f'导入带标注的数据，原图 "{images}"')
+    reply, _ = send(f'标注位置为 "{annotations}"')
+    assert not reply['data_intake']['paired_count']
+    assert '同一类别' in str(application.state.agent_tools.data_intake.read(sid)['issues'])
+    assert application.state.dataset_registry.catalog()['total'] == 0
+
+
 def test_external_annotations_reach_preprocessing_without_superpixels(application, tmp_path, monkeypatch):
     images, annotations = source(tmp_path)
     sid, send = session(application)
@@ -380,7 +394,8 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     reply, _ = send(f'使用已配对标注 {intake}')
     assert reply['data_intake']['ready_count'] == 1
     reply, _ = send(f'配置预处理与训练 {intake}')
-    assert '2 张' in reply['content'] and '未纳入' in reply['content']
+    assert '至少' in reply['content'] and '类别' in reply['content']
+    assert card['missing_count'] == 2
     assert sorted(r['workflow_status'] for r in application.state.dataset_registry.catalog()['datasets']) == ['need_annotation', 'need_annotation', 'need_preprocess']
     # A single JSON can be attached to one explicitly selected image.
     _, other = session(application)

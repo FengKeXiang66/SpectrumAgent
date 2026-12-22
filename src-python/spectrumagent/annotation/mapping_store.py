@@ -369,6 +369,10 @@ def _request(store, request, guard, check, renew):
                 raise stale()
             if (stats['corrections'] or previous.review) and not request.confirm_changes:
                 raise DataError('MAPPING_REVIEW','请先确认对已有人工设置的更改')
+            if guard and guard(db,scope.state)!=previous.selection:
+                raise stale()
+            if current_preview(*slot) is not previous:
+                raise stale()
             receipt = _commit(db,scope,batch,key,config,rows,stats)
             _latest_preview.pop(slot, None)
             return receipt

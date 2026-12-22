@@ -10,7 +10,6 @@ from spectrumagent import projects
 from spectrumagent.data import DataError
 from spectrumagent.exports import snapshots
 from . import references as refs, standards
-from .auto_model import AnnotationModel, joint_signature
 from .automatic import AutoStart, GENERATOR_VERSION
 from .draft import Input
 from .preparation import UUIDText
@@ -76,7 +75,7 @@ def review_effort(auto, cube, op, doc):
 def inspect(auto, db, cube, usage):
     projects.require(db, 'cube', cube)
     auto.check_size(cube)
-    ds, _ = auto.registry.readable(cube)
+    ds, _ = auto.registry.readable(cube, db=db)
     if cube not in refs.confirmed_cube_ids(db):
         # A no-target review is deliberately never an empty published annotation.
         job = latest(db, cube)
@@ -242,11 +241,11 @@ def historical_limitations(basis):
 def plan(auto, scope):
     ids = [t.cube for t in scope.targets]
     search = scope.search
-    if (len(set(ids)) != len(ids) or search.reference_id or search.resegment or search.revision
-            or (not search.model_id and search.class_mapping)):
+    if len(set(ids)) != len(ids) or search.reference_id or search.resegment or search.revision or search.image_label_id:
         fail('评估需要独立的图片范围及分割设置')
     methods = {}
     with auto.sessions._lock, snapshots.publication_lock(), connect_database(auto.paths.database) as db:
+        db.execute('BEGIN')
         project = projects.current(db)
         usage = refs.permissions(db, project)
         images = [inspect(auto, db, c, usage)[0] for c in ids]
@@ -292,23 +291,12 @@ def plan(auto, scope):
                                       groups=refs.group_counts(examples), digest=refs.digest(library))
         elif scope.standard_id:
             fail('外部库需要从评估范围外选择已授权的本机参考样品')
-        if search.model_id:
-            if not set(search.class_mapping.values()) <= labels.keys():
-                fail('模型映射含背景或失效类别')
-            model = AnnotationModel(auto.archive, search.model_id, auto.labels(ids[0]), search.class_mapping)
-            meta = model.metadata
-            methods['archive'] = dict(name=meta['name'], sha256=meta['sha256'],
-                signature=joint_signature(db, search.model_id, search.class_mapping, meta),
-                labels=sorted(set(search.class_mapping.values())), neighborhood=meta['neighborhood'],
-                limitation='无法证明归档训练实物与本批独立，仅供诊断，不作为独立精度')
         for info in images:
-            ds, _ = auto.registry.readable(info['cube']) if library else auto.registry.get(info['cube'])
+            ds, _ = auto.registry.readable(info['cube'], db=db) if library else auto.registry.get(info['cube'])
             if max(search.view.bands) >= ds.shape[2]:
                 fail(ds.name+' 的 RGB 波段超出范围')
             if library:
                 refs.check_axis(ds, library['axis'])
-            if search.model_id:
-                model.prepare(ds)
         record = dict(project=project, scope=scope.model_dump(mode='json'), images=images,
                       groups=refs.group_counts([r for im in images for r in im['regions']]),
                       labels=labels, methods=methods, grouping_digest=held, group_missing=missing,

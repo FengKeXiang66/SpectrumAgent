@@ -17,10 +17,22 @@ pub enum UiAction {
     IntakeCancel { intake_id: String },
     IntakeSelectMode { intake_id: String, mode: IntakeMode },
     IntakeCreateLabels { intake_id: String, names: Vec<String> },
-    ExperimentCancel {},
-    ExperimentResume {},
-    StudyCancel {},
-    InferenceCancel {},
+    ExperimentCancel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    ExperimentResume {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    StudyCancel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        study_preview_id: Option<String>,
+    },
+    InferenceCancel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
     ExperimentConfirm {
         #[serde(skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
@@ -361,8 +373,10 @@ impl UiAction {
                 boundary(candidate_id.is_none_or(|id| (1..=MAX_SAFE_INTEGER).contains(&id)))
             }
             Self::InferenceProbe { revision, .. } => rev(revision.unwrap_or_default()),
-            Self::ExperimentCancel {} | Self::ExperimentResume {} | Self::StudyCancel {}
-            | Self::InferenceCancel {} | Self::InferenceViewLatest {} => Ok(()),
+            Self::ExperimentCancel { revision } | Self::ExperimentResume { revision }
+            | Self::InferenceCancel { revision } => rev(revision.unwrap_or_default()),
+            Self::StudyCancel { study_preview_id } => optional_id(study_preview_id.as_deref()),
+            Self::InferenceViewLatest {} => Ok(()),
             Self::InferenceRestart { revision, token } => {
                 rev(*revision)?;
                 optional_id(token.as_deref())

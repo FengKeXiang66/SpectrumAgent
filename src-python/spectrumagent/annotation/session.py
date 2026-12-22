@@ -22,6 +22,7 @@ from backend.database import connect_database
 from spectrumagent.data import DataError
 from .engines.superpixels import ReadableRows, row_blocks
 from .labels import AssignSamples, LabelStore, invalid, now
+from . import image_class
 from .draft import DraftStore, remap_document, conflict, folder_suffix
 from .raster import encode_rle, rasterize, rasterize_with_conflicts_v1
 from .segmentation_resources import managed
@@ -144,6 +145,7 @@ class WorkingState:
     gestures: dict = field(default_factory=dict)
     # Pure manual history is session-local. L2 has its own transactional log.
     undo_stack: deque = field(default_factory=lambda: deque(maxlen=UNDO_DEPTH))
+    class_change: tuple | None = None
     document_json: str | None = None
     revision: int = 0
     segmentation_content_hash: str | None = None
@@ -155,7 +157,7 @@ class WorkingState:
 
     def remember_edit(self, before):
         if not self.review_active:
-            self.undo_stack.append(before)
+            self.undo_stack.append((*before, self.class_change))
 
 
 class SessionStore:
@@ -195,6 +197,23 @@ class SessionStore:
             labels = tuple(self.drafts._labels(db, cube_id))
             stored = db.execute("SELECT revision,document_json FROM annotation_draft WHERE cube_id=?",
                                 (cube_id,)).fetchone()
+            doc = json.loads(stored[1]) if stored else None
+            legacy = image_class.inspect(db, cube_id, doc)['read_only']
+            if legacy:
+                # Never remap or persist a historical document when opening an image.
+                if not doc:
+                    version = db.execute('SELECT id FROM annotation_version WHERE cube_id=? ORDER BY version_no DESC LIMIT 1',
+                                         (cube_id,)).fetchone()
+                    doc = self.read_version(version[0])['document'] if version else None
+                if not doc:
+                    raise AnnotationConflict(image_class.READ_ONLY)
+                ids = {row[1]: row[0] for row in labels}
+                palette = tuple((ids.get(c['code'], c['code']), c['code'], c['name'], c['color']) for c in doc['classes'])
+                return WorkingState(rasterize(doc, dataset.shape[:2]), tuple(v[0] for v in palette),
+                                    palette=palette, revision=stored[0] if stored else 0,
+                                    document_json=json.dumps(doc, ensure_ascii=False))
+            pending_class = db.execute('SELECT label_id,previous FROM annotation_class_change WHERE cube_id=?',
+                                       (cube_id,)).fetchone()
             review_active = bool(db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='annotation_auto_job'").fetchone()
                 and db.execute('SELECT 1 FROM annotation_auto_job WHERE cube_id=? LIMIT 1',
@@ -210,6 +229,7 @@ class SessionStore:
                 and stored and stored == (state.revision, state.document_json)
                 and os.environ.get('SPECTRUMAGENT_RASTER_CACHE') != '0'):
             state.review_active = review_active
+            state.class_change = pending_class
             return state
         if state is None:
             dataset, _ = self.registry.readable(cube_id, raw=False)
@@ -232,10 +252,10 @@ class SessionStore:
                 return result
             # Prepare both halves before writing; CAS failures change neither.
             undo = deque(maxlen=UNDO_DEPTH)
-            for doc, old in state.undo_stack:
+            for doc, old, change in state.undo_stack:
                 try:
                     undo.append((json.dumps(remap_document(json.loads(doc), labels, state.label_ids)),
-                                 remap(old) if old is not None else None))
+                                 remap(old) if old is not None else None, change))
                 except DataError as error:
                     if error.code != 'LABEL_REMOVED':
                         raise
@@ -275,6 +295,7 @@ class SessionStore:
         state.palette = labels
         state.revision = row["revision"] if row else 0
         state.undo_stack = undo
+        state.class_change = pending_class
         state.review_active = review_active
         state.label_ids = ids
         self._states[cube_id] = state
@@ -331,7 +352,7 @@ class SessionStore:
 
     @managed(required=False, restore=False)
     def edit(self, cube_id, mask, *, action, label_id=None, geometry=None, source=None, confidence=None,
-             provenance=None, expected_revision=None, before_write=None):
+             provenance=None, expected_revision=None, before_write=None, return_snapshot=True):
         """Apply an explicit human selection; no automatic label assignment."""
         with self._lock:
             state = self._state(cube_id, pending_revision=expected_revision)
@@ -371,22 +392,46 @@ class SessionStore:
                 # Consume explicitly selected candidates; generation belongs to 10.3.5.
                 state.candidates[:] = [candidate for candidate in state.candidates
                                       if candidate.get("method") == "sam" or not np.all(mask[np.isin(state.segments, candidate["superpixels"])])]
-            return self.working(cube_id)
+            if return_snapshot:
+                return self.working(cube_id)
 
     @managed(required=False, restore=False)
-    def undo(self, cube_id):
+    def reclassify(self, cube_id, revision, label_id, previous, *, return_snapshot=True):
+        from .review import reclassify
+        with self._lock:
+            state = self._state(cube_id, pending_revision=revision)
+            reclassify(self, str(cube_id), state, str(label_id), previous)
+            if return_snapshot:
+                return self.working(cube_id)
+
+    @managed(required=False, restore=False)
+    def undo(self, cube_id, *, return_snapshot=True):
         with self._lock:
             state = self._state(cube_id)
             from .review import undo_review
             if undo_review(self, cube_id, state):
-                return self.working(cube_id)
+                return self.working(cube_id) if return_snapshot else None
             if not state.undo_stack:
                 raise AnnotationConflict("撤销栈为空")
-            document, label_map = state.undo_stack[-1]
-            self.drafts.replace(cube_id, json.loads(document), state.revision)
+            document, label_map, change = state.undo_stack[-1]
+            def restore(db, doc, _revision):
+                # An empty draft can still have a staged whole-image class.
+                # Restore the original approval only for the same sample links.
+                if change:
+                    label, previous = change
+                    if image_class.samples(db, cube_id) != json.loads(previous):
+                        raise AnnotationConflict("样品关联已改变，请刷新后核对图片类别")
+                    image_class.check_target(db, cube_id, label)
+                    db.execute('INSERT OR REPLACE INTO annotation_class_change VALUES (?,?,?)',
+                               (cube_id, label, previous))
+                else:
+                    image_class.restore_change(db, str(cube_id), None)
+            self.drafts._change_checked(cube_id, state.revision, lambda *_: (json.loads(document), {}),
+                                        on_write=restore, whole=True)
             state.undo_stack.pop()
             if label_map is not None:state.label_map = label_map.copy()
-            return self.working(cube_id)
+            if return_snapshot:
+                return self.working(cube_id)
 
     @managed(required=False, restore=False)
     def validate(self, cube_id, *, threshold=None):
@@ -429,6 +474,7 @@ class SessionStore:
                     if ticket is not None:
                         state = confirmation.publication_state(db, cube_id, state)
                     reviewed = confirmation.validate_write(db, self, cube_id, state, ticket)
+                image_class.validate_save(db, cube_id, state, reviewed)
                 latest = db.execute("SELECT id,version_no,created_at FROM annotation_version "
                                     "WHERE cube_id=? ORDER BY version_no DESC LIMIT 1", (cube_id,)).fetchone()
                 latest_ref = db.execute("SELECT snapshot_ref FROM annotation_version WHERE id=?", (latest[0],)).fetchone()[0] if latest else None
@@ -485,6 +531,12 @@ class SessionStore:
             plan.operation = ticket[0] if ticket else None
             try:
                 plan.stage(state, aggregates)
+                from spectrumagent.provenance import Sources, Use, ref, digest
+                from spectrumagent.preprocess.recipes import annotation_identity
+                document_hash = digest(json.loads(state.document_json))
+                raster_hash = annotation_identity(state.label_map, {str(i): key for i, key in enumerate(state.label_ids)})
+                files = {name: item[-1] for name, item in plan.staged[0][-1].items()
+                         if isinstance(item[-1], str)}
                 transaction_started = perf_counter()
                 with connect_database(self.database) as db:
                     db.execute("BEGIN IMMEDIATE")
@@ -496,6 +548,7 @@ class SessionStore:
                             raise AnnotationConflict('保存期间自动标注已改变，请重新核对')
                     else:
                         job = confirmation.validate_write(db, self, cube_id, state, ticket, binding)
+                    target = image_class.validate_save(db, cube_id, state, job)
                     current = db.execute("SELECT id,version_no,created_at FROM annotation_version "
                                          "WHERE cube_id=? ORDER BY version_no DESC LIMIT 1", (cube_id,)).fetchone()
                     if current != latest:
@@ -522,11 +575,17 @@ class SessionStore:
                     db.executemany("INSERT INTO sample_spectrum "
                                    "(id,cube_id,version_id,label_id,sample_code,n_pixels,mean_ref,std_ref,created_at) "
                                    "VALUES (?,?,?,?,?,?,?,?,?)", spectrum_rows)
-                    from hashlib import sha256
-                    document=json.dumps(json.loads(state.document_json),ensure_ascii=False,sort_keys=True,separators=(',',':'))
                     db.execute('INSERT INTO annotation_confirmation_state VALUES (?,?,?,?) ON CONFLICT(cube_id) DO UPDATE SET '
                                'annotation_version_id=excluded.annotation_version_id,draft_revision=excluded.draft_revision,document_sha256=excluded.document_sha256',
-                               (cube_id,version_id,state.revision,sha256(document.encode()).hexdigest()))
+                               (cube_id,version_id,state.revision,document_hash))
+                    book = Sources(db, project)
+                    draft = book.record(ref('annotation_draft', cube_id, f'{state.revision}:{document_hash}'),
+                                        dict(revision=state.revision, document_sha256=document_hash))
+                    book.record(ref('annotation', version_id, uuid4()),
+                                dict(cube_id=cube_id, saved_at=timestamp, document_sha256=document_hash,
+                                     raster_index_sha256=raster_hash, files_sha256=files),
+                                [Use('confirmed_draft', draft)], live=True)
+                    image_class.sync(db, cube_id, project, target)
                     result = dict(id=version_id, cube_id=cube_id, version_no=version_no,
                                   snapshot_ref=relative, created_at=created, note=note, quality=quality,
                                   elapsed_seconds=perf_counter()-started,
@@ -564,6 +623,8 @@ class SessionStore:
         with self._lock:
             from .review import latest
             with connect_database(self.database) as db:
+                image_class.require_editable(db, cube_id)
+                image_class.document_target(db, cube_id, document)
                 if latest(db, cube_id):
                     raise AnnotationConflict("存在自动核查任务，请先在标注工作台处理")
             old = self.drafts.get(cube_id)
@@ -673,6 +734,7 @@ class SessionStore:
                 row = db.execute("SELECT project_id FROM dataset_registry WHERE id=?", (cube_id,)).fetchone()
                 if row is None or row[0] != project_id:
                     raise invalid("cube_ids", "样品不存在或不属于本项目")
+                image_class.verify_association(db, cube_id, str(label_id))
                 inserted = db.execute("INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) VALUES (?,?,?,?,?)",
                                       (project_id, cube_id, str(label_id), source, now())).rowcount
                 counts["assigned" if inserted else "skipped"] += 1

@@ -12,13 +12,14 @@ from threading import RLock
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
 from spectrumagent.agent.authorization import source_baseline
-from .automatic import AutoStart
+from spectrumagent.display.falsecolor import select_feature_bands
+from .automatic import AutoStart, StoredAutoStart
 from . import schemes
 from .draft import Input
 from .engines.sam import packed, unpacked
@@ -31,11 +32,11 @@ UUIDText = Annotated[str, Field(pattern=r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[
 
 class PrepareStart(Input):
     mode: Literal['folder_spectral', 'expected'] | None = None
-    material_check: Literal['off', 'check', 'independent'] | None = None
     request_id: UUIDText
     cube_ids: Annotated[list[UUIDText], Field(min_length=1, max_length=1000)]
     method: Literal['superpixels', 'sam']
     sam: AutoStart | None = None
+    auto_bands: StrictBool = False
     folder_batch: Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')] | None = None
     single_object: bool = False
     inner_dark: bool = False
@@ -122,26 +123,8 @@ class Preparation:
             (job['job_ref'],job['project_id'],job['request_id'],job['status'],packed(job),owner,source_request,self._progress(job)))
 
     def _owned(self, db, owner, reference=None, request_id=None, source_request=None):
-        query = '''SELECT ref,status,progress FROM annotation_preparation
-                   WHERE project_id=? AND owner_session=? AND owner_session IS NOT NULL'''
-        params = [projects.current(db),owner]
-        if reference:
-            query += ' AND ref=?'
-            params.append(reference)
-        if request_id:
-            query += ' AND request_id=?'
-            params.append(request_id)
-        if source_request:
-            query += ' AND source_request=?'
-            params.append(source_request)
-        row = db.execute(query+' ORDER BY rowid DESC LIMIT 1',params).fetchone()
-        if not row:
-            return None
-        progress = json.loads(row[2])
-        progress.update(job_ref=row[0],status=row[1])
-        if row[1] not in ACTIVE:
-            progress['untouched'] = progress['pending']
-        return progress
+        from .progress import owned_progress_in
+        return owned_progress_in(db, owner, reference, request_id, source_request)
 
     @staticmethod
     def _public(job):
@@ -151,8 +134,8 @@ class Preparation:
             'project_id', 'request', 'request_id', 'joint_signature','declaration','execute_ids')}
         if job['request'].get('inner_dark'):
             result['inner_dark'] = True
-        private = ('source_hash', 'source_stamp', 'attempt_ref', 'ready_binding', 'scheme_input', 'material_input',
-                   'admission','attempt_guard','attempt_job_ref','attempt_state','view')
+        private = ('source_hash', 'source_stamp', 'attempt_ref', 'ready_binding', 'scheme_input', 'binding_input',
+                   'admission','attempt_guard','attempt_job_ref','attempt_state','view','retry_empty')
         result['items'] = [{k: v for k, v in row.items() if k not in private} for row in result['items']]
         result['ready_count'] = sum(r['status'] == 'ready' for r in job['items'])
         result['failed_count'] = sum(r['status'] == 'failed' for r in job['items'])
@@ -187,35 +170,38 @@ class Preparation:
             raise DataError('INVALID_REQUEST', '准备范围不能包含重复图片')
         if (request.method == 'sam') != (request.sam is not None):
             raise DataError('INVALID_REQUEST', 'SAM 准备需要生成设置，超像素准备无需 SAM 设置')
-        for identifier in ids:
-            self.registry.get(identifier)  # All members must belong to the bound project.
+        if request.auto_bands and not request.sam:
+            raise DataError('INVALID_REQUEST', '仅 SAM 自动标注支持自动伪彩')
         if request.inner_dark and not request.single_object:
             raise DataError('INVALID_REQUEST', '亮环内暗区识别需要启用单目标目录赋类')
         if request.scheme is not None and (request.inner_dark or not request.sam or request.sam.resegment):
             raise DataError('SCHEME_INVALID', '请在自动标注中选用一种方案，不能与旧选区开关或重新分割同时使用')
         mapped = request.mode == 'expected'
-        if request.material_check and not request.mode:
-            raise DataError('INVALID_REQUEST', '材质核对需要预期映射或目录光谱模式')
         if request.single_object and not (mapped or request.folder_batch):
             raise DataError('INVALID_REQUEST', '单目标目录赋类需要已确认的目录关联')
         if request.mode:
             if (mapped == bool(request.folder_batch) or not request.sam
-                    or request.sam.model_id or request.sam.class_mapping or request.sam.resegment):
-                raise DataError('INVALID_REQUEST', '文件夹光谱模式需要目录批次，不支持联合模型或重新分割')
-        elif request.folder_batch and (not request.sam or request.sam.reference_id or request.sam.model_id
+                    or request.sam.image_label_id or request.sam.resegment):
+                raise DataError('INVALID_REQUEST', '文件夹光谱模式需要目录批次，请使用已确认的目录关联')
+        elif request.folder_batch and (not request.sam or request.sam.reference_id or request.sam.image_label_id
                                      or request.sam.resegment):
             raise DataError('INVALID_REQUEST', '目录预填只能生成或复用普通候选')
         body = request.model_dump(mode='json')
-        if request.material_check is None:
-            body.pop('material_check')
+        if not request.auto_bands:
+            body.pop('auto_bands')
         plan = None
         if request.sam:
             source = schemes.source_for(request.sam, folder=bool(request.folder_batch), combined=bool(request.mode))
             plan = (schemes.freeze(request.scheme, source) if request.scheme is not None else
                     schemes.preset(source) if request.inner_dark else schemes.template(source))
         purify = schemes.purification(plan)
-        if request.mode and not purify and not request.sam.reference_id and not mapped and not request.material_check:
-            raise DataError('INVALID_REQUEST', '旧版组合模式需要项目参考轮次')
+        for identifier in ids:
+            dataset, _ = self.registry.get(identifier)  # All members must belong to the bound project.
+            if request.sam and not request.auto_bands and not admission and not schemes.uses_index(plan):
+                if max(request.sam.view.bands) >= dataset.shape[2]:
+                    raise DataError('INVALID_BANDS', f'{dataset.name} 只有 {dataset.shape[2]} 个波段，请切换自动伪彩或调整手动波段')
+        if request.sam and request.sam.reference_id and not purify:
+            raise DataError('REFERENCE_SCOPE', '仅光谱提纯可使用项目参考样本')
         if purify and purify['source'] == 'brush' and ids != [purify['cube_id']]:
             raise DataError('SCHEME_INVALID', '目标笔画仅适用于绘制笔画的当前图片')
         # Preserve idempotency of pre-scheme clients and receipts. Even implicit
@@ -237,14 +223,18 @@ class Preparation:
                                (project, str(request.request_id))).fetchone()
             if prior:
                 old = unpacked(prior[0])
-                if old['request'] != body or prior[1] != (admission or {}).get('owner'):
+                if (old['request'] != body or old.get('retry_of') or prior[1] != (admission or {}).get('owner')
+                        or admission and (old.get('declaration') != admission.get('declaration')
+                            or old.get('operation') != admission['operation']
+                            or {r['cube_id']:r.get('admission') for r in old['items']} != admission['members'])):
                     raise DataError('IDEMPOTENCY_CONFLICT', '请求编号已用于另一准备范围或方法')
                 return self._public(self._load(project, old['job_ref']))
             if db.execute("SELECT 1 FROM annotation_preparation WHERE status IN ('queued','running','canceling') LIMIT 1").fetchone():
                 raise DataError('PREPARATION_BUSY', '已有准备任务，请等待完成或停止后再开始')
             db.execute('BEGIN')
             library = None
-            material_inputs = {}
+            binding_inputs = {}
+            retry_targets = set()
             if request.sam and request.sam.reference_id:
                 from .references import check_band_versions, load
                 library = load(db, request.sam.reference_id)
@@ -253,13 +243,19 @@ class Preparation:
                     raise DataError('REFERENCE_SCOPE','目标范围已变化，请重新预览')
             if request.mode:
                 from . import folders, references
-                from . import material_check
-                material_inputs = material_check.scope(db, ids, request.mode, request.folder_batch,
-                                                       library, purify, request.material_check)
+                from . import class_binding
+                binding_inputs = class_binding.scope(db, ids, request.mode, request.folder_batch,
+                                                       library, purify)
+                # An empty search has no contours to reuse. Only a new, explicitly
+                # selected folder run without a reference round can search again.
+                allow_empty = request.mode == folders.SPECTRAL and not admission and not library
                 for identifier in ids:
                     if library:
                         references.check_start(db, identifier, library, request.sam.reference_id, None)
-                    if not references.quick_target(self.automatic, db, identifier):
+                    state = references.quick_state(self.automatic, db, identifier)
+                    if allow_empty and state == 'retry':
+                        retry_targets.add(identifier)
+                    elif state not in ('new', 'pending'):
                         raise DataError('REFERENCE_SCOPE', '范围内已有草稿、核查记录或不可复用的轮廓，请重新选择剩余图片')
             elif request.folder_batch:
                 members = {row[0] for row in db.execute('''SELECT i.cube_id FROM folder_item i
@@ -269,22 +265,38 @@ class Preparation:
                 if members != set(ids):
                     raise DataError('FOLDER_STALE', '目录批次或图片范围已变化，请重新核对')
             if request.method == 'sam' and not mapped:
-                from . import material_check
+                from . import class_binding
                 checked = {}
                 for identifier in ids:
-                    item = material_check.mapping(db, identifier, checked)
-                    if item and not material_check.available(item):
+                    item = class_binding.mapping(db, identifier, checked)
+                    if item and not class_binding.available(item):
                         raise DataError('FOLDER_STALE', '范围内有已跳过或失效的映射，请刷新处理范围')
+            targets = {}
+            if request.sam:
+                from . import image_class
+                for identifier in ids:
+                    expected = (binding_inputs.get(identifier, {}).get('mapping') or {}) if mapped else None
+                    if mapped and not expected.get('label_id'):
+                        raise DataError('IMAGE_CLASS_REQUIRED', '范围内存在没有唯一类别的图片，请先排除或补充指定')
+                    if request.folder_batch:
+                        linked = db.execute('SELECT label_id FROM folder_item WHERE cube_id=? AND batch_id=? AND live=1',
+                                            (identifier, request.folder_batch)).fetchone()
+                        if not linked:
+                            raise DataError('FOLDER_STALE', '图片目录关联已失效')
+                        expected = {'label_id': linked[0]}
+                    targets[identifier] = image_class.target_for_start(
+                        db, identifier, request.sam.image_label_id, expected, resegment=request.sam.resegment)
             names = self.registry.display_names()
             items = [{'cube_id': identifier, 'display_name': names.get(identifier, '样品'), 'status': 'pending',
                       'source_stamp': [list(s) for s in source_baseline(self.registry, identifier)],
                       'source_hash': None, 'error': None,
-                      **({'material_input':material_inputs[identifier]} if material_inputs else {})}
+                      **({'image_label_id': targets[identifier]} if targets else {}),
+                      **({'retry_empty': True} if identifier in retry_targets else {}),
+                      **({'binding_input':binding_inputs[identifier]} if binding_inputs else {})}
                      for identifier in ids]
             job = {'job_ref': 'p-'+uuid4().hex, 'project_id': project, 'request_id': str(request.request_id),
                    'request': body, 'method': request.method, 'status': 'queued', 'items': items,
                    'current_cube_id': None, 'current_auto_ref': None, 'created_at': now(), 'error': None}
-            job['model_hash'] = None
             if plan:
                 job['scheme'] = plan
                 if schemes.uses_index(plan) or purify:
@@ -297,35 +309,32 @@ class Preparation:
                         row['scheme_input'] = schemes.bind(db, member, ds, None, plan, bool(library))
             if request.mode:
                 job.update(mode=request.mode, folder_batch=request.folder_batch)
-                job['material_version'] = material_check.VERSION
+                job['binding_version'] = class_binding.VERSION
             # Quick preparation freezes directly. Keep the same warnings visible
             # in its receipt, including after a restart or a retry.
-            if request.mode and library:
-                material = references.material_library(library)
-                job['reference_summary'] = dict(count=len(material['examples']), skipped=library['skipped'],
-                                                reason=material['params']['reason'])
-            elif library and 'skipped' in library and (library['skipped'] or library['params']['reason']):
+            if library and 'skipped' in library and (library['skipped'] or library['params']['reason']):
                 job['reference_summary'] = dict(count=len(library['examples']), skipped=library['skipped'],
                                                 reason=('光谱对照不足，单目标按目录赋类，光谱仅辅助核对。'
                                                         if request.single_object and library['params']['reason']
                                                         else library['params']['reason']))
-            if request.sam and request.sam.model_id:
-                meta = self.automatic.archive.model_metadata(request.sam.model_id)
-                job['model_hash'] = meta['sha256']
-                if request.sam.reference_id:
-                    from .auto_model import joint_signature
-                    job['joint_signature'] = joint_signature(db, request.sam.model_id, request.sam.class_mapping, meta)
             if admission:
-                if not guard or list(admission['members'])!=ids:
+                from .automatic_preflight import fingerprint
+                if not guard or not admission.get('owner') or list(admission['members'])!=ids:
                     raise DataError('INVALID_REQUEST','实际执行成员与预览不一致')
+                if request.sam.reference_id and not admission.get('declaration'):
+                    raise DataError('REFERENCE_INVALID','请先确认实物独立性')
                 guard(db)
+                checked = {}
                 job.update(operation=admission['operation'],protected_count=admission['protected'],description=admission['description'],
                            declaration=admission.get('declaration'),execute_ids=ids)
                 for row in items:
                     snapshot = admission['members'][row['cube_id']]
                     if snapshot['stamp']!=row['source_stamp']:
                         raise DataError('SOURCE_CHANGED','来源在提交前发生变化，请重新预览')
+                    if fingerprint(db,row['cube_id'],checked)!=snapshot['proof']:
+                        raise DataError('AUTO_RISK','标注、映射或参考信息已更改，请重新预览')
                     row.update(admission=snapshot,source_hash=snapshot['hash'],view=snapshot['view'])
+                guard(db)
             self._insert(db,job,(admission or {}).get('owner'),(admission or {}).get('source_request'))
         self._submit(project, job['job_ref'])
         return self._public(job)
@@ -395,8 +404,6 @@ class Preparation:
             if (ref != expected or batch.get('job_ref') != ref or batch.get('project_id') != project
                     or batch.get('request_id') != request_id or batch.get('method') != 'sam'
                     or batch.get('request') != request or batch.get('scheme') != job.get('scheme')
-                    or batch.get('model_hash') != job.get('model_hash')
-                    or batch.get('joint_signature') != job.get('joint_signature')
                     or [r.get('cube_id') for r in batch['items']] != ids):
                 invalid()
             expected = batch.get('retry_of')
@@ -420,8 +427,9 @@ class Preparation:
                 if newer is None:
                     continue
                 child = newer['items'][i]
-                if (child.get('admission') != row.get('admission') or child.get('view')!=row.get('view')
-                        or child.get('material_input') != row.get('material_input')
+                if (child.get('image_label_id') != row.get('image_label_id')
+                        or child.get('admission') != row.get('admission') or child.get('view')!=row.get('view')
+                        or child.get('binding_input') != row.get('binding_input')
                         or child.get('source_stamp') != row.get('source_stamp')
                         or child.get('scheme_input') != row.get('scheme_input')
                         or (row.get('source_hash') and child.get('source_hash') != row['source_hash'])):
@@ -449,8 +457,10 @@ class Preparation:
         """Bind the effective search (possibly inherited on refresh), never mutable review data."""
         from .references import digest
         extra = [batch['request']['mode'], batch['request'].get('folder_batch'), child.get('folder_check')] if batch['request'].get('mode') else []
-        if row.get('material_input'):
-            extra.append(row['material_input'])
+        if batch['request'].get('auto_bands'):
+            extra.append('auto_bands')
+        if row.get('binding_input'):
+            extra.append(row['binding_input'])
         if batch['request'].get('single_object') or child.get('single_object'):
             extra.extend([batch['request'].get('single_object'), child.get('single_object')])
         if batch['request'].get('inner_dark') or child.get('inner_dark'):
@@ -470,29 +480,32 @@ class Preparation:
             current = self.automatic._load(cube)
             # Switching contour methods can refresh a pending job in place.
             if (not current or current['status'] != 'ready' or current['job_ref'] != row['auto_job_ref']
+                    or current.get('image_label_id') != row.get('image_label_id')
                     or row.get('scheme_input') and current.get('scheme') != batch.get('scheme')
                     or batch.get('scheme') and row.get('scheme_input') != current.get('scheme_input')
                     or current.get('inner_dark', False) != batch['request'].get('inner_dark', False)):
                 raise DataError('READY_INVALIDATED', '原候选已失效，请重新核对范围')
-            if token or row.get('material_input') or schemes.purification(batch.get('scheme')) or row.get('admission'):
-                model = current.get('model') or {}
+            if 'ready_binding' in row or token or row.get('binding_input') or schemes.purification(batch.get('scheme')) or row.get('admission'):
                 actual = current['request']
                 # Older receipts have no binding. Only accept them when the
                 # original configuration can be reconstructed without guessing.
                 if 'ready_binding' in row:
                     matches = row['ready_binding'] == self._binding(batch, row, current)
                 else:
-                    matches = dict(actual, revision=config['revision']) == config
+                    # A folder request freezes its class on each item. The
+                    # individual SAM request includes that resolved class.
+                    expected = dict(config)
+                    if not expected.get('image_label_id') and row.get('image_label_id'):
+                        expected['image_label_id'] = row['image_label_id']
+                    matches = dict(actual, revision=config['revision']) == expected
                 if (current['cube_id'] != cube or current.get('error') or current.get('retry_digest')
                         or not matches
                         or token and current.get('reference_attempt') != [row.get('attempt_ref'), token]
                         or current.get('baseline') != row['source_hash'] or current.get('source_hash') != row['source_hash']
-                        or any(actual.get(k) != config.get(k) for k in ('reference_id', 'model_id', 'class_mapping'))
-                        or model.get('sha256') != batch.get('model_hash')
-                        or model.get('joint_signature') != batch.get('joint_signature')):
+                        or actual.get('reference_id') != config.get('reference_id')):
                     raise DataError('REFERENCE_INVALID', '原任务与准备记录不一致，请重新核对范围')
             # The normal review read checks the frozen round, source, permissions,
-            # confirmed examples, library and live archive, without writing a draft.
+            # confirmed examples and reference library, without writing a draft.
             if verified is not None:
                 # Only an exact local dialogue round verified for this target
                 # in the caller's current read transaction can be shared.
@@ -501,9 +514,9 @@ class Preparation:
                 child = self.automatic._describe(cube,current,verified=(token,verified))
             else:
                 child = self.automatic.read(cube)
-            if not token and not row.get('material_input') and not schemes.purification(batch.get('scheme')) and not row.get('admission'):
+            if not token and not row.get('binding_input') and not schemes.purification(batch.get('scheme')) and not row.get('admission'):
                 issue = child.get('needs_refresh') or child.get('folder_issue')
-                if current.get('scheme_input') and issue:
+                if issue:
                     raise DataError('READY_INVALIDATED', issue)
                 return {'action': 'retained'}
             issue = child.get('reference_issue') or child.get('folder_issue') or child.get('needs_refresh')
@@ -522,7 +535,8 @@ class Preparation:
                 replay = self._owned(db,owner,request_id=request_id)
                 if replay:
                     old = self._load(project,replay['job_ref'])
-                    if old.get('retry_of')!=reference or old.get('execute_ids')!=member_ids:
+                    if (old.get('retry_of')!=reference or old.get('execute_ids')!=member_ids
+                            or old.get('declaration')!=declaration):
                         raise DataError('IDEMPOTENCY_CONFLICT','该重试编号已被使用')
                     return self._public(old)
                 if self._load(project)['job_ref']!=reference:
@@ -530,38 +544,49 @@ class Preparation:
             if db.execute("SELECT 1 FROM annotation_preparation WHERE status IN ('queued','running','canceling') LIMIT 1").fetchone():
                 raise DataError('PREPARATION_BUSY', '已有准备任务，请等待完成或停止后再重试')
             token = (job['request'].get('sam') or {}).get('reference_id')
-            material = job.get('material_version')
+            has_binding = job.get('binding_version')
             guarded = any(r.get('admission') for r in job['items'])
-            if not guarded and not token and not material and not schemes.purification(job.get('scheme')) and (job.get('joint_signature') or any(
+            if owner and token and not declaration:
+                raise DataError('REFERENCE_INVALID','请先确认实物独立性')
+            if not guarded and not token and not job['request'].get('folder_batch') and not has_binding and not schemes.purification(job.get('scheme')) and (job.get('joint_signature') or any(
                     r.get('attempt_ref') or 'ready_binding' in r for r in job['items'])):
                 raise DataError('REFERENCE_INVALID', '准备记录缺少参考轮次，请重新核对范围')
             if owner:
                 db.execute('BEGIN')
-            if guarded or token or material or schemes.purification(job.get('scheme')):
+            if guarded or token or has_binding or schemes.purification(job.get('scheme')):
                 if self._load(project)['job_ref'] != reference or job['job_ref'] != reference:
                     raise DataError('REFERENCE_INVALID', '已有更新的准备任务，请重新核对范围')
                 self._check_attempts(db, job)
             if token:
-                from .references import check_band_versions, load
+                from .references import PURIFICATION, check_band_versions, load
                 library = load(db, token)
                 check_band_versions(db, library)
-                if job['request'].get('mode') and not material:
+                # A retired matching job cannot be replayed as a new SAM search
+                # or silently lose its original reference when reusing a contour.
+                purify = schemes.purification(job.get('scheme'))
+                if (not purify or purify['source'] != 'samples'
+                        or library.get('refinement') != PURIFICATION
+                        or 'external' in library):
+                    raise DataError('REFERENCE_INVALID', '原参考轮次与当前提纯方案不兼容，已保留原任务，请重新核对方案和样本')
+                if list(library['targets']) != job['request']['cube_ids']:
+                    raise DataError('REFERENCE_INVALID', '原任务与冻结轮次的目标范围或顺序不一致，请重新核对')
+                if job['request'].get('mode') and not has_binding:
                     from . import folders
                     folders.spectral_scope(db, project, job['request']['folder_batch'], job['request']['cube_ids'],
                                            library, purify=schemes.purification(job.get('scheme')))
-            elif not material and schemes.purification(job.get('scheme')):
+            elif not has_binding and schemes.purification(job.get('scheme')):
                 from . import folders
                 folders.spectral_scope(db, project, job['request']['folder_batch'], job['request']['cube_ids'],
                                        None, purify=schemes.purification(job['scheme']))
-            if material:
-                from . import material_check
+            if has_binding:
+                from . import class_binding
                 if not db.in_transaction:
                     db.execute('BEGIN')
                 req = job['request']
-                inputs = material_check.scope(db, req['cube_ids'], req['mode'], req.get('folder_batch'),
-                    library if token else None, schemes.purification(job.get('scheme')), req.get('material_check'))
-                if any(inputs[r['cube_id']] != r.get('material_input') for r in job['items']):
-                    raise DataError('FOLDER_STALE', material_check.STALE)
+                inputs = class_binding.scope(db, req['cube_ids'], req['mode'], req.get('folder_batch'),
+                    library if token else None, schemes.purification(job.get('scheme')))
+                if any(inputs[r['cube_id']] != r.get('binding_input') for r in job['items']):
+                    raise DataError('FOLDER_STALE', class_binding.STALE)
             # Retain successful images and the exact original source/configuration snapshot.
             wanted = set(member_ids) if member_ids is not None else None
             targets = [r for r in job['items'] if r['status'] != 'ready'
@@ -576,6 +601,11 @@ class Preparation:
                 job['declaration'] = declaration
             checked = {}
             for row in targets:
+                if token and row['status']=='no_candidates':
+                    current = db.execute('SELECT ref FROM annotation_auto_job WHERE cube_id=? '
+                                         'ORDER BY rowid DESC LIMIT 1', (row['cube_id'],)).fetchone()
+                    if not current or current[0] != row.get('auto_job_ref'):
+                        raise DataError('REFERENCE_INVALID', '空结果已被新任务替换，请重新核对范围')
                 if row.get('admission'):
                     from .automatic_preflight import fingerprint
                     row['attempt_guard'] = fingerprint(db,row['cube_id'],checked)
@@ -597,18 +627,20 @@ class Preparation:
         self._submit(project, job['job_ref'])
         return self._public(job)
 
-    def _sam(self, row, configuration, project, reference, model_hash=None, retry_of=None, expected_joint=None,
-             folder_batch=None, mode=None, single_object=False, inner_dark=False, scheme=None):
+    def _sam(self, row, configuration, project, reference, retry_of=None,
+             folder_batch=None, mode=None, single_object=False, inner_dark=False, scheme=None, auto_bands=False):
         cube = row['cube_id']; auto = self.automatic
-        auto.check_size(cube)
+        dataset = auto.check_size(cube)
         request = AutoStart.model_validate(configuration)
+        if auto_bands and not row.get('view') and not schemes.uses_index(scheme):
+            request.view.bands = list(select_feature_bands(dataset, dataset.shape, dataset.wavelengths)[:3])
         if row.get('view'):
             from .engines.sam import SamView
             frozen = row['admission']
             request = AutoStart.model_validate(dict(configuration,view=SamView.model_validate(row['view']),
                 points_per_side=frozen['density'],edge_trim_radius=frozen['radius'],min_pixels=frozen['minimum']))
-        if request.model_id and auto.archive.model_metadata(request.model_id)['sha256'] != model_hash:
-            raise DataError('AUTO_MODEL_CHANGED', '模型与本次准备快照不一致，请核查后重新开始')
+        if not row.get('image_label_id'):
+            raise DataError('LEGACY_AUTO_JOB', '旧版任务需要重新核对图片类别')
         with auto.sam._lease(cube), auto.sessions._lock, auto.lock:
             folder_check = None
             retry_empty = row.get('retry_empty', False)
@@ -630,11 +662,11 @@ class Preparation:
             if mode:
                 from . import folders, references
                 with connect_database(self.paths.database) as db:
-                    from . import material_check
-                    folder_check = (material_check.bind(db, cube, folder_batch, row['source_hash'], row['material_input'])
-                                    if row.get('material_input') else
+                    from . import class_binding
+                    folder_check = (class_binding.bind(db, cube, folder_batch, row['source_hash'], row['binding_input'])
+                                    if row.get('binding_input') else
                                     folders.spectral_hint(db, cube, folder_batch, row['source_hash']))
-                    if not request.reference_id and row.get('attempt_ref'):
+                    if not request.reference_id and (row.get('attempt_ref') or retry_empty):
                         retry_empty = references.quick_state(auto, db, cube) == 'retry'
                     retry_reference = request.reference_id and row.get('attempt_ref')
                     if not (retry_reference or (not request.reference_id and retry_empty)
@@ -649,6 +681,7 @@ class Preparation:
                     if (not info or info['batch_id'] != folder_batch or info['reason']
                             or state not in ('new', 'pending', 'retry')):
                         raise folders.stale()
+                    folder_check = dict(info, mode='prefill')
                     if state == 'pending':
                         # Folder suggestions are computed at read time. Do not replace
                         # previous contours, configuration, evidence or review history.
@@ -657,19 +690,24 @@ class Preparation:
                             raise folders.stale()
                         spectral_change = (schemes.uses_index(scheme) or schemes.uses_index(previous.get('scheme'))
                                            or inner_dark or previous.get('inner_dark'))
-                        if (not spectral_change and not previous.get('folder_check') and not single_object
+                        if (not spectral_change and previous.get('image_label_id') == row['image_label_id']
+                                and previous.get('folder_check') == folder_check and not single_object
                                 and not previous.get('single_object')):
                             return dict(auto_job_ref=previous['job_ref'], action='retained',
+                                        ready_binding=self._binding(self._load(project, reference), row, previous),
                                         candidate_count=len(previous['candidates']), reused_contours=True)
                         # Preserve a prior SAM search only for another SAM pass.
                         # Dark-region extraction uses the current trim and size settings.
                         if not spectral_change:
-                            request = AutoStart.model_validate(dict(previous['request'], reference_id=None, resegment=False,
-                                                                    model_id=None, class_mapping={}))
+                            request = StoredAutoStart.model_validate(dict(previous['request'], reference_id=None, resegment=False))
+            from . import image_class
+            with connect_database(self.paths.database) as db:
+                image_class.target_for_start(db, cube, row['image_label_id'], folder_check)
+            request.image_label_id = row['image_label_id']
             request.revision = auto.sessions._state(cube).revision
             child = auto.start(cube, request, enqueue=False, retry_empty=retry_empty,
                                preparation=reference, retry_of=row.get('attempt_ref', retry_of),
-                               expected_joint=expected_joint, folder_check=folder_check, single_object=single_object,
+                               folder_check=folder_check, single_object=single_object,
                                inner_dark=inner_dark, scheme=scheme, scheme_input=row.get('scheme_input'),
                                directory=bool(folder_batch),admission=admission)['job_ref']
         with self.lock:
@@ -690,7 +728,7 @@ class Preparation:
             auto.cancel(cube, child)
         auto._run(cube, child)  # Already on the sole preparation worker; never enqueue recursively.
         result = auto.read(cube, child)
-        if mode and (result.get('folder_issue') or result.get('reference_issue')):
+        if (mode or folder_batch) and (result.get('folder_issue') or result.get('reference_issue')):
             raise DataError('READY_INVALIDATED', result.get('folder_issue') or result['reference_issue'])
         if result['status'] != 'ready' or result.get('error'):
             error = result.get('error') or {'code': 'AUTO_FAILED', 'detail': 'SAM 准备未完成'}
@@ -699,7 +737,7 @@ class Preparation:
                        covered_count=result.get('covered_count', 0), action=result.get('refresh_action', 'generated'),
                        statistics=result.get('statistics'), reused_contours=result.get('reused_contours', False),
                        cache_notice=result.get('cache_notice'))
-        if (request.reference_id or mode or schemes.purification(scheme) or row.get('admission')) and self._has_result(receipt):
+        if (request.reference_id or mode or folder_batch or schemes.purification(scheme) or row.get('admission')) and self._has_result(receipt):
             current = auto._load(cube)
             if (not current or current['job_ref'] != child or current['status'] != 'ready'
                     or request.reference_id and current.get('reference_attempt') != [reference, request.reference_id]):
@@ -724,7 +762,7 @@ class Preparation:
                         row = job['items'][index]
                         token = (job['request'].get('sam') or {}).get('reference_id')
                         retained = row['status'] == 'ready' or bool(
-                            (token or row.get('material_input') or row.get('admission') or schemes.purification(job.get('scheme'))) and self._has_result(row))
+                            (token or row.get('binding_input') or row.get('admission') or schemes.purification(job.get('scheme'))) and self._has_result(row))
                         if not retained: row['status'] = 'processing'
                         job.update(current_cube_id=row['cube_id'], current_auto_ref=None); self._store(job)
                     try:
@@ -744,11 +782,11 @@ class Preparation:
                             if retained:
                                 result = self._retained(job, row)
                             else:
-                                result = self._sam(row, job['request']['sam'], project, reference, job.get('model_hash'), job.get('retry_of'), job.get('joint_signature'),
+                                result = self._sam(row, job['request']['sam'], project, reference, job.get('retry_of'),
                                                    job['request'].get('folder_batch'), job['request'].get('mode'),
                                                    single_object=job['request'].get('single_object', False),
                                                    inner_dark=job['request'].get('inner_dark', False),
-                                                   scheme=job.get('scheme'))
+                                                   scheme=job.get('scheme'), auto_bands=job['request'].get('auto_bands', False))
                         else:
                             member = {'cube_id': row['cube_id'], 'content_hash': row['source_hash']}
                             result = self.batch._prepare_item(member, row['display_name'], retained=retained)

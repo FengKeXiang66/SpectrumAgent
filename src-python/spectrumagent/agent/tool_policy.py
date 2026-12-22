@@ -15,6 +15,7 @@ ENABLE_KIT = "tools.enable_kit"
 
 # Historical registrations removed by register_current. Never grant access by prefix.
 RETIRED_NAMES = frozenset({
+    "sessions.create_work",
     "annotations.draft_confirm", "training_mat.export", "preprocess.run", "preprocess.compare",
     "preprocess.run_default", "preprocess.run_batch", "preprocess.recipe_version_add",
     "preprocess.draft_confirm", "preprocess.draft_execute", "modeling.preflight", "modeling.classify",
@@ -63,6 +64,12 @@ class ToolPolicy:
     human_check: bool = False
     # Preserve the narrower WORKSPACE_ADDITIONS compatibility view.
     addition: bool = False
+    # Experiment inputs and patches distinguish omission from explicit null.
+    arguments: Literal["complete", "patch", "experiment"] = "complete"
+
+    @property
+    def experiment(self):
+        return self.arguments == "experiment"
 
     def effect(self, arguments, current: DraftFact | None = None) -> Effect:
         """Use validated arguments only. Missing draft facts never imply reuse."""
@@ -100,6 +107,8 @@ def index_policies(rows: Iterable[ToolPolicy]):
             raise ValueError(f"retired or invalid tool policy: {name}")
         if row.scope not in get_args(Scope):
             raise ValueError(f"invalid scope for {name}: {row.scope}")
+        if row.arguments not in ("complete", "patch", "experiment"):
+            raise ValueError(f"invalid argument contract for {name}")
         if row.count_as not in get_args(Rule):
             raise ValueError(f"invalid accounting rule for {name}")
         if not isinstance(row.kits, tuple) or any(kit not in KIT_NAMES for kit in row.kits):
@@ -151,7 +160,6 @@ V2_POLICIES = index_policies((
     ToolPolicy("annotations.propose", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.reject_candidate", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.review", "cube", "write", ("annotation",)),
-    ToolPolicy("annotations.set_background", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.status_batch", "nested", "read", ("annotation",)),
     ToolPolicy("annotations.task", "public", "task", ("annotation",)),
     ToolPolicy("annotations.undo", "cube", "write", ("annotation",)),
@@ -189,7 +197,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("modeling.regression_plan_execute", "global", "write", ("regression",), numerical=True),
     ToolPolicy("modeling.regression_plan_get", "global", "read", ("regression",)),
     ToolPolicy("modeling.regression_plan_review", "global", "write", ("regression",)),
-    ToolPolicy("modeling.regression_plan_update", "global", "write", ("regression",)),
+    ToolPolicy("modeling.regression_plan_update", "global", "write", ("regression",), arguments="patch"),
     ToolPolicy("modeling.run", "modeling_read", "read", ("regression",)),
     ToolPolicy("modeling.runs", "modeling_read", "read", ("regression",)),
     ToolPolicy("modeling.set_stage", "modeling_write", "write", ("regression",)),
@@ -199,44 +207,44 @@ V2_POLICIES = index_policies((
     ToolPolicy("modeling.training_task", "modeling_read", "task", ("regression",)),
 
     # experiment
-    ToolPolicy("experiments.session_summary", "global", "read", ("experiment", "inference", "results")),
-    ToolPolicy("experiments.archive_split", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.csv_import_draft", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.csv_probe", "global", "read", ("experiment",)),
-    ToolPolicy("experiments.csv_split", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.csv_training_prepare", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.data_profile", "global", "read", ("experiment",)),
-    ToolPolicy("experiments.draft_cancel", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.draft_get", "global", "read", ("experiment",)),
-    ToolPolicy("experiments.draft_resume", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.draft_update", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.group_split_preview", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.history_list", "global", "read", ("experiment", "inference", "results")),
-    ToolPolicy("experiments.input_inspect", "global", "read", ("experiment",)),
-    ToolPolicy("experiments.paired_training_prepare", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.pairing_preview", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.reuse_bands", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.sampling_draft", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.study_adopt", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.study_cancel", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.study_prepare", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.study_result", "global", "read", ("experiment",)),
-    ToolPolicy("experiments.tables_list", "global", "read", ("experiment", "inference")),
-    ToolPolicy("experiments.workspace_split", "global", "write", ("experiment",)),
-    ToolPolicy("experiments.workspace_training_prepare", "global", "write", ("experiment",)),
+    ToolPolicy("experiments.session_summary", "global", "read", ("experiment", "inference", "results"), arguments="experiment"),
+    ToolPolicy("experiments.archive_split", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.csv_import_draft", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.csv_probe", "global", "read", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.csv_split", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.csv_training_prepare", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.data_profile", "global", "read", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.draft_cancel", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.draft_get", "global", "read", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.draft_resume", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.draft_update", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.group_split_preview", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.history_list", "global", "read", ("experiment", "inference", "results"), arguments="experiment"),
+    ToolPolicy("experiments.input_inspect", "global", "read", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.paired_training_prepare", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.pairing_preview", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.reuse_bands", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.sampling_draft", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.study_adopt", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.study_cancel", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.study_prepare", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.study_result", "global", "read", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.tables_list", "global", "read", ("experiment", "inference"), arguments="experiment"),
+    ToolPolicy("experiments.workspace_split", "global", "write", ("experiment",), arguments="experiment"),
+    ToolPolicy("experiments.workspace_training_prepare", "global", "write", ("experiment",), arguments="experiment"),
 
     # results
-    ToolPolicy("experiments.explain_result", "global", "read", ("results",)),
-    ToolPolicy("experiments.history_compare", "global", "read", ("results",)),
-    ToolPolicy("experiments.history_select", "global", "read", ("results",)),
-    ToolPolicy("experiments.sample_evaluation_get", "global", "read", ("results",)),
-    ToolPolicy("experiments.sample_evaluation_update", "global", "write", ("results",)),
+    ToolPolicy("experiments.explain_result", "global", "read", ("results",), arguments="experiment"),
+    ToolPolicy("experiments.history_compare", "global", "read", ("results",), arguments="experiment"),
+    ToolPolicy("experiments.history_select", "global", "read", ("results",), arguments="experiment"),
+    ToolPolicy("experiments.sample_evaluation_get", "global", "read", ("results",), arguments="experiment"),
+    ToolPolicy("experiments.sample_evaluation_update", "global", "write", ("results",), arguments="experiment"),
 
     # inference
-    ToolPolicy("experiments.inference_cancel", "global", "write", ("inference",)),
-    ToolPolicy("experiments.inference_get", "global", "read", ("inference",)),
-    ToolPolicy("experiments.inference_inspect", "global", "read", ("inference",)),
-    ToolPolicy("experiments.inference_update", "global", "write", ("inference",)),
+    ToolPolicy("experiments.inference_cancel", "global", "write", ("inference",), arguments="experiment"),
+    ToolPolicy("experiments.inference_get", "global", "read", ("inference",), arguments="experiment"),
+    ToolPolicy("experiments.inference_inspect", "global", "read", ("inference",), arguments="experiment"),
+    ToolPolicy("experiments.inference_update", "global", "write", ("inference",), arguments="experiment"),
 
     # Hidden compatibility
     ToolPolicy("workspace.preflight", "global", "write", hidden=True),
@@ -249,3 +257,10 @@ HIDDEN_NAMES = frozenset(name for name, p in V2_POLICIES.items() if p.hidden)
 # Static queries only. Dynamic calls and UI guidance have separate rules.
 READ_TOOLS = frozenset(name for name, p in V2_POLICIES.items() if p.count_as == "read")
 NUMERICAL_RUNS = frozenset(name for name, p in V2_POLICIES.items() if p.numerical)
+
+
+def validated_arguments(tools, name, raw):
+    """Share the wire representation across dispatch, scope checks and replay keys."""
+    model = tools.validate(name, raw)
+    policy = V2_POLICIES.get(name)
+    return model.model_dump(mode="json", exclude_unset=bool(policy and policy.arguments != "complete"))

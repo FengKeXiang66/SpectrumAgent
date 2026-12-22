@@ -106,6 +106,11 @@ CREATE TABLE IF NOT EXISTS sample_label (
   PRIMARY KEY(cube_id, label_id)
 );
 CREATE INDEX IF NOT EXISTS sample_label_project_cube ON sample_label(project_id, cube_id);
+CREATE TABLE IF NOT EXISTS annotation_class_change (
+  cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
+  label_id TEXT NOT NULL,
+  previous TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS label_alias (
   project_id TEXT NOT NULL REFERENCES project(id),
   alias TEXT NOT NULL,

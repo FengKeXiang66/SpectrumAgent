@@ -34,6 +34,9 @@ def assert_current_content(dataset, labels, index, row):
     expected = input_fingerprint(row['cube_id'], hashes, row['annotation']['id']+':'+annotation_identity(labels,index), count)
     if expected != row['run']['input_fingerprint']:
         raise ModelingError('TRAINING_REFERENCE_CHANGED', '当前源数据或标注已变化，请重新预处理')
+    used = np.unique(labels[labels >= 0])
+    if len(used) != 1 or index.get(str(int(used[0]))) != row['annotation']['image_label_id']:
+        raise ModelingError('ANNOTATION_NOT_TRAINABLE', '训练区域须与图片的唯一类别一致')
     return {key: hashes[Path(path).relative_to(root).as_posix()]
             for key, path in (("header", dataset.header_path), ("data", dataset.data_path))}
 
@@ -45,6 +48,9 @@ def _inputs(registry, *, cube_ids, annotation_version_ids, preprocess_run_ids, t
     rows = []
     with connect_database(registry.database) as db:
         from spectrumagent import projects
+        from spectrumagent.provenance import Sources
+        db.execute('BEGIN')
+        book = Sources(db)
         for cube in cube_ids:
             projects.require(db, 'cube', cube)
         for annotation in annotation_version_ids:
@@ -62,7 +68,13 @@ def _inputs(registry, *, cube_ids, annotation_version_ids, preprocess_run_ids, t
             saved = dict(annotation)
             proof = db.execute('SELECT document_sha256 FROM annotation_confirmation_state WHERE annotation_version_id=?',(str(version),)).fetchone()
             saved['content_digest'] = proof[0] if proof else None
-            rows.append({"cube_id": str(cube), "annotation": saved})
+            from spectrumagent.annotation import image_class
+            targets = {a[0] for a in db.execute(
+                'SELECT DISTINCT label_id FROM annotation WHERE version_id=? AND pixel_count>0', (str(version),))}
+            if len(targets) != 1 or not targets <= set(image_class.palette(db, cube).values()):
+                raise ModelingError("ANNOTATION_NOT_TRAINABLE", "历史多类或背景标注不能用于新训练")
+            saved['image_label_id'] = targets.pop()
+            rows.append({"cube_id": str(cube), "annotation": saved, "annotation_save": book.head('annotation', version)})
         for row, identifier in zip(rows, preprocess_run_ids):
             run = db.execute("SELECT * FROM preprocess_run WHERE id=?", (str(identifier),)).fetchone()
             context = {"cube_id": row["cube_id"], "recipe_version_id": recipe_version_id,
@@ -73,18 +85,25 @@ def _inputs(registry, *, cube_ids, annotation_version_ids, preprocess_run_ids, t
             recipe = db.execute("SELECT pipeline FROM preprocess_recipe_version WHERE id=?", (run["recipe_version_id"],)).fetchone()
             if recipe is None:
                 raise ModelingError("PREPROCESS_RUN_NOT_READY", "预处理配方版本不存在", **context)
-            row.update(run=dict(run), pipeline=effective_pipeline(recipe[0]))
+            row.update(run=dict(run), pipeline=effective_pipeline(recipe[0]),
+                       recipe_save=book.head('recipe', run['recipe_version_id']))
     if task == "regression":
         if not target_schema_id:
             raise ModelingError("TARGET_SCHEMA_REQUIRED", "回归须提供连续字段 target_schema_id")
         with connect_database(registry.database) as db:
-            schema = db.execute("SELECT project_id,tree_path FROM label_schema WHERE id=? AND field_type='continuous'",
+            from spectrumagent.provenance import digest
+            db.execute('BEGIN')
+            book = Sources(db)
+            schema = db.execute("SELECT project_id,tree_path,name,unit,config FROM label_schema WHERE id=? AND field_type='continuous'",
                                 (target_schema_id,)).fetchone()
             if schema is None:
                 raise ModelingError("INVALID_TARGET_SCHEMA", "目标必须是连续字段")
-            targets = dict(db.execute("SELECT cube_id,value FROM sample_target WHERE schema_id=? AND project_id=?",
-                                      (target_schema_id, schema[0])))
-        rows = [dict(row, y=targets[row["cube_id"]], target=schema[1]) for row in rows if row["cube_id"] in targets]
+            targets = {cube:(value, identifier) for cube,value,identifier in db.execute(
+                "SELECT cube_id,value,id FROM sample_target WHERE schema_id=? AND project_id=?", (target_schema_id, schema[0]))}
+            definition = (target_schema_id, digest(tuple(schema)))
+            rows = [dict(row, y=target[0], target=schema[1], target_id=target[1],
+                         target_save=book.head('target', target[1]), target_definition=definition)
+                    for row in rows if (target := targets.get(row["cube_id"])) is not None]
         if not rows:
             raise ModelingError("NO_TARGETS", "引用数据集尚无该连续字段的取值")
     elif task != "classification" or target != "label":
@@ -138,7 +157,8 @@ def _build(registry, paths, rows):
             del block
         sample_means_raw.append(x.mean(axis=0))
         dataset, _ = registry.readable(cube, raw=False)
-        assert_current_content(dataset, label_map, label_index, row)
+        from .sources import capture
+        capture(row, assert_current_content(dataset, label_map, label_index, row), label_map, label_index)
         del dataset
         # Each cube is fitted as a whole, explicitly acknowledged by leak.py.
         processed = operators.run(x, row["pipeline"], wavelengths=wavelengths or None).spectra
@@ -217,6 +237,8 @@ def build_sample_training_set(registry, paths, *, preprocess_run_ids, target_sch
             raise ModelingError("NO_FOREGROUND_PIXELS", "版本中没有可用的已标前景像素", cube_id=cube)
         means.append(total/count)
         source_hashes = assert_current_content(dataset, labels, index, row)
+        from .sources import capture
+        capture(row, source_hashes, labels, index)
         cubes.append({"cube_id": cube, "n_pixels_used": count, "annotation_version_id": row["annotation"]["id"],
                       "input_fingerprint": row["run"]["input_fingerprint"], "pipeline": row["pipeline"],
                       "recipe_version_id": row['run']['recipe_version_id'],
@@ -234,11 +256,12 @@ def build_sample_training_set(registry, paths, *, preprocess_run_ids, target_sch
                  if apply_preprocessing else raw)
     if not np.isfinite(processed).all():
         raise ModelingError("NON_FINITE_SPECTRA", "整样谱预处理含非有限值")
-    return {"X": processed, "X_raw": raw, "wavelengths": axes[0], "y": np.asarray([row["y"] for row in rows], dtype=float),
+    from .sources import PreparedSamples
+    return PreparedSamples({"X": processed, "X_raw": raw, "wavelengths": axes[0], "y": np.asarray([row["y"] for row in rows], dtype=float),
             "groups": np.asarray([row["cube_id"] for row in rows]), "target": rows[0]["target"],
             "preprocess_run_ids": [row["run"]["id"] for row in rows],
             "meta": {"cubes": cubes, "n_samples": len(rows), "n_pixels_used": sum(c["n_pixels_used"] for c in cubes),
-                     "n_features": processed.shape[1], "excluded_without_target": len(references)-len(rows)}}
+                     "n_features": processed.shape[1], "excluded_without_target": len(references)-len(rows)}}, rows)
 
 
 class SampleTargets:
@@ -273,6 +296,11 @@ class SampleTargets:
         db.execute("INSERT INTO sample_target VALUES (?,?,?,?,?,?,?) ON CONFLICT(cube_id,schema_id) DO UPDATE SET "
                    "value=excluded.value,source=excluded.source,created_at=excluded.created_at",
                    (str(uuid4()), project_id, cube_id, schema_id, float(value), source, datetime.now(timezone.utc).isoformat()))
+        from spectrumagent.provenance import Sources, ref
+        from .sources import target_value
+        identifier = db.execute('SELECT id FROM sample_target WHERE cube_id=? AND schema_id=?',
+                                (cube_id, schema_id)).fetchone()[0]
+        Sources(db, project_id).record(ref('target', identifier, uuid4()), target_value(cube_id, schema_id, value), live=True)
 
     def put(self, cube_id, schema_id, value):
         with self.lock, connect_database(self.database, timeout=10) as db:

@@ -163,9 +163,9 @@ def bind(identifier):
 
 
 @contextmanager
-def maintenance():
+def maintenance(*, enabled=True):
     """Startup recovery only; never exposed as an HTTP or model argument."""
-    token = _maintenance.set(True)
+    token = _maintenance.set(enabled)
     try:
         yield
     finally:

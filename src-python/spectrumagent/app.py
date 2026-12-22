@@ -101,7 +101,7 @@ def create_app(paths, identity):
     app.include_router(make_experiments_router(app.state.experiments))
     from spectrumagent.annotation.automatic import AutomaticAnnotation
     from spectrumagent.api.annotation_auto import make_router as make_auto_annotation_router
-    app.state.automatic_annotation = AutomaticAnnotation(app.state.sam_engine, app.state.experiments)
+    app.state.automatic_annotation = AutomaticAnnotation(app.state.sam_engine)
     app.include_router(make_auto_annotation_router(app.state.automatic_annotation))
     app.state.dataset_scope = DatasetScope(registry)
     app.state.annotation_batch = BatchPrepareService(app.state.dataset_scope, app.state.superpixel_engine,
@@ -152,6 +152,7 @@ def create_app(paths, identity):
                                           training_sets=app.state.training_sets, paths=paths,
                                           experiments=app.state.experiments)
     app.state.agent_sessions.clarification_drafts = app.state.agent_tools.clarification_drafts
+    app.state.agent_sessions.regression_plans = getattr(app.state.agent_tools, 'regression_plans', None)
     from spectrumagent.tasks import TaskProtocol
     # Register only completed production stages, never fitted CSV/training placeholders.
     app.state.task_protocol = TaskProtocol(paths, app.state.agent_tools.clarification_drafts)
@@ -159,6 +160,7 @@ def create_app(paths, identity):
     app.state.csv_intake = CsvIntake(paths, app.state.task_protocol)
     from spectrumagent.csv_store.chat_import import ChatCsvImport
     dialogue = app.state.agent_tools.experiment_dialogue
+    app.state.agent_sessions.rebuild_dialogue = dialogue
     dialogue.csv_import = ChatCsvImport(dialogue, app.state.csv_intake)
     from spectrumagent.experiments.data_profile import DataProfiles
     dialogue.data_profiles = DataProfiles(dialogue, app.state.csv_intake.store, app.state.annotation_sessions)

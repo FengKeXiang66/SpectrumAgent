@@ -87,6 +87,8 @@ class TrainingJobs:
                    'references': [{'cube_id': r['cube_id'], 'annotation': {k:v for k,v in r['annotation'].items() if k not in {'note','created_at'}},
                                    'run_id': r['run']['id'], 'input_fingerprint': r['run']['input_fingerprint'],
                                    'pipeline': r['pipeline']} for r in rows]}
+        if any(r['annotation_save'] or r['recipe_save'] for r in rows):
+            binding['save_bindings'] = digest([(r['annotation_save'], r['recipe_save']) for r in rows])
         return bound, binding
 
     def _saved(self, identifier, owner=None):
@@ -138,6 +140,9 @@ class TrainingJobs:
                            'band_selection': body.get('band_selection'),
                            'cube_ids': bound['cube_ids'], 'retry_of': parent}
                 with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    from .sources import check_job_inputs
+                    check_job_inputs(db, binding)
                     db.execute('INSERT INTO training_job VALUES (?,?,?,?,?,?,?,?)',
                                (identifier, self.boot_id, owner, key, encode(body), encode(binding), encode(receipt), stamp()))
                 job = {'key': key, 'owner': owner, 'body': deepcopy(body), 'binding': binding, 'receipt': receipt,

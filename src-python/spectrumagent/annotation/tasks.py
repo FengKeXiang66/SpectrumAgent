@@ -43,7 +43,8 @@ class AnnotationTasks:
         ids = list(cube_ids)
         if not ids or len(set(ids)) != len(ids):
             raise failure('INVALID_REQUEST', '任务范围必须非空且不重复')
-        body = {'cube_ids': sorted(ids), 'profile': 'annotation-default-v1', 'retry_of': retry_of, 'retry_mode': retry_mode}
+        body = {'cube_ids': ids, 'profile': 'annotation-default-v1', 'retry_of': retry_of, 'retry_mode': retry_mode,
+                'authorization_id':grant['authorization_id']}
         fingerprint = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
         key = (sid, self.boot_id, request_id, slot)
         with self.lock:
@@ -53,7 +54,7 @@ class AnnotationTasks:
                     raise failure('IDEMPOTENCY_CONFLICT', '请求 ID 已用于另一准备任务')
                 return self.accepted(self._owned(sid, task_id))
             if (grant.get('session_id') != sid or grant.get('boot_id') != self.boot_id
-                    or 'prepare' not in grant.get('operations', []) or not set(ids).issubset(grant.get('cube_ids', []))):
+                    or not self._authorized(grant) or not set(ids).issubset(grant.get('cube_ids', []))):
                 raise failure('OPERATION_NOT_AUTHORIZED', '任务超出准备分割的授权范围')
             if self._queued_count() >= self.capacity:
                 raise failure('BUSY', '准备队列已满，请稍后重试')
@@ -78,6 +79,10 @@ class AnnotationTasks:
                 self.worker = Thread(target=self._run, daemon=True, name='annotation-preparation')
                 self.worker.start()
             return self.accepted(task)
+
+    @staticmethod
+    def _authorized(grant):
+        return grant.get('status') not in ('revoked','invalid') and 'prepare' in grant.get('operations', ())
 
     def _queued_count(self):
         return sum(isinstance(entry, dict) or self.receipts[entry]['task_status'] == 'queued' for entry in self.queue)
@@ -170,7 +175,7 @@ class AnnotationTasks:
             with self.lock:
                 if task['cancel_requested']:
                     self._finish(task, 'canceled'); return
-                if 'prepare' not in task['grant']['operations']:
+                if not self._authorized(task['grant']):
                     self._finish(task, 'failed', 'AUTHORIZATION_REVOKED'); return
                 self._change(task, current_cube_id=cube)
                 self._item(task, index, status='processing')
@@ -195,6 +200,8 @@ class AnnotationTasks:
                     self._item(task, index, status='failed', error_code=getattr(error, 'code', 'MEMBER_UNAVAILABLE'),
                                detail='源数据核验失败，未生成分割。')
         with self.lock:
+            if not self._authorized(task['grant']):
+                self._finish(task, 'failed', 'AUTHORIZATION_REVOKED'); return
             if verified:
                 self._change(task, task_target_id=task_target_hash((m['cube_id'], m['content_hash']) for _, m in verified), phase='preparing')
                 task['grant']['verified_targets'][task['task_target_id']] = [m['cube_id'] for _,m in verified]
@@ -203,7 +210,7 @@ class AnnotationTasks:
             with self.lock:
                 if task['cancel_requested']:
                     self._finish(task, 'canceled'); return
-                if 'prepare' not in task['grant']['operations']:
+                if not self._authorized(task['grant']):
                     self._finish(task, 'failed', 'AUTHORIZATION_REVOKED'); return
                 self._change(task, current_cube_id=member['cube_id'])
                 self._item(task, index, status='processing')
@@ -262,6 +269,8 @@ class AnnotationTasks:
     def retry(self, sid, task_id, request_id, grant, mode='failed'):
         with self.lock:
             parent = self._owned(sid, task_id)
+            if grant is not parent['grant']:
+                raise failure('OPERATION_NOT_AUTHORIZED', '请使用原任务的准备授权重试')
             if parent['task_status'] not in TERMINAL:
                 raise failure('TASK_RUNNING', '请等待父任务结束后重试')
             statuses = {'failed'} if mode == 'failed' else {'not_attempted'} if mode == 'remaining' else set()

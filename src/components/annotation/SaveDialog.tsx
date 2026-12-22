@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { publication, type SaveReceipt, type SaveSummary } from './api.ts';
 import { describeAnnotationError } from './types.ts';
+import {AnnotationImpact} from '../preprocess/ImpactSummary';
 
 export type Intent = 'single' | 'next' | 'finish' | 'batch';
 type Props = {
   id: string; note: string; intent: Intent; images: { id: string; name: string }[];
-  inline?: boolean; batchRef?: string; disabled?: boolean; includeSuggestions?: boolean;
+  inline?: boolean; batchRef?: string; disabled?: boolean; includeContours?: boolean;
   initialIds?: string[];
+  impactScope?: {project?:string;session?:string;epoch?:number;revision:number|null};
   onPublishing?(value: boolean): void;
   cancel(): void; complete(results: SaveReceipt[], done: boolean): Promise<void>;
 };
 
-export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, batchRef, disabled, includeSuggestions, initialIds, onPublishing }: Props) {
+export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, batchRef, disabled, includeContours, initialIds, onPublishing, impactScope }: Props) {
   const batch = intent === 'batch';
   const dialog = useRef<HTMLDialogElement>(null), sending = useRef(false);
-  const [selected, setSelected] = useState(() => batch ? initialIds ?? [] : [id]);
-  const [consent,setConsent] = useState<string>();
+  const [requested, setSelected] = useState(() => batch ? initialIds ?? [] : [id]);
+  const defaultScope = useRef(!!(batch && batchRef && includeContours && initialIds));
+  const [omitted, setOmitted] = useState(0);
   const select = (ids: string[]) => {
-    setConsent(undefined);
+    defaultScope.current = false;
+    setOmitted(0);
     setSummary(null);
     setSelected(ids);
   };
@@ -39,30 +43,50 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
       if (issued && !sending.current) void publication.cancel(id, issued).catch(() => {});
     };
     setSummary(null); setError('');
+    const selected = requested;
+    if (defaultScope.current) setOmitted(0);
     if (selected.length > 1000) setError('一次最多勾选 1000 张');
     else if (selected.some(key => !images.some(image => image.id === key))) setError('范围已变化，请关闭后重新选择');
-    else if (selected.length) void publication.summary(id, selected, note, inline || includeSuggestions, batchRef, consent)
+    else if (selected.length) void publication.summary(id, selected, note, inline || includeContours, batchRef, defaultScope.current)
       .then(value => {
         issued = value.operation;
-        if (active) setSummary(value);
-        else revoke();
+        if (!active) { revoke(); return; }
+        if (defaultScope.current && batchRef && issued && value.items.length < selected.length) {
+          const returned = new Set(value.items.map(row=>row.cube_id));
+          const subset = selected.filter(key=>returned.has(key));
+          if (!returned.has(id) || subset.length!==value.items.length ||
+              value.items.some((row,i)=>row.cube_id!==subset[i] || row.issues.length)) {
+            setError('保存范围已变化，请重新核对'); return;
+          }
+          setOmitted(selected.length - subset.length);
+        }
+        if (defaultScope.current && !value.operation && value.items.length === selected.length &&
+            value.items.every((row, i) => row.cube_id === selected[i])) {
+          const eligible = value.items.filter(row => !row.issues.length).map(row => row.cube_id);
+          if (eligible.includes(id) && eligible.length < selected.length) {
+            // Recheck the narrowed scope for its own ticket. Never submit on selection.
+            defaultScope.current = false;
+            setOmitted(selected.length - eligible.length);
+            setSelected(eligible);
+            return;
+          }
+        }
+        setSummary(value);
       })
       .catch(e => { if (active) setError(describeAnnotationError(e)); });
     return () => { active = false; revoke(); };
-  }, [id, note, selected, scope, inline, includeSuggestions, batchRef, consent]);
+  }, [id, note, requested, scope, inline, includeContours, batchRef]);
   const rows = summary?.items ?? [];
+  const selected = defaultScope.current && batchRef && summary?.operation && rows.length < requested.length
+    ? rows.map(row=>row.cube_id) : requested;
+  const preview = (row:SaveSummary['items'][number]) => impactScope?.project && row.overwrite && !busy && !uncertain &&
+    !row.issues.length && (row.cube_id!==id || impactScope.revision===null || impactScope.revision===row.revision) ?
+    <AnnotationImpact key={JSON.stringify([impactScope,row.cube_id,row.revision,summary?.operation])}
+      projectId={impactScope.project} sessionId={impactScope.session} id={row.cube_id}
+      revision={row.revision} projected={Boolean(row.prefilled)}/> : null;
   const valid = rows.filter(row => !row.issues.length);
-  const offers = rows.filter(row=>row.directory_offer);
-  const offered = new Map<string,number>(), issues = new Map<string,number>();
-  for(const row of offers) offered.set(row.directory_suggestion!,1+(offered.get(row.directory_suggestion!)??0));
+  const issues = new Map<string,number>();
   for(const row of rows) if(row.issues.length) issues.set(row.issues[0],1+(issues.get(row.issues[0])??0));
-  const directoryOption = summary?.directory_token && <label style={{display:'block',border:'1px dashed currentColor',padding:8}}>
-    <input type="checkbox" disabled={busy || uncertain || disabled} checked={consent===summary.directory_token}
-      onChange={e=>{setSummary(null);setConsent(e.target.checked?summary.directory_token!:undefined);}}/>
-    我已逐图核查，人工确认 {offers.length} 张目录建议（未获光谱核验）
-    <br/>{Array.from(offered,([name,count])=>name+' × '+count+' 张').join(' · ')}
-  </label>;
-  const warnings = valid.filter(row=>row.spectral_warning).length;
   const overwrite = valid.filter(row => row.overwrite).length;
   const checking = selected.length > 0 && !summary && !error && !busy;
   const confirm = async () => {
@@ -84,9 +108,10 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   };
   if (inline) {
     const row = rows[0];
-    return <div className="aw-final">{directoryOption}
+    return <div className="aw-final">
+      {row?.classes && !row.issues.length && <p>整图类别 · {Object.keys(row.classes).join('、')} · {row.regions} 个有效区域</p>}
       {row?.overwrite && <p className="annotation-warning">将覆盖本图已有标注</p>}
-      {row?.spectral_warning && <p className="annotation-warning">{row.spectral_warning}</p>}
+      {row && preview(row)}
       {!!row?.ignored?.length && <p>未纳入 {row.ignored.length} 项（{row.ignored.join('、')}）</p>}
       {row?.issues.map(issue => <p key={issue} role="alert">{issue}</p>)}
       {receipts.filter(r=>!r.saved?.export.ok).map(r => <p key={r.cube_id} role="alert">{r.error || '本图保存未完成，请重试。'}</p>)}
@@ -108,7 +133,6 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   for (const row of valid) for (const [name, n] of Object.entries(row.classes ?? {}))
     totals.set(name, (totals.get(name) ?? 0) + n);
   const details = <>
-    {directoryOption}
     {!!issues.size && <p>{Array.from(issues,([reason,n])=>n+' 张 · '+reason).slice(0,3).join(' / ')}</p>}
     {batch && <div className="review-actions">
       <button disabled={busy || uncertain || remaining.length>1000} onClick={()=>select(remaining.map(i=>i.id))}>全选</button>
@@ -125,7 +149,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
         <label>
           {batch && <input type="checkbox" disabled={busy || uncertain} checked={selectedIds.has(image.id)}
             onChange={e => select(e.target.checked ? [...selected, image.id] : selected.filter(key => key !== image.id))}/>}
-          <strong>{image.name}</strong>{row?.directory_suggestion && <span>目录建议 · {row.directory_suggestion}</span>}
+          <strong>{image.name}</strong>
           {row && <span>{row.issues.length ? '暂不可保存' : row.overwrite ? '覆盖上次结果' : '新建'}</span>}
         </label>
         {failures.has(image.id) && <p role="alert">{failures.get(image.id)}</p>}
@@ -133,7 +157,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
           {!!row.ignored.length && ' · 忽略 '+row.ignored.length+' 项（'+row.ignored.join('、')+'）'}
           {!!row.uncertain && ' · 不确定 '+row.uncertain+' 像素'}</p>}
         {row?.issues.map(issue => <p key={issue} role="alert">{issue}</p>)}
-        {row?.spectral_warning && <p className="annotation-warning">光谱提醒 · {row.spectral_warning}</p>}
+        {row && preview(row)}
       </section>;
     })}</div>
     {note && <p>备注 · {note}</p>}
@@ -148,8 +172,8 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
     {batch && images.length>1000 && <p>一次最多保存 1000 张，请分批选择。</p>}
     {batch && busy && <p role="status">正在逐张保存并检查写入结果，请保持软件打开。</p>}
     {batch && totals.size > 0 && <p>{[...totals].map(([name,n])=>name+' × '+n).join('　')}</p>}
+    {omitted>0 && <p>已跳过 {omitted} 张已保存或暂不可保存的图片，可在列表中调整范围。</p>}
     <p>已选 {selected.length} 张 · 可保存 {valid.length} 张 · 新建 {valid.length - overwrite} 张 · 覆盖 {overwrite} 张</p>
-    {warnings>0 && <p>{warnings} 张有光谱提醒，仍按目录保存。</p>}
     {summary && <p>共 {valid.reduce((total, row) => total + row.regions, 0)} 个可保存区域 · 暂不可保存 {rows.length - valid.length} 张</p>}
     {details}
     <footer><button disabled={busy} onClick={cancel}>{issues.size?'返回核查':'取消'}</button>

@@ -73,16 +73,12 @@ def atomic_json(path, value):
     from spectrumagent.storage import guard as storage
     text = json.dumps(projection_value(value, path), ensure_ascii=False, allow_nan=False, indent=2)
     storage.mkdir(path.parent, parents=True, exist_ok=True)
-    if path.is_file() and path.read_text(encoding='utf-8') == text:
-        return
-    temporary = path.with_name('.' + path.name + '.' + uuid4().hex + '.tmp')
-    try:
-        storage.resolve_write(temporary, kind='PROJECT_STATE').write_text(
-            text, encoding='utf-8')
-        storage.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            storage.unlink(temporary)
+    with storage.logical_errors():
+        existing = storage.io_path(path)
+        if existing.is_file() and existing.read_text(encoding='utf-8') == text:
+            return
+    with storage.atomic_output(path, kind='PROJECT_STATE', encoding='utf-8') as stream:
+        stream.write(text)
 
 
 def record_projection_error(guard, project, root, error):

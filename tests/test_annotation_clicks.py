@@ -31,8 +31,8 @@ def test_block_clicks_project_once_preserve_undo_and_reject_changed_source(works
     block_ids=np.unique(segmentation.segments).tolist()
     assert len(block_ids)>1
     original=sessions._working_snapshot;projections=[]
-    def counted(identifier):
-        projections.append(str(identifier));return original(identifier)
+    def counted(identifier, **kwargs):
+        projections.append(str(identifier));return original(identifier, **kwargs)
     monkeypatch.setattr(sessions,'_working_snapshot',counted)
     before=[]
     with TestClient(app,headers={'Authorization':'Bearer '+identity.token}) as client:
@@ -41,12 +41,14 @@ def test_block_clicks_project_once_preserve_undo_and_reject_changed_source(works
             before.append(sessions._states[cube].label_map.copy())
             projections.clear()
             body={'geometry':{'superpixels':[block_ids[index%2]]},'action':action}
-            if action=='confirm':body['label_id']=labels[index%2]['id']
+            if action=='confirm':body['label_id']=labels[0]['id']
             response=client.post(prefix+'/regions',json=body)
             assert response.status_code==200,response.text
             assert projections==[cube]  # The edit's exact snapshot is reused.
             posted=response.json();actual=client.get(prefix+'/working').json()
             assert posted=={key:value for key,value in actual.items() if key!='overlay'}
+        conflict = client.post(prefix+'/regions',json=dict(body,label_id=labels[1]['id']))
+        assert conflict.is_client_error
         assert len(sessions._states[cube].undo_stack)==len(before)
         for expected in reversed(before):
             assert client.post(prefix+'/undo').status_code==200

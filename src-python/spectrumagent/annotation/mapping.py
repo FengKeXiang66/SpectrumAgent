@@ -204,6 +204,7 @@ def compile_rows(items, plan, table, labels, protected, check=lambda: None, *, b
     merge = {norm(m.raw): m.name.strip() for m in plan.merge}
     keep = {norm(v) for v in plan.keep}
     active = {v['id']:v for v in labels if not v['deleted']}
+    label_names = folders.foreground_names(active.values())
     names = defaultdict(dict)
     for label in active.values():
         for key in ('name', 'code'):
@@ -230,7 +231,7 @@ def compile_rows(items, plan, table, labels, protected, check=lambda: None, *, b
         if evidence_bytes > 16*1024*1024:
             raise DataError('MAPPING_LIMIT','映射原值过多，请缩小范围或选择更精简的对应表')
         status = 'unmatched' if table and not matches else 'conflict' if conflict else problem(raw, category)
-        if not table and folders.kind(raw):
+        if not table and folders.kind(raw, label_names=label_names):
             status = 'uncertain'
         name = merge.get(norm(raw), raw.strip())
         status = status or problem(name, category)
@@ -254,6 +255,11 @@ def compile_rows(items, plan, table, labels, protected, check=lambda: None, *, b
             name = active.get(explicit, {}).get('name', '')
             status = 'excluded' if prior['status'] == 'excluded' else (
                 'protected' if not name or name != prior['name'] else '')
+        if (plan.rule.source == 'directory' and status != 'excluded'
+                and not (manual and override and override.ref == item.ref)
+                and any(folders.kind(part) in ('混合目录', '背景或参考板')
+                        for part in item.directory.split('/'))):
+            status = 'uncertain'
         label = None
         if not status:
             candidates = names[norm(name)]

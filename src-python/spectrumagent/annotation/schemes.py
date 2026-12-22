@@ -150,27 +150,9 @@ class Capability:
                     cpu=self.cpu, gpu=self.gpu)
 
 
-def _unassigned(**_):
-    return dict(label_id=None, risk='unknown', reason='未选择光谱模型，请人工选择类别')
-
-
-def _directory(*, decision=None, **context):
-    # Folder links stay live. Resolve them again on review and confirmation.
-    if decision is not None:
-        return decision()
-    return _reference(**context) if context.get('library') else _unassigned()
-
-
-def _archive(*, adapter, dataset, mask, check, **_):
-    return adapter.classify(dataset, mask, check)
-
-
-def _reference(*, library, spectral, mask, check, legacy_raw, adapter, dataset):
-    from .references import combine
-    if legacy_raw:
-        return dict(label_id=None, risk='unknown', reason='原始 DN 不能与反射率参考谱比较')
-    model = _archive(adapter=adapter, dataset=dataset, mask=mask, check=check) if adapter else None
-    return combine(library, spectral, mask, check, model)
+def _image(**_):
+    # The last stage inherits the frozen image target. It never classifies pixels.
+    return None
 
 
 def _sam_points(rgb, density, seeds):
@@ -204,13 +186,8 @@ _CAPABILITIES = (
                spectral_index.SpatialParameters, cpu='medium'),
     Capability('relative_inset', 'refine', 'components', 'candidates', spectral_index.relative_inset,
                spectral_index.InsetParameters, cpu='medium'),
-    Capability('manual', 'assign', 'candidates', 'recommendation', _unassigned),
-    Capability('folder', 'assign', 'candidates', 'recommendation', _directory),
-    Capability('folder_spectral', 'assign', 'candidates', 'recommendation', _directory,
-               requires_reference=True, cpu='medium'),
-    Capability('archive', 'assign', 'candidates', 'recommendation', _archive, cpu='high'),
-    *(Capability(key, 'assign', 'candidates', 'recommendation', _reference,
-                 requires_reference=True, cpu='medium') for key in ('reference', 'joint')),
+    *(Capability(key, 'assign', 'candidates', 'image_class', _image)
+      for key in ('manual', 'folder', 'folder_spectral')),
 )
 REGISTRY = {(c.id, c.version): c for c in _CAPABILITIES}
 EGG_ID = TRANSMISSION_EGG['id']
@@ -256,9 +233,7 @@ def source_for(request, *, folder=False, combined=False):
         return 'folder_spectral'
     if folder:
         return 'folder'
-    if request.reference_id:
-        return 'joint' if request.model_id else 'reference'
-    return 'archive' if request.model_id else 'manual'
+    return 'manual'
 
 
 def template(source, *, key='sam_default', name='SAM 自动选区', params=None):

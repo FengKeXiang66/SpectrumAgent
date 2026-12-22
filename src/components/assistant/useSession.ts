@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { actionLabel, type UiAction } from './ui-actions';
+import { liveTask } from './workflow-actions';
 import { agent, type BatchCard, type BatchScope, type BatchResult, type TaskCard, type MessageBody, type RuntimeInfo, type WorkspaceContext, type SessionDetail, type SessionSummary, type HistoryEvent, type CreateSessionInput, type Project } from './api.ts';
 import { initialChat, reduceChat, requestError, validateWorkspaceEvent, type WorkspaceEventData, type ChatEntry, type AgentEvent } from './sse.ts';
 import { catalogChanged, changedCubes, datasetChoices, proposedCandidates, parseBatchSummary } from './presentation.ts';
@@ -9,7 +10,7 @@ import { executeLocalCommand, localCommandPattern, localInputLabel } from './loc
 
 const CANVAS_ANNOTATION_TOOLS = new Set([
   'annotations.prepare', 'annotations.propose', 'annotations.apply_candidate',
-  'annotations.set_background', 'annotations.mark_region', 'annotations.edit_region',
+  'annotations.mark_region', 'annotations.edit_region',
   'annotations.undo',
   'annotations.prepare_batch',
 ]);
@@ -141,6 +142,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     setSessionRows(rows.sort(sessionOrder));
   }
   function setSessionDetail(detail: SessionDetail) {
+    if (detail.id!==sessionId.current || detail.project_id && detail.project_id!==projectRef.current ||
+        callbacks.current.bootId && detail.boot_id!==callbacks.current.bootId) return;
     activeRef.current=detail;
     setActive(detail);
     updateSessionRow(detail.id,summarize(detail));
@@ -317,7 +320,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const createSession = async () => {
     if (!projectRef.current) return;
     const current=activeRef.current;
-    if (!state.busy && !inFlight.current && current && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
+    if (!state.busy && !inFlight.current && current && !current.regression_rebuild && current.request?.status!=='running' && !current.title && current.history_watermark===0 &&
         !state.entries.length && !state.pending && (!current.workflow_state || current.workflow_state.stage==='empty')) return;
     const operation=beginSessionChange(true);
     if (!operation) return;
@@ -453,6 +456,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const selectCube = async (cube: string | null) => {
     if (!sessionId.current || inFlight.current || sessionOperation.current || state.pending || loading || !enabled) return false;
     const id=sessionId.current, ticket=++epoch.current;
+    refreshing.current=false;
     // Selection invalidates old card actions; App retains an already-open
     // batch's ready subset while moving to another member of that subset.
     setBatchCards([]);
@@ -522,14 +526,17 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
 
   const refreshSession = async () => {
     const id=sessionId.current,ticket=epoch.current;
+    const project=projectRef.current;
     const anchor=latestRequest.current;
     if(!id||refreshing.current||inFlight.current||submitted.current.has(id))return;
     refreshing.current=true;
     try {
       const detail=await agent.getSession(id);
       const page=await agent.getHistory(id);
-      if(!currentTicket(ticket)||sessionId.current!==id||latestRequest.current!==anchor||inFlight.current)return;
-      if(detail.id!==id||page.session_id!==id||callbacks.current.bootId&&detail.boot_id!==callbacks.current.bootId)throw new Error('会话身份校验失败');
+      if(!currentTicket(ticket)||sessionId.current!==id||latestRequest.current!==anchor||inFlight.current||
+         projectRef.current!==project||callbacks.current.generation!==generation)return;
+      if(detail.id!==id||page.session_id!==id||detail.project_id&&detail.project_id!==project||
+         callbacks.current.bootId&&detail.boot_id!==callbacks.current.bootId)throw new Error('会话身份校验失败');
       setSessionDetail(detail);setRecoveryFailed(false);setStopError(null);setSyncError(null);
       historyRows.current=page.events;setHistoryBefore(page.next_before);hydrate(detail,page.events);
       latestRequest.current=detail.request?.status==='running'?detail.request.request_id:null;
@@ -569,17 +576,24 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
 
   // A task can outlive the chat request and even its card's history page.
   useEffect(()=>{
-    if (!enabled || !active?.workflow_state?.stage.endsWith('_running')) return;
+    if (!enabled || !active || active.request?.status==='running' ||
+        !(active.workflow_actions?.objects.some(liveTask) || active.workflow_state?.stage.endsWith('_running'))) return;
     const ticket = epoch.current;
+    const project = projectRef.current;
     let closed = false, reading = false;
     const timer = setInterval(async () => {
-      if (reading || inFlight.current || activeRef.current !== active) return;
+      if (reading || refreshing.current || inFlight.current || activeRef.current !== active || sessionOperation.current) return;
       reading = true;
       try {
         const detail = await agent.getSession(active.id);
-        if (closed || !currentTicket(ticket) || inFlight.current || activeRef.current !== active ||
-            detail.id !== active.id || detail.boot_id !== active.boot_id) return;
-        setSessionDetail({...active, workflow_state:detail.workflow_state});
+        if (closed || !currentTicket(ticket) || inFlight.current || refreshing.current || activeRef.current !== active ||
+            sessionId.current!==active.id || callbacks.current.generation!==generation || projectRef.current!==project ||
+            detail.id !== active.id || detail.boot_id !== active.boot_id || detail.project_id&&detail.project_id!==project) return;
+        if (detail.history_watermark!==active.history_watermark || detail.request?.status!==active.request?.status) {
+          await refreshSession();
+        } else {
+          setSessionDetail(detail);
+        }
       } catch (error) {
         if (!closed && currentTicket(ticket)) setSyncError(requestError(error));
       } finally { reading = false; }
@@ -652,7 +666,14 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         if(definition.project_id!==projectRef.current||definition.session_id!==sessionId.current) return;
       } catch { return; }
     }
-    if ('ui_action' in body && state.pending) return;
+    if ('ui_action' in body && state.pending) {
+      // Only independently addressed cards may coexist with a generic approval.
+      const a=body.ui_action;
+      const addressed=('revision' in a && a.revision!==undefined) || ('study_preview_id' in a && !!a.study_preview_id)
+        || 'study_id' in a || 'table_id' in a || 'source_ref' in a || 'operation_ref' in a
+        || 'expected_revision' in a || a.kind==='inference_view_latest';
+      if (!activeRef.current?.workflow_actions || !addressed) return;
+    }
     if ('check_id' in body && (!state.pending || !('check_id' in state.pending) || state.pending.check_id !== body.check_id)) return;
     if ('plan_id' in body && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== body.plan_id)) return;
     const requestWorkspace = 'content' in body ? body.workspace ?? workspace : workspace;
@@ -800,7 +821,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         const detail=await agent.getSession(id);
         const page=await agent.getHistory(id);
         if (currentTicket(requestEpoch) && sessionId.current===id) {
-          if(detail.id!==id||page.session_id!==id||!detail.boot_id
+          if(detail.id!==id||page.session_id!==id||!detail.boot_id||detail.project_id&&detail.project_id!==requestProject
             ||callbacks.current.bootId&&detail.boot_id!==callbacks.current.bootId)throw {error:'SESSION_IDENTITY_MISMATCH'};
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
           hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);
@@ -819,8 +840,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
           setSyncError('本次标注范围的数据列表尚未读全，请刷新数据列表后重试。');
         } else {
           try {
-            await agent.selectCube(requestSessionId, targets[0]);
-            if (currentTicket(requestEpoch) && sessionId.current === requestSessionId) onAnnotationOpen?.(targets, 'automatic');
+            const detail=await agent.selectCube(requestSessionId, targets[0]);
+            if (currentTicket(requestEpoch) && sessionId.current === requestSessionId) {
+              setSessionDetail(detail);
+              onAnnotationOpen?.(targets, 'automatic');
+            }
           } catch (error) {
             if (currentTicket(requestEpoch)) setSyncError('工作台打开失败，请重试：'+requestError(error));
           }
@@ -839,7 +863,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         const id=sessionId.current;
         if (id) {
           try { const detail=await agent.getSession(id);const page=await agent.getHistory(id);
-            if(currentTicket(requestEpoch)&&sessionId.current===id){setSessionDetail(detail);setRecoveryFailed(false);historyRows.current=page.events;setHistoryBefore(page.next_before);hydrate(detail,page.events);}
+            if(currentTicket(requestEpoch)&&sessionId.current===id&&detail.id===id&&page.session_id===id&&
+               (!detail.project_id||detail.project_id===requestProject)&&(!callbacks.current.bootId||callbacks.current.bootId===detail.boot_id)){
+              setSessionDetail(detail);setRecoveryFailed(false);historyRows.current=page.events;setHistoryBefore(page.next_before);hydrate(detail,page.events);
+            }
           } catch { /* Unknown remains unknown. A new send requires an explicit user action. */ }
         }
       }
@@ -897,8 +924,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     const ticket = epoch.current;
     try {
       const id = await ensureSession();
-      await agent.selectCube(id, cubeIds[0]);
-      if (currentTicket(ticket) && sessionId.current === id) onAnnotationOpen?.(cubeIds, method);
+      const detail=await agent.selectCube(id, cubeIds[0]);
+      if (currentTicket(ticket) && sessionId.current === id) {
+        setSessionDetail(detail);
+        onAnnotationOpen?.(cubeIds, method);
+      }
     } catch (failure) { if (currentTicket(ticket)) setSyncError(requestError(failure)); }
   };
   const retriedTask=(card:TaskCard,taskId:string,requestId:string,mode:'failed'|'remaining')=>{

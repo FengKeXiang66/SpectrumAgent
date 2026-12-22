@@ -59,11 +59,12 @@ export function StudyHighlights({result,enabled,send}:{result:StudyResult;enable
     <p>{best.name} · {modelLabel(best)}</p>
     <p>{sample?'实物 OOF':'CV'} Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
     {sample&&<p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>}
-    <button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:null})}>采用最高分方案新建正式训练</button>
+    <button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用最高分候选并审阅训练方案</button>
   </section>;
 }
 
-export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{sessionId:string;id:string;enabled:boolean;
+export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,canResume,revisionToResume,canAdopt=true}:{sessionId:string;id:string;enabled:boolean;canResume?:boolean;
+  revisionToResume?:number;canAdopt?:boolean;
   send:SendAction;onView:(result:StudyResult)=>void;onStatus?:import('./workflow-guide').GuideTaskUpdate}) {
   const [sort,setSort]=useState<CandidateSortKey>('balanced');
   const [state,setState]=useState<StudyStatus|null>(null),[result,setResult]=useState<StudyResult|null>(null);
@@ -91,8 +92,13 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{s
     setError('');void poll();
     return()=>{active=false;clearTimeout(timer);};
   },[sessionId,id,enabled,revision,onStatus]);
+  const resume=canResume&&state&&!['queued','running'].includes(state.status)&&<>
+    <p>原训练方案已停用。恢复原方案或采用有效候选后，请核对输入与划分，再单独确认训练。</p>
+    <button disabled={!enabled} onClick={()=>send({kind:'experiment_resume',revision:revisionToResume})}>恢复原训练方案</button>
+  </>;
   if(result?.task_type==='regression')return <section className="experiment-task-card">
-    <RegressionRanking {...{result,enabled,send}} limit={10}/>
+    {resume}
+    <RegressionRanking result={result} enabled={enabled&&canAdopt} send={send} limit={10}/>
     <button onClick={()=>onView(result)}>完整候选排行榜</button></section>;
   const candidates=result?compatibleCandidates(result):[];
   const available=hasPrecisionRecall(candidates);
@@ -101,6 +107,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{s
   const curve=ranked.filter(row=>row.name===choice);
   return <section className="experiment-task-card" aria-label="训练集寻优">
     <h3>训练集寻优 · {state?labels[state.status]:'正在查询'}</h3>
+    {resume}
     {state?.status==='running'&&state.phase==='preparing'&&<p role="status">准备训练侧光谱
       {state.file_total!==undefined&&` · 第 ${state.file_index}／${state.file_total} 幅`}
       {state.rows_total!=null&&` · ${state.rows_done}／${state.rows_total} 行`}</p>}
@@ -113,7 +120,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{s
     {result&&<>
       <StudyProtocol result={result}/>
       <p>{result.folds} 折 · {result.sample_evaluation&&result.sample_evaluation.mode!=='MIXED'&&['image','sample'].includes(result.grouping)?`实物定义 ${result.sample_evaluation.mode}`:grouping[result.grouping]}{result.group_count!==null&&`（${result.group_count} 组）`} · {result.samples} {result.evaluation_unit==='center_pixel'?'中心像元':'条光谱'}。</p>
-      <StudyHighlights result={result} enabled={enabled} send={send}/>
+      <StudyHighlights result={result} enabled={enabled&&canAdopt} send={send}/>
       {result.component_upper_reached&&<p role="status">最高分潜变量已触及本次上界，可扩宽潜变量范围继续寻优。</p>}
       {result.evaluation_target!=='sample'&&ranked.length>0&&<><label>PLS-DA 曲线方案 <select value={choice} onChange={event=>setChoice(event.target.value)}>
         {[...new Set(ranked.map(row=>row.name))].map(name=><option key={name}>{name}</option>)}
@@ -121,7 +128,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus}:{s
       {curve.length>0&&<Curve rows={curve}/>}</>}
       <CandidateSort value={sortKey} rows={candidates} onChange={setSort}/>
       <CandidateTable sortKey={sortKey} result={result} rows={topCandidates(sortCandidates(candidates,sortKey))} title="候选前十"
-        enabled={enabled} adopt={row=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:row.id})}/>
+        enabled={enabled&&canAdopt} adopt={row=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:row.id})}/>
       <button onClick={()=>onView(result)}>查看全部候选（共 {candidates.length} 条）</button>
     </>}
   </section>;

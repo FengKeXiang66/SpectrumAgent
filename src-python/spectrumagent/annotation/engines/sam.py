@@ -28,6 +28,7 @@ from spectrumagent.annotation.raster import encode_rle, decode_rle
 from spectrumagent.annotation.edge_trim import MAX_RADIUS, trim_mask, trim_summary
 from spectrumagent.data import DataError
 from spectrumagent.display.falsecolor import map_values
+from ..spectral_quality import valid_display_pixels
 
 MODEL = 'sam2.1_hiera_tiny'
 CONFIG = 'configs/sam2.1/sam2.1_hiera_t.yaml'
@@ -196,7 +197,7 @@ class SamEngine:
         resources = self.sessions.resources
         return resources.lease(cube, required=False, restore=False) if resources else nullcontext()
 
-    def _render(self, cube, view):
+    def _render(self, cube, view, *, for_segmentation=False):
         dataset, _ = self.registry.readable(cube, raw=False)
         h, w, bands = dataset.shape
         if any(b >= bands for b in view.bands):
@@ -208,6 +209,13 @@ class SamEngine:
         if view.stretch == 'none':
             lut = np.floor(np.clip((np.arange(256)-view.black)/(view.white-view.black), 0, 1)**(1/view.gamma)*255+.5).astype(np.uint8)
             rgb = lut[rgb]
+        if for_segmentation:
+            # A flat stretch/LUT or sentinel-only contrast cannot support a mask.
+            # Keep the original rendering available for inspecting historical results.
+            valid = valid_display_pixels(dataset, values, view.bands)
+            if not any(plane.min(where=mask, initial=255) < plane.max(where=mask, initial=0)
+                       for plane, mask in zip(np.moveaxis(rgb, 2, 0), np.moveaxis(valid, 2, 0))):
+                raise DataError('INVALID_BANDS', '当前视图缺少有效的可见变化，无法分割，请调整拉伸或切换波段')
         return np.ascontiguousarray(rgb)
 
     def prepare(self, cube, view):
@@ -216,7 +224,7 @@ class SamEngine:
         # Capture a consistent RGB/source pair before acquiring the model lock.
         with self._lease(cube):
             identity, signature = self.superpixels.source_identity(cube)
-            rgb = self._render(cube, view)
+            rgb = self._render(cube, view, for_segmentation=True)
             if self.superpixels.source_identity(cube, full=True) != (identity, signature):
                 raise DataError('SOURCE_CHANGED', '源数据已变化，请重新打开伪彩图')
         config = view.model_dump()
@@ -397,7 +405,7 @@ class SamEngine:
                 code = document['classes'][prior['class_index']]['code']
                 labels = {item[0]: item[1] for item in self.sessions.drafts.labels(cube)}
                 if labels.get(request.label_id) != code:
-                    raise DataError('CANDIDATE_ALREADY_APPLIED', '该候选已赋为其他类别，请使用区域改类')
+                    raise DataError('CANDIDATE_ALREADY_APPLIED', '该候选已赋为其他类别，请在工作台整图改类')
                 self._consume(request.candidate_ref, row[5], prior['region_id'])
                 return {'cube_id': cube, 'status': 'applied', 'revision': state.revision, 'region_id': prior['region_id'], 'method': 'sam'}
             if row[3] != 'pending':

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import numpy as np
 from backend.database import connect_database
+from spectrumagent import projects
 from spectrumagent.storage import guard as storage
 from spectrumagent.preprocess.run import file_sha256
 from . import ModelingError
@@ -28,7 +29,7 @@ class ClassificationInference:
         self.lock, self.jobs, self.keys = Lock(), {}, {}
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="classification")
 
-    def submit(self, model_id, cube_ids, threshold=None):
+    def submit(self, model_id, cube_ids, threshold=None, *, _claim=None, _retry_of=None):
         model = self.models.get(model_id, calibration=True)
         if not cube_ids or len(cube_ids) > 1000 or len(set(cube_ids)) != len(cube_ids):
             raise ModelingError("INVALID_INFERENCE_SCOPE", "批量范围须为1至1000个不重复图像")
@@ -56,7 +57,15 @@ class ClassificationInference:
             targets.append({"cube_id": cube_id, "signature": signature, "source_hashes": hashes})
         key = digest({"model": model_id, "hash": model["model_hash"], "targets": targets, "threshold": threshold})
         with self.lock:
-            if key in self.keys:
+            complete_step = None
+            if _claim is not None:
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    complete_step = _claim(db)
+                    projects.require(db, 'classification_model', model_id)
+                    for cube_id in cube_ids:
+                        projects.require(db, 'cube', cube_id)
+            if key in self.keys and self.keys[key] != _retry_of:
                 return self.snapshot(self.keys[key])
             if sum(j["status"] in ("queued", "running") for j in self.jobs.values()) >= 16:
                 raise ModelingError("BUSY", "分类后台队列已满")
@@ -71,19 +80,26 @@ class ClassificationInference:
                    "evaluation_id": model["evaluation_id"], "kind": "inference",
                    "items": [{"cube_id": t["cube_id"], "status": "pending"} for t in targets],
                    "targets": targets, "cancel": Event(), "created_at": stamp()}
-            self.jobs[identifier], self.keys[key] = job, identifier
-            self.executor.submit(self._work, identifier, model)
+            self.jobs[identifier] = job
+            try:
+                self.executor.submit(projects.worker(self._work), identifier, model, complete_step)
+            except BaseException:
+                self.jobs.pop(identifier)
+                raise
+            if _retry_of:
+                self.keys = {k: v for k, v in self.keys.items() if v != _retry_of}
+            self.keys[key] = identifier
             return self.snapshot(identifier)
 
-    def _work(self, identifier, model):
+    def _work(self, identifier, model, complete_step):
         try:
             with self.registry.recycle.coordinator.job():
-                self._work_guarded(identifier, model)
+                self._work_guarded(identifier, model, complete_step)
         except Exception as error:
             with self.lock:
                 self.jobs[identifier].update(status="failed", error=getattr(error, "code", type(error).__name__))
 
-    def _work_guarded(self, identifier, model):
+    def _work_guarded(self, identifier, model, complete_step):
         with self.lock:
             job = self.jobs[identifier]
             job["status"] = "running"
@@ -105,6 +121,11 @@ class ClassificationInference:
                 job["status"] = "cancelled"
             elif all(s == "succeeded" for s in finished):
                 job["status"] = "succeeded"
+                if (complete_step and self.jobs.get(identifier) is job and job['model_id'] == model['id']
+                        and all(item.get('prediction_id') for item in job['items'])):
+                    with connect_database(self.database) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        complete_step(db)
             elif any(s == "succeeded" for s in finished):
                 job["status"] = "partial"
             else:
@@ -186,7 +207,7 @@ class ClassificationInference:
             self.jobs[identifier]["cancel"].set()
             return self.snapshot(identifier)
 
-    def retry(self, identifier):
+    def retry(self, identifier, *, _claim=None):
         with self.lock:
             job = self.jobs.get(identifier)
             if not job or job["status"] in ("queued", "running") or job["kind"] != "inference":
@@ -200,10 +221,8 @@ class ClassificationInference:
             current = {k: file_sha256(Path(p)) for k, p in (("header", dataset.header_path), ("data", dataset.data_path))}
             if current != t["source_hashes"]:
                 raise ModelingError("SOURCE_CHANGED", "原任务输入内容已变化，请重新明确范围")
-        # A retry is explicit; remove only matching terminal idempotency entries.
-        with self.lock:
-            self.keys = {k: v for k, v in self.keys.items() if v != identifier}
-        return self.submit(model_id, [t["cube_id"] for t in targets], threshold)
+        return self.submit(model_id, [t["cube_id"] for t in targets], threshold,
+                           _claim=_claim, _retry_of=identifier)
 
     def single(self, model, target, threshold, block_rows=32):
         cube_id, pack = target["cube_id"], model["calibration"]
@@ -285,6 +304,12 @@ class ClassificationInference:
             with connect_database(self.database) as db:
                 db.execute("INSERT INTO classification_prediction VALUES (?,?,?,?,?)",
                            (identifier, model["id"], cube_id, encode(manifest), stamp()))
+                from spectrumagent.provenance import Sources, Use, cube_source, ref
+                book = Sources(db)
+                book.record(ref('classification_prediction', identifier),
+                            dict(model_sha256=model['model_hash'], files_sha256=manifest['files']),
+                            [Use('model', ref('classification_model', model['id'])),
+                             Use('sample', cube_source(book, cube_id, hashes))])
             return {"prediction_id": identifier, "stats": stats}
         except BaseException:
             for a in arrays:

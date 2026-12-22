@@ -95,10 +95,8 @@ def test_retry_discard_and_undo_boundary(auto, monkeypatch):
 
 
 def test_mixed_undo_order_and_limit(auto, workspace, monkeypatch):
-    from test_annotation_evidence import model
     s, _, _, cube, label, _ = auto
-    options, _ = model(s, label, monkeypatch)
-    job = wait(s, cube, start(s, cube, **options))
+    job = wait(s, cube, start(s, cube))
     act(s, cube, 'adopt', candidates=[c['candidate_ref'] for c in job['candidates']])
     edit(s, cube, label)
     act(s, cube, 'checked')
@@ -132,14 +130,14 @@ def test_review_class_and_manual_patch(auto):
                            json=dict(revision=draft['revision'], class_code=pe['code']))
     with TestClient(app, headers={'Authorization': 'Bearer '+identity.token}) as client:
         rejected = patch(client, draft)
-        assert rejected.is_client_error and '核查' in rejected.text
+        assert rejected.is_client_error
         assert s.sessions.drafts.get(cube) == draft
-        act(s, cube, 'accept', 0, label_id=pe['id'])
+        s.sessions.reclassify(cube,draft['revision'],pe['id'],label['id'])
         assert 'error' in submit(s, cube, old)['results'][0]
         assert not files(s)
         s.sessions.undo(cube)
         assert s.read(cube)['candidates'][0]['reviewed_label_id'] == label['id']
-        act(s, cube, 'accept', 0, label_id=pe['id'])
+        s.sessions.reclassify(cube,s.sessions._state(cube).revision,pe['id'],label['id'])
         act(s, cube, 'checked')
         assert summary(s, cube, Selection(cube_ids=[cube]))['items'][0]['classes'] == {'PE': 1}
         save(s, cube)
@@ -148,9 +146,10 @@ def test_review_class_and_manual_patch(auto):
         region = doc['regions'][0]
         assert doc['classes'][region['class_index']]['code'] == pe['code']
         assert region['provenance']['reviewed_label_id'] == s.read(cube)['candidates'][0]['reviewed_label_id'] == pe['id']
-        edit(s, cube, label)
-        assert patch(client, s.sessions.drafts.get(cube)).is_success
-        s.sessions.undo(cube)
+        with pytest.raises(DataError):
+            edit(s, cube, label)
+        edit(s, cube, pe)
+        assert patch(client, s.sessions.drafts.get(cube)).is_client_error
         s.sessions.undo(cube)
         with pytest.raises(DataError):
             s.sessions.undo(cube)
@@ -164,8 +163,10 @@ def test_inconsistent_region_cannot_be_confirmed(auto):
     old = ticket(s, cube)
     draft = s.sessions.drafts.get(cube)
     draft['document']['regions'][0]['class_index'] ^= 1
-    s.sessions.drafts.replace(cube, draft['document'], draft['revision'])
-    act(s, cube, 'checked')
+    with pytest.raises(DataError):
+        s.sessions.drafts.replace(cube, draft['document'], draft['revision'])
+    assert s.sessions.drafts.get(cube)['document'] != draft['document']
+    edit(s,cube,label)
     assert not summary(s, cube, Selection(cube_ids=[cube]))['operation']
     assert 'error' in submit(s, cube, old)['results'][0]
     assert not files(s)

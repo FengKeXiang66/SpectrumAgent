@@ -13,6 +13,7 @@ from spectrumagent import projects
 from spectrumagent.api.registry import display_names, safe_name
 from spectrumagent.csv_store.store import CsvStore
 from spectrumagent.data import DataError
+from spectrumagent.agent.workflow_rules import check_inputs
 from spectrumagent.storage import guard
 from .inputs import file_snapshot, sha256
 from .service import read_json, save_arrays, write_json
@@ -41,7 +42,8 @@ def _checked(store, table_id):
     targets = data.metadata.targets
     if targets.kind=='regression' and (targets.missing_count or not np.isfinite(np.asarray(data.table.y,float)).all()):
         raise DataError('CSV_MISSING_TARGETS','连续目标缺失或非有限，请修正后再导入')
-    if targets.kind not in ('classification','regression'):
+    missing, _ = check_inputs('training', 'csv', table=True, targets=targets.kind in ('classification','regression'))
+    if missing:
         raise DataError('CSV_CLASSIFICATION_REQUIRED', '训练需要已声明的分类标签或连续目标。')
     if targets.missing_count or any(label is None for label in data.table.y):
         raise DataError('CSV_MISSING_LABELS', 'CSV 有缺失分类标签，请修正后重新导入。')
@@ -124,6 +126,13 @@ def _freeze(dialogue, document, axis, splits, manifest):
                                      'axis_operations': document['csv_selection'].get('axis_operations', []),
                                      'classes': document['classes'], 'files': fingerprints})
     document['csv_snapshot'] = dict(files=fingerprints, sha256=sha256(root/'manifest.json'))
+    from .sources import csv_snapshot
+    with connect_database(dialogue.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        projects.require_project(db, project)
+        if projects.current(db) != project:
+            raise projects.denied()
+        csv_snapshot(db, root.name, manifest, fingerprints)
     return sources
 
 

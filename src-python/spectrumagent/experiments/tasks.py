@@ -8,9 +8,10 @@ from uuid import uuid4
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.workflow_rules import review_issue
 from spectrumagent.data import DataError
 from .admission import Submission, TaskClaim
-from .conversation import CONFIRM
+from .conversation import CONFIRM, RESUME_TRAINING
 from .confirmation import TextConfirmation, UNBOUND, matches
 
 
@@ -36,7 +37,7 @@ class ExperimentTasks:
                    'SET status=excluded.status,snapshot=excluded.snapshot',
                    (row['task_id'], row['session_id'], row['revision'], row['status'], snapshot))
 
-    def _persist(self, row, claim=None):
+    def _persist(self, row, claim=None, *, result=None):
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             if claim:
@@ -64,6 +65,9 @@ class ExperimentTasks:
                         and db.execute("""SELECT 1 FROM experiment_dialogue WHERE session_id=?
                             AND revision=? AND review_turn=? AND run_status='succeeded' AND experiment_id=?""",
                             (row['session_id'], claim.revision, row['_review_turn'], row['experiment_id'])).fetchone()):
+                    if result is not None and result['experiment_id'] == row['experiment_id']:
+                        from .sources import published
+                        published(db, result)
                     claim.complete(db, row)
 
     def recover(self):
@@ -140,6 +144,10 @@ class ExperimentTasks:
         def review(db, submission):
             submission.check_session(db)
             record = self.dialogue._read(owner, db)
+            if record and not record['active'] and record['run_status'] == 'idle' and not self._receipt(db, owner, record):
+                raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', RESUME_TRAINING)
+            if content is None and (revision is None or not review_token):
+                raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '原卡片缺少修订或审阅凭据，请使用最新训练方案卡。')
             if (not record or revision is not None and revision != record['revision']
                     or review_token is not None and review_token != record['review_turn']
                     or record['reviewed_revision'] != record['revision'] or record['review_turn'] == turn
@@ -147,7 +155,7 @@ class ExperimentTasks:
                 raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '请先核对完整实验方案，再单独回复“确认执行”')
             target = ('experiment', record['revision'], record['review_turn'])
             receipt = self._receipt(db, owner, record)
-            if receipt and content is not None and (
+            if receipt and (content is None or
                     confirmation is UNBOUND and submission.request is None
                     or isinstance(confirmation, TextConfirmation) and confirmation.target is None
                     and confirmation.receipt_id == receipt):
@@ -155,10 +163,10 @@ class ExperimentTasks:
             submission.check_step(db)
             if (confirmation is UNBOUND and submission.request is not None
                     or not matches(db, self.dialogue, owner, confirmation, target)
-                    or self.dialogue.confirmation(owner, 'experiment', db) != target
-                    or record['run_status'] != 'idle' or not record['active']
-                    or db.execute('SELECT 1 FROM experiment_task WHERE session_id=? AND revision=?',
-                                  (owner, record['revision'])).fetchone()):
+                    # The current confirmation query excludes consumed revisions, closed
+                    # drafts and Study previews on this same connection.
+                    or review_issue(target, self.dialogue.confirmation(owner, 'experiment', db),
+                                    active=record['active'] and record['run_status'] == 'idle')):
                 raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')
             return record, target, None
 
@@ -168,7 +176,7 @@ class ExperimentTasks:
                 submission = Submission.capture(db, owner, 'experiment')
                 record, target, receipt = review(db, submission)
                 if receipt:
-                    return self.view(owner, receipt)
+                    return {**self.view(owner, receipt), 'existing_task': True}
             task_id = str(uuid4())
             row = dict(task_id=task_id, session_id=owner, revision=record['revision'],
                        status='queued', phase=None, completed_phases=[], started_at=time(), finished_at=None,
@@ -187,6 +195,9 @@ class ExperimentTasks:
                 self.dialogue.study.discard_preview(db, owner)
                 self.dialogue.clear_confirmation(db, owner, 'experiment')
                 self._save(db, row)
+                from spectrumagent.provenance import Sources, ref
+                Sources(db, submission.project, owner=owner).record(
+                    ref('experiment_task', task_id), dict(revision=row['revision']), private=True)
                 # A failed thread start rolls back both the receipt and confirmation.
                 with projects.bind(submission.project):
                     Thread(target=projects.worker(self._work), args=(claim, content, turn, target), daemon=True).start()
@@ -231,7 +242,7 @@ class ExperimentTasks:
                 row.update(status='succeeded', finished_at=time(), completed_phases=list(PHASES), experiment_id=result['experiment_id'],
                            train_accuracy=result['metrics']['train'].get('accuracy'), test_accuracy=result['metrics']['test'].get('accuracy'),
                            test_r2=result['metrics']['test'].get('r2'), test_rmse=result['metrics']['test'].get('rmse'))
-                self._persist(row, claim)
+                self._persist(row, claim, result=result)
         except Exception as error:
             with self.lock:
                 code = error.code if isinstance(error, DataError) else 'EXPERIMENT_FAILED'

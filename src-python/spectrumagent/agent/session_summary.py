@@ -1,78 +1,94 @@
-"""Read-only, token-free projections of the same state used by the sidebar."""
+"""Pure display projections. Only explicit, non-secret fields reach the model."""
+import re
+
 from backend.database import connect_database
-from spectrumagent import projects
-from spectrumagent.experiments.session_state import snapshot
+from spectrumagent.experiments.session_state import LIVE, project_workflow, read_workflow_in
 from .llm import _json
+from .session_facts import read_session_in
+from .workflow_rules import WorkItem, work_items
 
 
-def workflow_state(dialogue, owner):
+def workflow_facts(dialogue, owner, *, include_document=False):
     with connect_database(dialogue.database) as db:
-        project_id = projects.current(db)
-    return snapshot(dialogue.database, owner, project_id=project_id)
+        db.execute('BEGIN')
+        return read_workflow_in(db, owner, include_document=include_document)
+
+
+def workflow_state(dialogue, owner, *, facts=None):
+    return project_workflow(facts or workflow_facts(dialogue, owner)).model_dump()
 
 
 def draft_status(draft):
     if not draft:
         return 'absent'
-    if draft['run_status'] != 'idle':
-        return draft['run_status']
-    if not draft['active']:
+    status, active, ready = ((draft['run_status'], draft['active'], draft['ready'])
+                             if isinstance(draft, dict) else (draft.run_status, draft.active, draft.ready))
+    if status != 'idle':
+        return status
+    if not active:
         return 'closed'
-    return 'awaiting_confirmation' if draft['ready'] else 'editing'
+    return 'awaiting_confirmation' if ready else 'editing'
 
 
-def session_summary(dialogue, owner):
-    state = workflow_state(dialogue, owner)
-    pending, running = [], []
+
+_LABELS = dict(training='训练', classification='分类训练', inference='推理', study='寻优', sampling='采样', csv='CSV 导入',
+               intake='数据接入', configuration='配置草稿', operation='业务任务', regression='回归方案',
+               annotation='自动标注', human_check='操作审批', plan='计划审批')
+_ACTIONS = dict(input='待补充', review='待审阅', confirmation='待确认', check='待人工核对', blocked='已阻断')
+_STATUSES = {'absent','closed','editing','awaiting_confirmation','queued','running',
+             'succeeded','cancelled','interrupted','failed'}
+
+
+def _label(item):
+    label = _LABELS[item.domain]
+    if item.revision is not None and item.status in _ACTIONS and type(item.revision) is int:
+        label += f' · 修订 {item.revision}'
+    if item.status in _ACTIONS:
+        label += ' · ' + _ACTIONS[item.status]
+    elif item.cancel_requested:
+        label += ' · 已请求取消'
+    return label
+
+
+def summary_from_facts(facts):
+    state = project_workflow(facts.workflow)
+    pending, running = work_items(facts)
     summary = {}
-    for key, label in (('training_draft', '训练'), ('inference', '推理')):
-        draft = state[key]
+    # Only the explicit session-summary tool requests the pending list. Include
+    # restrictions for these same cards without exposing their private bindings.
+    from .workflow_display import project_actions
+    restrictions = [row['label'].split(' · ')[0] + ' · ' + row['note']
+                    for row in project_actions(facts)['objects'] if row['kind'] in ('draft', 'approval')
+                    and any(a['action'] == 'confirm' and a['phase'] == 'blocked' for a in row['actions'])]
+    if restrictions:
+        summary['blocked_json'] = _json(restrictions)
+    for key in ('training_draft', 'inference'):
+        draft = getattr(state, key)
         status = draft_status(draft)
-        summary[key + '_state'] = status
-        if not draft:
-            continue
-        summary[key + '_revision'] = draft['revision']
-        if status in ('queued', 'running'):
-            running.append(label)
-        elif status in ('editing', 'awaiting_confirmation'):
-            action = '待确认' if draft['ready'] else '待补充或审阅'
-            pending.append(f"{label} · 修订 {draft['revision']} · {action}")
-    study = state['study']
-    if study:
-        if study['preview_pending']:
-            pending.append('寻优 · 待确认')
-        elif study['status'] in ('queued', 'running'):
-            running.append('寻优')
-    if state['sampling'] == 'review':
-        pending.append('采样 · 待确认')
-    elif state['sampling'] == 'running':
-        running.append('采样')
-    csv = state['csv_import']
-    if csv and csv['pending']:
-        pending.append('CSV 导入 · 待确认' if csv['ready'] else 'CSV 导入 · 待补充')
-    intake = state['data_intake']
-    if intake and intake['stage'] not in ('cancelled', 'imported'):
-        pending.append('数据接入 · 待补充或核对')
+        summary[key + '_state'] = status if status in _STATUSES else 'unknown'
+        if draft:
+            summary[key + '_revision'] = draft.revision
+    latest = facts.workflow.latest_study
+    if latest and re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', latest.study_id):
+        summary.update(latest_study_id=latest.study_id,
+                       latest_study_status=latest.status if latest.status in _STATUSES else 'unknown')
+    if facts.plan:
+        summary.update(plan_step=facts.plan['step'] + 1, plan_waiting=facts.plan['waiting'])
+    training = facts.workflow.training_task
+    if training and training.status in _STATUSES:
+        summary['training_task_status'] = training.status
+    if facts.annotation and facts.annotation['status'] in (*LIVE, 'canceling', 'canceled', 'failed',
+                                                          'interrupted', 'completed'):
+        summary['annotation_task_status'] = facts.annotation['status']
+    return {**summary, 'pending_count': len(pending), 'pending_json': _json([_label(i) for i in pending]),
+            'running_json': _json([_label(i) for i in running])}
+
+
+def session_summary(dialogue, owner, *, registry=None):
+    from .state import AgentStore
     with connect_database(dialogue.database) as db:
-        projects.require(db, 'session', owner)
-        for status, count in db.execute("""SELECT status,count(*) FROM agent_round WHERE session_id=?
-                AND status IN ('human_check','plan_check') GROUP BY status""", (owner,)):
-            label = '操作审批' if status == 'human_check' else '计划审批'
-            pending.extend([label] * count)
-        # A later draft revision can displace a finished Study in the navigation.
-        latest = db.execute("""SELECT study_id,status FROM study_task WHERE session_id=?
-            ORDER BY started_at DESC LIMIT 1""", (owner,)).fetchone()
-        if latest and projects.owned(db, 'study', latest[0]):
-            summary.update(latest_study_id=latest[0], latest_study_status=latest[1])
-        # Navigation can focus a training archive while the submitted inference
-        # still exists. Do not describe that submission as a cancelled draft.
-        if summary['inference_state'] == 'closed':
-            submitted = db.execute("""SELECT t.status,t.model_id FROM inference_draft d
-                JOIN experiment_inference_task t ON t.run_id=d.run_id AND t.session_id=d.session_id
-                WHERE d.session_id=?""", (owner,)).fetchone()
-            if submitted and projects.owned(db, 'experiment', submitted[1]):
-                summary['inference_state'] = submitted[0]
-                if submitted[0] in ('queued', 'running'):
-                    running.append('推理')
-    return {**summary, 'pending_count': len(pending), 'pending_json': _json(pending),
-            'running_json': _json(running)}
+        db.execute('BEGIN')
+        facts = read_session_in(db, AgentStore(dialogue.database), owner,
+            drafts=getattr(registry, 'clarification_drafts', None),
+            plans=getattr(registry, 'regression_plans', None))
+    return summary_from_facts(facts)

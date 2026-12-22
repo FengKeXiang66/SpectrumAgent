@@ -1,8 +1,4 @@
-"""Strict tool inputs, complete v1 catalogue, service bindings and safe summaries.
-
-No draft or MAT implementation lives here. Their schemas are frozen into v1
-now; a missing handler raises TOOL_NOT_IMPLEMENTED after argument validation.
-"""
+"""Strict inputs and service bindings for skills, scoped workflows and dedicated tools."""
 from dataclasses import dataclass, replace
 import math
 import json
@@ -225,9 +221,14 @@ class ToolRegistry:
     def __init__(self):
         self._tools = {}
         self._assembling = False
-        # Compatibility handlers can remain executable for frozen old sessions
-        # while absent from every new model-facing catalogue.
+        # Hidden v2 handlers remain addressable only through their scoped callers.
         self.hidden_names = set()
+
+    @property
+    def workflow_bound(self):
+        """Only _bind_v2 publishes a policy-bound registry, including partial builds."""
+        return (not self._assembling and isinstance(self._tools, MappingProxyType)
+                and self.catalogue_version == 2)
 
     def register(self, name, arguments, description, handler=None, *, human_check=False, gpu=False, estimate_ms=None):
         require_agent_access((name,))
@@ -356,7 +357,10 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
                    require_complete_v2=False,
                    training=None, models=None, inferences=None, versions=None, engine=None,
                    recycle=None, training_sets=None, paths=None, experiments=None):
-    """Bind available services without constructing engines or making requests."""
+    """Build the v1 skill snapshot or publish a policy-bound v2 registry.
+
+    Dedicated planners construct ToolRegistry directly and own their dispatch.
+    """
     registry = ToolRegistry()
     if catalogue_version not in (1, 2):
         raise ValueError("unsupported tool catalogue version")
@@ -448,7 +452,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
             from spectrumagent.experiments.conversation import ExperimentDialogue
             from .experiments import register_experiments
             dialogue = ExperimentDialogue(experiments)
-            from ..single_loop import register_tools
+            from .experiment_inputs import register_tools
             register_experiments(registry, dialogue)
             register_tools(registry, dialogue)
     from .current import register_current

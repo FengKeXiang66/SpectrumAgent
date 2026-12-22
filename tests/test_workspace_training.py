@@ -97,7 +97,7 @@ def test_workspace_training_tool_rejects_foreign_and_work_session(application, t
 
 
 def test_workspace_training_names_stale_sample_and_split_compares_last_revision(application, tmp_path, monkeypatch):
-    sid, base, _ = imported(application, tmp_path, 3)
+    sid, base, _ = imported(application, tmp_path, 4)
     registry, sessions = application.state.dataset_registry, application.state.annotation_sessions
     sources = base._read(sid)['document']['workspace_selection']
     cube = sources[0]['cube_id']
@@ -199,7 +199,10 @@ def test_saved_masks_study_split_adopt_and_train(application, tmp_path, monkeypa
         identifier = dialogue.study.latest(owner)['study_id']
         result = until(dialogue.study, owner, identifier)
         assert result['status'] == 'succeeded', result
-    chat(application, owner, '采用推荐方案新建正式训练', tool('experiments.study_adopt', {}))
+    adoption = chat(application, owner, '采用最高分候选新建正式训练',
+                    enable_kit('experiment'), tool('experiments.study_adopt', {}))
+    assert any(k=='step' and v.get('tool')=='experiments.study_adopt' and v.get('status')=='ok'
+               for k,v in adoption),adoption
     assert dialogue.tasks.latest(owner) is None
     events = chat(application, owner, '确认执行')
     assert dialogue.tasks.latest(owner), events
@@ -235,7 +238,7 @@ def test_manual(application, tmp_path):
     for cube in cubes:
         application.state.segmentation_resources.prepare(cube, Parameters(n_segments=4, pca_components=3))
         mask = np.zeros((8,8), bool); mask[1:3, 1:3] = True
-        sessions.edit(cube, mask, action='confirm', label_id=labels[0])
+        sessions.edit(cube, mask, action='confirm', label_id=labels[cubes.index(cube)])
     sessions.save(cubes[0])
     dialogue = application.state.agent_tools.experiment_dialogue
     reply, _ = send('标注完成了')
@@ -250,7 +253,7 @@ def test_manual(application, tmp_path):
     assert not any(event.get('tool') == 'experiments.draft_presentation' for _, event in events)
     for cube in cubes:
         other = np.zeros((8,8), bool); other[5:7, 5:7] = True
-        sessions.edit(cube, other, action='confirm', label_id=labels[1])
+        sessions.edit(cube, other, action='confirm', label_id=labels[cubes.index(cube)])
         sessions.save(cube)
     for text in ('我已经对数据标注完毕', '标注完成了', '标完了', '已经标好了'):
         reply, _ = send(text)

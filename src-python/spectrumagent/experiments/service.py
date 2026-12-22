@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import platform
@@ -37,11 +38,12 @@ def _json_lock(path):
     return _JSON_LOCKS[hash(os.path.normcase(os.path.abspath(path)))%len(_JSON_LOCKS)]
 
 
+@storage.logical_errors()
 def read_json(path):
     """Read a complete status snapshot, tolerating transient Windows sharing."""
     with _json_lock(path):
         for attempt in range(6):
-            try:return json.loads(Path(path).read_text('utf-8'))
+            try:return json.loads(storage.io_path(Path(path).absolute()).read_text('utf-8'))
             except PermissionError:
                 if os.name!='nt' or attempt==5:raise
                 sleep(.01*(attempt+1))
@@ -52,27 +54,13 @@ def write_json(path, value):
 
 
 def _write_json(path, value):
-    path = Path(path)
-    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
-    try:
-        storage.resolve_write(temporary, kind="EXPERIMENT_JSON").write_text(encode(value), encoding="utf-8")
-        # Windows readers briefly hold the destination without delete sharing.
-        # Keep the atomic write and allow that read to finish before publishing.
-        for attempt in range(6):
-            try:
-                storage.replace(temporary, path)
-                break
-            except PermissionError as error:
-                if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 5:
-                    raise
-                sleep(.01 * (attempt + 1))
-    finally:
-        if temporary.exists():
-            storage.unlink(temporary)
+    # Keep the destination lock through sharing retries and publication.
+    with storage.atomic_output(path, kind='EXPERIMENT_JSON', encoding='utf-8', attempts=6) as stream:
+        stream.write(encode(value))
 
 
 def save_arrays(path, *, check=None, **arrays):
-    with storage.resolve_write(path, kind="EXPERIMENT_ARRAYS").open("wb") as stream:
+    with storage.atomic_output(path, kind="EXPERIMENT_ARRAYS") as stream:
         np.savez_compressed(CheckedStream(stream,check) if check else stream, **arrays)
 
 
@@ -147,12 +135,12 @@ class ExperimentService:
             raise DataError("EXPERIMENT_NOT_FOUND", "实验编号无效") from None
         root = self.root
         if projects._maintenance.get():
-            root = next((base for base in self.archive_roots() if (base / identifier).is_dir()), root)
+            root = next((base for base in self.archive_roots() if storage.io_path(base / identifier).is_dir()), root)
         folder = root / identifier
-        if folder.exists():
+        if storage.io_path(folder).exists():
             with connect_database(self.paths.database) as db:
                 projects.require(db, 'experiment', identifier)
-        if folder.resolve().parent != root.resolve():
+        if storage.resolved_path(folder).parent != storage.resolved_path(root):
             raise DataError('EXPERIMENT_NOT_FOUND', '实验目录越界')
         return folder
 
@@ -167,7 +155,7 @@ class ExperimentService:
             error.status_code = 404
             raise error from None
         if status["status"] == "succeeded":
-            return json.loads((folder / "result.json").read_text("utf-8"))
+            return read_json(folder / "result.json")
         return status
 
     def artifact(self, identifier, name, *, check=None):
@@ -176,7 +164,8 @@ class ExperimentService:
         if name not in manifest:
             raise DataError("EXPERIMENT_ARTIFACT_NOT_FOUND", "实验产物不存在")
         path = self.folder(identifier) / name
-        if not path.is_file() or sha256(path,check) != manifest[name]["sha256"]:
+        physical = storage.io_path(path)
+        if not physical.is_file() or sha256(physical,check) != manifest[name]["sha256"]:
             raise DataError("EXPERIMENT_ARTIFACT_CHANGED", "实验产物缺失或校验失败")
         return path
 
@@ -192,7 +181,7 @@ class ExperimentService:
         finally:
             self.lock.release()
 
-    def _run_reserved(self, config, *, expected_sources=None, progress=None, on_detail=None):
+    def _run_reserved(self, config, *, expected_sources=None, progress=None, on_detail=None, source_claim=None):
         from .evaluation_definition import normalize_config
         try:
             config = normalize_config(config)
@@ -204,6 +193,7 @@ class ExperimentService:
             config = config.model_copy(update={'training_sampling':None})
         identifier = str(uuid4())
         folder = None
+        created = False
         started = datetime.now(timezone.utc).isoformat()
         def advance(phase):
             write_json(folder / 'status.json', {'experiment_id': identifier, 'status': 'running',
@@ -215,6 +205,7 @@ class ExperimentService:
                 projects.register(db, 'experiment', identifier)
             folder = self.folder(identifier)
             storage.mkdir(folder, parents=True)
+            created = True
             write_json(folder / "config.json", config.model_dump(mode="json"))
             if on_detail:
                 on_detail(experiment_id=identifier)
@@ -226,19 +217,27 @@ class ExperimentService:
                 options['progress'] = advance
                 if on_detail:
                     options['on_detail'] = on_detail
-                result = self._execute(identifier, folder, config, **options)
+                result = self._execute(identifier, folder, config, source_claim=source_claim, **options)
             advance('reporting')
             write_json(folder / "status.json", {"experiment_id": identifier, "status": "succeeded",
                        'started_at': started, 'finished_at': datetime.now(timezone.utc).isoformat()})
+            if not source_claim or not source_claim[2]:
+                from .sources import published
+                with connect_database(self.paths.database) as db:
+                    published(db, result)
             return result
         except Exception as error:
             failure = error if isinstance(error, DataError) else DataError("EXPERIMENT_FAILED", "数值实验失败", reason=str(error))
-            if folder is not None and folder.is_dir():
-                write_json(folder / "status.json", {"experiment_id": identifier, "status": "cancelled" if failure.code == 'EXPERIMENT_CANCELLED' else "failed", "error": failure.as_dict(),
-                           'started_at': started, 'finished_at': datetime.now(timezone.utc).isoformat()})
+            if created:
+                try:
+                    write_json(folder / "status.json", {"experiment_id": identifier, "status": "cancelled" if failure.code == 'EXPERIMENT_CANCELLED' else "failed", "error": failure.as_dict(),
+                               'started_at': started, 'finished_at': datetime.now(timezone.utc).isoformat()})
+                except Exception:
+                    logging.getLogger(__name__).warning('EXPERIMENT_FAILURE_STATUS_WRITE_FAILED')
             raise DataError(failure.code, failure.payload.detail, **{**failure.payload.context, "experiment_id": identifier}) from error
 
-    def _execute(self, identifier, folder, config, *, expected_sources=None, progress=None, on_detail=None):
+    @storage.logical_errors()
+    def _execute(self, identifier, folder, config, *, expected_sources=None, progress=None, on_detail=None, source_claim=None):
         if progress:
             progress('preparing')
         split_source = {}
@@ -317,8 +316,14 @@ class ExperimentService:
             config = config.model_copy(update={'training_sampling':TrainingSampling.model_validate(train.sampling)})
             write_json(folder / 'config.json', config.model_dump(mode='json'))
         if split_source:
-            storage.resolve_write(folder / 'split_plan.json', kind='EXPERIMENT_SPLIT').write_bytes(split_bytes)
+            with storage.atomic_output(folder / 'split_plan.json', kind='EXPERIMENT_SPLIT') as stream:
+                stream.write(split_bytes)
         write_json(folder / "sources.json", source_manifest)
+        from .sources import training, inputs
+        members = inputs(self.paths, config.train, train.sources, 'train', train.member_data)
+        members += inputs(self.paths, config.test, test.sources, config.test_usage, test.member_data)
+        members += inputs(self.paths, None, split_source, 'split_manifest')
+        training(self.paths.database, identifier, config, members, source_claim)
         model = ExperimentModel(config)
         if progress:
             progress('training')
@@ -352,7 +357,8 @@ class ExperimentService:
             for stage, matrix, x_axis in (("input", data.X, config.wavelengths_nm), ("processed", features, axis)):
                 name = role + "_" + stage
                 curves[name] = representative_curves(matrix, data.y, config.classes, x_axis)
-                curve_plot(curves[name], storage.resolve_write(folder / (name+".png"), kind="EXPERIMENT_PLOT"), name)
+                with storage.atomic_output(folder / (name+".png"), kind="EXPERIMENT_PLOT") as stream:
+                    curve_plot(curves[name], stream, name)
         if config.task_type=='regression':
             from .report import regression_plots
             regression_plots(folder,train.y,test.y,predictions)
@@ -360,10 +366,11 @@ class ExperimentService:
         import scipy
         import sklearn
 
-        model_path = storage.resolve_write(folder / "model.joblib", kind="EXPERIMENT_MODEL")
-        joblib.dump(model, model_path)
+        model_path = folder / "model.joblib"
+        with storage.atomic_output(model_path, kind="EXPERIMENT_MODEL") as stream:
+            joblib.dump(model, stream)
         # Exercise the exact saved artifact before declaring this run complete.
-        reloaded = joblib.load(model_path)
+        reloaded = joblib.load(storage.io_path(model_path))
         for role, data in (("train", train), ("test", test)):
             actual = np.concatenate([reloaded.predict(data.X[start:start+8192], config.wavelengths_nm)
                                      for start in range(0, len(data.X), 8192)])
@@ -374,7 +381,7 @@ class ExperimentService:
         result = {"experiment_id": identifier, "model_id": identifier, "status": "succeeded", "protocol": "explicit_train_test_v1",
                   "created_at": datetime.now(timezone.utc).isoformat(), "config": config_document,
                   "config_sha256": hashlib.sha256(encode(config_document).encode()).hexdigest(),
-                  "model_sha256": sha256(model_path), "score_definition": getattr(model, "score_definition", SCORE_DEFINITIONS["plsda"]),
+                  "model_sha256": sha256(storage.io_path(model_path)), "score_definition": getattr(model, "score_definition", SCORE_DEFINITIONS["plsda"]),
                   "task_type":config.task_type, "metrics": scores, "datasets": summaries, "fit_warnings": model.fit_warnings,
                   "split_checks": split_checks,
                   "environment": {"python": platform.python_version(), "numpy": np.__version__,
@@ -392,12 +399,14 @@ class ExperimentService:
                     importance["selected_wavelengths_nm"] = processed_wavelengths
                 result["wavelength_importance"] = summary
                 write_json(folder / "wavelength_importance.json", importance)
-                importance_plot(importance, storage.resolve_write(folder / "wavelength_importance.png",
-                                                                  kind="EXPERIMENT_PLOT"), importance["title"])
+                with storage.atomic_output(folder / "wavelength_importance.png", kind="EXPERIMENT_PLOT") as stream:
+                    importance_plot(importance, stream, importance["title"])
         write_json(folder / "curves.json", curves)
         write_json(folder / "metrics.json", scores)
-        storage.resolve_write(folder / "report.html", kind="EXPERIMENT_REPORT").write_text(html_report(result), encoding="utf-8")
-        result["artifacts"] = {p.name: {"sha256": sha256(p), "bytes": p.stat().st_size} for p in sorted(folder.iterdir())
-                               if p.name not in ("status.json", "result.json") and p.is_file()}
+        with storage.atomic_output(folder / "report.html", kind="EXPERIMENT_REPORT", encoding="utf-8") as stream:
+            stream.write(html_report(result))
+        result["artifacts"] = {p.name: {"sha256": sha256(p), "bytes": p.stat().st_size}
+                               for p in sorted(storage.io_path(folder).iterdir())
+                               if p.name not in ("status.json", "result.json") and not p.name.endswith('.tmp') and p.is_file()}
         write_json(folder / "result.json", result)
         return result

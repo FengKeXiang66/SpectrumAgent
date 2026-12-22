@@ -5,7 +5,12 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
 }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
-$config = Get-Content -LiteralPath "$root\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+$config = Get-Content -LiteralPath "$root\src-tauri\tauri.conf.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+if ($config.identifier -ne 'com.spectrumagent.desktop' -or $config.productName -ne 'SpectrumAgent' -or
+    $config.bundle.windows.nsis.installMode -ne 'currentUser' -or
+    $config.bundle.windows.webviewInstallMode.type -ne 'offlineInstaller') {
+    throw 'Unexpected desktop product, install scope or WebView2 mode.'
+}
 $toolchains = Join-Path $root '.toolchains'
 $python = $env:SPECTRUMAGENT_DEV_PYTHON
 if (-not $python) {
@@ -98,7 +103,14 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-$buildRoot = Join-Path $root "artifacts\releases\$($config.version)-$stamp"
+$releaseRoot = Join-Path $root 'artifacts\releases'
+foreach ($directory in @((Join-Path $root 'artifacts'), $releaseRoot, "$root\src-tauri", $env:CARGO_TARGET_DIR)) {
+    if ((Test-Path -LiteralPath $directory) -and
+        ((Get-Item -LiteralPath $directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected linked build directory: $directory"
+    }
+}
+$buildRoot = Join-Path $releaseRoot "$($config.version)-$stamp"
 New-Item -ItemType Directory -Path $buildRoot | Out-Null
 $env:SPECTRUM_BUILD_ROOT = $buildRoot
 # Tauri invokes npm again for beforeBuildCommand. Use the same npm as the
@@ -114,7 +126,11 @@ $env:PATH = "$shimDirectory;$env:PATH"
 $env:TEMP = Join-Path $buildRoot 'temp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Path $env:TEMP | Out-Null
-Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+foreach ($variable in @('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'SPECTRUMAGENT_OPEN_ACCESS',
+                         'SPECTRUM_ACCEPTANCE_PROBE', 'SPECTRUM_ENGINE_EXE', 'PYTHONPATH', 'PYTHONHOME')) {
+    [Environment]::SetEnvironmentVariable($variable, $null, 'Process')
+}
+$env:CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS = 'false'
 
 function Write-Utf8([string]$Path, [string]$Text) {
     [IO.File]::WriteAllText($Path, $Text + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
@@ -126,7 +142,7 @@ if ($cached) {
     # hit. Suppress that lookup and embed the cached x64 runtime in the same
     # installer branch via a build-local copy of the project's NSIS template.
     $templatePath = Join-Path $buildRoot 'installer-offline.nsi'
-    $template = Get-Content -LiteralPath "$root\src-tauri\nsis\installer.nsi" -Raw
+    $template = Get-Content -LiteralPath "$root\src-tauri\nsis\installer.nsi" -Encoding UTF8 -Raw
     $webviewPath = $webview.FullName.Replace('$', '$$').Replace('`', '$\`')
     $template = $template.Replace('{{install_webview2_mode}}', 'offlineInstaller').Replace('{{webview2_installer_path}}', $webviewPath)
     if ($config.bundle.windows.webviewInstallMode.silent -eq $false) {
@@ -140,18 +156,23 @@ if ($cached) {
 }
 
 function Run-Step([string]$Name, [string]$Executable, [string[]]$Arguments) {
+    $script:releaseStep = $Name
     $log = Join-Path $buildRoot "$Name.txt"
     Write-Host "[$Name] $Executable $($Arguments -join ' ')"
     $prevEAP = $ErrorActionPreference
+    $stepExit = $null
     $ErrorActionPreference = 'Continue'
     try {
         & $Executable @Arguments > $log 2>&1
+        $invoked = $?
         $stepExit = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEAP
     }
     Get-Content -LiteralPath $log -Tail 12
-    if ($stepExit -ne 0) { throw "$Name failed (exit $stepExit). Full log: $log" }
+    if (-not $invoked -or $null -eq $stepExit -or $stepExit -ne 0) {
+        throw "$Name failed (exit $stepExit). Full log: $log"
+    }
 }
 
 $sourceCommit = git rev-parse HEAD
@@ -175,47 +196,93 @@ output.write_text(json.dumps({'dirty': bool(status), 'status': status, 'files': 
 '@
 & $python -c $sourceManifestScript $root "$buildRoot\source-inventory.json"
 if ($LASTEXITCODE -ne 0) { throw 'Unable to record the release source inventory.' }
-Run-Step 'freeze' $python @('-m','PyInstaller','--noconfirm',"$root\scripts\backend.spec")
 $frozen = "$buildRoot\engine-dist\app"
-# Packaging needs resource staging even when the historical verification suite
-# is absent. Keep that production operation here, independent of test fixtures.
+$bundled = "$env:CARGO_TARGET_DIR\release\resources\backend"
+$installerName = "$($config.productName)_$($config.version)_x64-setup.exe"
 $resourceHelper = Join-Path $buildRoot 'verify_resources.py'
 Copy-Item -LiteralPath "$PSScriptRoot\release_resources.py" -Destination $resourceHelper
-Run-Step 'stage' $python @('-B',$resourceHelper,'stage',$root,$frozen,$buildRoot)
 
+function Invoke-ReleaseResource([string]$Operation) {
+    Run-Step $Operation $python @('-B',$resourceHelper,$Operation,$root,$frozen,$buildRoot)
+}
+
+$releaseStep = 'acquire-release-lock'
+$primary = $null
+$recovery = [Collections.Generic.List[string]]::new()
+$lock = $null
+$sourceAttempted = $false
+$bundleAttempted = $false
+$installerAttempted = $false
 try {
-# Release resources must be an exact tree, including removals from prior builds.
-Run-Step 'prepare-bundled' $python @('-B',$resourceHelper,'prepare-bundled',$root,$frozen,$buildRoot)
-# Preserve the previous installer before the bundler regenerates that filename.
-$installerName = "$($config.productName)_$($config.version)_x64-setup.exe"
-$installer = Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis\$installerName"
-if (Test-Path -LiteralPath $installer) {
-    $absolute = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $installer).Path)
-    $backup = [IO.Path]::GetFullPath((Join-Path $buildRoot 'prior-installer.exe'))
-    if (-not $absolute.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase) -or -not $backup.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Installer backup paths must stay within this workspace'
+    try {
+        # All packaging runs share Tauri's staging and output names.
+        $lock = [IO.File]::Open((Join-Path $releaseRoot 'packaging.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        Run-Step 'freeze' $python @('-m','PyInstaller','--noconfirm',"$root\scripts\backend.spec")
+        $sourceAttempted = $true
+        Invoke-ReleaseResource 'stage'
+        $bundleAttempted = $true
+        Invoke-ReleaseResource 'prepare-bundled'
+        $installerAttempted = $true
+        Invoke-ReleaseResource 'prepare-installer'
+        Run-Step 'tauri-build' $node (@($npm,'run','tauri','--','build','--features','custom-protocol','--bundles','nsis','--ci','--no-binary-patching') + $tauriConfigArgs + @('--') + $cargoArgs)
+        Invoke-ReleaseResource 'capture-installer'
+        Invoke-ReleaseResource 'bundled'
+        $smoke = Join-Path $buildRoot 'frozen-smoke'
+        New-Item -ItemType Directory -Path $smoke | Out-Null
+        Run-Step 'frozen-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$frozen\app.exe","$smoke\frozen")
+        Run-Step 'bundled-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$bundled\app.exe","$smoke\bundled")
+        $releaseStep = 'read-smoke-records'
+        $checks = @{}
+        foreach ($kind in @('frozen','bundled')) {
+            $checks[$kind] = Get-Content -LiteralPath "$smoke\$kind\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        }
+        $freeze = Get-Content -LiteralPath "$buildRoot\freeze-inputs.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        $primary = "[$releaseStep] $($_.Exception.Message)"
+    } finally {
+        if ($sourceAttempted) {
+            try { Invoke-ReleaseResource 'restore' }
+            catch { $recovery.Add("[restore] $($_.Exception.Message)") }
+        }
     }
-    Move-Item -LiteralPath $absolute -Destination $backup
-}
-Run-Step 'tauri-build' $node (@($npm,'run','tauri','--','build','--features','custom-protocol','--bundles','nsis','--ci','--no-binary-patching') + $tauriConfigArgs + @('--') + $cargoArgs)
-if (-not (Test-Path -LiteralPath $installer)) { throw "Installer missing: $installer" }
-$bundled = "$env:CARGO_TARGET_DIR\release\resources\backend"
-Run-Step 'bundled-assets' $python @('-B',$resourceHelper,'bundled',$root,$frozen,$buildRoot)
-$smoke = Join-Path $buildRoot 'frozen-smoke'
-New-Item -ItemType Directory -Path $smoke | Out-Null
-Run-Step 'frozen-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$frozen\app.exe","$smoke\frozen")
-Run-Step 'bundled-smoke' $python @('-B',"$PSScriptRoot\verify_frozen_backend.py","$bundled\app.exe","$smoke\bundled")
-Copy-Item -LiteralPath $installer -Destination (Join-Path $buildRoot $installerName)
-$delivery = Get-Item -LiteralPath (Join-Path $buildRoot $installerName)
-$result = [ordered]@{version=$config.version;installer=$delivery.FullName;bytes=$delivery.Length;sha256=(Get-FileHash -LiteralPath $delivery.FullName -Algorithm SHA256).Hash;resource_inventory='passed';nsis_includes_catalog=$true;nsis_offline_webview2=$true;manual_installed_ui='not performed';signed=$false;build_root=$buildRoot}
-foreach ($kind in @('frozen','bundled')) {
-    $result["${kind}_smoke"] = Get-Content -LiteralPath "$smoke\$kind\checks.json" -Raw | ConvertFrom-Json
-}
-Write-Utf8 "$buildRoot\release-result.json" ($result | ConvertTo-Json -Depth 5)
-Write-Host "SUCCESS: $($delivery.FullName)"
-$result | ConvertTo-Json -Depth 5
+
+    if (-not $primary -and $recovery.Count -eq 0) {
+        try {
+            Invoke-ReleaseResource 'deliver'
+            $releaseStep = 'release-record'
+            $delivery = Get-Item -LiteralPath (Join-Path $buildRoot $installerName)
+            $result = [ordered]@{
+                version=$config.version; identifier=$config.identifier; source_commit=$sourceCommit
+                installer=$delivery.FullName; bytes=$delivery.Length
+                sha256=(Get-FileHash -LiteralPath $delivery.FullName -Algorithm SHA256).Hash
+                resource_inventory='passed'; source_resources_restored=$true
+                nsis_includes_catalog=$true; nsis_offline_webview2=$true
+                freeze=$freeze; frozen_smoke=$checks.frozen; bundled_smoke=$checks.bundled
+                manual_installed_ui='not performed'; signed=$false; build_root=$buildRoot
+            }
+            $json = $result | ConvertTo-Json -Depth 8
+            Write-Utf8 "$buildRoot\release-result.tmp" $json
+            [IO.File]::Move("$buildRoot\release-result.tmp", "$buildRoot\release-result.json")
+        } catch {
+            $primary = "[$releaseStep] $($_.Exception.Message)"
+        }
+    }
+    if ($primary -or $recovery.Count) {
+        if ($installerAttempted) {
+            try { Invoke-ReleaseResource 'restore-installer' }
+            catch { $recovery.Add("[restore-installer] $($_.Exception.Message)") }
+        }
+        if ($bundleAttempted) {
+            try { Invoke-ReleaseResource 'restore-bundled' }
+            catch { $recovery.Add("[restore-bundled] $($_.Exception.Message)") }
+        }
+        $failure = [ordered]@{version=$config.version; primary=$primary; recovery=$recovery.ToArray()}
+        try { Write-Utf8 "$buildRoot\release-failure.json" ($failure | ConvertTo-Json -Depth 5) }
+        catch { $recovery.Add("[failure-record] $($_.Exception.Message)") }
+        throw "Release failed in $buildRoot. $primary $($recovery -join ' | ')"
+    }
 } finally {
-    # The source resource tree can include files tracked by older commits.
-    # Keep the new staged payload with the build and restore the original tree.
-    Run-Step 'restore-resources' $python @('-B',$resourceHelper,'restore',$root,$frozen,$buildRoot)
+    if ($null -ne $lock) { $lock.Dispose() }
 }
+Write-Host "SUCCESS: $($delivery.FullName)"
+$json

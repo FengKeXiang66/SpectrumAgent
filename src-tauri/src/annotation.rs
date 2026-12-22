@@ -61,7 +61,7 @@ pub enum AnnotationRequest {
     AutoEvaluation { id: String, body: Value },
     AutoStandards { id: String, body: Value },
     AutoReferences { id: String, body: Value },
-    AutoModels { id: String },
+    ImageClass { id: String, body: Value },
     AutoStart { id: String, body: Value },
     AutoRead { id: String, body: Value },
     AutoCancel { id: String, body: Value },
@@ -315,7 +315,7 @@ impl AnnotationRequest {
             Self::PreparationStart { id, .. } | Self::PreparationRead { id, .. }
             | Self::PreparationOverview { id, .. } | Self::PreparationThumbnail { id }
             | Self::PreparationCancel { id, .. } | Self::PreparationRetry { id, .. }
-            | Self::AutoEvaluation { id, .. } | Self::AutoStandards { id, .. } | Self::AutoReferences { id, .. } | Self::AutoPick { id, .. } | Self::AutoModels { id } | Self::AutoStart { id, .. } | Self::AutoRead { id, .. }
+            | Self::AutoEvaluation { id, .. } | Self::AutoStandards { id, .. } | Self::AutoReferences { id, .. } | Self::AutoPick { id, .. } | Self::ImageClass { id, .. } | Self::AutoStart { id, .. } | Self::AutoRead { id, .. }
             | Self::AutoCancel { id, .. } | Self::AutoPreview { id, .. } | Self::AutoReview { id, .. } | Self::AutoDecide { id, .. } | Self::AutoSummary { id, .. } | Self::AutoSubmit { id, .. } => Some(id),
             Self::SamView { id, .. } | Self::SamPredict { id, .. } | Self::SamTrim { id, .. } | Self::SamAccept { id, .. } | Self::SamReject { id, .. } => Some(id),
             Self::SamStatus {} => None,
@@ -346,7 +346,8 @@ impl AnnotationRequest {
         let valid = match self {
             Self::BandSelection { body, .. } | Self::SchemePreview { body, .. } => body.is_object()
                 && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 65536,
-            Self::AutoModels { .. } | Self::PreparationThumbnail { .. } => true,
+            Self::PreparationThumbnail { .. } => true,
+            Self::ImageClass { body, .. } => body.is_object() && serde_json::to_vec(body).map_err(|_| invalid_request())?.len() <= 1024,
             Self::PreparationOverview { body, .. } |
             Self::PreparationStart { body, .. } | Self::PreparationRead { body, .. }
             | Self::PreparationCancel { body, .. } | Self::PreparationRetry { body, .. }
@@ -501,9 +502,9 @@ impl AnnotationRequest {
                 url.set_path(&format!("/api/v1/datasets/{id}/annotations/preparation/{action}"));
                 return Ok((url, Method::POST, Some(body.clone())));
             }
-            Self::AutoModels { id } => {
-                url.set_path(&format!("/api/v1/datasets/{id}/annotations/auto/models"));
-                return Ok((url, Method::GET, None));
+            Self::ImageClass { id, body } => {
+                url.set_path(&format!("/api/v1/datasets/{id}/annotations/image-class"));
+                return Ok((url, Method::POST, Some(body.clone())));
             }
             Self::AutoEvaluation { id, body } | Self::AutoStandards { id, body } | Self::AutoReferences { id, body } | Self::AutoPick { id, body } | Self::AutoStart { id, body } | Self::AutoRead { id, body } | Self::AutoCancel { id, body }
             | Self::AutoPreview { id, body } | Self::AutoReview { id, body } | Self::AutoDecide { id, body } | Self::AutoSummary { id, body } | Self::AutoSubmit { id, body } => {
@@ -811,8 +812,9 @@ mod tests {
         let refs = super::parse_request(json!({"op":"auto_references","id":id,"body":{"action":"catalog"}})).unwrap();
         assert!(refs.destination(9221).unwrap().0.path().ends_with("/auto/references"));
         assert!(super::parse_request(json!({"op":"auto_references","id":id,"body":[]})).is_err());
-        let request = super::parse_request(json!({"op":"auto_models","id":id})).unwrap();
-        assert_eq!(request.destination(12345).unwrap().1, reqwest::Method::GET);
+        assert!(super::parse_request(json!({"op":"auto_models","id":id})).is_err());
+        let request = super::parse_request(json!({"op":"image_class","id":id,"body":{"revision":1,"previous":null,"label_id":id}})).unwrap();
+        assert!(request.destination(12345).unwrap().0.path().ends_with("/annotations/image-class"));
         assert!(super::parse_request(json!({"op":"auto_read","id":"../other","body":{}})).is_err());
         assert!(super::parse_request(json!({"op":"auto_read","id":id,"body":{},"url":"https://example.com"})).is_err());
         assert!(super::parse_request(json!({"op":"auto_start","id":id,"body":{"large":"x".repeat(65536)}})).is_err());

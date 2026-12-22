@@ -32,7 +32,7 @@ def test_no_implicit_publication(auto):
         assert client.post(root+"/save", json={}).status_code >= 400
         assert client.post(root+"/auto/review", json=dict(job_ref=job["job_ref"],
             candidate_ref=job["candidates"][0]["candidate_ref"], revision=0,
-            action="accept", label_id=label["id"])).is_success
+            action="accept")).is_success
         assert client.post(root+"/save", json={}).status_code >= 400
         result = app.state.agent_tools.invoke("workspace.save_annotation", {"cube_id": cube})
         assert result["status"] == "review_required"
@@ -60,7 +60,7 @@ def ticket(service, cube, *others):
 
 def checked(service, cube, label):
     wait(service, cube, start(service, cube))
-    act(service, cube, 'accept', 0, label_id=label['id'])
+    act(service, cube, 'accept', 0)
     act(service, cube, 'exclude', 1, reason='背景')
     act(service, cube, 'checked')
 
@@ -111,9 +111,8 @@ def test_no_target_and_pending(auto, monkeypatch):
 
 def test_adoption_undo_and_source_change(auto, monkeypatch):
     service, app, _, cube, label, _ = auto
-    from test_annotation_evidence import model
-    options, _ = model(service, label, monkeypatch)
-    job = wait(service, cube, start(service, cube, **options))
+    job = wait(service, cube, start(service, cube, image_label_id=label['id']))
+    assert all(c['batch_allowed'] and c['draft_label_id']==label['id'] for c in job['candidates'])
     refs = [c['candidate_ref'] for c in job['candidates']]
     act(service,cube,'adopt',candidates=refs)
     assert len(service.sessions.drafts.get(cube)['document']['regions']) == 2
@@ -297,9 +296,10 @@ def test_reclass_and_undo_preserve_manual_draft(auto):
     checked(service,cube,label)
     before = service.sessions.drafts.get(cube)['document']
     request = ticket(service,cube)
-    act(service,cube,'accept',0,label_id=second['id'])
+    service.sessions.reclassify(cube,service.sessions._state(cube).revision,second['id'],label['id'])
     after = service.sessions.drafts.get(cube)['document']
-    assert after['regions'][0] == before['regions'][0]
+    assert [r['geometry'] for r in after['regions']] == [r['geometry'] for r in before['regions']]
+    assert after['regions'][0]['class_index'] == after['regions'][1]['class_index']
     assert after['regions'][1]['class_index'] != before['regions'][1]['class_index']
     assert 'error' in submit(service,cube,request)['results'][0]
     service.sessions.undo(cube)
@@ -328,7 +328,7 @@ def test_saved_reclassification_can_be_abandoned(auto):
     checked(service,cube,label)
     assert 'saved' in submit(service,cube,ticket(service,cube))['results'][0]
     before=files(service)
-    act(service,cube,'accept',0,label_id=second['id'])
+    service.sessions.reclassify(cube,service.sessions._state(cube).revision,second['id'],label['id'])
     act(service,cube,'discard')
     assert service.read(cube)['candidates'][0]['reviewed_label_id']==label['id']
     assert files(service)==before
@@ -347,8 +347,8 @@ def test_conflict_and_wrong_project_do_not_publish(auto):
         submit(service,cube,request)
     mask=np.zeros((12,18),bool)
     mask[4,5]=True
-    service.sessions.edit(cube,mask,action='confirm',label_id=second['id'])
-    act(service,cube,'checked')
-    result=summary(service,cube,Selection(cube_ids=[cube]))
-    assert not result['operation'] and '冲突' in str(result['items'][0]['issues'])
+    with pytest.raises(DataError) as blocked:
+        service.sessions.edit(cube,mask,action='confirm',label_id=second['id'])
+    assert blocked.value.code == 'IMAGE_CLASS_CONFLICT'
+    assert service.sessions._state(cube).revision == request.revisions[cube]
     assert not files(service)

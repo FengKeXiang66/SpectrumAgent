@@ -26,6 +26,7 @@ type Props = {
   samMode?: boolean;
   candidatePick?: boolean; onCandidatePick?(point: [number, number]): void;
   candidateOverlay?: ReviewPreview | null;
+  onBaseRendered?(base: Preview | null): void;
   onBandRendered?(overlay: Png | null): void;
   bandBrush?: BandBrush;
   adjusting?: boolean; overview?: boolean; focusRef?: string; focusBounds?: ReviewPreview['focus_bounds'];
@@ -195,7 +196,7 @@ export default function AnnotationCanvas(props: Props) {
     return () => { cancelled = true; };
   }, [base, segmentation, working, selectedKey, props.candidateOverlay, combined]);
 
-  const baseImage = frames.find(item => item.layer === 'base')?.image;
+  const baseImage = frames.find(item => item.layer === 'base' && item.png === base)?.image;
   const mappedBase = useMemo(() => {
     const frame = baseImage ? { image: baseImage } : null;
     if (!props.manualStretch || !frame) return { image: null, error: '' };
@@ -218,14 +219,16 @@ export default function AnnotationCanvas(props: Props) {
     if (node.width !== width) node.width = width;
     if (node.height !== height) node.height = height;
     const ctx = node.getContext('2d');
-    if (!ctx) { setError('Canvas 2D 不可用。'); props.onBandRendered?.(null); return; }
-    const currentBand = props.onBandRendered && frames.some(frame => frame.layer === 'base' && frame.png === base);
+    if (!ctx) { setError('Canvas 2D 不可用。'); props.onBaseRendered?.(null); props.onBandRendered?.(null); return; }
+    const currentBand = !!baseImage;
+    props.onBaseRendered?.(currentBand && !mappedBase.error ? base : null);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width / ratio, height / ratio);
     ctx.save(); ctx.translate(viewport.x, viewport.y); ctx.scale(viewport.scale, viewport.scale);
     ctx.beginPath(); ctx.rect(0, 0, samples, lines); ctx.clip(); ctx.imageSmoothingEnabled = false;
     const cut = erasing && (drag.current?.eraser ?? pendingErase?.stroke);
     for (const frame of frames) {
+      if (!currentBand && (frame.layer === 'base' || props.samMode)) continue;
       if (!visible[frame.layer]) continue;
       if (props.bandBrush && frame.layer !== 'base') continue;
       if (props.onBandRendered && (!currentBand || (frame.layer === 'candidates' && frame.png !== props.candidateOverlay))) continue;

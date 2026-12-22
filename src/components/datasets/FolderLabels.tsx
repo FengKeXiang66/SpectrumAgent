@@ -71,7 +71,7 @@ export default function FolderLabels({project,ids,scope,close,changed}:Props) {
     try {
       const result=await annotations.importTreeApply({...plan.request,preview_token:plan.result.preview_token});
       const note='已新增 '+result.created_samples+' 条图片关联，已有 '+result.skipped+' 条，新建 '+result.created_labels+' 个类别。'
-        +(result.authorized?'已授权 '+result.authorized+' 张图预填。请在标注工作台核查，缺少区域时可开始自动标注或手动绘制。':'图片类别仅用于筛选和检索。');
+        +(result.authorized?'已授权 '+result.authorized+' 张图预填。请在标注工作台核查，缺少区域时可开始自动标注或手动绘制。':'图片类别用于约束本图所有目标区域。');
       changed(note);close();
     } catch(e){setError(describeAnnotationError(e));setChangedScope(true);}
     finally{setBusy(false);}
@@ -118,7 +118,7 @@ export default function FolderLabels({project,ids,scope,close,changed}:Props) {
           <input type="radio" name="folder-mode" checked={prefill===!!i} onChange={()=>{
             setPrefill(!!i);setChangedScope(true);setRules(rules.map(({same_class,...r})=>r));
           }}/>{v}</label>)}</div>
-        <p>{prefill?'仅为逐行确认同类的目录授权预填。混合图与风险项请逐个判断，缺少候选时可在标注工作台自动生成或手动绘制。':'图片类别仅供筛选和检索，不生成区域。'} 已有关联保留，正式标注仍需人工核查并确认保存。</p>
+        <p>{prefill?'按已确认目录设置图片类别。类别不明确的目录会跳过，请核对后在工作台单独指定。':'只设置图片类别，之后绘制的物体都使用它。'} 已有关联保留，正式标注仍需人工核查并确认保存。</p>
         {plan && <>
           <strong>{current?'本次预览':'上次预览'} · 匹配 {plan.result.matched} 张 · 拟建 {newCount} 类 · 冲突 {conflicts} 项 · 范围外或不可用 {plan.result.skipped.length} 张</strong>
           {plan.result.skipped.length>0 && <details><summary>查看跳过项</summary>{plan.result.skipped.map(s=><div key={s.cube_id}>{s.name} · {s.reason}</div>)}</details>}

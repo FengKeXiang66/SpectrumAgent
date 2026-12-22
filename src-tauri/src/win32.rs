@@ -18,7 +18,8 @@ use windows_sys::Win32::{
             SetInformationJobObject, TerminateJobObject,
         },
         Threading::{
-            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            DeleteProcThreadAttributeList,
             EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
             INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
@@ -51,6 +52,7 @@ pub struct CreationParameters {
     pub inherit_handles: i32,
     pub flags: u32,
     pub stderr_path: Option<PathBuf>,
+    pub(crate) roots: Option<(PathBuf, PathBuf)>,
 }
 
 impl SpawnRequest {
@@ -88,6 +90,7 @@ impl SpawnRequest {
             inherit_handles: 0,
             flags: CREATE_SUSPENDED | CREATE_NO_WINDOW,
             stderr_path: None,
+            roots: None,
         })
     }
 }
@@ -141,6 +144,41 @@ fn error(api: &'static str) -> WinError {
 
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
+}
+
+// Construct a private UTF-16 environment for each attempt. Keep inherited
+// system, device and scientific settings out of Debug and shell logs.
+fn engine_environment(workspace: &Path, permanent: &Path) -> Result<Vec<u16>, WinError> {
+    use crate::workspace_root::{ENV_DATA_ROOT, ENV_PERMANENT_ROOT};
+    const RELEASE: bool = cfg!(any(not(debug_assertions), feature = "custom-protocol"));
+    let mut entries: Vec<_> = std::env::vars_os().filter(|(key, _)| {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        !matches!(name.as_str(), ENV_DATA_ROOT | ENV_PERMANENT_ROOT | "SPECTRUM_ACCEPTANCE_PROBE")
+            && !(RELEASE && matches!(name.as_str(),
+                "SPECTRUMAGENT_OPEN_ACCESS" | "SPECTRUM_ENGINE_EXE" | "SPECTRUMAGENT_DEV_PYTHON"
+                | "PYTHONHOME" | "PYTHONPATH" | "PYTHONSTARTUP" | "PYTHONINSPECT"
+                | "PYINSTALLER_RESET_ENVIRONMENT" | "_PYI_ARCHIVE_FILE"
+                | "_PYI_APPLICATION_HOME_DIR" | "_PYI_PARENT_PROCESS_LEVEL" | "_PYI_SPLASH_IPC"))
+    }).collect();
+    entries.push((ENV_DATA_ROOT.into(), workspace.into()));
+    entries.push((ENV_PERMANENT_ROOT.into(), permanent.into()));
+    if RELEASE {
+        entries.push(("SPECTRUMAGENT_OPEN_ACCESS".into(), "0".into()));
+    }
+    entries.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (key, value) in entries {
+        let start = block.len();
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        if block[start..].contains(&0) {
+            return Err(WinError { api: "CreateProcessW", code: 87 });
+        }
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
 }
 
 fn inheritable(file: File) -> Result<OwnedHandle, WinError> {
@@ -256,6 +294,20 @@ impl Win32 for NativeWin32 {
                 code: 2,
             });
         }
+        #[cfg(any(not(debug_assertions), feature = "custom-protocol"))]
+        if parameters.roots.is_some() && parameters.exe.ends_with("resources/backend/app.exe") {
+            use std::os::windows::fs::MetadataExt;
+            // An old junction must not redirect a retry to another installation.
+            for item in parameters.exe.ancestors().take(3) {
+                let metadata = std::fs::symlink_metadata(item).map_err(|e| WinError {
+                    api: "EnginePathValidation",
+                    code: e.raw_os_error().unwrap_or(2) as u32,
+                })?;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(WinError { api: "EnginePathValidation", code: 87 });
+                }
+            }
+        }
         let directory = wide(parameters.directory.as_os_str());
         let mut command = parameters.command_line.clone();
         let stdio = parameters.stderr_path.as_deref().map(stderr_handles).transpose()?;
@@ -263,6 +315,12 @@ impl Win32 for NativeWin32 {
         let mut attributes = handles.as_ref().map(|handles| HandleList::new(handles)).transpose()?;
         let mut startup = STARTUPINFOEXW::default();
         let mut flags = parameters.flags;
+        let environment = parameters.roots.as_ref()
+            .map(|(workspace, permanent)| engine_environment(workspace, permanent))
+            .transpose()?;
+        if environment.is_some() {
+            flags |= CREATE_UNICODE_ENVIRONMENT;
+        }
         let mut inherit_handles = parameters.inherit_handles;
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         if let (Some(attributes), Some([null, stderr])) = (&mut attributes, handles) {
@@ -285,7 +343,7 @@ impl Win32 for NativeWin32 {
                 std::ptr::null(),
                 inherit_handles,
                 flags,
-                std::ptr::null(),
+                environment.as_ref().map_or(std::ptr::null(), |block| block.as_ptr().cast()),
                 directory.as_ptr(),
                 &startup.StartupInfo,
                 &mut info,

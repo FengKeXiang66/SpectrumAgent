@@ -80,19 +80,25 @@ def session_state(service,sid):
             identity = db.execute("""SELECT json_extract(document_json,'$.id'),
                 json_extract(document_json,'$.stage')='cancelled'
                 FROM dataset_intake WHERE session_id=?""",(sid,)).fetchone()
-        state = service.annotation_dialogue.get(sid)
-        if state is None or state.intake_identity!=identity:
-            mapping_store.discard_previews(service.database,sid)
-            state = service.annotation_dialogue[sid] = Dialogue(intake_identity=identity)
-        return state
+        return _state_for_intake(service, sid, identity)
 
 
-def live(service,sid):
+def _state_for_intake(service, sid, identity):
+    state = service.annotation_dialogue.get(sid)
+    if state is None or state.intake_identity!=identity:
+        mapping_store.discard_previews(service.database,sid)
+        state = service.annotation_dialogue[sid] = Dialogue(intake_identity=identity)
+    return state
+
+
+def live(service, sid, facts, memory, base):
     """Only this server projection enables actions. Events contain observations."""
     with LOCK:
         if service.active_session != sid:
             return {}
-        state = session_state(service,sid)
+        intake = facts.workflow.intake
+        identity = (intake.intake_id, intake.stage == 'cancelled') if intake else None
+        state = _state_for_intake(service, sid, identity)
         pending = state.current()
         if pending and pending.kind == 'mapping':
             data = pending.data
@@ -100,16 +106,15 @@ def live(service,sid):
             if not current or current.token != data['preview_token']:
                 state.mapping_paused = True
                 state.pending = state.card = None
-        memory = service.store.context(sid)
         target = service.annotation_targets.get(sid)
-        from .automatic_dialogue import progress
+        from .automatic_dialogue import present_progress
         card = state.card
         if pending and pending.kind=='automatic' and (card or {}).get('review_ref')==pending.ref:
             card = dict(card,remaining_ms=max(0,int(1000*(pending.expires-monotonic()))))
-        from .annotation_planner import brief
-        task = progress(service,sid) if getattr(service,'preparation',None) else None
+        from .annotation_planner import present_brief
+        task = present_progress(service, sid, service.annotation_epoch, facts.annotation) if getattr(service,'preparation',None) else None
         return dict(annotation_card=card,automatic_task=task,
-                    annotation_brief=brief(service,sid,state,memory,task),
+                    annotation_brief=present_brief(base,state,memory,task),
                     mapping_paused=state.mapping_paused or
                     bool(memory.get('annotation_scope_expired')),
                     annotation_target_request=target['source_request_id'] if target and
@@ -155,15 +160,16 @@ def mapping_request(service,store,request,*,check=lambda:None):
             state.editing = request.preview_token
             state.pending = state.card = None
             return dict(editing=True)
-        if old and old.kind != 'mapping' and request.action in ('preview','suggest') and not request.plan:
+        if old and old.kind != 'mapping' and request.action in ('preview','suggest'):
             raise invalid('请先完成或取消当前待确认操作。')
-        if state.editing and request.action!='discover' and not request.preview_token:
+        if state.editing and request.action not in ('discover','apply') and request.preview_token!=state.editing:
             raise invalid('有未预览的界面编辑，请重新预览或选择整个导入批次。')
         def guard(db,intake):
             # Called after the durable receipt lookup. Exact retries can read
             # that receipt but no abandoned preview can reach the commit.
             if request.action=='apply' and (state.editing or not old or old.kind!='mapping' or
-                    old.data['preview_token']!=request.preview_token or state.current() is not old):
+                    old.data['preview_token']!=request.preview_token or state.current() is not old
+                    or (state.card or {}).get('review_ref')!=old.ref):
                 raise invalid('这张映射卡已失效，请核对最新方案。')
             if state.mapping_paused:
                 raise invalid('已取消本方案。请重新提出分类要求或选择整个导入批次。')
@@ -397,6 +403,11 @@ class Turn:
         kind = CONFIRM.get(command)
         if not pending:
             if kind and state.receipt and state.receipt[1]==kind and (not ref or ref==state.receipt[0]):
+                if kind=='mapping':
+                    with connect_database(self.service.database) as db:
+                        if not db.execute('SELECT 1 FROM folder_batch WHERE id=? AND project_id=? AND undone IS NULL',
+                                          (state.receipt[2]['receipt_ref'],projects.current(db))).fetchone():
+                            raise invalid('映射已撤销或不可用，请重新预览。')
                 return dict(state.receipt[2])
             raise invalid('没有对应的有效待确认方案，请重新预览。')
         if ref and pending.ref != ref or kind and pending.kind!=kind:
@@ -535,14 +546,19 @@ class Turn:
         if name=='annotation.guide':
             return name,registry.resolve(name).handler(validated)
         if name in ('automatic.plan','automatic.task'):
+            from . import automatic_dialogue as auto
+            control = auto.TASK_CONTROL.fullmatch(self.text.strip(' 。！!'))
+            if control and (auto.progress(self.service,self.sid) or {}).get('control_ref')!=control[2]:
+                raise invalid('自动标注任务已经变化，请重新查看任务。')
             with LOCK:
                 self.check()
+                planning = (name=='automatic.plan' and validated.operation not in ('capabilities','clarify')
+                            or name=='automatic.task' and validated.action in ('retry_failed','retry_empty','retry_members','resume'))
+                if planning and before and before.kind!='automatic':
+                    raise invalid('请先完成或取消当前待确认方案，再预览自动标注。')
                 if before is not self.state.current() or (self.state.editing and (
                         name!='automatic.task' or args.get('action') not in ('progress','results','errors','empty'))):
                     raise invalid('界面或方案已更改，请重新预览。')
-                if before and before.kind=='automatic' and (name=='automatic.plan' and args.get('operation')!='capabilities'
-                        or args.get('action') in ('retry_failed','retry_empty','retry_members','resume')):
-                    self.state.pending = self.state.card = before = None
                 self.before = before
             return name,registry.resolve(name).handler(validated)
         with LOCK:
@@ -555,7 +571,12 @@ class Turn:
                     not re.search('新建|添加|创建|建立|增加',self.text)
                     or not all(isinstance(n,str) and n in self.text for n in args['names'])):
                 raise invalid('请明确提供要创建的标签名称。')
-            read_only = name=='references.catalog' or name=='labels.plan' and not validated.names
+            read_only = (name=='references.catalog' or name=='labels.plan' and not validated.names
+                         or name=='mapping.plan' and validated.operation in ('view','clarify'))
+            if not read_only and before and before.kind not in {
+                    'labels.plan':('labels',), 'mapping.plan':('mapping',),
+                    'references.plan':('permission',), 'references.round':('freeze','reuse')}.get(name,()):
+                raise invalid('请先完成或取消当前待确认方案，未更改原预览。')
             if not read_only and name!='mapping.plan' and explicit_labels is None and re.search(
                     '不要|禁止|先别|并非|是否|怎么|如何|[?？]',self.text):
                 raise invalid('未修改方案。请明确指定需要预览的操作。')
@@ -617,7 +638,9 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
         store.cancel_running(row['id'])
         events = []
     yield from events
-    clarify = any(tool=='annotation.guide' and summary.get('kind')=='clarify' for tool,summary in steps)
+    clarify = any(summary.get('stage')=='blocked' or tool=='annotation.guide' and summary.get('kind')=='clarify'
+                  for tool,summary in steps)
+    preview = any(summary.get('stage')=='preview' for _,summary in steps)
     projection = {}
     if turn and turn.labels_updated:
         # A failed UI refresh cannot invalidate an already confirmed label write.
@@ -628,7 +651,7 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
         except (DataError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             pass
     yield 'done',dict(content=answer,step_count=len(events),request_status='finished',
-                      reply_status='needs_input' if clarify else 'replied', **projection)
+                      reply_status='needs_input' if clarify else 'needs_confirmation' if preview else 'replied', **projection)
 
 
 def route(machine,content):
@@ -647,6 +670,8 @@ def route(machine,content):
             command,ref = decision.groups()
             state = machine.tools.service.annotation_dialogue.get(machine.session_id)
             pending = state.current() if state else None
+            if not ref and command=='取消当前方案' and not pending:
+                return None
             # Bind even a bare reply before the stream is advanced. A later
             # edit cannot acquire a confirmation already admitted for A.
             if not ref:
@@ -654,7 +679,7 @@ def route(machine,content):
             return generate(machine,text,(command,ref))
     # Structured controls carry references or have a single, bounded meaning.
     # Free text (including natural variants of these controls) is planned later.
-    if text in {'选择整个导入批次','关闭参考目录','开始自动标注','自动标注当前导入批次','处理刚才选择的数据',
+    if auto.TASK_CONTROL.fullmatch(text) or text in {'选择整个导入批次','关闭参考目录','开始自动标注','自动标注当前导入批次','处理刚才选择的数据',
                 '查看任务进度','查看本次自动标注结果','查看参考轮次','更换参考样本'}:
         return generate(machine,text)
     if re.fullmatch(r'(?:使用|重新预览)参考轮次 B[0-9a-f]{10}|用参考区域 [Ra-f0-9、]+ 预览参考轮次|登记参考区域 R.+',text):

@@ -22,7 +22,6 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from backend.database import connect_database
-from .open_access import OPEN_ACCESS
 from .egress import DENY_TEXT as _DENY_TEXT, blocked
 from spectrumagent.data import DataError
 from .migrations import SETTING_KEYS

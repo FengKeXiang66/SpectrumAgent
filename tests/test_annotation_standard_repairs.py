@@ -7,7 +7,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spectrumagent.annotation import references, standards as std
-from spectrumagent.annotation.auto_model import AnnotationModel
 from spectrumagent.data import DataError
 from test_annotation_standards import (standards, auto, scene, workspace, library, install,
     call, freeze, files, prepare, reopen, act, PP, PE, AXIS)
@@ -36,9 +35,9 @@ def test_mixed_targets_width(standards,tmp_path,unit,width,valid):
         plan=call(s,a,'preview',**scope)
         token=call(s,a,'freeze',preview=plan['preview'],**scope)['preview']
         manager=app.state.annotation_preparation
-        task=manager.start(a,request([a,b],reference_id=token))
+        task=manager.start(a,request([a,b],image_label_id=pp))
         assert wait(manager,a,task['job_ref'])['ready_count']==2
-        assert s.read(b)['candidates'][0]['batch_allowed']
+        assert s.read(b)['candidates'][0]['batch_allowed'] and s.read(b)['image_label_id']==pp
         with std.connect_database(s.paths.database) as db:
             assert references.load(db,token)['external']['transform']['widths']==[4]*8
     else:
@@ -85,10 +84,7 @@ def test_equivalent_spectral_headers(name,unit):
     spec=references.axis(ds)
     assert spec['unit']==('um' if micro else 'nm')
     assert spec['fwhm']==[.004 if micro else 4]*8
-    adapter=object.__new__(AnnotationModel)
-    adapter.metadata={'wavelengths_nm':AXIS['wavelength']}
-    adapter.prepare(ds)
-    np.testing.assert_array_equal(adapter.weights,np.eye(8))
+    np.testing.assert_allclose(np.asarray(spec['wavelengths'])*(1000 if micro else 1), AXIS['wavelength'], rtol=1e-14)
 
 
 @pytest.mark.parametrize('bad',[{}, {'Wavelength Units':'mm'},
@@ -129,133 +125,118 @@ def test_legacy_round_restart(standards,workspace,monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(std,'METHOD','external-angle-v1')
         ref=freeze(s,t,keys,standard_id=version)
-        assert prepare(app,t,reference_id=ref)['status']=='ready'
+        assert prepare(app,t,image_label_id=pp)['status']=='ready'
         act(s,t,'reject',1)
     s,app=reopen(workspace)
     job=s.read(t)
-    assert job['reference_issue'] and not job['candidates'][0]['batch_allowed']
+    with std.connect_database(s.paths.database) as db,pytest.raises(DataError):
+        references.verify(s,db,t,ref)
+    assert 'recommendation' not in job['candidates'][0]
     with pytest.raises(DataError):
-        act(s,t,'accept',0,reference_id=ref,label_id=pp,choice='recommendation')
-    with pytest.raises(DataError):
-        act(s,t,'adopt',reference_id=ref,candidates=[job['candidates'][0]['candidate_ref']])
+        prepare(app,t,reference_id=ref)
     new=freeze(s,t,keys,standard_id=version)
-    assert new!=ref and prepare(app,t,reference_id=new)['reused_contours']
+    assert new!=ref and prepare(app,t,image_label_id=pp)['reused_contours']
     assert s.read(t)['candidates'][1]==job['candidates'][1] and files(s)==before
-
-
-def joint_case(standards, monkeypatch, target=None):
-    from test_annotation_evidence import model
-    s,app,identity,t,keys,pp,pe,path,manage,args=standards
-    t=target or t
-    label=next(l for l in s.labels(t) if l['id']==pp)
-    label['project_id']=call_project(s,t)
-    opts,fake=model(s,label,monkeypatch)
-    fake.decision_function=lambda X,w: np.tile([.97,.03],(len(X),1))
-    version=install(manage,args)
-    ref=freeze(s,t,keys,standard_id=version)
-    assert prepare(app,t,reference_id=ref,**opts)['status']=='ready'
-    job=s.read(t)
-    assert job['candidates'][0]['batch_allowed']
-    return job,version,opts
 
 
 @pytest.mark.parametrize('change',['sha','mapping','identity','missing','write','healthy'])
 @pytest.mark.parametrize('mode',['single','batch','folder'])
-def test_archive_transaction(standards,tmp_path,monkeypatch,change,mode):
+def test_image_class_transaction(standards,tmp_path,monkeypatch,change,mode):
+    """Recheck target identity, scope and authorization inside review writes."""
+    from spectrumagent.annotation import image_class
+    from test_annotation_folders import run_folder
     s,app,identity,_,keys,pp,pe,path,manage,args=standards
     root=tmp_path/'source'
     (root/'训练集/批次A/PP').mkdir(parents=True)
     t,_=create(s,tmp_path,'训练集/批次A/PP/joint',.001)
-    job,version,opts=joint_case(standards,monkeypatch,t)
     if mode=='folder':
         store=LabelStore(s.paths.database)
-        store.apply_tree(prefill(store,dict(project_id=call_project(s,t),root=str(root),cube_ids=[t])))
-        job=s.read(t)
+        run_folder(app,t,store.apply_tree(prefill(store,dict(project_id=call_project(s,t),root=str(root),cube_ids=[t]))))
+    else:
+        assert prepare(app,t,image_label_id=pp)['status']=='ready'
+    job=s.read(t)
     c=job['candidates'][0]
     initial=s.sessions.drafts.get(t)
     before=files(s)
-    meta=s.archive.model_metadata('test')
+    monkeypatch.setattr(app.state.experiments.archive,'model_metadata',lambda *a:pytest.fail('no archive lookup'))
     calls=[]
-    def get(identifier):
-        calls.append(identifier)
-        if change=='missing' or change=='write' and len(calls)>1:
-            raise DataError('MISSING','archive missing')
-        if change=='identity':
-            return dict(meta,model_id='replaced')
+    original=image_class.verify_job
+    def verify(*args,**kw):
+        calls.append(True)
+        if change=='write':
+            raise DataError('IMAGE_CLASS_CONFLICT','写入前类别已变化')
+        return original(*args,**kw)
+    monkeypatch.setattr(image_class,'verify_job',verify)
+    if change=='sha':
+        source=s.registry.get(t)[0].data_path
+        from pathlib import Path
+        raw=Path(source).read_bytes()
+        Path(source).write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+    elif change in ('mapping','identity','missing'):
+        stored=s._load(t)
         if change=='mapping':
-            return dict(meta,classes={1:'PE',2:'PP'})
-        if change=='sha':
-            return dict(meta,sha256='c'*64)
-        return meta
-    monkeypatch.setattr(s.archive,'model_metadata',get)
-    common=dict(job_ref=job['job_ref'],revision=job['current_revision'],reference_id=job['reference_id'])
+            stored['request']['image_label_id']=pe
+        elif change=='identity':
+            stored['image_label_id']=pe
+        else:
+            stored.pop('image_label_id')
+        s._store(stored)
+    common=dict(job_ref=job['job_ref'],revision=job['current_revision'])
     with TestClient(app,headers={'Authorization':'Bearer '+identity.token}) as api:
         url=f'/api/v1/datasets/{t}/annotations/auto/'
         if mode=='batch':
             res=api.post(url+'decide',json=dict(common,action='adopt',candidates=[c['candidate_ref']]))
         else:
-            source=dict(choice='folder',folder_token=c['folder']['token']) if mode=='folder' else dict(choice='recommendation')
-            res=api.post(url+'review',json=dict(common,action='accept',label_id=pp,
-                candidate_ref=c['candidate_ref'],**source))
+            res=api.post(url+'review',json=dict(common,action='accept',candidate_ref=c['candidate_ref']))
     assert files(s)==before
     if change=='healthy':
-        assert res.is_success and len(calls)==2
+        assert res.is_success and calls
+        assert s.read(t)['candidates'][0]['reviewed_label_id']==pp
         return
-    assert res.status_code in (400,409) and '归档' in res.text
+    assert res.status_code in (400,409),res.text
     assert s.sessions.drafts.get(t)==initial
-    calls_before=len(calls)
     stale=s.read(t)
-    assert len(calls)==calls_before+1
-    assert '归档' in stale['reference_issue']
-    cand=stale['candidates'][0]
-    assert not cand['batch_allowed'] and not cand['recommendation']['label_id']
-    assert not (cand.get('folder') or {}).get('token')
-    assert cand['recommendation']['archive']==c['recommendation']['archive']
+    if change!='sha':
+        assert stale['needs_refresh'] and not stale['candidates'][0]['batch_allowed']
+    assert 'recommendation' not in stale['candidates'][0]
+    assert stale['candidates'][0]['status']=='pending'
 
 
 def test_retry_metadata_change(standards,monkeypatch):
-    from test_annotation_evidence import model
     s,app,_,t,keys,pp,pe,path,manage,args=standards
-    label=next(l for l in s.labels(t) if l['id']==pp)
-    label['project_id']=call_project(s,t)
-    opts,_=model(s,label,monkeypatch)
-    ref=freeze(s,t,keys,standard_id=install(manage,args))
     before=files(s)
     manager=app.state.annotation_preparation
     with monkeypatch.context() as patch:
         def fail(*a):
             raise DataError('SIMULATED','failed')
         patch.setattr(s,'_masks',fail)
-        parent=manager.start(t,request([t],reference_id=ref,**opts))['job_ref']
+        parent=manager.start(t,request([t],image_label_id=pp))['job_ref']
         assert wait(manager,t,parent)['failed_count']==1
-    meta=s.archive.model_metadata('test')
-    monkeypatch.setattr(s.archive,'model_metadata',lambda _:dict(meta,classes={1:'PE',2:'PP'}))
     previous=s.sessions.drafts.get(t)
+    with std.connect_database(s.paths.database) as db:
+        db.execute("UPDATE label SET deleted_at='archived' WHERE id=?",(pp,))
     child=manager.retry(t,parent)['job_ref']
     row=wait(manager,t,child)['items'][0]
-    assert row['status']=='failed' and row['error']['code']=='AUTO_MODEL_CHANGED'
+    assert row['status']=='failed' and row['error']['code']=='INVALID_LABEL'
     assert s.sessions.drafts.get(t)==previous and files(s)==before
 
 
 def test_archive_removed_update_and_undo(standards,monkeypatch):
     s,app,_,t,keys,pp,pe,path,manage,args=standards
-    job,version,opts=joint_case(standards,monkeypatch)
+    assert prepare(app,t,image_label_id=pp)['status']=='ready'
+    job=s.read(t)
     before=files(s)
     act(s,t,'reject',1)
     history=s.read(t)['candidates'][1]
-    def missing(*args):
-        raise FileNotFoundError
-    monkeypatch.setattr(s.archive,'model_metadata',missing)
+    monkeypatch.setattr(app.state.experiments.archive,'model_metadata',lambda *a:pytest.fail('no archive lookup'))
     assert s.read(t)['candidates'][1]==history
-    new=freeze(s,t,keys,standard_id=version)
-    assert prepare(app,t,reference_id=new)['reused_contours']
+    assert prepare(app,t,image_label_id=pp)['reused_contours']
     refreshed=s.read(t)
     assert refreshed['job_ref']==job['job_ref'] and refreshed['candidates'][1]==history
-    assert refreshed['candidates'][0]['batch_allowed']
-    assert 'archive' not in refreshed['candidates'][0]['recommendation']
+    assert refreshed['candidates'][0]['batch_allowed'] and 'recommendation' not in refreshed['candidates'][0]
     s.sessions.undo(t)
     restored=s.read(t)['candidates'][1]
-    assert restored['status']=='pending' and not restored['recommendation']['label_id']
+    assert restored['status']=='pending' and restored['draft_label_id']==pp
     assert files(s)==before
 
 
@@ -278,10 +259,12 @@ def test_header_spelling_full_round(monkeypatch,request,unit_key):
     args.update(mapping=[pp,pe],sha256=sha256(path.read_bytes()).hexdigest(),
                 metadata=dict(args['metadata'],unit='nm',quantity='reflectance'))
     ref=freeze(s,t,keys,standard_id=install(manage,args))
-    assert prepare(app,t,reference_id=ref)['status']=='ready'
+    with std.connect_database(s.paths.database) as db:
+        assert references.verify(s,db,t,ref)['external']
+    assert prepare(app,t,image_label_id=pp)['status']=='ready'
     job=s.read(t)
     c=job['candidates'][0]
-    assert c['recommendation']['label_id']==pp
+    assert c['draft_label_id']==pp and 'recommendation' not in c
     from spectrumagent.annotation.automatic import AutoPreview
     curve=s.preview(t,AutoPreview(job_ref=job['job_ref'],mode='spectra',candidate_ref=c['candidate_ref']))
     np.testing.assert_allclose(curve['axis'],AXIS['wavelength'],atol=0,rtol=0)
@@ -289,20 +272,14 @@ def test_header_spelling_full_round(monkeypatch,request,unit_key):
     assert files(s)==before
 
 
-def test_legacy_project_archive_preserves_verified_mapping(library,monkeypatch):
-    from spectrumagent.annotation.auto_model import verify_joint
-    from test_annotation_evidence import model
+def test_legacy_project_archive_mapping_cannot_reopen_classifier(library,monkeypatch):
+    from pydantic import ValidationError
     s,app,_,t,keys,pp,pe=library
-    label=next(l for l in s.labels(t) if l['id']==pp)
-    label['project_id']=call_project(s,t)
-    opts,_=model(s,label,monkeypatch)
+    before=files(s)
+    original=s.sessions.drafts.get(t)
     ref=freeze(s,t,keys)
-    assert prepare(app,t,reference_id=ref,**opts)['status']=='ready'
-    job=s._load(t)
-    job['model'].pop('joint_signature')
-    with std.connect_database(s.paths.database) as db:
-        verify_joint(s.archive,db,job)
-        meta=s.archive.model_metadata('test')
-        monkeypatch.setattr(s.archive,'model_metadata',lambda _:dict(meta,sha256='c'*64))
-        with pytest.raises(DataError):
-            verify_joint(s.archive,db,job)
+    for mapping in ({'1':pp,'2':pe},{'1':pe,'2':pp}):
+        with pytest.raises(ValidationError):
+            prepare(app,t,reference_id=ref,model_id='test',class_mapping=mapping)
+    assert s.read(t)['status']=='empty'
+    assert files(s)==before and s.sessions.drafts.get(t)==original

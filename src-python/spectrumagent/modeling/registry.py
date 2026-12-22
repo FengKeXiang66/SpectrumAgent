@@ -186,6 +186,7 @@ class ModelRegistry:
                    for row, recipe in zip(data["meta"]["cubes"], recipes)]
         identifier = str(uuid4())
         # Heavy calibration stays outside the write transaction; MAX+INSERT are atomic across connections.
+        calibration_hash = hashlib.sha256(encode(calibration).encode()).hexdigest()
         with connect_database(self.database, timeout=30) as db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM model_registry WHERE name=?", (label,)).fetchone()[0]
@@ -193,6 +194,8 @@ class ModelRegistry:
                        "applicability,calibration,stage,created_at) VALUES (?,?,?,?,?,?,?,?,'experiment',?)",
                        (identifier, run_id, label, version, run["target_schema_id"], data_fingerprint(triples),
                         encode(applicability), encode(calibration), now()))
+            from .sources import registration
+            registration(db, identifier, version, run_id, calibration_hash, data.members)
         return self.get(identifier)
 
     def _register_snapshot(self, run, label, artifacts, model, predictions):
@@ -217,6 +220,7 @@ class ModelRegistry:
                 or split['train_cube_ids'] != params['train_cube_ids']
                 or split['test_cube_ids'] != params['test_cube_ids']):
             raise ModelingError('CALIBRATION_MISMATCH', '训练状态的样品、划分与训练记录不一致')
+        calibration_hash = hashlib.sha256(encode(state).encode()).hexdigest()
         train_y = [row['y_true'] for row in predictions if row['set'] == 'calibration']
         applicability = {'y_min': min(train_y), 'y_max': max(train_y), 'n_features': state['output_n_features'],
                          'wavelength_axis_sha256': axis_sha256(state['wavelengths']),
@@ -231,6 +235,8 @@ class ModelRegistry:
                        "applicability,calibration,stage,created_at) VALUES (?,?,?,?,?,?,?,?,'experiment',?)",
                        (identifier, run['id'], label, version, run['target_schema_id'], data_fingerprint(triples),
                         encode(applicability), encode(state), now()))
+            from .sources import registration
+            registration(db, identifier, version, run['id'], calibration_hash)
         return self.get(identifier)
 
     @projects.checked("model")

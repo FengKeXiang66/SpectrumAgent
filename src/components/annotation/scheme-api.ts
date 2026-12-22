@@ -4,7 +4,6 @@ import type { SampleRun } from './types.ts';
 
 export const assignmentNames = {
   folder:'按文件夹名称', folder_spectral:'文件夹＋光谱辅助', manual:'手动指定类别',
-  archive:'归档模型', reference:'参考谱匹配', joint:'参考谱与归档模型',
 };
 export type SchemeSource = keyof typeof assignmentNames;
 type Operator = 'single' | 'ratio' | 'normalized_difference';
@@ -39,7 +38,7 @@ export type Probe = {
   notes: string[]; calibration: Calibration;
 };
 export type Trial = {
-  results: { before_png?:string; purification?:PurificationSummary; index: number; cube_id: string; issue?: string; png_base64?: string; count?: number;
+  results: { before_png?:string; before_pixels?:number; purification?:PurificationSummary; index: number; cube_id: string; issue?: string; png_base64?: string; count?: number;
     pixels?: number; fraction?: number; elapsed_ms?: number; cached?: boolean; threshold?: number }[];
   calibration: Calibration;
 };

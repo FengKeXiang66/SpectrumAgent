@@ -1,5 +1,6 @@
-"""Request and step checks shared by training and Study. No numerical work."""
+"""Request and step checks shared by numerical tasks. No numerical work."""
 from dataclasses import dataclass
+import json
 
 from spectrumagent import projects
 from spectrumagent.agent import step_plan
@@ -61,9 +62,15 @@ class Submission:
                 raise DataError('REQUEST_INTERRUPTED', '请求已结束，请重新核对。')
 
     def check_step(self, db):
-        if step_plan.read_in(db, self.owner) != self.record:
-            raise DataError('PLAN_STEP_BOUNDARY', '逐步计划已变化，请核对当前步骤后再确认。')
-        step_plan.validate_execution(self.record, self.flow)
+        step_plan.validate_release(step_plan.read_in(db, self.owner), self.flow, expected=self.record,
+                                   admitted=self.request.record if self.request else step_plan.UNBOUND)
+
+    def complete_step(self, db):
+        # The desktop can change after claim, the owning session cannot.
+        if (self.request and self.record and step_plan.current_request(self.owner) is self.request
+                and step_plan.permission(self.record, self.flow, admitted=self.request.record).allowed
+                and self.same_session(db)):
+            step_plan.wait_in(db, self.owner, self.record)
 
 
 @dataclass(frozen=True)
@@ -76,15 +83,52 @@ class TaskClaim:
 
     def matches(self, flow, row):
         key = 'study_id' if flow == 'study' else 'task_id'
-        return (self.submission.flow == flow and self.submission.owner == row['session_id']
-                and self.task_id == row[key] and self.revision == row['revision']
-                and self.started_at == row['started_at'])
+        return (self.submission.flow == flow and self.submission.owner == row.get('session_id')
+                and self.task_id == row.get(key) and self.revision == row.get('revision')
+                and self.started_at == row.get('started_at'))
 
     def complete(self, db, row):
-        # Called only after the live task's conditional terminal write. The
-        # selected desktop can change after claim, the owning project cannot.
+        if row['status'] == 'succeeded' and not row.get('error') and self.matches(self.submission.flow, row):
+            self.submission.complete_step(db)
+
+
+@dataclass(frozen=True)
+class InferenceClaim(TaskClaim):
+    model_id: str
+    review_turn: str
+
+    def matches(self, flow, row):
+        return (flow == self.submission.flow == 'inference' and row.get('owner_session_id') == self.submission.owner
+                and row.get('run_id') == self.task_id and row.get('model_id') == self.model_id
+                and row.get('started_at') == self.started_at)
+
+    def transition(self, db, state, *, publish=None):
+        """Only the original worker can finish a live run and release its step."""
         s = self.submission
-        if (row['status'] == 'succeeded' and s.request and s.record
-                and step_plan.current_request(s.owner) is s.request
-                and step_plan.execution_step(s.record) == s.flow and s.same_session(db)):
-            step_plan.wait_in(db, s.owner, s.record)
+        if not self.matches('inference', state) or not projects.owned(db, 'experiment', self.model_id):
+            return False
+        status = state['status']
+        if status == 'succeeded' and (not publish or not state.get('finished_at') or state.get('error')):
+            return False
+        changed = db.execute("""UPDATE experiment_inference_task SET status=?,state_json=CASE
+            WHEN ?='running' AND json_extract(state_json,'$.cancel_requested')
+            THEN json_set(?,'$.cancel_requested',json('true')) ELSE ? END
+            WHERE run_id=? AND session_id=? AND model_id=? AND project_id=?
+            AND revision=? AND review_turn=? AND started_at=?
+            AND EXISTS (SELECT 1 FROM agent_session WHERE id=? AND project_id=?)
+            AND ((status='queued' AND ? IN ('running','failed','cancelled','interrupted'))
+              OR (status='running' AND ? IN ('succeeded','failed','cancelled','interrupted')))""",
+            (status, status, json.dumps(state), json.dumps(state), self.task_id, s.owner, self.model_id, s.project,
+             self.revision, self.review_turn, self.started_at, s.owner, s.project, status, status))
+        if not changed.rowcount:
+            return False
+        if publish:
+            publish()
+        if (status == 'succeeded' and publish and state['finished_at'] and not state['error']
+                and projects.owned(db, 'experiment', self.model_id)
+                and db.execute("""SELECT 1 FROM inference_draft WHERE session_id=? AND run_id=?
+                    AND revision=? AND reviewed_revision=revision AND review_turn=? AND active=0
+                    AND json_extract(document_json,'$.model_id')=?""",
+                    (s.owner, self.task_id, self.revision, self.review_turn, self.model_id)).fetchone()):
+            self.complete(db, state)
+        return True

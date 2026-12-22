@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(debug_assertions, not(feature = "custom-protocol")))]
 mod acceptance;
 mod boot;
 
@@ -427,6 +428,7 @@ fn begin_shutdown(app: &tauri::AppHandle, exit_code: i32) {
             let _ = state.log.event("workspace_data_preserved", json!({}));
             // Opt-in acceptance only: let the existing bounded observer capture
             // React's Stopping DOM after engine cleanup, without blocking the UI.
+            #[cfg(all(debug_assertions, not(feature = "custom-protocol")))]
             if acceptance::enabled() {
                 let _ = state.log.event(
                     "acceptance_close_capture_window",
@@ -626,9 +628,6 @@ fn run(root: &Path, log: &ShellLog) -> Result<(), Box<dyn std::error::Error>> {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
-    #[cfg(debug_assertions)]
-    let builder = builder.invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
-    #[cfg(not(debug_assertions))]
     let builder = builder
         .invoke_handler(tauri::generate_handler![engine_status, retry_engine, run_smoke, open_data_directory, open_exports_directory, open_inference_report, boot_probe, datasets_forward, annotations_forward, preprocess_forward, agent_forward, agent_stream, settings_forward, annotations_draft_forward, models_forward]);
     let app = builder.setup(move |app| {
@@ -643,21 +642,18 @@ fn run(root: &Path, log: &ShellLog) -> Result<(), Box<dyn std::error::Error>> {
             setup_log.event("single_instance_lock_acquired", json!({}))?;
             // Reopen the same workspace on every launch, after the instance lock.
             let workspace = workspace_root::open(&root)?;
-            // SAFETY: setup runs before any child process or extra thread is spawned,
-            // so mutating the process environment cannot race with readers.
-            unsafe {
-                std::env::set_var(workspace_root::ENV_DATA_ROOT, &workspace);
-                std::env::set_var(workspace_root::ENV_PERMANENT_ROOT, &root);
-            }
             let resource = app.path().resolve("resources/backend/app.exe", tauri::path::BaseDirectory::Resource)?;
             let selection = EngineSelection::resolve(None, || resource);
-            let (handle, events) = EngineSupervisor::start_selected(selection, workspace.clone(), Arc::new(NativeWin32))?;
+            let (handle, events) = EngineSupervisor::start_desktop(
+                selection, workspace.clone(), root.clone(), Arc::new(NativeWin32),
+            )?;
             app.manage(Desktop { supervisor: handle.clone(), data_root: workspace,
                 log: setup_log.clone(), closing: AtomicBool::new(false), exit_allowed: AtomicBool::new(false) });
             if early_window_enabled() {
                 let generation = handle.snapshot().map(|status| status.generation_id).unwrap_or(1);
                 show_window(app.handle(), &setup_log, generation, true);
             }
+            #[cfg(all(debug_assertions, not(feature = "custom-protocol")))]
             if let Some(state) = app.try_state::<Desktop>() {
                 acceptance::start(app.handle().clone(), state.data_root.clone(), setup_log.clone(), started)?;
             }
@@ -728,6 +724,10 @@ fn main() {
         std::process::exit(1);
     };
     let root = PathBuf::from(local_app_data).join("SpectrumAgent");
+    if !root.is_absolute() {
+        report_startup_failure("app_data", &"LOCALAPPDATA 必须是绝对路径", None);
+        std::process::exit(1);
+    }
     let log = match ShellLog::new(&root) {
         Ok(log) => log,
         Err(error) => {

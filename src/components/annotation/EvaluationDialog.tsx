@@ -23,6 +23,14 @@ function Description({basis:b,limitations=[]}:{basis:Basis;limitations?:string[]
     <p>同一组 SAM 轮廓 · {Object.keys(b.methods).map(k=>methodNames[k]).join(' / ')||'仅评估分割'}</p>
     {b.group_missing&&<p className="annotation-warning">有目标缺少分组，只报告观测结果，不能证明独立性。</p>}
     {Object.entries(b.methods).map(([k,v])=><div key={k}>{methodNames[k]} {v.name} · {v.labels.map(l=>b.labels[l]).join('、')}
+      {v.params?.algorithm && <> · {v.params.algorithm}</>}
+      {k==='external' && v.source?.algorithm && <>
+        {' · '}{v.source.algorithm}
+        {v.source.metadata?.version && <> · 库版本 {v.source.metadata.version}</>}
+        {v.source.alignment && <> · {v.source.alignment}</>}
+        {!!v.transform?.excluded?.length && <span className="annotation-warning"> · 已排除 {v.transform.excluded.length} 个波段</span>}
+        {v.transform?.trim_reason && <small className="annotation-warning">{v.transform.trim_reason}</small>}
+      </>}
       {v.examples&&<> · {v.examples.length} 条参考{v.groups&&<>，{v.groups.object_id} 个实物 · {v.groups.batch} 个批次</>}</>}
       {v.limitation&&<span className="annotation-warning"> · {v.limitation}</span>}</div>)}
     {b.methods.project?.examples&&<details><summary>{limitations.length?'原报告参考清单':'实际选用的参考区域'}</summary>
@@ -132,7 +140,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
   const dialog=useRef<HTMLDialogElement>(null), serial=useRef(0);
   const [samples,setSamples]=useState<Sample[]>([]), [refs,setRefs]=useState<ReferenceRow[]>([]);
   const [standard,setStandard]=useState<StandardState>(), [external,setExternal]=useState(false);
-  const [archive,setArchive]=useState(false), [selected,setSelected]=useState<string[]>([]);
+  const [selected,setSelected]=useState<string[]>([]);
   const [targets,setTargets]=useState<Target[]>([]), [grouping,setGrouping]=useState<Scope['grouping']>('object');
   const [purpose,setPurpose]=useState<Scope['purpose']>('validation');
   const [crossAcquisition,setCrossAcquisition]=useState(false);
@@ -174,10 +182,10 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
   },[active,report?.run,report?.index]);
   const scope:Scope|null=search?{targets,selected,grouping,purpose,standard_id:external?standard?.revision??undefined:undefined,
     cross_acquisition:!!selected.length && !external && crossAcquisition,
-    search:{...search,model_id:archive?search.model_id:undefined,class_mapping:archive?search.class_mapping:{}}}:null;
+    search}:null;
   const viewing=(show||active)&&report;
   return <dialog ref={dialog} className="reference-dialog evaluation-dialog" aria-label="物体评估" onCancel={close}>
-    <header><div><h2>物体评估</h2><small>独立重放 SAM 与类别推荐，保留现有标注、草稿和准备任务</small></div>
+    <header><div><h2>物体评估</h2><small>独立重放 SAM 与参考谱评估，保留现有标注、草稿和准备任务</small></div>
       <div className="ev-line">{report&&!active&&<button onClick={()=>{setShow(!show);setError('');}}>{show?'评估设置':'查看报告'}</button>}
         <button onClick={close}>关闭</button></div></header>
     <main>{viewing?<><div className="ev-line"><strong>{phases[viewing.status]} · {viewing.processed}/{viewing.total} 张</strong>
@@ -224,8 +232,7 @@ export default function EvaluationDialog({id,records,search,close}:Props) {
       })}
       <h3>2　选择对照方法</h3>
       <p>默认只评估分割。使用当前 RGB 视图与 SAM 生成设置。仅勾选测试范围之外、已授权的参考实物。</p>
-      <div className="ev-line"><label><input type="checkbox" checked={archive} disabled={!search?.model_id} onChange={()=>setArchive(!archive)}/>
-        归档投票 · {search?.model_id||'请先在 SAM 设置选择模型和映射'}</label>
+      <div className="ev-line">
         <label><input type="checkbox" checked={external} disabled={!standard?.active||!!standard.issue}
           onChange={()=>setExternal(!external)}/>外部标准谱 · {standard?.issue||standard?.active?.metadata.version||'需先导入 CSV'}</label>
       </div>

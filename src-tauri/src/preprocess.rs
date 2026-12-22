@@ -22,6 +22,8 @@ pub enum ArtifactKind {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PreprocessRequest {
     CurrentState,
+    CurrentImpact { body: Value },
+    Rebuild { body: Value },
     SaveCurrentRecipe { id: String, body: Value },
     RunCurrent { dataset_id: String, recipe_id: String },
     Submit {
@@ -281,6 +283,37 @@ impl PreprocessRequest {
                 }
                 Ok(())
             }
+            Self::Rebuild { body } => {
+                let fields = body.as_object().ok_or_else(invalid_request)?;
+                if fields.keys().any(|key| !matches!(key.as_str(),
+                    "project_id" | "session_id" | "kind" | "source_id" | "action" | "request_id" | "revision" | "token" | "run_id"))
+                    || !matches!(body["kind"].as_str(), Some("legacy_model" | "experiment" | "experiment_task"))
+                    || !matches!(body["action"].as_str(), Some("preview" | "create" | "compute" | "assemble" | "abandon" | "resume_archive" | "select_run")) {
+                    return Err(invalid_request());
+                }
+                if body["action"] == "select_run" {
+                    uuid(body["run_id"].as_str().ok_or_else(invalid_request)?, "INVALID_RUN_ID")?;
+                } else if fields.contains_key("run_id") {
+                    return Err(invalid_request());
+                }
+                for key in ["source_id", "project_id", "session_id", "request_id"] {
+                    uuid(body[key].as_str().ok_or_else(invalid_request)?, "INVALID_REBUILD_REFERENCE")?;
+                }
+                Ok(())
+            }
+            Self::CurrentImpact { body } => {
+                let fields = body.as_object().ok_or_else(invalid_request)?;
+                if fields.keys().any(|key| !matches!(key.as_str(),
+                    "project_id" | "session_id" | "kind" | "id" | "mode" | "revision" | "projected" | "pipeline" | "value"))
+                    || !matches!(body["kind"].as_str(), Some("annotation" | "recipe" | "target")) {
+                    return Err(invalid_request());
+                }
+                for key in ["id", "project_id", "session_id"] {
+                    if key == "session_id" && body[key].is_null() { continue; }
+                    uuid(body[key].as_str().ok_or_else(invalid_request)?, "INVALID_IMPACT_REFERENCE")?;
+                }
+                Ok(())
+            }
             Self::SaveCurrentRecipe { id, .. } | Self::GetRecipe { id } | Self::UpdateRecipe { id, .. } => uuid(id, "INVALID_RECIPE_ID"),
             Self::GetRun { id } => uuid(id, "INVALID_RUN_ID"),
             Self::DownloadExport {
@@ -438,6 +471,8 @@ impl PreprocessRequest {
                 Some(json!({ "items": items })),
             ),
             Self::CurrentState => ("/api/v1/preprocess/current".into(), Method::GET, None),
+            Self::CurrentImpact { body } => ("/api/v1/preprocess/current/impact".into(), Method::POST, Some(body.clone())),
+            Self::Rebuild { body } => ("/api/v1/preprocess/current/rebuild".into(), Method::POST, Some(body.clone())),
             Self::SaveCurrentRecipe { id, body } => (format!("/api/v1/preprocess/current/recipes/{id}"), Method::PUT, Some(body.clone())),
             Self::RunCurrent { dataset_id, recipe_id } => (format!("/api/v1/preprocess/current/datasets/{dataset_id}/run"), Method::POST, Some(json!({"recipe_id":recipe_id}))),
             Self::ListRecipes => ("/api/v1/preprocess/recipes".into(), Method::GET, None),

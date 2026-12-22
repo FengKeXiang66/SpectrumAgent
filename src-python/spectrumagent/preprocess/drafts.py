@@ -126,7 +126,7 @@ def assert_confirmation(db, submission, member, fingerprint=None):
     context = current_confirmation.get()
     if context is None:
         return  # Legacy explicit version submissions retain their authorization boundary.
-    row = db.execute('SELECT draft_id,revision,recipe_version_id,pipeline_sha256,inputs_json,status,accepted_submission_ref,input_fingerprints '
+    row = db.execute('SELECT draft_id,revision,recipe_version_id,pipeline_sha256,inputs_json,status,accepted_submission_ref,input_fingerprints,authorization_source '
                      'FROM recipe_execution_confirmation WHERE confirmation_id=? AND owner_session_id=?',
                      (context.confirmation_id,context.owner_session_id)).fetchone()
     accepted = row is not None and row[6] == submission.submission_ref and submissions.admitted(submission,member)
@@ -139,6 +139,12 @@ def assert_confirmation(db, submission, member, fingerprint=None):
     expected = {**member, 'recipe_version_id':row[2]}
     if member['recipe_version_id'] != row[2] or expected not in json.loads(row[4]):
         raise DataError('RECIPE_CONFIRMATION_STALE', '输入范围与确认不一致')
+    from spectrumagent.review_sources import preprocess_current
+    current = preprocess_current(db,context.owner_session_id,context.confirmation_id,member)
+    if row[8]=='regression_rebuild' and (current is not True or submission.authorization_source!='regression_rebuild'):
+        raise DataError('RECIPE_CONFIRMATION_STALE','重建确认仅适用于本次核对过的范围')
+    if current is False:
+        raise DataError('RECIPE_CONFIRMATION_STALE', '标注或配方已重新保存，请重新审阅本次执行范围')
     if fingerprint is not None and json.loads(row[7]).get(member['cube_id']) != fingerprint:
         raise DataError('SOURCE_CHANGED','输入内容已改变，旧执行确认不再适用')
     db.execute("UPDATE recipe_execution_confirmation SET status='accepted',accepted_submission_ref=? WHERE confirmation_id=?",
@@ -159,12 +165,12 @@ class RecipeDrafts:
                 draft_id = row[0]
             return _draft(db,draft_id,owner)
 
-    def create(self, owner, source_recipe_version_id=None, *, new_plan=False, require_creation=False):
+    def create(self, owner, source_recipe_version_id=None, *, new_plan=False, require_creation=False, detached=False):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             _owner(db,owner)
             current = db.execute('SELECT draft_id FROM recipe_current_draft WHERE owner_session_id=?',(owner,)).fetchone()
-            if current and not new_plan:
+            if current and not new_plan and not detached:
                 draft = _draft(db,current[0],owner)
                 if source_recipe_version_id is None or draft['source_recipe_version_id'] == source_recipe_version_id:
                     if require_creation:
@@ -179,8 +185,21 @@ class RecipeDrafts:
             db.execute('INSERT INTO recipe_draft (draft_id,owner_session_id,revision,source_recipe_version_id,pipeline,validation_result,updated_at) VALUES (?,?,1,?,?,?,?)',
                        (identifier,owner,source_recipe_version_id,submissions.encode(pipeline),
                         submissions.encode(validate_draft(pipeline,self.store.registry)),submissions.now()))
-            db.execute('INSERT INTO recipe_current_draft VALUES (?,?) ON CONFLICT(owner_session_id) DO UPDATE SET draft_id=excluded.draft_id',
-                       (owner,identifier))
+            if not detached:
+                db.execute('INSERT INTO recipe_current_draft VALUES (?,?) ON CONFLICT(owner_session_id) DO UPDATE SET draft_id=excluded.draft_id',
+                           (owner,identifier))
+            from spectrumagent.provenance import Sources, Use, ref, observed
+            book = Sources(db, owner=owner)
+            uses = []
+            if source_recipe_version_id:
+                row = db.execute('SELECT algorithm,sha256 FROM recipe_pipeline_hash WHERE recipe_version_id=?',
+                                 (source_recipe_version_id,)).fetchone()
+                if row:
+                    source = observed(book, book.head('recipe', source_recipe_version_id), 'recipe',
+                                      source_recipe_version_id, identifier, dict(algorithm=row[0], pipeline_sha256=row[1]))
+                    uses.append(Use('copied_from', source))
+            book.record(ref('recipe_origin', identifier), {}, uses, private=True,
+                        coverage='partial' if source_recipe_version_id and not uses else 'complete')
             return _draft(db,identifier,owner)
 
     def update(self, owner, draft_id, expected_revision, pipeline=None, metadata=None):
@@ -248,6 +267,8 @@ class RecipeDrafts:
                 else:
                     row = self.store._update_current(db,dict(id=str(uuid4()),recipe_id=recipe_id,pipeline=encoded,note=note,created_at=submissions.now()),digest)
                     version_id,version_no = row['id'],row['version_no']
+            from .recipes import record_save
+            record_save(db, recipe_id, version_id, operation['operation_id'], digest, draft=draft)
             db.execute('UPDATE recipe_draft SET source_recipe_version_id=?,revision=revision+1,updated_at=? WHERE draft_id=?',
                        (version_id,submissions.now(),draft_id))
             db.execute("UPDATE recipe_execution_confirmation SET status='invalid' WHERE draft_id=?",(draft_id,))
@@ -265,12 +286,13 @@ class RecipeDrafts:
             _revision(draft,expected_revision)
             if draft['source_recipe_version_id'] != recipe_version_id:
                 raise DataError('RECIPE_CONFIRMATION_STALE','请明确指定当前已保存的配方版本')
-        fingerprints = {}
+        fingerprints, bindings = {}, {}
         if self.runner is None:
             raise DataError('TOOL_NOT_IMPLEMENTED','执行确认缺少输入核验服务')
         for item in inputs:
             prepared = self.runner._preflight(item['cube_id'],item['annotation_version_id'],recipe_version_id,32,'clip')
             fingerprints[item['cube_id']] = prepared[-1]
+            bindings[item['cube_id']] = prepared[1].binding
             del prepared
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -290,15 +312,18 @@ class RecipeDrafts:
                        '(confirmation_id,owner_session_id,draft_id,revision,recipe_version_id,pipeline_sha256,inputs_json,input_fingerprints,authorization_source,status,created_at) '
                        "VALUES (?,?,?,?,?,?,?,?,?,'valid',?)", (identifier,owner,draft_id,expected_revision,recipe_version_id,digest,
                        submissions.encode(inputs),submissions.encode(fingerprints),authorization_source,submissions.now()))
+            from spectrumagent.review_sources import bind_preprocess
+            bind_preprocess(db,owner,identifier,expected_revision,inputs,bindings)
             return {'confirmation_id':identifier,'draft_id':draft_id,'revision':expected_revision,'recipe_version_id':recipe_version_id}
 
-    def execute(self, runner, owner, confirmation_id, inputs):
-        return self._execute(runner, owner, confirmation_id, inputs)
+    def execute(self, runner, owner, confirmation_id, inputs, *, on_admit=None):
+        return self._execute(runner, owner, confirmation_id, inputs, on_admit=on_admit)
 
-    def retry(self, runner, owner, confirmation_id, inputs, retry_of_submission):
-        return self._execute(runner, owner, confirmation_id, inputs, retry_of_submission=retry_of_submission)
+    def retry(self, runner, owner, confirmation_id, inputs, retry_of_submission, *, on_admit=None):
+        return self._execute(runner, owner, confirmation_id, inputs, retry_of_submission=retry_of_submission,
+                             on_admit=on_admit)
 
-    def _execute(self, runner, owner, confirmation_id, inputs, *, retry_of_submission=None):
+    def _execute(self, runner, owner, confirmation_id, inputs, *, retry_of_submission=None, on_admit=None):
         if not inputs:
             raise DataError('INVALID_REQUEST','执行范围不能为空')
         context = ConfirmationContext(confirmation_id,owner,submissions.encode(inputs))
@@ -326,6 +351,8 @@ class RecipeDrafts:
                 for item in inputs:
                     assert_available(db,version_id=item['recipe_version_id'])
                     assert_confirmation_in_context(db,submission,item,context)
+                if on_admit:
+                    on_admit(db)
             if not submissions.claim(self.database,operation['operation_id'],runner.executor_id):
                 raise DataError('OPERATION_IN_PROGRESS','同一执行提交已受理，请核对原操作')
             token = current_confirmation.set(context)

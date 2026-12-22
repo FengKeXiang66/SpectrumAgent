@@ -1,14 +1,14 @@
-import {useEffect,useState} from 'react';
+import {useState} from 'react';
+import type {AssistantSession} from '../components/assistant/useSession';
 import {categoryNames,statusNames,resultTime,type Category,type ResultRef} from '../components/project-results/api';
 import useProjectResults from '../components/project-results/useProjectResults';
 import ResultDetail from '../components/project-results/ResultDetail';
 import '../components/project-results/project-results.css';
 
-export default function ProjectResults({projectId,projectName,generation,initialResult,onSource,onAssistant}:{projectId:string|null;projectName:string;generation:number;
+export default function ProjectResults({projectId,projectName,generation,initialResult:selected,onSource,onAssistant,session,onEdit,setSelected}:{projectId:string|null;projectName:string;generation:number;
+  session:AssistantSession;onEdit(cube:string,run:string):void;setSelected(result:ResultRef|null):void;
   initialResult:ResultRef|null;onSource(sessionId:string):void;onAssistant():void}){
   const [category,setCategory]=useState<Category|''>(''),[status,setStatus]=useState(''),[search,setSearch]=useState(''),[offset,setOffset]=useState(0);
-  const [selected,setSelected]=useState<ResultRef|null>(initialResult);
-  useEffect(()=>setSelected(initialResult),[initialResult?.kind,initialResult?.id]);
   const state=useProjectResults(projectId,true,generation,{offset,limit:20,...(category?{category}:{}),...(status?{status}:{}),...(search?{search}:{})});
   if(!projectId)return <section><h2>项目结果</h2><p>请先创建或选择项目。</p></section>;
   const page=state.data;
@@ -24,6 +24,7 @@ export default function ProjectResults({projectId,projectName,generation,initial
         <div className="project-results-empty"><p>{category||status||search?'没有符合筛选条件的记录。':'本项目还没有任务或已保存结果。'}</p><button onClick={onAssistant}>前往智能助手</button></div>}
       <div className="project-results-pages"><button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-20))}>上一页</button><span>{page.total?Math.floor(offset/20)+1:0} / {Math.ceil(page.total/20)}</span><button disabled={offset+page.items.length>=page.total} onClick={()=>setOffset(offset+20)}>下一页</button></div>
     </>}
-    {selected&&<ResultDetail key={selected.kind+':'+selected.id} projectId={projectId} reference={selected} onSource={onSource} onClose={()=>setSelected(null)}/>}
+    {selected&&<ResultDetail key={selected.kind+':'+selected.id} projectId={projectId} reference={selected} onSource={onSource} onClose={()=>setSelected(null)}
+      session={session} onEdit={onEdit} onAssistant={onAssistant}/>}
   </section>;
 }

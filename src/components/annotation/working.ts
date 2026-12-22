@@ -5,6 +5,7 @@ import type { AnnotationApi, Candidate, Label, LabelSchema, Statistics, Working 
 // blocks 是块级摘要不是像素图。
 export function workingView(value: Working): Working {
   return { ...(typeof value.draft_revision === 'number' ? {draft_revision: value.draft_revision} : {}),
+    ...(value.image_class ? {image_class:value.image_class} : {}),
     project_id: value.project_id, superpixel_count: value.superpixel_count, params: value.params,
     statistics: value.statistics, overlay: value.overlay, queue: value.queue, blocks: value.blocks };
 }

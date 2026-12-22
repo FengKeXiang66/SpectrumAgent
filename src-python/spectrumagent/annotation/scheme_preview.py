@@ -8,12 +8,12 @@ from time import perf_counter
 
 import numpy as np
 from PIL import Image
-from scipy import ndimage as ndi
 
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
 from . import contours, purification, review, schemes
+from .automatic import MAX_AUTO_PIXELS
 from .band_recommendation import sample_rows
 from .band_selection import reading_limits
 from .raster import decode_rle, rasterize
@@ -64,6 +64,7 @@ def _samples(db, cube, ds, source, runs):
     pixels = rasterize(dict(doc, regions=regions), ds.shape)
     target = pixels == 0
     # Sample nearby unmarked pixels only as an explicit background proxy.
+    from scipy import ndimage as ndi
     background = (pixels == -1) & ndi.maximum_filter(target, size=31) & ~ndi.maximum_filter(target, size=7)
     return np.flatnonzero(target), np.flatnonzero(background)
 
@@ -146,6 +147,7 @@ def _render(ds, band, mask):
     good = plane[np.isfinite(plane)]
     if not good.size:
         _fail('预览波段没有有效读数')
+    from scipy import ndimage as ndi
     lo, hi = np.percentile(good, [1, 99])
     gray = np.nan_to_num((plane-lo)/max(hi-lo, 1e-12)).clip(0, 1)
     rgb = np.repeat((gray * 220).astype(np.uint8)[:, :, None], 3, axis=2)
@@ -187,6 +189,7 @@ def _compare(db, cube, ds, source, request, plan, indices, sessions):
         _fail('没有候选覆盖目标笔画，请在目标内部重新取样')
     overlay = np.zeros(shape, bool)
     extra = {}
+    library = None
     params = schemes.purification(plan)
     if params:
         before = np.zeros(shape, bool)
@@ -195,23 +198,24 @@ def _compare(db, cube, ds, source, request, plan, indices, sessions):
             from . import references
             if not request.reference_id:
                 _fail('请先冻结本轮人工前景参考谱')
-            library = references.verify(sessions, db, cube, request.reference_id)
+            library, reader = references.verify(sessions, db, cube, request.reference_id, with_reader=True)
             if library.get('refinement') != purification.VERSION:
                 _fail('请重新选择光谱提纯的人工参考谱')
             examples = purification.foreground(library, indices)
-            reader, _ = sessions.registry.readable(cube, db=db)
             reflectance = references.is_reflectance(library, reader)
         for c in candidates:
             before |= decode_rle(c['rows'], shape)
             purification.apply(c, reader, indices, params, request.min_pixels, lambda: None,
                                examples=examples, reflectance=reflectance)
-        extra = dict(before_png=_render(ds, band, before), purification=purification.summary(candidates))
+        # Compare the two displayed unions, keeping per-candidate totals separate.
+        extra = dict(before_png=_render(ds, band, before), before_pixels=int(before.sum()),
+                     purification=purification.summary(candidates))
     for c in candidates:
         overlay |= decode_rle(c['rows'], shape)
     return dict(**extra, count=len(candidates), pixels=int(overlay.sum()), fraction=float(overlay.mean()),
                 cached=not indexed, elapsed_ms=round((perf_counter()-t)*1000, 1),
                 threshold=masks[0]['evidence']['threshold'] if masks and indexed else None,
-                png_base64=_render(ds, band, overlay))
+                png_base64=_render(ds, band, overlay)), library
 
 
 def preview(sessions, identifier, request):
@@ -234,6 +238,7 @@ def preview(sessions, identifier, request):
             _fail('请选择方案，一次最多对比 4 个')
         checks = [dict(index=i, compatible=True, failed=0, issues=[]) for i in range(len(plans))]
         results, images, contexts = [], [], []
+        used_library = None
         condition_sets = [set() for _ in plans]
         def issue(i, cube, error):
             reason = error.payload.detail
@@ -249,8 +254,8 @@ def preview(sessions, identifier, request):
             try:
                 ds, _ = registry.readable(cube, raw=False, db=db)
                 size = ds.shape[0] * ds.shape[1]
-                if size > 1_000_000 or max(ds.shape[:2]) > 4096:
-                    _fail('方案预览仅支持最长边 4096、最多 100 万像素')
+                if size > MAX_AUTO_PIXELS or max(ds.shape[:2]) > 4096:
+                    _fail('方案预览仅支持最长边 4096、最多 200 万像素')
                 source = None
                 if action != 'check':
                     source, stamp = sam.superpixels.source_identity(cube, full=True)
@@ -280,7 +285,9 @@ def preview(sessions, identifier, request):
                         if params:
                             budget += purification.memory_budget(size)
                         with (sessions.resources.temporary(budget) if sessions.resources else nullcontext()):
-                            result = _compare(db, cube, ds, source, request, plan, indices, sessions)
+                            result, library = _compare(db, cube, ds, source, request, plan, indices, sessions)
+                        if library is not None:
+                            used_library = library
                         results.append(dict(index=i, cube_id=cube, **result))
                 except DataError as exc:
                     issue(i, cube, exc)
@@ -324,4 +331,8 @@ def preview(sessions, identifier, request):
             if (tuple(map(tuple, source_baseline(registry, cube))) != tuple(map(tuple, stamp))
                     or schemes.revisions(db, cube) != [info.measurement_revision, info.selection_revision]):
                 _fail('预览期间图片或有效波段已变化，请重试')
+        if used_library is not None:
+            # All sample-based comparisons in this request share one frozen round.
+            from . import references
+            references.check_band_versions(db, used_library)
         return dict(result, calibration=calibration)

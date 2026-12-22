@@ -29,7 +29,7 @@ def archive_parts(name, *, companions=False):
 
 def archive_path(folder, name, *, companions=False):
     path = folder.joinpath(*archive_parts(name,companions=companions))
-    if path.resolve() != path:
+    if storage.resolved_path(path) != path:
         raise DataError('INFERENCE_ARTIFACT_CHANGED', '推理产物路径发生变化')
     return path
 
@@ -44,7 +44,7 @@ def export_paths(folder, names):
             for depth, part in enumerate(parts):
                 prefix = parts[:depth]
                 if prefix not in listings:
-                    with scandir(folder.joinpath(*prefix)) as entries:
+                    with scandir(storage.io_path(folder.joinpath(*prefix))) as entries:
                         listings[prefix] = {entry.name:entry for entry in entries}
                 info = listings[prefix][part].stat(follow_symlinks=False)
                 expected = S_ISREG if depth==len(parts)-1 else S_ISDIR
@@ -62,7 +62,7 @@ def verify_digest(digest, size, item):
 
 def verified_json(folder, result, name):
     try:
-        data = archive_path(folder,name).read_bytes()
+        data = storage.io_path(archive_path(folder,name)).read_bytes()
         verify_digest(sha256(data).hexdigest(),len(data),result['artifacts'][name])
         return json.loads(data)
     except (OSError, KeyError, ValueError, TypeError) as error:
@@ -99,7 +99,7 @@ def result_digest(result):
 
 def report_cache(folder, result):
     path = archive_path(folder,MANIFEST)
-    if not path.is_file():
+    if not storage.io_path(path).is_file():
         return None
     try:
         cache = read_json(path)
@@ -151,10 +151,10 @@ def companion_artifacts(folder, files, rows, check):
                 signature = b'\x89PNG\r\n\x1a\n' if suffix=='.png' else b'\xff\xd8\xff'
                 if not block.startswith(signature):
                     continue
-                if not destination.parent.is_dir():
+                if not storage.io_path(destination.parent).is_dir():
                     storage.mkdir(destination.parent,parents=True,exist_ok=True)
                 digest, size = sha256(), 0
-                with storage.resolve_write(destination,kind='INFERENCE_COMPANION').open('wb') as output:
+                with storage.atomic_output(destination,kind='INFERENCE_COMPANION') as output:
                     while block:
                         if check:
                             check()
@@ -320,7 +320,8 @@ def build_report(folder, result, config, files, check=None):
         row.setdefault('relative_path',path)
     data = render_report({**result,'files':rows},config,companions).encode('utf-8')
     report = archive_path(folder,REPORT)
-    storage.resolve_write(report,kind='INFERENCE_REPORT').write_bytes(data)
+    with storage.atomic_output(report,kind='INFERENCE_REPORT') as stream:
+        stream.write(data)
     artifacts[REPORT] = {'sha256':sha256(data).hexdigest(),'bytes':len(data)}
     write_json(archive_path(folder,MANIFEST),{'result_sha256':result_digest(result),'artifacts':artifacts})
     return artifacts

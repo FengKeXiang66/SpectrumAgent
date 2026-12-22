@@ -1,6 +1,5 @@
 """Class-blind spectral refinement of a bounded SAM candidate, never a label writer."""
 import numpy as np
-from scipy import ndimage as ndi
 
 from spectrumagent.data import DataError
 from .raster import decode_rle, encode_rle
@@ -135,6 +134,7 @@ def apply(candidate, ds, indices, params, minimum, check, *, examples=(), reflec
 
     if before < max(minimum, MIN_SEED):
         return skip('候选过小')
+    from scipy import ndimage as ndi
     reader = SelectedBands(ds, indices)
 
     def valid(data):

@@ -13,6 +13,7 @@ from threadpoolctl import threadpool_limits
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.workflow_rules import review_issue, study_exploratory, valid_study_candidate
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
@@ -719,11 +720,12 @@ class StudyService:
         self.dialogue.clear_confirmation(db, owner, 'study')
         return bool(deleted)
 
-    def cancel_preview(self, owner):
+    def cancel_preview(self, owner, *, expected_id=None):
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
-            if self._active_preview(owner, db):
+            preview = self._active_preview(owner, db)
+            if preview and (expected_id is None or preview['id'] == expected_id):
                 return self.discard_preview(db, owner)
         return False
 
@@ -755,7 +757,7 @@ class StudyService:
             raise ValueError('折数须为 2 至 10')
         return self.prepare_structured(owner, turn, {**spec, 'edit': edit}, structured=structured)
 
-    def prepare_structured(self, owner, turn, spec, *, structured=False):
+    def prepare_structured(self, owner, turn, spec, *, structured=False, expected_preview=None, expected_revision=None):
         spec = StudySpec.model_validate(spec)
         if not turn:
             raise DataError('STUDY_CONFIRMATION_REQUIRED', '缺少当前会话回合，无法生成寻优确认方案。')
@@ -763,6 +765,9 @@ class StudyService:
             projects.require(db, 'session', owner)
             previous = self._active_preview(owner, db)
             original = self.dialogue._read(owner, db)
+            if (expected_preview is not None and (not previous or previous['id'] != expected_preview)
+                    or expected_revision is not None and (not original or original['revision'] != expected_revision)):
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿或寻优预览已变化，请核对原卡。')
         changing = spec.edit
         patch = spec.model_dump(mode='json', exclude={'edit', 'advice'}, exclude_none=True)
         archive_id = patch.get('archive_id')
@@ -876,7 +881,7 @@ class StudyService:
                              'source': '按项目 CSV 来源分组',
                              'batch': '按项目 CSV 采集批次分组',
                              'row': '按项目 CSV 记录分组'}[csv_group]
-        exploratory = grouping=='exploratory' or grouping=='image' and (config.sample_evaluation is None or config.sample_evaluation.mode=='MIXED')
+        exploratory = study_exploratory(grouping, config.sample_evaluation.mode if config.sample_evaluation else None)
         confirmation = '确认探索性寻优' if exploratory else '确认寻优'
         notice = '所有候选仅使用训练集。在每折训练侧拟合；留出测试集用于之后单独确认的正式实验。'
         if config.sample_evaluation and config.sample_evaluation.mode!='MIXED' and grouping in ('sample','image'):
@@ -905,14 +910,16 @@ class StudyService:
         if not config.classes:
             notice='仅训练集内交叉验证，按 RMSE 从低到高排名，1-SE 内推荐最简模型。'
             model_notes=[model_description(m)[0] for m in models]
+        from spectrumagent.agent.workflow_display import plan_notice
+        instruction = plan_notice(owner, 'study') or f'审阅后回复“{confirmation}”。'
         reply = (f'{base}寻优方案 · {settings["folds"]} 折，{grouping_text}，分折种子 {settings["seed"]}。\n'
                 + (fold_note+'\n' if fold_note else '') + f'预处理候选 {candidates}。'+ ('SG 窗口 '+'、'.join(map(str,windows))+'，二阶多项式。' if windows else '') +
                 ('包含中心化。' if patch.get('center', True) else '') +
                 f'模型候选 {"、".join(model_notes)}。\n{sampling}。\n{axis_notice}{notice}\n'
-                f'可说“调整寻优，折数 3，潜变量 2-8”，也可以直接说明要比较哪些预处理或模型。审阅后回复“{confirmation}”。')
+                f'可说“调整寻优，折数 3，潜变量 2-8”，也可以直接说明要比较哪些预处理或模型。{instruction}')
 
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
-                         'study_sampling':sampling, 'task_type':config.task_type}) if structured else reply
+                         'training_revision':record['revision'], 'study_sampling':sampling, 'task_type':config.task_type}) if structured else reply
 
     def submit(self, owner, turn, content, *, confirmation=UNBOUND):
         from .conversation import CONFIRM as train_confirm
@@ -935,17 +942,18 @@ class StudyService:
             current = self.dialogue._read(owner, db)
             if (confirmation is UNBOUND and submission.request is not None
                     or not matches(db, self.dialogue, owner, confirmation, target)
-                    or not draft or not current or target != ('study', draft['revision'], draft['id'])
-                    or draft['revision'] != current['revision'] or draft['turn'] == turn
-                    or current['run_status'] != 'idle'
+                    or not draft or not current or draft['revision'] != current['revision']
                     or preview_id is not None and draft['id'] != preview_id
-                    or db.execute('SELECT 1 FROM study_task WHERE study_id=?', (draft['id'],)).fetchone()):
+                    or review_issue(('study', draft['revision'], draft['id']), target,
+                        active=current['run_status'] == 'idle', independent=draft['turn'] != turn,
+                        consumed=bool(db.execute('SELECT 1 FROM study_task WHERE study_id=?',
+                                                 (draft['id'],)).fetchone()))):
                 raise DataError('STUDY_CONFIRMATION_REQUIRED', '请先审阅当前寻优方案')
             submission.check_step(db)
             exploratory = command and command['exploratory']
             definition = draft['config'].get('sample_evaluation')
-            if (draft['grouping'] == 'exploratory' or draft['grouping'] == 'image'
-                    and (not definition or definition['mode'] == 'MIXED')) and not (exploratory or preview_id is not None):
+            if study_exploratory(draft['grouping'], definition['mode'] if definition else None) and not (
+                    exploratory or preview_id is not None):
                 raise DataError('STUDY_CONFIRMATION_REQUIRED','此方案使用探索性分组或分层，请单独回复“确认探索性寻优”')
             # The preview already owns its study ID. Never register it here.
             projects.require(db, 'study', draft['id'])
@@ -972,8 +980,13 @@ class StudyService:
                     state['plan_sha256'] = sha256(folder/'plan.json')
                     write_json(folder/'status.json',state)
                     record_task(db, state)
+                    from spectrumagent.provenance import Sources, ref
+                    Sources(db, owner=owner).record(ref('study_task', identifier),
+                        dict(revision=state['revision'], plan_sha256=state['plan_sha256']), private=True)
                     self.discard_preview(db, owner)
-                    db.execute('UPDATE experiment_dialogue SET active=0 WHERE session_id=?', (owner,))
+                    db.execute('''UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,
+                                  review_turn=NULL,review_sources_json=NULL WHERE session_id=?''', (owner,))
+                    self.dialogue.clear_confirmation(db, owner, 'experiment')
                 event = Event()
                 self.active[identifier] = (owner,event)
                 try:
@@ -993,6 +1006,7 @@ class StudyService:
 
     def run(self, draft, state, cancelled, claim, folder):
         identifier = state['study_id']
+        members = None
         last_write = None
 
         def progress(**changes):
@@ -1038,6 +1052,8 @@ class StudyService:
             result.update(sample_evaluation=draft['config'].get('sample_evaluation'),study_selection=draft['config'].get('study_selection'),
                           classes=draft['config']['classes'])
             write_json(folder/'result.json',result)
+            from .sources import inputs
+            members = inputs(self.dialogue.service.paths, config.train, data.sources, 'optimization', data.member_data)
             state.update(status='succeeded',phase='reporting',result_sha256=sha256(folder/'result.json'))
         except (DataError,ValueError,OSError,KeyError) as error:
             code = error.code if isinstance(error,DataError) else 'STUDY_FAILED'
@@ -1050,7 +1066,7 @@ class StudyService:
                 state['finished_at'] = time()
                 with self.lock:
                     try:
-                        update_task(self.dialogue.database, state, claim=claim,
+                        update_task(self.dialogue.database, state, claim=claim, members=members,
                                     publish=lambda: write_json(folder/'status.json', state))
                     except Exception:
                         # Uncertain publication cannot release a step. Preserve a
@@ -1135,13 +1151,14 @@ class StudyService:
         return result
 
     def adopt(self, owner, identifier, choice):
+        previous = self.dialogue._training_state(owner)
         result = self.result(owner,identifier)
         if choice is None:
             choice = result.get('best') or result.get('recommended')
             if choice is None:
                 raise DataError('STUDY_CHOICE_INVALID', '本次寻优没有有效候选可供采用。')
-        candidate = next((row for row in result['candidates'] if row['id']==choice and ('cv_f1' in row or 'cv_rmse' in row) and 'error' not in row
-                          and row.get('evaluation_target','pixel')==result['evaluation_target']),None)
+        candidate = next((row for row in result['candidates'] if row['id'] == choice
+                          and valid_study_candidate(row, result['evaluation_target'])), None)
         if not candidate:
             raise DataError('STUDY_CHOICE_INVALID','请选择有效的已评测候选')
         if self.dialogue.tasks.active(owner):
@@ -1179,7 +1196,7 @@ class StudyService:
         from .conversation import sync_default_model_name
         sync_default_model_name(document)
         document['notes'] = (document.get('notes','') + f'\n参数来自训练集内寻优 {identifier}，候选 {choice}。').strip()
-        notice = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请审阅正式训练与留出集评价方案。'
+        notice = f'已加载寻优 {identifier[:8]} 的候选 {choice}。请核对输入和划分，正式训练仍需单独确认。'
         counts = (result.get('sampling') or {}).get('class_counts')
         if counts:
             classes = {str(item['label']): item['name'] for item in document.get('classes', [])}
@@ -1188,6 +1205,10 @@ class StudyService:
                 for label, count in counts.items()) + '。'
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            self.dialogue._check_training_change(db, owner)
+            projects.require(db, 'study', identifier)
+            if self.dialogue._training_state(owner, db) != previous:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案已更新，请重新核对后采用候选。')
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)',(owner,))
             db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
                        "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',"
@@ -1196,4 +1217,8 @@ class StudyService:
                         snapshot['base_experiment_id'],json.dumps(plan['snapshot']['document'],ensure_ascii=False),owner))
             self.discard_preview(db, owner)
             self.dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
-        return {'adopted_study_id': identifier, 'adopted_candidate_id': choice, 'draft_notice': notice}
+            revision = self.dialogue._read(owner, db)['revision']
+            from .sources import adoption
+            adoption(db, owner, revision, identifier, choice, document, state)
+        return {'adopted_study_id': identifier, 'adopted_candidate_id': choice, 'draft_notice': notice,
+                'revision': revision}

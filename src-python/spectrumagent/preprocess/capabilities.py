@@ -20,6 +20,6 @@ def capabilities(registry):
         row['params_schema'] = entry.params_schema
         constraints = ['参数由 ' + row['parameter_model'] + ' 校验', row['semantics']['mathematics']]
         conditions = [item['rule'] for item in row['input_conditions']]
-        result.append({**row, 'ai_enabled': name in ai_operators(),
+        result.append({**row, 'ai_enabled': name in AI_OPERATORS,
                        'parameter_constraints': constraints, 'data_conditions': conditions})
     return result

@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.workflow_rules import check_inputs, review_issue
 from spectrumagent.csv_store.models import Closed
 from spectrumagent.data import DataError
 from spectrumagent.tasks import Caller
@@ -121,14 +122,16 @@ class Sampling:
                 return [self.dialogue._source(record,ref) for ref in refs]
             report=inventory({'采样原图':resolve(spec.image_refs),'采样标注':resolve(spec.annotation_refs)},roles=('采样',))
             pairs=report['pairs']
-            if report['issues'] or not pairs:fail(f"外部配对失败，异常 {len(report['issues'])} 条，请先核对原图与 JSON")
+            missing, _ = check_inputs('sampling', 'external', paired_annotations=bool(pairs and not report['issues']))
+            if missing:fail(f"外部配对失败，异常 {len(report['issues'])} 条，请先核对原图与 JSON")
             for pair in pairs:
                 pair['source_id']=str(uuid5(NAMESPACE_URL,caller.project_id+':'+pair['hdr']))
             selected=[dict(cube_id=p['source_id'],annotation_version_id=p['annotation_sha256']) for p in pairs]
             return selected,pairs
         saved={r['cube_id']:r['annotation_version_id'] for r in self.service.inputs(caller)['inputs'] if r['annotation_version_id']}
         ids=spec.cube_ids or list(saved)
-        if not ids or not set(ids)<=saved.keys():fail('请先在本项目保存所选图像的标注')
+        missing, _ = check_inputs('sampling', 'workspace', images=bool(ids), annotation_version=set(ids)<=saved.keys())
+        if missing:fail('请先在本项目保存所选图像的标注')
         return [dict(cube_id=i,annotation_version_id=saved[i]) for i in ids],None
 
     def draft(self,owner,args):
@@ -166,7 +169,7 @@ class Sampling:
             state=self.read(caller)
             if isinstance(action,Open):return self.prepare(caller,SamplingDraft())
             card=state.get('card',{})
-            if card.get('status')!='review' or card.get('review_token')!=action.review_token:
+            if review_issue(action.review_token, card.get('review_token'), active=card.get('status')=='review'):
                 fail('采样方案已变更，请刷新后重新核对','CSV_REVIEW_STALE')
             if isinstance(action,Update):return self.prepare(caller,action.spec)
             if not isinstance(action,Confirm) or action.ordinary_without_complete_batches is not True:fail('须明确确认普通表声明')

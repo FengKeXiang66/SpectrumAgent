@@ -103,7 +103,7 @@ export default function SampleEvaluationCard({initial,experimentId,sessionId,cla
       <fieldset disabled={disabled}>
         <label>数据中的实物关系 <select value={mode} onChange={event=>setMode(event.target.value as SampleMode|'')}>
           <option value="">请选择，不自动推断</option><option value="IMAGE">IMAGE：一图一物</option>
-          <option value="MAPPED">MAPPED：多图一物，提供完整分组表</option><option value="MIXED">MIXED：一图多物／混合材质，实物评价不适用</option>
+          <option value="MAPPED">MAPPED：多图一物，提供完整分组表</option><option value="MIXED">MIXED：一图多物，实物评价不适用</option>
         </select></label>
         <p>一图一物须由你明确声明；多图一物复用 sample_id，同一个编号的所有图必须同类别。batch 不能代替实物编号。</p>
         <label>最少有效观测 N <input type="number" min="1" max="1000000" value={minimum} onChange={event=>setMinimum(Number(event.target.value))}/></label>

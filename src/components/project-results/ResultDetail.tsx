@@ -7,6 +7,9 @@ import InferenceViewer,{InferenceSummary} from '../assistant/InferenceResultsVie
 import {StudyProtocol,StudyCandidateDetails,pct} from '../assistant/StudyLeaderboard';
 import {compatibleCandidates,sortCandidates,modelLabel} from '../assistant/study-ranking';
 import LegacyModelResult from '../../screens/S08';
+import {ImpactSummary} from '../preprocess/ImpactSummary';
+import RebuildPanel from './RebuildPanel';
+import type {AssistantSession} from '../assistant/useSession';
 
 function SavedStudy({data}:{data:StudyResult}){
   const [page,setPage]=useState(0),[sort,setSort]=useState<'balanced'|'precision'|'recall'>('balanced');
@@ -22,10 +25,11 @@ function SavedInference({data,projectId}:{data:InferenceResult;projectId:string}
     <InferenceViewer sessionId="" projectId={projectId} result={data}/></>;
 }
 
-export default function ResultDetail({projectId,reference,onSource,onClose}:{projectId:string;reference:ResultRef;onSource(sessionId:string):void;onClose():void}){
+export default function ResultDetail({projectId,reference,onSource,onClose,session,onEdit,onAssistant}:{projectId:string;reference:ResultRef;onSource(sessionId:string):void;onClose():void;
+  session:AssistantSession;onEdit(cube:string,run:string):void;onAssistant():void}){
   const [detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
   useEffect(()=>{
-    let active=true;setError('');
+    let active=true;setError('');setDetail(null);
     void projectResults.detail(projectId,reference).then(result=>{
       if(result.project_id!==projectId||result.item.id!==reference.id||result.item.kind!==reference.kind)throw Error('结果身份不一致');
       if(active)setDetail(result);
@@ -41,6 +45,8 @@ export default function ResultDetail({projectId,reference,onSource,onClose}:{pro
   return <section className="project-result-detail" aria-label="项目结果详情"><header className="project-results-head"><h3>{item?.name??'结果详情'}</h3><button onClick={onClose}>收起详情</button></header>
     {error?<p role="alert">{error}<button onClick={()=>setRetry(x=>x+1)}>重新读取</button></p>:!detail?<p role="status">正在核对已保存结果…</p>:<>
       <p>{categoryNames[item!.category]} · {statusNames[item!.status]??item!.status} · {resultTime(item!.created_at)}</p>
+      {detail.impact && <ImpactSummary data={detail.impact}/>}
+      {item?.status==='succeeded'&&data&&<RebuildPanel session={session} item={item} task={data.task} onEdit={onEdit} onAssistant={onAssistant}/>}
       <p>来源：{item!.session_title}{item!.session_archived?'（已移除的对话，项目结果保留）':''} {item!.session_id&&!item!.session_archived&&<button onClick={()=>onSource(item!.session_id!)}>回到来源对话</button>}</p>
       {!data?<p>该任务尚无完整成功结果。可回到来源对话核对任务进度和错误；已完成产物保留。</p>:
         item!.kind==='experiment'||item!.kind==='experiment_task'?<ExperimentResults sessionId={item!.session_id??''} experimentId={data.experiment_id} projectId={projectId} initialResult={data as ExperimentResult} enabled/>:

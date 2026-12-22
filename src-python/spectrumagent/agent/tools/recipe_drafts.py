@@ -6,7 +6,7 @@ from pydantic import Field, model_validator
 from spectrumagent.data import DataError
 from spectrumagent.preprocess import submissions
 from ..tool_context import draft_binding, owner_session
-from spectrumagent.operator_catalog import ai_operators
+from spectrumagent.preprocess.capabilities import AI_OPERATORS, UI_OPERATORS
 from . import Reference, ToolInput
 
 
@@ -17,8 +17,7 @@ class GetDraft(ToolInput):
 
 
 class DraftStep(ToolInput):
-    op: Literal['snv','sg_smooth','sg_derivative','standardize',
-                'crop','resample','pca','mnf','ica','continuum']
+    op: Literal[AI_OPERATORS]
     version: Annotated[int,Field(ge=1)]
     window: int | None = None
     polyorder: int | None = None
@@ -68,6 +67,15 @@ class UpdateDraft(ToolInput):
         return self
 
 
+class EditorStep(DraftStep):
+    op: Literal[UI_OPERATORS]
+
+
+class EditorUpdate(UpdateDraft):
+    """Full desktop form only. Never registered as a model tool."""
+    steps: Annotated[list[EditorStep], Field(max_length=30)]
+
+
 class SaveDraft(ToolInput):
     draft_id: Reference
     expected_revision: Annotated[int,Field(gt=0)]
@@ -113,7 +121,7 @@ def summary(draft):
     result['step_count'] = len(draft['pipeline']['steps'])
     result.update({f'metadata_{key}':value for key,value in draft.get('metadata',{}).items()})
     for index,step in enumerate(draft['pipeline']['steps'][:256],1):
-        allowed = step['op'] in ai_operators()
+        allowed = step['op'] in AI_OPERATORS
         result[f'step_{index}_op'] = step['op'] if allowed else 'unsupported'
         result[f'step_{index}_version'] = step['version']
         if allowed:
@@ -137,6 +145,35 @@ def summary(draft):
     return result
 
 
+def update_draft(runner, owner, args: UpdateDraft):
+    pipeline = None if args.steps is None else {'steps':[
+        {'op':s.op,'version':s.version,'params':s.model_dump(exclude={'op','version'},exclude_none=True)} for s in args.steps]}
+    if args.step_updates:
+        pipeline=runner.drafts.get(owner,args.draft_id)['pipeline']
+        for patch in args.step_updates:
+            if patch.step_no>len(pipeline['steps']):
+                raise DataError('INVALID_REQUEST','指定步骤不存在，请读取当前草稿后再修改')
+            step = pipeline['steps'][patch.step_no-1]
+            if step['op'] not in AI_OPERATORS:
+                raise DataError('TOOL_ARGS_INVALID', '当前助手不支持修改该算子，请使用桌面配方编辑器')
+            step['params'].update(patch.model_dump(exclude={'step_no'},exclude_none=True))
+    if pipeline is not None and args.axis_cube_id:
+        dataset,_=runner.registry.get(args.axis_cube_id)
+        axis=list(dataset.wavelengths) if dataset.wavelengths is not None else None
+        for step in pipeline['steps']:
+            params=step['params']
+            if step['op'] in {'crop','resample'} and 'source' not in params:
+                if not axis:raise DataError('INVALID_REQUEST','该步骤没有有效波长轴，不能补入source')
+                params['source']=axis.copy()
+            if step['op']=='crop' and axis and 'range' in params:
+                bounds=params['range']
+                if len(bounds)==2:axis=[v for v in axis if bounds[0]<=v<=bounds[1]]
+            elif step['op']=='resample':axis=params.get('target')
+            elif step['op'] in {'pca','mnf','ica'}:axis=None
+    metadata = args.model_dump(include={'code','name','description','note'},exclude_none=True)
+    return runner.drafts.update(owner,args.draft_id,args.expected_revision,pipeline,metadata)
+
+
 def register_draft_operations(registry,runner):
     def get(args):
         binding = draft_binding.get()
@@ -156,29 +193,7 @@ def register_draft_operations(registry,runner):
             raise DataError('TOOL_RESULT_INVALID', '草稿已处理，无法生成摘要，请核对当前草稿') from None
 
     def update(args):
-        pipeline = None if args.steps is None else {'steps':[
-            {'op':s.op,'version':s.version,'params':s.model_dump(exclude={'op','version'},exclude_none=True)} for s in args.steps]}
-        if args.step_updates:
-            pipeline=runner.drafts.get(_owner(),args.draft_id)['pipeline']
-            for patch in args.step_updates:
-                if patch.step_no>len(pipeline['steps']):
-                    raise DataError('INVALID_REQUEST','指定步骤不存在，请读取当前草稿后再修改')
-                pipeline['steps'][patch.step_no-1]['params'].update(patch.model_dump(exclude={'step_no'},exclude_none=True))
-        if pipeline is not None and args.axis_cube_id:
-            dataset,_=runner.registry.get(args.axis_cube_id)
-            axis=list(dataset.wavelengths) if dataset.wavelengths is not None else None
-            for step in pipeline['steps']:
-                params=step['params']
-                if step['op'] in {'crop','resample'} and 'source' not in params:
-                    if not axis:raise DataError('INVALID_REQUEST','该步骤没有有效波长轴，不能补入source')
-                    params['source']=axis.copy()
-                if step['op']=='crop' and axis and 'range' in params:
-                    bounds=params['range']
-                    if len(bounds)==2:axis=[v for v in axis if bounds[0]<=v<=bounds[1]]
-                elif step['op']=='resample':axis=params.get('target')
-                elif step['op'] in {'pca','mnf','ica'}:axis=None
-        metadata = args.model_dump(include={'code','name','description','note'},exclude_none=True)
-        return summary(runner.drafts.update(_owner(),args.draft_id,args.expected_revision,pipeline,metadata))
+        return summary(update_draft(runner, _owner(), args))
 
     def save(args):
         result = runner.drafts.save(_owner(),**args.model_dump())

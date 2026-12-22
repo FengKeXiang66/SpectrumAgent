@@ -1,5 +1,6 @@
 """Immutable session scope, bounded management views and availability checks."""
 import base64
+from contextlib import nullcontext
 import hashlib
 import hmac
 import json
@@ -12,7 +13,6 @@ from spectrumagent.data import DataError
 from . import context as memory
 from .skill import active_skill
 from .state import AgentStore, _failure, _now, _rows
-from .local_admin import local_hint
 
 
 def canonical(value):
@@ -126,11 +126,15 @@ class SessionService:
             raise _failure('INVALID_REQUEST', '确认凭据无效，请重新核验', 409) from None
 
     def scope(self, session_id):
-        self.store.session(session_id)
         with connect_database(self.database) as db:
-            if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (session_id,)).fetchone():
-                raise _failure('SESSION_ARCHIVED', '会话已从列表移除', 404)
-            rows = _rows(db, 'SELECT * FROM agent_session_scope WHERE session_id=?', (session_id,))
+            self.store.session_in(db, session_id)
+            return self._scope_in(db, session_id)
+
+    @staticmethod
+    def _scope_in(db, session_id):
+        if db.execute('SELECT 1 FROM agent_session_archive WHERE session_id=?', (session_id,)).fetchone():
+            raise _failure('SESSION_ARCHIVED', '会话已从列表移除', 404)
+        rows = _rows(db, 'SELECT * FROM agent_session_scope WHERE session_id=?', (session_id,))
         if not rows:
             raise _failure('SESSION_SCOPE_MISSING', '会话范围尚未迁移', 409)
         return rows[0]
@@ -149,7 +153,8 @@ class SessionService:
             return {'available': False, 'reason': 'MEMBER_UNAVAILABLE'}
 
     def create(self, scope=None, request_id=None, partial_confirmation_token=None, project_id=None):
-        # 2026-11-13 simplification: only global sessions; work sessions removed.
+        # New sessions are global. Historical work sessions retain their fixed scope.
+        # A legacy partial-member token cannot authorize creation.
         scope = scope or {'kind': 'global'}
         kind = scope['kind']
         if kind != 'global' or partial_confirmation_token is not None:
@@ -184,9 +189,12 @@ class SessionService:
         return self.created(sid)
 
     def created(self, sid):
-        row = self.store.session(sid)
         with connect_database(self.database) as db:
-            name = db.execute('SELECT name FROM project WHERE id=?', (row['project_id'],)).fetchone()[0]
+            return self._created_in(db, self.store.session_in(db, sid))
+
+    @staticmethod
+    def _created_in(db, row):
+        name = db.execute('SELECT name FROM project WHERE id=?', (row['project_id'],)).fetchone()[0]
         return {k: row[k] for k in ('id', 'title', 'skill_version_id', 'created_at', 'project_id')} | {'project_name': name}
 
     def members(self, sid, *, after=0, limit=50):
@@ -203,13 +211,8 @@ class SessionService:
                 row['ref'] = 'D' + str(row['ordinal'])
         return {'members': rows[:limit], 'next_after': rows[limit-1]['ordinal'] if len(rows)>limit else None}
 
-    def _counts(self, sid, refresh):
-        scope = self.scope(sid)
+    def _counts(self, sid, refresh, scope, ids):
         if scope['scope_kind'] == 'global':
-            ids = []
-            if self.registry is not None:
-                with connect_database(self.database) as db:
-                    ids = [r[0] for r in db.execute('SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid', (self.store.session(sid)['project_id'],))]
             count = sum(self.availability(cube)['available'] for cube in ids) if refresh else None
             return {'available_members': count, 'total_members': len(ids),
                     'availability_status': ('unknown' if count is None else 'available' if count == len(ids)
@@ -220,11 +223,7 @@ class SessionService:
             if cached and self.clock()-cached[0] <= self.CACHE_SECONDS:
                 return cached[1]
             return {'available_members': None, 'total_members': scope['member_count'], 'availability_status': 'unknown', 'availability_checked_at': None}
-        count=0
-        with connect_database(self.database) as db:
-            cursor=db.execute('SELECT cube_id FROM agent_session_member WHERE session_id=? ORDER BY ordinal',(sid,))
-            while page:=cursor.fetchmany(100):
-                count+=sum(self.availability(row[0])['available'] for row in page)
+        count = sum(self.availability(cube)['available'] for cube in ids)
         total=scope['member_count']
         result = {'available_members': count, 'total_members': total, 'availability_checked_at': _now(),
                   'availability_status': 'available' if count==total else 'partial' if count else 'unavailable'}
@@ -234,69 +233,99 @@ class SessionService:
             self.availability_cache.pop(next(iter(self.availability_cache)))
         return result
 
-    def detail(self, sid, *, refresh=True):
-        from spectrumagent.experiments.session_state import snapshot
-        scope, row = self.scope(sid), self.store.session(sid)
-        context = memory.upgrade_context(json.loads(row['context_json']))
-        selected = context.get('selected_cube_id')
-        with connect_database(self.database) as db:
-            stored_focus = db.execute('SELECT cube_id FROM agent_canvas_focus WHERE session_id=?', (sid,)).fetchone()
-        focus = ({'cube_id': stored_focus[0]} if stored_focus[0] else {}) if stored_focus else context.get('canvas_focus') or {}
+    def detail(self, sid, *, refresh=True, include_live=False):
+        from spectrumagent import projects
+        from spectrumagent.experiments.session_state import project_workflow
+        from .session_facts import read_session_in
+        from .workflow_display import project_actions
+        drafts = getattr(self, 'clarification_drafts', None)
+        lock = nullcontext()
+        if include_live:
+            from .annotation_dialogue import LOCK, live
+            from .annotation_planner import brief_in
+            lock = LOCK
+        live_fields = {}
+        # Acquire the preview lock before opening SQLite. Refreshing files and
+        # attaching process-local controls both happen after the read commits.
+        with lock:
+            with connect_database(self.database) as db:
+                db.execute('BEGIN')
+                row = self.store.session_in(db, sid)
+                scope = self._scope_in(db, sid)
+                if drafts and projects.current(db) != row['project_id']:
+                    raise projects.denied()
+                created = self._created_in(db, row)
+                if getattr(self,'regression_plans',None) and scope['scope_kind']=='global':
+                    from .rebuild import link
+                    if rebuild := link(db,sid):
+                        live_fields['regression_rebuild'] = rebuild
+                context = memory.upgrade_context(json.loads(row['context_json']))
+                selected = context.get('selected_cube_id')
+                stored = db.execute('SELECT cube_id FROM agent_canvas_focus WHERE session_id=?', (sid,)).fetchone()
+                member = db.execute('SELECT ordinal FROM agent_session_member WHERE session_id=? AND cube_id=?',
+                                    (sid, selected)).fetchone() if selected else None
+                ids = []
+                if scope['scope_kind'] == 'global':
+                    if self.registry is not None:
+                        ids = [r[0] for r in db.execute(
+                            'SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid', (row['project_id'],))]
+                elif refresh:
+                    ids = [r[0] for r in db.execute(
+                        'SELECT cube_id FROM agent_session_member WHERE session_id=? ORDER BY ordinal', (sid,))]
+                active = include_live and self.active_session == sid
+                with projects.bind(row['project_id']):
+                    facts = read_session_in(db, self.store, sid, drafts=drafts,
+                                            plans=getattr(self, 'regression_plans', None))
+                    if active:
+                        base = brief_in(db, sid, row['project_id'], scope['scope_kind'], facts.workflow.intake)
+            if active:
+                live_fields = live(self, sid, facts, context, base)
+                intake = facts.workflow.intake
+                if intake:
+                    from .data_intake import DatasetIntake
+                    live_fields['current_intake'] = DatasetIntake.present_card(
+                        facts.workflow.intake_document, intake.missing_labels, intake.ready_count)
+
+        focus = ({'cube_id': stored[0]} if stored[0] else {}) if stored else context.get('canvas_focus') or {}
         if focus.get('cube_id') and not self.availability(focus['cube_id'])['available']:
             focus = {}
-        selected_ordinal=None
-        if selected:
-            with connect_database(self.database) as db:
-                member=db.execute('SELECT ordinal FROM agent_session_member WHERE session_id=? AND cube_id=?',(sid,selected)).fetchone()
-            if scope['scope_kind']=='dataset_version' and not member or not self.availability(selected)['available']:
-                selected = None
-            elif member:
-                selected_ordinal=member[0]
-        pending = self.store.pending(sid)
-        with connect_database(self.database) as db:
-            request = _rows(db, "SELECT request_id,status,boot_id,events_complete FROM agent_session_request WHERE session_id=? ORDER BY created_at DESC LIMIT 1", (sid,))
-            watermark = db.execute('SELECT COALESCE(MAX(seq),0) FROM agent_session_event WHERE session_id=?', (sid,)).fetchone()[0]
+        if selected and ((scope['scope_kind'] == 'dataset_version' and not member)
+                         or not self.availability(selected)['available']):
+            selected = None
         flow = context.get('annotation_flow_request')
-        drafts = getattr(self, 'clarification_drafts', None)
-        draft = drafts.active(row['project_id'], sid) if drafts else None
-        return {**self.created(sid), 'updated_at': row['updated_at'], 'boot_id': self.boot_id,
-                **({'configuration_draft': drafts.present(draft)} if draft else {}),
-                **({'annotation_flow': {'task_id': flow['response']['task_id'],
-                    'request_id': flow['request_id'],
-                    'cube_ids': self.authorization_records.get(flow['authorization_id'], {}).get('cube_ids', []),
-                    'authorization_id': flow['authorization_id'],
-                    'mode': flow['mode']}} if flow else {}),
-                'scope': {'kind': scope['scope_kind'], 'dataset_version_id': scope['dataset_version_ref'], 'member_count': scope['member_count']},
-                'selected_cube_id': selected, 'selected_ordinal':selected_ordinal,
-                'canvas_focus': focus,
-                'workflow_state': snapshot(self.database, sid, project_id=row['project_id']),
-                'history_watermark': watermark, **self._counts(sid, refresh),
-                'pending': self.pending_view(pending), 'request': request[0] if request else None}
+        if flow:
+            grant = self.authorization_records.get(flow['authorization_id'], {})
+            cubes = grant.get('cube_ids', []) if (grant.get('session_id') == sid
+                    and grant.get('boot_id') == self.boot_id) else []
+            live_fields['annotation_flow'] = dict(task_id=flow['response']['task_id'],
+                request_id=flow['request_id'], cube_ids=cubes, authorization_id=flow['authorization_id'],
+                mode=flow['mode'])
+        if drafts and facts.configuration:
+            live_fields['configuration_draft'] = drafts.present(facts.configuration)
+        return {**created, 'updated_at': row['updated_at'], 'boot_id': self.boot_id, **live_fields,
+                'scope': {'kind': scope['scope_kind'], 'dataset_version_id': scope['dataset_version_ref'],
+                          'member_count': scope['member_count']},
+                'selected_cube_id': selected, 'selected_ordinal': member[0] if selected and member else None,
+                'canvas_focus': focus, 'workflow_state': project_workflow(facts.workflow).model_dump(),
+                'workflow_actions': project_actions(facts),
+                'history_watermark': facts.watermark, **self._counts(sid, refresh, scope, ids),
+                'pending': next((card.view for card in facts.approvals if card.view), None),
+                'request': facts.request}
 
     def pending_view(self, pending):
         if not pending:
             return None
+        from spectrumagent import projects
+        from .session_facts import approval_in
         row, check = pending
-        def checked_view(value, references):
-            for call in json.loads(row['calls_json']):
-                if hint := local_hint(call['name']):
-                    return dict(value, blocked=True, reason='请拒绝这张旧卡。' + hint)
-            from spectrumagent.projects import bind, check_document, session_project
-            try:
-                with bind(session_project(self.database,row['session_id'])), connect_database(self.database) as db:
-                    check_document(db,references)
-            except DataError:
-                value.update(blocked=True, reason='资源归属或引用已变化，原确认不可执行；请拒绝旧操作后重新建立并审阅方案。')
-            return value
-        if row['status']=='plan_check':
-            calls, _ = self.store.effective_calls(row['id'])
-            return checked_view({'kind':'plan', 'plan_id':row['id'], 'reason':'恢复的执行计划，批准前将重新核验',
-                    'steps':[{'seq':i,'tool':c['name'],'summary':{},'gpu':False,'estimate_ms':None} for i,c in enumerate(calls,1)]}, [c['arguments'] for c in calls])
         with connect_database(self.database) as db:
-            step = db.execute('SELECT tool,result_summary,arguments_json FROM agent_step WHERE id=?', (check,)).fetchone()
-        summary={k:v for k,v in json.loads(step[1]).items() if k in {'cube_id','revision','class_code','overwrite','dataset_version_id','available_members','total_members','availability_checked_at'}}
-        return checked_view({'kind':'human_check','check_id':check,'tool':step[0], 'summary':summary,
-                'reason':'恢复的待确认操作，批准前将重新核验'}, json.loads(step[2]))
+            db.execute('BEGIN')
+            session = self.store.session_in(db, row['session_id'])
+            with projects.bind(session['project_id']):
+                view = approval_in(db, self.store, row, check).view
+        if not view:
+            raise _failure('INVALID_REQUEST', '确认引用不存在或已处理')
+        return view
 
     def archive(self, sid, *, experiment_active=None):
         """Remove from management view without deleting any audit row."""
@@ -322,6 +351,9 @@ class SessionService:
             # A just-finished request may have submitted work since the in-memory task check.
             updated = db.execute('SELECT updated_at FROM agent_session WHERE id=?', (sid,)).fetchone()
             from spectrumagent.projects import has_running_stage_work
+            from .rebuild import pending_batch
+            if getattr(self,'regression_plans',None) and pending_batch(db,sid=sid):
+                raise _failure('SESSION_BUSY','请先核对回归重建中的预处理回执',409)
             if has_running_stage_work(db, session_id=sid):
                 raise _failure('SESSION_BUSY','本会话有任务正在执行，请停止后移除；无需完成分析流程',409)
             if (updated != original or
@@ -372,7 +404,7 @@ class SessionService:
         return {'sessions':items, 'next_cursor': self._sign({'filters':filters,
                     'last':[items[-1]['updated_at'],items[-1]['id']]}) if len(rows)>limit else None}
 
-    def select(self, sid, cube_id):
+    def select(self, sid, cube_id, *, include_live=False):
         scope = self.scope(sid)
         if cube_id is not None:
             from spectrumagent.projects import bind, require, session_project
@@ -390,7 +422,7 @@ class SessionService:
                 raise _failure('SESSION_MEMBER_UNAVAILABLE','样品当前不可用',409)
             db.execute('INSERT INTO agent_canvas_focus(session_id,cube_id,updated_at) VALUES(?,?,?) '
                        'ON CONFLICT(session_id) DO UPDATE SET cube_id=excluded.cube_id,updated_at=excluded.updated_at', (sid,cube_id,_now()))
-        return self.detail(sid)
+        return self.detail(sid, include_live=include_live)
 
     def remember_canvas(self, sid, cube_id):
         """Canvas metadata is independent of model/task context saves."""

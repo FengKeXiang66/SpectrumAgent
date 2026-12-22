@@ -14,7 +14,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.exports import snapshots
 from . import contours, evaluation_inputs as inputs, evaluation_metrics as metrics, references as refs
-from .auto_model import AnnotationModel, assess, joint_signature
+from .image_class import geometry_quality
 from .automatic import AutoStart
 from .draft import Input
 from .engines.sam import packed, unpacked
@@ -36,23 +36,42 @@ class Stopped(Exception):
     pass
 
 
-def predict(auto, cube, search, library, basis, check):
+def measured_match(candidate, rec, possible_miss):
+    """Offline diagnostics only. Never attach a class to a SAM candidate."""
+    geometry_quality(candidate, possible_miss)
+    risk, reason = candidate['risk'], candidate['reason']
+    if risk == 'normal':
+        risk, reason = rec['risk'], rec['reason']
+    elif rec['risk'] != 'normal' and rec['reason'] and rec['reason'] != reason:
+        reason += '。' + rec['reason']
+    for item in (rec, rec.get('project') or {}):
+        evidence = item.get('reference') or {}
+        if (evidence.get('params', {}).get('algorithm') == refs.ALGORITHM
+                and evidence.get('passed') is not True):
+            if risk == 'normal':
+                risk, reason = 'unknown', '参考谱质量检查未通过，请逐项判断'
+            if item.get('reason') and item['reason'] not in reason:
+                reason += '。' + item['reason']
+    return dict(label_id=rec['label_id'] if risk == 'normal' else None, risk=risk,
+                reason=reason, agreement=rec.get('agreement'))
+
+
+def predict(auto, cube, search, library, basis, check, *, spectral):
     # Deliberately no input for the target label map, draft or active auto job.
-    ds, _ = auto.registry.readable(cube, raw=False)
-    spectral = auto.registry.readable(cube)[0] if library and library['axis']['mode'] == 'raw_dn' else ds
+    if library and library['axis']['mode'] == 'scaled':
+        ds = spectral
+    else:
+        ds, _ = auto.registry.readable(cube, raw=False)
+        if library and 'measurement' not in library['axis']:
+            # Rounds frozen before measurement declarations used the scaled view.
+            spectral = ds
     shape = ds.shape[:2]
     methods = basis['methods']
-    if 'archive' in methods:
-        adapter = AnnotationModel(auto.archive, search.model_id, auto.labels(cube), search.class_mapping)
-        adapter.prepare(ds)
-        with connect_database(auto.paths.database) as db:
-            if joint_signature(db, search.model_id, search.class_mapping, adapter.metadata) != methods['archive']['signature']:
-                inputs.fail('归档或映射已变化，请重新预览')
     density = search.points_per_side
-    def progress(completed, phase, total):
+    def progress(completed, phase, total, preview=None):
         nonlocal density
         check()
-        if total >= 256:
+        if density == 8 and total >= 256:
             density = 16
     masks = auto._masks(cube, search, check, progress)
     candidates, stats = contours.filter_masks(masks, np.ones(shape, bool), search, check)
@@ -68,20 +87,11 @@ def predict(auto, cube, search, library, basis, check):
             distance = np.linalg.norm(np.median(rgb[mask].astype(float), axis=0)-border)
             candidate['like_border'] = not (np.isfinite(distance) and distance > .025*max(np.linalg.norm(border), 1e-10))
             for key in methods:
-                if key == 'archive':
-                    rec = adapter.classify(ds, mask, check)
-                else:
-                    # Standalone external angle after local validation, without
-                    # blending project votes into the method being compared.
-                    source = library if key == 'project' else dict(library, examples=library['external']['examples'])
-                    rec = refs.match(source, spectral, mask, check)
+                source = library if key == 'project' else dict(library, examples=library['external']['examples'])
+                rec = refs.match(source, spectral, mask, check)
                 if key == 'external' and rec['label_id']:
                     rec['reason'] = '通过外部标准谱距离与类别差距检查'
-                item = candidate.copy()
-                assess(item, rec, stats['at_limit'])
-                accepted = item['recommendation']['label_id']
-                output[key].append(dict(label_id=accepted, risk=item['risk'], reason=item['recommendation']['reason'],
-                                        agreement=rec.get('agreement')))
+                output[key].append(measured_match(candidate.copy(), rec, stats['at_limit']))
     return candidates, stats, output
 
 
@@ -94,12 +104,14 @@ def replay(auto, scope, basis, library, index, check):
         check()
         if auto.sam.superpixels.source_identity(cube, full=True)[0] != expected['source']:
             inputs.fail('评估前源文件发生变化')
+        spectral = None
         if library:
             with connect_database(auto.paths.database) as db:
+                db.execute('BEGIN')
                 if inputs.partition(scope, basis['images'], refs.permissions(db, basis['project']))[0] != basis['grouping_digest']:
                     inputs.fail('分组依据变化，请重新预览')
-                refs.verify_inputs(auto, db, cube, library)
-        candidates, stats, predictions = predict(auto, cube, search, library, basis, check)
+                _, spectral = refs.verify_inputs(auto, db, cube, library, with_reader=True)
+        candidates, stats, predictions = predict(auto, cube, search, library, basis, check, spectral=spectral)
     check()
     with auto.sessions._lock, snapshots.publication_lock(), connect_database(auto.paths.database) as db:
         usage = refs.permissions(db, basis['project'])
@@ -114,10 +126,6 @@ def replay(auto, scope, basis, library, index, check):
             inputs.fail('目标、确认版本或分割模型已变化')
         if library:
             refs.verify_inputs(auto, db, cube, library)
-        if search.model_id:
-            meta = auto.archive.model_metadata(search.model_id)
-            if joint_signature(db, search.model_id, search.class_mapping, meta) != basis['methods']['archive']['signature']:
-                inputs.fail('归档模型或类别映射变化')
     foreground = {r['region_id'] for r in info['regions']}
     shape = auto.registry.get(cube)[0].shape[:2]
     owner, objects, ignored = inputs.truth(groups, snap, target, shape, foreground)

@@ -244,6 +244,22 @@ def resolve_selection(db, store, session, selection_ref, *, require_choice=True,
     return item, rows
 
 
+def selected_range(db, service, sid, memory, scope, check=lambda:None):
+    """Resolve a named scope from the actual displayed page or pinned choice."""
+    chosen = scope == 'chosen'
+    summary = memory.get('annotation_chosen' if chosen else 'annotation_selection')
+    if not summary or chosen and memory.get('annotation_scope_expired'):
+        raise invalid('原图片范围已失效或尚未选择，请重新查询并指定范围')
+    item, rows = resolve_selection(db,service.selections,sid,summary['selection_ref'],
+                                   require_choice=chosen,check=check)
+    if scope == 'page':
+        ids = {cube for cube,_ in item.page_members}
+        rows = [r for r in rows if r['cube_id'] in ids]
+    if not rows:
+        raise invalid('当前范围为空，请重新选择图片')
+    return item,rows
+
+
 def same_selection(db, store, sid, original, current, check=lambda:None):
     """Both leases must still be live. Compare ordered IDs AND member stamps."""
     first,_ = resolve_selection(db,store,sid,original,check=check)

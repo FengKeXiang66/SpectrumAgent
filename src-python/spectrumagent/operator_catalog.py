@@ -6,7 +6,8 @@ catalog into historical reports, fitted states, or transform fingerprints.
 """
 from dataclasses import dataclass
 from importlib import import_module
-import os
+
+from .agent.open_access import OPEN_ACCESS
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,7 @@ CAPABILITIES = ('execute', 'plan', 'save_full_result', 'replay', 'modeling')
 
 
 def ai_operators():
-    return IMAGE_UI if os.environ.get('SPECTRUMAGENT_OPEN_ACCESS', '1') != '0' else LEGACY_AI
+    return IMAGE_UI if OPEN_ACCESS else LEGACY_AI
 
 
 def image_bindings():

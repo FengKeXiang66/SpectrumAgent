@@ -6,19 +6,18 @@ import { preparationRunning, type PreparationJob } from './preparation-api.ts';
 export const statuses = {
   new: '未开始', processing: '处理中', pending: '待核对', checked: '已核查待保存',
   saved: '已保存', empty: '未检出', failed: '失败', canceled:'已取消', skipped:'已跳过', stale:'来源失效',
-  no_target:'已核查无目标', whole:'已处理待整图核查', legacy:'旧版任务待核查', draft:'人工草稿',
+  no_target:'已核查无目标', whole:'已处理待整图核查', legacy:'旧版任务待核查', read_only:'历史只读', draft:'人工草稿',
 };
 export type Status = keyof typeof statuses;
 export type ReviewQueue = {
   ids:string[]; scope:string[]; loading:boolean; filtered?:boolean;
   receive?(job:PreparationJob):void;
 };
-export const riskNames = {mixed:'疑似多材质',conflict:'疑似错放',unverified:'未核验',verified:'一致'};
+export const riskNames = {segmentation:'轮廓需核查'};
 export type Summary = {
   available:boolean; availability_reason:string|null; has_saved_version:boolean;
   directory:string; directory_ref:string;
-  risk?:keyof typeof riskNames|null; needs_review:boolean; incomplete:boolean; priority:number; deferred:boolean; reason?:string;
-  material?:import('./auto-api.ts').MaterialSummary;
+  risk?:keyof typeof riskNames|null; needs_review:boolean; priority:number; deferred:boolean; reason?:string;
   cube_id: string; revision: number; job_ref: string | null; stamp: string;
   status: Status; pending: number; dirty: boolean; overlay: boolean; error?: string; spectral?:boolean;
   folder: { id: string; name: string; color: string } | null; mixed: boolean;
@@ -116,8 +115,10 @@ export function createCardLoader(datasets: DatasetTransport, enqueue = createPre
         observer?.unobserve(element);
       };
     },
-    base(id: string, path: string, receive:(value:Preview)=>void, fail:(e:unknown)=>void) {
-      return base(JSON.stringify([id, path]), () => datasets.preview(id, { bands:'auto', stretch:'auto', size:'preview' }), receive, fail);
+    base(id: string, path: string, receive:(value:Preview)=>void, fail:(e:unknown)=>void, bandCount?: number) {
+      const selection = bandCount !== undefined && bandCount < 3 ? { band: 0 } : { bands: 'auto' };
+      return base(JSON.stringify([id, path, bandCount]), () =>
+        datasets.preview(id, { ...selection, stretch:'auto', size:'preview' }), receive, fail);
     },
     overlay(row: Summary, receive:(value:Overlay)=>void, fail:(e:unknown)=>void) {
       const key = JSON.stringify([row.cube_id, row.revision, row.job_ref, row.stamp]);

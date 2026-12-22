@@ -13,6 +13,7 @@ from .edge_trim import trim_mask, trim_summary
 from .raster import encode_rle, decode_rle
 
 LIMIT = 128
+EXPANDED_LIMIT = 512
 CACHE_LIMIT = 16 * 1024 * 1024
 
 
@@ -228,12 +229,20 @@ def single_subject(items, view, minimum, check, target=None):
     return best[1:] if best else (None, None)
 
 
+def candidate_limit(density, expanded=False):
+    # Old adaptive jobs may still have more than 512 cached candidates.
+    return {24: EXPANDED_LIMIT, 32: 1024}.get(density, EXPANDED_LIMIT if expanded else LIMIT)
+
+
 def filter_masks(items, blank, request, check, previous=(), references=None, *,
                  background_view=None, background_indices=(), single_object=False, subject=None, target=None,
-                 inspect_raw=False):
+                 inspect_raw=False, expanded=False):
     """Largest first. Keep decided candidates immutable, including manual subdivisions."""
     stats = dict(density=request.points_per_side, raw=len(items), small=0, large=0, strip=0,
                  duplicate=0, covered=0, overlap=0, unprocessed=0)
+    limit = candidate_limit(request.points_per_side, expanded)
+    if expanded:
+        stats['expanded'] = True
     excluded = set(background_indices)
     refs = references if references is not None else {}
     refs.update({str(c['mask_index']): c['candidate_ref'] for c in previous if 'mask_index' in c})
@@ -251,9 +260,8 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
             if rows != c['rows']:
                 c = dict(c, rows=rows, pixel_count=int(core.sum()), batch_allowed=False)
                 if c.get('parent_ref') or not c['pixel_count']:
-                    reason = '人工拆分区域，请逐块指定类别' if c['pixel_count'] else '已被覆盖，请排除或撤销覆盖'
-                    c.update(risk='unknown', recommendation=dict(label_id=None, reason=reason),
-                             origin=dict(model=None, model_id=None, mapping={}))
+                    reason = '人工调整区域，请核对轮廓' if c['pixel_count'] else '已被覆盖，请排除或撤销覆盖'
+                    c.update(risk='segmentation', reason=reason)
         candidates.append(c)
     fixed_ids = {c.get('mask_index') for c in fixed}
     # A label map of candidate owners bounds duplicate checks to one pass per mask.
@@ -283,7 +291,7 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
         check()
         if index in excluded and index not in fixed_ids:
             continue
-        if len(candidates) >= LIMIT:
+        if len(candidates) >= limit:
             stats['unprocessed'] = sum(i not in fixed_ids for i, _ in order[position:])
             break
         mask = body if body is not None else decode(item, blank.shape)
@@ -352,7 +360,7 @@ def filter_masks(items, blank, request, check, previous=(), references=None, *,
     for c in previous:
         old_order.setdefault(c['candidate_ref'], len(old_order))
     candidates.sort(key=lambda c: old_order.get(c['candidate_ref'], len(old_order)))
-    stats['at_limit'] = len(candidates) >= LIMIT
+    stats['at_limit'] = len(candidates) >= limit
     if background_view is not None or excluded:
         stats['background_indices'] = sorted(excluded)
         stats['background_removed'] = len(excluded)

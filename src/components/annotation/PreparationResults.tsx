@@ -18,17 +18,11 @@ function details(row:PreparationItem) {
     row.error?.detail,
     row.candidate_count===0 && row.covered_count ? '已有标注覆盖' :
       row.candidate_count!=null ? row.candidate_count+' 个候选' : '',
-    stats?.material?.mixed && '疑似多材质 · '+stats.material.names?.join('、'),
-    stats?.material?.removed && '修边可能去除其他材质',
-    stats?.material?.incomplete && '多材质核查不完整',
-    stats?.material?.conflict && '区域类别冲突 '+stats.material.conflict+' 个',
-    stats?.material?.unverified && '未核验 '+stats.material.unverified+' 个',
-    !stats?.material?.automatic_blocked && stats?.material?.verified && '核对一致 '+stats.material.verified+' 个',
     stats?.subject_missing && '未能确定唯一主体',
     stats?.outside_brush && '已跳过未覆盖笔画的候选 '+stats.outside_brush+' 个',
     stats?.purification && '提纯前后 '+stats.purification.before+' → '+stats.purification.after+' px',
     stats?.purification?.skipped.length && '保留 SAM 轮廓 · '+stats.purification.skipped.join('、'),
-    row.reused_contours && '已复用轮廓', row.action==='refreshed' && '已更新推荐',
+    row.reused_contours && '已复用轮廓', row.action==='refreshed' && '已更新轮廓',
     stats?.background_removed && '跳过疑似背景 '+stats.background_removed+' 个',
     stats?.skipped_masks && '已忽略其他轮廓 '+stats.skipped_masks+' 个',
     stats?.at_limit && '已达上限，可能漏检', row.cache_notice,
@@ -55,7 +49,7 @@ export default function PreparationResults({job,running,working,following,curren
   const next=ready.find(r=>glare(r) && recordIds.has(r.cube_id) && r.cube_id!==currentId) ??
     ready.find(r=>recordIds.has(r.cube_id) && r.cube_id!==currentId);
   const name=job.scheme?.name??(job.inner_dark?'亮环内暗区':job.method==='sam'?'SAM 自动选区':'超像素');
-  const source=job.material_version?'材质核对':purifying?'按文件夹赋类':assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
+  const source=purifying?'按文件夹赋类':assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
   const step=job.detail;
   const sam=job.method==='sam' && !job.inner_dark && (!job.scheme || job.scheme.steps[0].id==='sam_grid');
   const reason=job.items.some(r=>r.error?.code==='CACHE_MEMORY_BUDGET')?'部分图片超出内存预算，释放内存后可重试。':
@@ -67,14 +61,13 @@ export default function PreparationResults({job,running,working,following,curren
       {running && <progress aria-label="批量准备进度" max={Math.max(1,count)} value={processed}/>}
       {running && current && (!following || current.cube_id===previewCube) && <p>
         {!following && current.display_name} {step?.phase}
-        {step && sam && step.total>0 && ' · '+step.completed+' / '+step.total+(step.phase==='核对候选与推荐'?' 个区域':' 个搜索点')}
+        {step && sam && step.total>0 && ' · '+step.completed+' / '+step.total+(step.phase==='核对候选轮廓'?' 个区域':' 个搜索点')}
       </p>}
     </div>
     {!running && <small>以下为生成时的批次快照。当前待核查数量见标注总览。</small>}
     <div className="ap-counts">
       <span><b>{ready.length}</b>{job.method==='sam'?'检出':'就绪'}</span>
       {job.method==='sam' && <span><b>{job.empty_count??0}</b>未检出</span>}
-      {ready.some(r=>r.statistics?.material?.mixed) && <span><b>{ready.filter(r=>r.statistics?.material?.mixed).length}</b>疑似多材质</span>}
       <span><b>{job.failed_count??0}</b>失败</span>
     </div>
     {job.error && <p className="annotation-error" role="alert">{job.error.detail}</p>}

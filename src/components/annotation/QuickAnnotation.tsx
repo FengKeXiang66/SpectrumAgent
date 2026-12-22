@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import type { DatasetReference } from '../datasets/types.ts';
 import { annotations } from './api.ts';
 import { AcquisitionScope } from './ReferenceQuality.tsx';
@@ -6,8 +6,9 @@ import { describeAnnotationError, type FolderRule, type ImportTreeScope, type Tr
 import { automatic, type ReferenceRow, type ReferenceCatalog, type QuickState } from './auto-api.ts';
 
 type Picture = DatasetReference & {shape?:[number,number,number]};
-export type Source = 'folder' | 'folder_spectral' | 'project' | 'standard' | 'direct';
+export type Source = 'folder' | 'folder_spectral' | 'direct';
 type Catalog = { key:string; states:Record<string,QuickState>; rows:ReferenceRow[];
+  folderSkipped?:Record<string,string>;
   expectations?:ReferenceCatalog['expectations']; expectedOnly?:boolean; folder?:ImportTreeScope|null; directories?:Record<string,string>; error?:string };
 
 export function sampleChoices(rows:ReferenceRow[]) {
@@ -41,7 +42,7 @@ function toggle(set:Set<string>, key:string) {
 
 export function oversizedImage(r:Picture) {
   const shape='dataset' in r ? r.dataset.shape : r.shape;
-  return !!shape && (Math.max(shape[0],shape[1])>4096 || shape[0]*shape[1]>1_000_000);
+  return !!shape && (Math.max(shape[0],shape[1])>4096 || shape[0]*shape[1]>2_000_000);
 }
 
 export function useCatalog(id:string, records:Picture[], active:boolean, version:string) {
@@ -50,13 +51,14 @@ export function useCatalog(id:string, records:Picture[], active:boolean, version
   const ids=records.filter(r=>!oversizedImage(r)).map(r=>r.id);
   const key=JSON.stringify([id,ids,version,retry]);
   useEffect(()=>{
-    if(!active) return;
+    if(!active){setCatalog(undefined);return;}
     let current=true;
     async function scan() {
       const states:Record<string,QuickState>={};
       let first:ReferenceCatalog|undefined;
       let expectedOnly=false;
       const expectations:NonNullable<ReferenceCatalog['expectations']>={};
+      const folderSkipped:Record<string,string>={};
       for(let i=0;i<ids.length || i===0;i+=1000) {
         const result=await automatic.references(id,{action:'catalog',remaining_only:true,
           targets:ids.slice(i,i+1000),grouping:'object'});
@@ -65,8 +67,9 @@ export function useCatalog(id:string, records:Picture[], active:boolean, version
         expectedOnly ||= !!result.expected_only;
         Object.assign(states,result.quick_status);
         Object.assign(expectations,result.expectations);
+        Object.assign(folderSkipped,result.folder_skipped);
       }
-      setCatalog({key,states,expectations,rows:sampleChoices(first?.rows??[]),
+      setCatalog({key,states,expectations,folderSkipped,rows:sampleChoices(first?.rows??[]),
         expectedOnly,folder:!expectedOnly && ids.length<=1000 ? first?.folder_scope : undefined,directories:first?.folder_directories});
     }
     void scan().catch(e=>{if(current)setCatalog({key,states:{},rows:[],error:describeAnnotationError(e)});});
@@ -81,21 +84,33 @@ export function folderRequest(catalog:Catalog|undefined, ids:string[], overrides
   if(!base || !ids.length || ids.length>1000)return;
   const dirs=new Set(ids.map(id=>catalog.directories?.[id]));
   if(dirs.has(undefined))return;
-  const rules=base.rules?.filter(rule=>dirs.has(rule.directory)).map(rule=>overrides[rule.directory]??rule);
+  const rules=base.rules?.filter(rule=>dirs.has(rule.directory)).map(rule=>
+    Object.prototype.hasOwnProperty.call(overrides,rule.directory) ? overrides[rule.directory] : rule);
   if(rules?.length!==dirs.size)return;
   return {...base,cube_ids:ids,rules};
 }
 
 export function useFolderPlan(catalog:Catalog|undefined, ids:string[], active:boolean, spectral=false) {
-  const [overrides,setOverrides]=useState<Record<string,FolderRule>>({});
-  const [checked,setChecked]=useState<{key:string;plan?:TreePreview;error?:string}>();
+  const mappingKey=JSON.stringify([catalog?.folder?.project_id,catalog?.folder?.root]);
+  const [mapping,setMapping]=useState<{key:string;overrides:Record<string,FolderRule>}>();
+  const overrides:Record<string,FolderRule>=mapping?.key===mappingKey ? mapping.overrides : {};
+  const [checked,setChecked]=useState<{key:string;request:ImportTreeScope;plan?:TreePreview;error?:string}>();
   const base=active ? folderRequest(catalog,ids,overrides) : undefined;
-  const request=base && spectral ? {...base,mode:'folder_spectral' as const} : base;
+  // After filtering sibling folders to one class, only its own directory may
+  // be registered. Bind both preview and apply to that narrower root.
+  const only=base?.rules?.length===1 ? base.rules[0] : undefined;
+  const scope=base && only && only.directory!=='.' && only.directory!=='..' && !/[\\/]/.test(only.directory)
+    ? {...base,root:base.root+(base.root.includes('\\')?'\\':'/')+only.directory,rules:[{...only,directory:'.'}]}
+    : base;
+  const request=scope && spectral ? {...scope,mode:'folder_spectral' as const} : scope;
   const key=JSON.stringify([catalog?.key,request]);
-  useEffect(()=>{
+  useLayoutEffect(()=>{
+    // Leaving a scope invalidates its ticket even if the user switches back
+    // before the next debounced preview has returned.
+    setChecked(undefined);
     if(!request)return;
     if(request.rules?.some(rule=>rule.name!==undefined && !rule.name.trim())) {
-      setChecked({key,error:'请填写类别名称，或改选已有标签。'});
+      setChecked({key,request,error:'请填写类别名称，或改选已有标签。'});
       return;
     }
     let current=true;
@@ -104,8 +119,8 @@ export function useFolderPlan(catalog:Catalog|undefined, ids:string[], active:bo
         if(!current)return;
         const conflict=plan.matched!==request.cube_ids.length || plan.changes.length ||
           plan.candidates.some(c=>c.sample_count && (!c.prefill_allowed || c.other_labels || !c.same_class));
-        setChecked({key,plan,error:conflict?'目录或图片类别有冲突，请修改映射或在数据页核对原有关联。':''});
-      }).catch(e=>{if(current)setChecked({key,error:describeAnnotationError(e)});});
+        setChecked({key,request,plan,error:conflict?'目录或图片类别有冲突，请修改映射或在数据页核对原有关联。':''});
+      }).catch(e=>{if(current)setChecked({key,request,error:describeAnnotationError(e)});});
     },180);
     return ()=>{current=false;clearTimeout(timer);};
   },[key]);
@@ -115,9 +130,9 @@ export function useFolderPlan(catalog:Catalog|undefined, ids:string[], active:bo
     if(name!==undefined) next[directory]={directory,name,same_class:true};
     else if(!value)delete next[directory];
     else next[directory]={directory,label_id:value,same_class:true};
-    setOverrides(next);
+    setMapping({key:mappingKey,overrides:next});
   };
-  return {request,plan:result?.plan,error:result?.error,change,overrides};
+  return {request:result?.request??request,displayRules:base?.rules,plan:result?.plan,error:result?.error,change,overrides};
 }
 
 export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof useFolderPlan>;labels:Label[];locked:boolean}) {
@@ -134,7 +149,7 @@ export function FolderOptions({folder,labels,locked}:{folder:ReturnType<typeof u
     {error && <p role="alert" className="annotation-warning">{error}</p>}
     <details className="ap-mapping">
       <summary>修改类别对应关系</summary>
-      {request.rules?.map(rule=>{
+      {folder.displayRules?.map(rule=>{
         const dir=rule.directory;
         const custom=folder.overrides[dir]?.name!==undefined;
         return <div className="aq-mapping" key={dir}>
@@ -177,7 +192,7 @@ export function SampleOptions({samples,locked,purify=false}:{samples:ReturnType<
     </span>)}</div>
     {!!rows.length && <AcquisitionScope checked={samples.crossAcquisition} onChange={samples.setCrossAcquisition} disabled={locked}/>}
     {!rows.length ? <p className="annotation-hint">尚无可用的人工样本。请确认标注已保存，并在样本管理中查看未纳入原因及授权。</p> :
-      !purify && !ready && <p className="annotation-hint">可以先生成轮廓并逐区核对。要比较不同类别，建议每类标注至少两件不同实物，分布在不同图片中。</p>}
+      !purify && !ready && <p className="annotation-hint">参考样本不足，可改用区域内部取样提纯。</p>}
     {selected.length>256 && <p className="annotation-warning">每次最多使用 256 个区域，请取消部分样本。</p>}
     {!!rows.length && <details><summary>核对样本与实物编号 · 已选 {selected.length} 个</summary>
       <div className="aq-list">{rows.map(r=><div key={r.key}>

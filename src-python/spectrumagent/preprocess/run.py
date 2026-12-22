@@ -183,6 +183,7 @@ class RunEngine:
         except OSError as error:
             raise PreprocessError("SOURCE_CHANGED", "源哈希读取失败", reason=str(error)) from error
         with connect_database(self.database) as db:
+            db.execute('BEGIN')
             annotation = db.execute("SELECT cube_id,snapshot_ref FROM annotation_version WHERE id=?",
                                     (str(annotation_version_id),)).fetchone()
             if annotation is None or annotation[0] != str(cube_id):
@@ -190,8 +191,9 @@ class RunEngine:
             recipe = db.execute("SELECT pipeline FROM preprocess_recipe_version WHERE id=?", (str(recipe_version_id),)).fetchone()
             if recipe is None:
                 raise _error("RECIPE_VERSION_NOT_FOUND", "配方版本不存在", recipe_version_id=str(recipe_version_id))
-            from .current import input_identity
-            if input_identity(db, annotation_version_id, recipe_version_id) is None:
+            from .current import read_binding
+            binding = read_binding(db, annotation_version_id, recipe_version_id)
+            if binding[0] is None:
                 raise PreprocessError('CURRENT_INPUT_REQUIRED', '请使用当前已保存的标注和配方')
         pipeline = self.operators.parse_pipeline(recipe[0])
         if any(step.op == "reflectance" for step in pipeline.steps):
@@ -234,6 +236,12 @@ class RunEngine:
         fingerprint = input_fingerprint(str(cube_id), hashes, str(annotation_version_id)+":"+annotation_digest, count)
         source = BoundedInput(self.registry, str(cube_id), dataset.shape, label_map, block_size, hdr, branch, guard, self.operators)
         source.annotation_snapshot = annotation_snapshot
+        from .recipes import pipeline_identity
+        source.binding = binding
+        source.annotation_digest = annotation_digest
+        source.pipeline_digest = pipeline_identity(recipe[0], self.operators)[1]
+        source.file_hashes = {name: hashes[Path(path).relative_to(root).as_posix()]
+                              for name, path in (('header', dataset.header_path), ('data', dataset.data_path))}
         return dataset, source, pipeline, label_index, hashes, fingerprint
 
     def _prepare_step(self, step, fitted):
@@ -322,10 +330,30 @@ class RunEngine:
             db.execute("INSERT INTO preprocess_run (id,cube_id,annotation_version_id,recipe_version_id,b01_branch,"
                        "input_fingerprint,status,note,created_at) VALUES (?,?,?,?,?,?,'pending',?,?)",
                        (identifier, str(cube_id), str(annotation_version_id), str(recipe_version_id), source.branch, fingerprint, note, timestamp()))
-            from .current import input_identity
-            identity = input_identity(db, annotation_version_id, recipe_version_id)
-            if identity:
-                db.execute('INSERT INTO current_run_input VALUES (?,?,?)', (identifier,*identity))
+            from .current import read_binding
+            from .recipes import RECIPE_HASH_ALGORITHM
+            from spectrumagent.provenance import Sources, Use, cube_source, observed, ref
+            identity, annotation_save, recipe_save = source.binding
+            if (read_binding(db, annotation_version_id, recipe_version_id) != source.binding
+                    or identity != payload['current_input_identity'] or identity[1] != source.pipeline_digest
+                    or recipe_hash_alg != RECIPE_HASH_ALGORITHM):
+                raise PreprocessError('CURRENT_INPUT_REQUIRED', '标注或配方已变化，请重新核对')
+            db.execute('INSERT INTO current_run_input VALUES (?,?,?)', (identifier,*identity))
+            book = Sources(db, project_id)
+            annotation = observed(book, annotation_save, 'annotation', annotation_version_id, identifier,
+                                  dict(document_sha256=identity[0], raster_index_sha256=source.annotation_digest))
+            recipe = observed(book, recipe_save, 'recipe', recipe_version_id, identifier,
+                              dict(algorithm=recipe_hash_alg, pipeline_sha256=source.pipeline_digest))
+            uses = [Use('sample', cube_source(book, cube_id, source.file_hashes)),
+                    Use('annotation', annotation), Use('pipeline', recipe)]
+            if submission.authorization_source == 'regression_rebuild':
+                uses.append(Use('copied_from',ref('regression_recompute',submission.submission_ref)))
+            book.record(ref('preprocess', identifier),
+                        dict(input_fingerprint=fingerprint, algorithm='sha256/input_fingerprint',
+                             operation_id=operation['operation_id'],
+                             parts_sha256=source.annotation_snapshot.parts if source.annotation_snapshot else {}),
+                        uses,
+                        coverage='partial' if annotation.kind != 'annotation' or recipe.kind != 'recipe' else 'complete')
             root = self.paths.artifact_root
             directory = self.paths.preprocess_directory(project_id, cube_id, identifier)
             db.execute('UPDATE business_operation SET evidence_root=?,evidence_directory=? WHERE operation_id=?',

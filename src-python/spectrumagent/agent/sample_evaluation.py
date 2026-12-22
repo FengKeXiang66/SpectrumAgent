@@ -68,19 +68,7 @@ def report_reply(result, *, saved=False):
             f"有效观测阈值 N={result['minimum_valid']}。" + "；".join(counts) + "。")
 
 
-def recent_form(store, owner):
-    """Recover the latest verified report target from the preceding turn."""
-    for batch in reversed(store.rounds(owner, limit=1)):
-        for step in reversed(store.steps(owner, batch['id'])):
-            if step['status'] != 'ok' or step['tool'] not in {
-                'experiments.sample_evaluation_get', 'experiments.sample_evaluation_update',
-                'experiments.sample_evaluation_form',
-            }:
-                continue
-            result = json.loads(step['result_summary'])
-            if result.get('experiment_id') and 'revision' in result:
-                return {key: result[key] for key in ('experiment_id', 'revision', 'applicable') if key in result}
-    return None
+from .experiment_context import recent_form
 
 
 def register(registry, dialogue):

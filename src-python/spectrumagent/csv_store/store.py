@@ -294,7 +294,7 @@ class CsvStore:
         plan=self.plan(context['task_id'])
         if plan is None or plan['intent_sha256']!=context['intent_sha256']:fail('缺少原数据库发布凭据','CSV_PUBLICATION_UNCERTAIN')
         folder=safe_path(self.root(),f"spectra/{plan['task_id']}")
-        self.validate(self._bundle(folder,plan))
+        document, _ = self.validate(self._bundle(folder,plan))
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
             prior=db.execute('SELECT document,project_id,session_id FROM spectral_table WHERE id=?',(plan['task_id'],)).fetchone()
@@ -304,6 +304,8 @@ class CsvStore:
             else:
                 db.execute('INSERT INTO spectral_table VALUES(?,?,?,?,?,?)',(plan['task_id'],plan['project_id'],plan['session_id'],
                     plan['record']['name'],submissions.encode(plan['record']),plan['record']['created_at']))
+                from .sources import registered
+                registered(db, plan, document)
 
     def result(self, context):
         plan=self.plan(context['task_id'])

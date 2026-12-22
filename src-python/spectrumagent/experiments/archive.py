@@ -1,10 +1,11 @@
 """Cross-session experiment discovery and reuse of self-produced fitted models."""
 from datetime import datetime, timezone
-import json
 
 import numpy as np
 
 from spectrumagent.data import DataError
+from spectrumagent.storage import guard as storage
+from .service import read_json
 
 
 class ExperimentArchive:
@@ -15,7 +16,8 @@ class ExperimentArchive:
         from backend.database import connect_database
         from spectrumagent import projects
         roots = self.service.archive_roots() if projects._maintenance.get() else (self.service.root,)
-        folders = [folder for root in roots if root.is_dir() for folder in root.iterdir()]
+        folders = [root / folder.name for root in roots if storage.io_path(root).is_dir()
+                   for folder in storage.io_path(root).iterdir()]
         if not folders:
             return
         # Share one short-lived connection for discovery. folder() still checks
@@ -27,7 +29,8 @@ class ExperimentArchive:
             if folder.name in seen or folder.name not in allowed:
                 continue
             try:
-                if folder.is_dir() and self.service.folder(folder.name).resolve() == folder.resolve():
+                if (storage.io_path(folder).is_dir() and
+                        storage.resolved_path(self.service.folder(folder.name)) == storage.resolved_path(folder)):
                     seen.add(folder.name)
                     yield folder
             except DataError:
@@ -43,7 +46,7 @@ class ExperimentArchive:
         from .service import write_json
         for folder in self.folders():
             try:
-                status = json.loads((folder / 'status.json').read_text('utf-8'))
+                status = read_json(folder / 'status.json')
                 if status['status'] != 'running':
                     continue
                 status.update(status='interrupted', finished_at=datetime.now(timezone.utc).isoformat(),
@@ -56,7 +59,7 @@ class ExperimentArchive:
         record = self.service.get(identifier)
         config = record.get('config')
         if config is None:
-            config = json.loads((self.service.folder(identifier) / 'config.json').read_text('utf-8'))
+            config = read_json(self.service.folder(identifier) / 'config.json')
         scores = record.get('metrics', {})
         return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'],
                 'created_at': record.get('started_at', record.get('created_at', '')),
@@ -84,7 +87,7 @@ class ExperimentArchive:
         if record['status'] != 'succeeded':
             raise DataError('EXPERIMENT_MODEL_NOT_READY', '只有成功实验才有可复用的完整模型')
         self.service.artifact(identifier, 'model.joblib',check=check)
-        config = json.loads(self.service.artifact(identifier, 'config.json',check=check).read_text('utf-8'))
+        config = read_json(self.service.artifact(identifier, 'config.json',check=check))
         kind = config['model'].get('kind', 'plsda')
         from .classifiers import SCORE_DEFINITIONS
         return {'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
@@ -108,7 +111,7 @@ class ExperimentArchive:
         if environment['sklearn'] != sklearn.__version__ or environment['joblib'] != joblib.__version__:
             raise DataError('EXPERIMENT_MODEL_ENVIRONMENT_CHANGED', '当前模型依赖版本与训练时不同，拒绝直接复用')
         try:
-            path = self.service.artifact(identifier,'model.joblib',check=check)
+            path = storage.io_path(self.service.artifact(identifier,'model.joblib',check=check))
             if check:
                 from .inputs import CheckedStream
                 with path.open('rb') as stream:
@@ -145,7 +148,7 @@ class ExperimentArchive:
             raise DataError('EXPERIMENT_RESULT_NOT_READY', '仅可比较两个已成功完成的实验')
         if a['config'].get('task_type','classification')!=b['config'].get('task_type','classification'):
             raise DataError('EXPERIMENT_COMPARISON_INVALID','分类与回归不能混比')
-        scores = [json.loads(self.service.artifact(identifier, 'metrics.json').read_text('utf-8'))
+        scores = [read_json(self.service.artifact(identifier, 'metrics.json'))
                   for identifier in (first, second)]
         checks = {'evaluation_unit': scores[0]['test']['evaluation_unit'] == scores[1]['test']['evaluation_unit'],
                   'test_usage': scores[0]['test']['purpose'] == scores[1]['test']['purpose'],
@@ -159,5 +162,15 @@ class ExperimentArchive:
         # Verify both provenance manifests rather than trusting a listed hash alone.
         for identifier in (first, second):
             self.service.artifact(identifier, 'sources.json')
+        from backend.database import connect_database
+        from spectrumagent.provenance import Sources, ref
+        with connect_database(self.service.paths.database) as db:
+            book = Sources(db)
+            for identifier, archive in ((first, a), (second, b)):
+                original = book.identity(ref('experiment_model', identifier))
+                if original.coverage != 'unknown':
+                    checks['source_fingerprints'] &= (
+                        original.evidence.get('sources_sha256') == archive['artifacts']['sources.json']['sha256']
+                        and original.evidence.get('model_sha256') == archive.get('model_sha256'))
         return {'task_type':a['config'].get('task_type','classification'), 'first': first, 'second': second, 'comparable': all(checks.values()), 'checks': checks,
                 'metrics': scores, 'note': '仅核对评价口径和输入一致性；不能依据测试或7t结果反向选择训练参数。'}

@@ -81,7 +81,7 @@ def test_evicted_undo_maps_are_reconstructed_exactly(tmp_path,monkeypatch):
             mask.fill(False);mask[row%12]=True
             sessions.edit(cube,mask,action='confirm',label_id=label['id'],confidence='high')
         assert resources._evict(cube)
-        assert all(array is None for _,array in sessions._states[cube].undo_stack)
+        assert all(array is None for _,array,_ in sessions._states[cube].undo_stack)
         for previous in reversed(expected[-30:]):
             np.testing.assert_array_equal(sessions.undo(cube)['label_map'],previous)
         assert not sessions._states[cube].undo_stack

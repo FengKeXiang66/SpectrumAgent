@@ -3,7 +3,7 @@ from collections import Counter
 
 from spectrumagent.data import DataError
 from spectrumagent.display.falsecolor import select_feature_bands
-from . import contours, material_check, references, review, schemes
+from . import contours, image_class, class_binding, references, review, schemes
 from .automatic import AutoStart, GENERATOR_VERSION
 from .engines.sam import SamView
 
@@ -32,10 +32,11 @@ def eligible(auto, db, cube, *, retry=False, token=None, attempt=None):
 
 
 def fingerprint(db,cube,checked=None):
-    mapping = material_check.mapping(db,cube,checked)
-    if mapping and not material_check.available(mapping):
+    mapping = class_binding.mapping(db,cube,checked)
+    if mapping and not class_binding.available(mapping):
         raise error('映射已失效' if mapping['status']=='stale' else '映射已跳过或排除')
     return references.digest([references.target_state(db,cube),mapping,schemes.revisions(db,cube),
+                              image_class.samples(db,cube),
                               bool(db.execute('SELECT 1 FROM annotation_review_open WHERE cube_id=?',(cube,)).fetchone())])
 
 
@@ -85,10 +86,16 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
                 fingerprint(db,cube,checked)
                 raise error('准备失败或未尝试，请从原任务继续')
             state = eligible(auto,db,cube)
-            mapping = material_check.mapping(db,cube,checked)
+            mapping = class_binding.mapping(db,cube,checked)
             proof = fingerprint(db,cube,checked)
-            if config['source']=='expected' and not mapping:
-                raise error('没有当前预期映射')
+            if config['source'] in ('auto', 'expected') and config['operation']!='resegment':
+                if not mapping or not mapping.get('label_id'):
+                    raise error('缺少唯一图片类别，请确认映射或明确指定整批类别')
+                image_class.target_for_start(db,cube,None,mapping)
+            if config['operation']=='resegment':
+                image_class.target_for_start(db,cube,config.get('image_label_id'),None,resegment=True)
+            if config['source']=='manual':
+                image_class.target_for_start(db,cube,config.get('image_label_id'),None)
             auto.check_size(cube)
             prev = review.latest(db,cube) if state=='pending' else None
             if strict and (not prev or schemes.uses_index(prev.get('scheme'))):
@@ -100,7 +107,7 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
             profile = schemes.profile(db,cube,ds,baseline)
             profile_hash = schemes.digest(profile.model_dump(mode='json'))
             indices = schemes.check(scheme,profile,ds,sam_available=True,references_available=config['use_reference'])
-            if prev and (prev.get('baseline')!=baseline or material_check.blocked(prev)):
+            if prev and (prev.get('baseline')!=baseline or not prev.get('image_label_id')):
                 raise error('来源已变化或存在待核查风险')
             reuse = bool(prev and not indexed and config['operation']!='resegment')
             key = (cube,baseline,profile_hash)
@@ -124,7 +131,7 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
                 contours.load_bound(db,cube,prev,ds.shape[:2])
             if config['source']=='directory':
                 from .folders import spectral_hint
-                spectral_hint(db,cube,config['folder_batch'],baseline)
+                image_class.target_for_start(db,cube,None,spectral_hint(db,cube,config['folder_batch'],baseline))
             members[cube] = dict(hash=baseline,stamp=[list(s) for s in stamp],view=view.model_dump(),
                 proof=proof,profile=profile_hash,indices=schemes.digest(indices),
                 cache=contours.bound_key(prev) if reuse else None,density=density,weights=weights,

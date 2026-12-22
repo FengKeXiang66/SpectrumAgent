@@ -9,23 +9,21 @@ from pydantic import Field
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
-from .automatic import AutoReview, AutoStart, UNRESOLVED, erase_key, provenance
-from . import contours, folders, material_check
+from .automatic import AutoReview, StoredAutoStart, UNRESOLVED, erase_key, provenance
+from . import contours
 from .review_overlay import split_parts
 from .draft import EraseRuns, Input, conflict, remap_document
 from .engines.sam import packed, unpacked
 from .labels import now
 from .raster import decode_rle, encode_rle, erase_mask, rasterize
-from .auto_model import verify_joint, batch_safe, matches_source, guard_suggestion, assess
+from . import image_class
 from uuid import uuid4
 
 
 class Decision(Input):
-    folder_batch: Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')] | None = None
-    reference_id: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     job_ref: str
     revision: Annotated[int, Field(ge=0)]
-    action: Literal['adopt', 'checked', 'no_target', 'discard', 'erase']
+    action: Literal['adopt', 'merge', 'checked', 'no_target', 'discard', 'erase', 'expand_limit']
     candidates: Annotated[list[str], Field(max_length=128)] = Field(default_factory=list)
     erase_box: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=4, max_length=4)] | None = None
     erase_key: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
@@ -81,6 +79,9 @@ def _restore(db, cube, original, doc, revision):
     if ref:
         if 'prior_open' not in original:
             # Discard edits made in the saved job itself.
+            prior.update(prior.get('restore_binding', {}))
+            if prior.get('image_label_id'):
+                prior['request']['image_label_id'] = prior['image_label_id']
             for candidate in prior['candidates']:
                 previous = prior.get('restore_labels', {}).get(candidate['candidate_ref'])
                 if previous:
@@ -100,17 +101,74 @@ def _restore(db, cube, original, doc, revision):
 
 
 def _record(sessions, cube, state, original, job, document, check_folder=None):
-    if job and (job.get('folder_check') or {}).get('material_version') == material_check.VERSION:
-        job['statistics']['material'] = material_check.summary(job['candidates'])
 
     def commit(db, doc, revision):
         if check_folder:
             check_folder(db)
+        if job and job.get('image_label_id') != original.get('image_label_id'):
+            image_class.restore_change(db, cube, job['image_label_id'])
         if job is None:
             _restore(db, cube, original, doc, revision)
+            db.execute('DELETE FROM annotation_class_change WHERE cube_id=?', (cube,))
         else:
             update(db, cube, original, job)
-    return sessions.drafts._change_checked(cube, state.revision, lambda *_: (document, {}), on_write=commit)['revision']
+    return sessions.drafts._change_checked(cube, state.revision, lambda *_: (document, {}), on_write=commit,
+                                           whole=True, discard=job is None)['revision']
+
+
+def reclassify(sessions, cube, state, label, previous):
+    document = json.loads(state.document_json)
+    with connect_database(sessions.database) as db:
+        current = image_class.require_editable(db, cube)
+        image_class.check_target(db, cube, label)
+        original = latest(db, cube)
+        links = image_class.samples(db, cube)
+    old_label = (original or {}).get('image_label_id') or current['label_id']
+    if old_label != previous or label not in state.label_ids:
+        raise conflict()
+    if original and (original['status'] != 'ready' or not original.get('image_label_id')):
+        raise DataError('AUTO_NOT_READY', '请先完成当前任务或放弃旧轮次')
+    if not original and not current['region_count'] and not links:
+        raise DataError('EMPTY_ANNOTATION', '请先选择目标并标注区域')
+    at = now()
+    for region in document['regions']:
+        if region.get('op', 'add') != 'add':
+            continue
+        region['class_index'] = state.label_ids.index(label)
+        proof = region['provenance'] = region.get('provenance') or {}
+        proof['image_class_change'] = dict(previous=old_label, label_id=label, at=at)
+        if proof.get('method') == 'automatic_l2':
+            proof.update(choice='reclassified', reviewed_label_id=label, reviewed_at=at)
+    job = deepcopy(original)
+    if job:
+        undo = dict(edit=[0, len(document['regions']), json.loads(state.document_json)['regions']], changes={},
+                    binding={k:job.get(k) for k in ('image_label_id','folder_check','mapping_binding','mode')})
+        job.pop('image_review', None)
+        job.pop('folder_check', None)
+        job.pop('mode', None)
+        job['image_label_id'] = label
+        job['request']['image_label_id'] = label
+        for c in job['candidates']:
+            if c['status'] == 'accepted':
+                undo['changes'][c['candidate_ref']] = {k:c[k] for k in
+                    ('status','reviewed_at','reviewed_label_id','choice','folder_decision','reason','split_at') if k in c}
+                c.update(reviewed_label_id=label, reviewed_at=at, choice='reclassified')
+        _push(job, undo, document)
+
+    def commit(db, *_):
+        if image_class.samples(db, cube) != links or latest(db, cube) != original:
+            raise conflict()
+        if job:
+            image_class.verify_job(db, cube, original, sessions)
+            job['mapping_binding'] = image_class.mapping_binding(db, cube)
+            update(db, cube, original, job)
+        db.execute('INSERT OR REPLACE INTO annotation_class_change VALUES (?,?,?)',
+                   (cube, label, json.dumps(links)))
+
+    sessions.drafts._change_checked(cube, state.revision, lambda *_: (document, {}), on_write=commit, whole=True)
+    state.remember_edit((state.document_json, state.label_map.copy()))
+    state.candidates.clear()
+    state.gestures.clear()
 
 
 def region_digest(document):
@@ -128,23 +186,15 @@ def reconcile(db, cube, job, document, shape):
     """Re-filter restored pixels locally. Never infer a class for changed geometry."""
     if job['status'] != 'ready' and not job.get('refresh'):
         return
-    # Material rounds are admitted only on untouched targets. Preserve their
-    # exact masks and verdicts across edits and undo. Live occupancy is checked
-    # against check_rows before any assignment, including after an erasure.
-    if (job.get('folder_check') or {}).get('material_version'):
-        issue = contours.cache_issue(db, cube, job)
-        if issue:
-            job['needs_refresh'] = issue
-            job.pop('image_review', None)
-        return
     from . import schemes
     try:
         raw = contours.load_bound(db, cube, job, shape)
-        request = AutoStart.model_validate(job['request'])
+        request = StoredAutoStart.model_validate(job['request'])
         previous = job['candidates']
         candidates, stats = contours.filter_masks(raw['items'], rasterize(document, shape) == -1,
             request, lambda: None, previous, job.setdefault('mask_refs', {}),
             background_indices=job.get('statistics', {}).get('background_indices', ()),
+            expanded=job.get('statistics', {}).get('expanded', False),
             subject=job.get('statistics', {}).get('subject'), target=schemes.target_mask(job.get('scheme'), shape))
         if job.get('statistics', {}).get('subject_missing'):
             stats['subject_missing'] = True
@@ -168,12 +218,15 @@ def reconcile(db, cube, job, document, shape):
         prior = old.get(c['candidate_ref'])
         if (prior and prior['rows'] == c['rows'] and prior.get('overlap') == c['overlap']
                 and job.get('statistics', {}).get('at_limit') == stats['at_limit']):
-            guard_suggestion(job, prior)
             candidates[i] = prior
         else:
-            c['origin'] = dict(model=None, model_id=None, mapping={}, invalidated=True)
-            assess(c, dict(label_id=None, risk='unknown', reason='有效区域已变化，请刷新推荐或手动指定'),
-                   stats['at_limit'])
+            image_class.geometry_quality(c, stats['at_limit'])
+            # A local raster replay has no new spectra to clear a prior warning.
+            if prior and prior.get('risk') in ('mixed', 'conflict', 'unknown'):
+                if c['risk'] == 'normal':
+                    c['risk'] = prior['risk']
+                warning = prior.get('reason') or '原光谱匹配结果需人工核对'
+                c.update(batch_allowed=False, reason='；'.join(filter(None, (c['reason'], warning))))
     if purifying:
         stats['purification'] = purification.summary(candidates)
     stats['density'] = raw['density']
@@ -239,8 +292,10 @@ def undo_review(sessions, cube, state):
             for key in ('status', 'reviewed_at', 'reviewed_label_id', 'reason', 'choice', 'split_at', 'folder_decision'):
                 candidate.pop(key, None)
             candidate.update(prior)
-            guard_suggestion(job, candidate)
-    if 'edit' in step or (not step.get('erase') and job.get('reused_contours') and len(document['regions']) < old_count):
+    if 'binding' in step:
+        job.update(step['binding'])
+        job['request']['image_label_id'] = job['image_label_id']
+    elif 'edit' in step or (not step.get('erase') and job.get('reused_contours') and len(document['regions']) < old_count):
         with connect_database(sessions.database) as db:
             reconcile(db, cube, job, document, state.label_map.shape)
     job.pop('image_review', None)
@@ -250,9 +305,32 @@ def undo_review(sessions, cube, state):
     return True
 
 
+def _merge(job, selected, step, occupied):
+    """Build one reviewable ROI from the exact union, without filling gaps."""
+    if len(selected) < 2 or any(c['status'] not in UNRESOLVED for c in selected):
+        raise DataError('AUTO_MERGE_INVALID', '请至少选择两个待核查轮廓')
+    if len(job['candidates']) >= contours.candidate_limit(
+            job['request'].get('points_per_side'), job.get('statistics', {}).get('expanded', False)):
+        raise DataError('AUTO_LIMIT', '候选已达上限，无法新增合并区域')
+    mask = np.zeros_like(occupied)
+    for c in selected:
+        part = decode_rle(c['rows'], occupied.shape)
+        if not part.any() or np.any(occupied[part]):
+            raise DataError('AUTO_OVERLAP', '区域为空或已被标注覆盖，请刷新后核对')
+        mask |= part
+    rows, ref = encode_rle(mask), 'ac-'+uuid4().hex
+    parents = [c['candidate_ref'] for c in selected]
+    job['candidates'].append(dict(candidate_ref=ref, parent_ref=parents[0], merged_from=parents,
+        rows=rows, original_rows=rows, pixel_count=int(mask.sum()), status='pending',
+        predicted_iou=None, stability_score=None, edge_trim=dict(radius=0),
+        risk='segmentation', batch_allowed=False, reason='请核对合并轮廓'))
+    step['children'] = [ref]
+
+
 def _split(candidate, job, request, step, occupied):
-    if len(job['candidates']) + 2 > 128:
-            raise DataError('AUTO_LIMIT', '候选已达上限，请排除原区域并用多边形或手绘工具分别补画')
+    if len(job['candidates']) + 2 > contours.candidate_limit(
+            job['request'].get('points_per_side'), job.get('statistics', {}).get('expanded', False)):
+        raise DataError('AUTO_LIMIT', '候选已达上限，请排除原区域并用多边形或手绘工具分别补画')
     mask = decode_rle(candidate['rows'], occupied.shape) & ~occupied
     first, second, _ = split_parts(mask, request.axis, request.position)
     children = []
@@ -261,8 +339,7 @@ def _split(candidate, job, request, step, occupied):
         child = dict(candidate_ref='ac-'+uuid4().hex, parent_ref=candidate['candidate_ref'],
                      rows=rows, original_rows=rows, status='pending', pixel_count=int(part.sum()),
                      predicted_iou=None, stability_score=None, edge_trim=dict(radius=0),
-                     risk='unknown', batch_allowed=False, origin=dict(model=None,model_id=None,mapping={}),
-                     recommendation=dict(label_id=None,reason='人工拆分区域，请逐块指定类别'))
+                     risk='segmentation', batch_allowed=False, reason='请核对拆分轮廓')
         job['candidates'].append(child)
         children.append(child['candidate_ref'])
     candidate.update(split_at=dict(axis=request.axis,position=request.position,children=children))
@@ -294,7 +371,7 @@ def _erase(service, cube, request, original, state, document):
     displayed = {c['candidate_ref']: c for c in projection['candidates']} if projection else {}
     if (request.erase_key != erase_key(job, displayed) or original.get('needs_refresh')
             or projection and (projection.get('needs_refresh') or projection['current_revision'] != state.revision)):
-        raise DataError('AUTO_REFRESH_REQUIRED', '标注或推荐已变化，请刷新后重新擦除')
+        raise DataError('AUTO_REFRESH_REQUIRED', '标注或轮廓已变化，请刷新后重新擦除')
     occupied = state.label_map != -1
     hit = occupied[cut].any()
     step = dict(count=len(document['regions']), changes={}, erase=True)
@@ -307,19 +384,17 @@ def _erase(service, cube, request, original, state, document):
         if candidate['status'] not in UNRESOLVED:
             continue
         ref = candidate['candidate_ref']
-        item = displayed[ref]
-        if item.get('angle_skipped') or not any(cut[y, x:x+n].any() for y, x, n in candidate['rows']):
+        if not any(cut[y, x:x+n].any() for y, x, n in candidate['rows']):
             continue
-        proposal = item.get('folder')
-        label = item.get('draft_label_id')
-        if not label or label not in state.label_ids or prefill.label(job, candidate, proposal) != label:
-            raise DataError('AUTO_PENDING', '擦除范围包含未赋类候选，请先在「改类别」中指定类别或排除该区域')
+        label = job['image_label_id']
+        if not label or label not in state.label_ids:
+            raise conflict()
         mask = decode_rle(candidate['rows'], state.label_map.shape)
         if occupied[mask].any():
             raise DataError('AUTO_OVERLAP', '候选与已有标注重叠，请先核对区域')
         occupied |= mask
         step['changes'][ref] = {k:candidate[k] for k in ('status','reason','reviewed_at','choice') if k in candidate}
-        number = prefill.append_prefill(job, candidate, proposal, label, state, document, identifiers, number, timestamp)
+        number = prefill.append_prefill(job, candidate, state, document, identifiers, number, timestamp)
     if not hit and not step['changes']:
         raise DataError('AUTO_EMPTY', '选区没有可擦除的标注')
     if step['changes'] and service.sam.superpixels.source_identity(cube, full=True)[0] != original['baseline']:
@@ -333,23 +408,22 @@ def _erase(service, cube, request, original, state, document):
     def verify(db):
         if not step['changes']:
             return
-        info = folders.check_foreground(db, cube, folders.hint(db, cube, original), document['classes'], state.label_map)
-        if info != projection.get('folder'):
-            raise folders.stale()
-        token = original['request'].get('reference_id')
-        if token:
-            references.verify(service, db, cube, token)
-            verify_joint(service.archive, db, original)
-        elif original.get('model'):
-            meta = service.archive.model_metadata(original['request']['model_id'])
-            if meta['sha256'] != original['model']['sha256']:
-                raise DataError('AUTO_MODEL_CHANGED', '模型已变化，请更新推荐')
+        image_class.verify_job(db, cube, original, service)
 
     revision = _record(service.sessions, cube, state, original, job, document, verify)
     return dict(revision=revision, status='erased')
 
 
 def decide(service, cube, request):
+    if request.action == 'expand_limit':
+        job = service._load(cube)
+        if (not job or job['job_ref'] != request.job_ref or not service.can_expand(job)
+                or request.candidates or any(v is not None for v in (
+                    request.erase_box, request.erase_key, request.erase_runs))):
+            raise conflict()
+        config = StoredAutoStart.model_validate(dict(job['request'], revision=request.revision, resegment=False))
+        return service.start(cube, config, expand_from=job, scheme=job['scheme'],
+                             directory=job['scheme']['class_source'] == 'folder', folder_check=job.get('folder_check'))
     sessions = service.sessions
     with service.sam._lease(cube), sessions._lock, service.lock:
         original = service._load(cube)
@@ -358,6 +432,8 @@ def decide(service, cube, request):
         state = sessions._state(cube)
         document = json.loads(state.document_json)
         action = request.action
+        if action != 'discard' and not original.get('image_label_id'):
+            raise DataError('LEGACY_AUTO_JOB', '请先放弃旧轮次')
         if action == 'erase':
             return _erase(service, cube, request, original, state, document)
         job = deepcopy(original)
@@ -366,7 +442,7 @@ def decide(service, cube, request):
         image = job.get('image_review', {})
         # Check the persisted binding even when a client bypasses read(),
         # including idempotent decisions issued before a cache loss.
-        if job['status'] == 'ready' and action in ('checked', 'no_target', 'adopt', 'split', 'accept'):
+        if job['status'] == 'ready' and action in ('checked', 'no_target', 'adopt', 'merge', 'split', 'accept'):
             with connect_database(sessions.database) as db:
                 issue = contours.cache_issue(db, cube, job)
             if issue:
@@ -394,96 +470,19 @@ def decide(service, cube, request):
         if job['status'] != 'ready':
             raise DataError('AUTO_NOT_READY', '任务尚未就绪，请重新读取')
         job['error'] = None
-        for candidate in job['candidates']:
-            guard_suggestion(job, candidate)
         by_ref = {c['candidate_ref']: c for c in job['candidates']}
         single = isinstance(request, AutoReview)
         refs = [request.candidate_ref] if single else request.candidates
         if len(set(refs)) != len(refs) or any(ref not in by_ref for ref in refs):
             raise DataError('AUTO_CANDIDATE_NOT_FOUND', '候选重复或不存在')
-        def current_hint(db):
-            # The draft revision CAS protects the pre-decision map. Recheck
-            # directory ownership and background identities in the write transaction.
-            return folders.check_foreground(db, cube, folders.hint(db, cube, original),
-                                            document['classes'], state.label_map)
-
-        with connect_database(sessions.database) as db:
-            info = current_hint(db)
         occupied = state.label_map != -1
-        suggestions = {r:folders.suggestion(job, by_ref[r], info, occupied) for r in refs}
-        via_folder = single and request.choice == 'folder'
-        ref_id = job['request'].get('reference_id')
-        using_suggestion = action=='adopt' or single and action=='accept' and request.choice!='manual'
-        if using_suggestion and material_check.evidence_issue(job):
-            raise DataError('AUTO_RISK', material_check.evidence_issue(job))
-        if using_suggestion and material_check.blocked(job):
-            raise DataError('AUTO_RISK', '存在材质风险，请逐区人工指定类别或排除')
-        expected = job.get('folder_check')
-        if action == 'adopt' and request.folder_batch != (expected or {}).get('batch_id'):
-            raise folders.stale()
-        if using_suggestion and not expected and info and info.get('reason') and single:
-            raise DataError('AUTO_RISK', info['reason'])
-        if using_suggestion and expected and single and not via_folder:
-            raise DataError('AUTO_RISK', '组合模式只能采纳有效的目录类别，或手动指定')
-        original_status = {r:by_ref[r]['status'] for r in refs}
-
-        def verify_references(db):
-            if not using_suggestion:
-                return
-            if request.reference_id != ref_id:
-                raise conflict()
-            if ref_id:
-                from . import references
-                references.verify(service, db, str(cube), ref_id)
-                verify_joint(service.archive, db, original)
-            elif expected and service.sam.superpixels.source_identity(cube, full=True)[0] != original['baseline']:
-                raise DataError('SOURCE_CHANGED', '源文件已变化，请重新准备光谱提纯')
-            if ref_id or expected:
-                if expected:
-                    # Recheck the unmodified pending snapshot, including in the
-                    # draft transaction after the review copy has been edited.
-                    live = current_hint(db)
-                    unavailable = state.label_map != -1
-                    for c in original['candidates']:
-                        key = c['candidate_ref']
-                        if key not in suggestions:
-                            continue
-                        proposal = folders.suggestion(original, c, live, unavailable)
-                        if not proposal or not proposal.get('token') or proposal != suggestions[key]:
-                            raise DataError('AUTO_RISK', (proposal or {}).get('reason') or '目录或光谱依据已失效')
-                for ref in refs:
-                    c = by_ref[ref]
-                    label = c['recommendation'].get('label_id')
-                    by_directory = (expected and original.get('single_object') and via_folder
-                                    and (suggestions.get(ref) or {}).get('token'))
-                    if not matches_source(original,c) or not (label or by_directory) or original_status[ref] not in UNRESOLVED:
-                        raise conflict()
-                    if action=='adopt' and not expected and references.foreground(db,cube,document['classes'],state.label_map,label):
-                        raise DataError('AUTO_RISK','图中已有其他前景类别，请逐项核查')
-        if using_suggestion and (ref_id or request.reference_id or expected):
-            with connect_database(sessions.database) as db:
-                verify_references(db)
-        if via_folder:
-            proposal = suggestions[refs[0]]
-            if (action != 'accept' or not proposal or not request.folder_token
-                    or request.folder_token != proposal.get('token') or request.label_id != proposal['label_id']):
-                raise DataError('FOLDER_STALE', '目录建议已失效或存在冲突，请刷新后人工核查')
-        if action == 'adopt' and any(p and p['reason'] for p in suggestions.values()):
-            raise DataError('AUTO_RISK', '目录提示需逐项核对，不能批量采纳')
-        if action == 'adopt' and not refs:
-            raise DataError('EMPTY_SELECTION', '请先勾选要采纳的推荐')
-        if action == 'adopt' and not all(matches_source(job, by_ref[r]) and batch_safe(by_ref[r]) for r in refs):
-            raise DataError('AUTO_RISK', '仅可批量采纳待核查的正常推荐，请逐项检查风险区域')
-        if single and request.choice == 'recommendation' and (action != 'accept' or not request.label_id
-                or not matches_source(job, by_ref[refs[0]])
-                or request.label_id != by_ref[refs[0]]['recommendation'].get('label_id')):
-            raise DataError('AUTO_RECOMMENDATION', '推荐已变化，请重新核对')
-        status = dict(accept='accepted', adopt='accepted', reject='rejected').get(action, action)
+        if action == 'adopt' and (not refs or any(by_ref[r]['status'] != 'pending'
+                or by_ref[r].get('risk')!='normal' or not by_ref[r].get('batch_allowed') for r in refs)):
+            raise DataError('AUTO_RISK', '请选择可批量保留的轮廓，风险区域请单独核对')
+        status = dict(accept='accepted', adopt='accepted', reject='rejected', merge='merged').get(action, action)
         if single:
             current = by_ref[refs[0]]
-            manual_override = (status == 'accepted' and request.choice == 'manual'
-                               and current.get('choice') in ('batch', 'folder', 'recommendation', 'directory_confirmed'))
-            if not manual_override and current['status'] == status and current.get('reviewed_label_id') == request.label_id:
+            if current['status'] == status:
                 return dict(revision=state.revision, status=status)
         if state.revision != request.revision:
             raise conflict()
@@ -500,36 +499,19 @@ def decide(service, cube, request):
             job['image_review'] = dict(status=action, revision=state.revision+1, at=now())
         else:
             job.pop('image_review', None)
+            if action == 'merge':
+                _merge(job, [by_ref[ref] for ref in refs], step, occupied)
             for ref in refs:
                 candidate = by_ref[ref]
-                if single and action == 'accept' and candidate['status'] == 'accepted':
-                    if request.label_id not in state.label_ids:
-                        raise DataError('INVALID_LABEL', '请选择当前项目有效标签')
-                    index = next((i for i, r in enumerate(document['regions'])
-                                  if (r.get('provenance') or {}).get('auto_candidate_ref') == ref), None)
-                    if index is None:
-                        raise conflict()
-                    region = document['regions'][index]
-                    step['prior_region'] = [index, deepcopy(region)]
-                    step['changes'][ref] = {k: candidate[k] for k in ('status', 'reviewed_label_id', 'reviewed_at','choice','folder_decision') if k in candidate}
-                    region['class_index'] = state.label_ids.index(request.label_id)
-                    candidate.update(reviewed_label_id=request.label_id, reviewed_at=now(),choice='reclassified')
-                    region['source'] = 'manual'
-                    region['provenance']['choice'] = 'reclassified'
-                    region['provenance'].update(reviewed_label_id=request.label_id, reviewed_at=candidate['reviewed_at'])
-                    continue
                 if candidate['status'] not in UNRESOLVED:
                     raise DataError('AUTO_ALREADY_REVIEWED', '候选已核查，可撤销后重新选择')
                 step['changes'][ref] = {k: candidate[k] for k in ('status', 'reason', 'reviewed_at', 'choice') if k in candidate}
-                if suggestions[ref]:
-                    candidate['folder_decision'] = {k:v for k,v in suggestions[ref].items() if k != 'token'}
-                candidate['choice'] = 'batch' if action == 'adopt' else request.choice if action == 'accept' else status
+                candidate['choice'] = 'image' if status == 'accepted' else status
                 candidate['reviewed_at'] = now()
                 if action == 'split':
                     _split(candidate, job, request, step, occupied)
                 if status == 'accepted':
-                    label = (request.label_id if single else suggestions[ref]['label_id'] if expected
-                             else candidate['recommendation'].get('label_id'))
+                    label = job['image_label_id']
                     if label not in state.label_ids:
                         raise DataError('INVALID_LABEL', '缺少有效的项目类别，无法采纳')
                     mask = decode_rle(candidate['rows'], occupied.shape)
@@ -540,7 +522,8 @@ def decide(service, cube, request):
                     number = state.revision + 1
                     while f'r-{number:04d}' in identifiers:
                         number += 1
-                    document['regions'].append(dict(region_id=f'r-{number:04d}', op='add', source='folder' if via_folder or (expected and action == 'adopt') else 'model' if candidate['choice'] in ('batch','recommendation') else 'manual',
+                    document['regions'].append(dict(region_id=f'r-{number:04d}', op='add',
+                        source='folder' if job.get('folder_check') else 'manual',
                         class_index=state.label_ids.index(label), confidence='medium', created_at=now(),
                         geometry=dict(type='pixel_set', rows=candidate['rows'], segments_fingerprint=None),
                         provenance=provenance(job, candidate, label)))
@@ -554,9 +537,6 @@ def decide(service, cube, request):
                 candidate['status'] = status
         _push(job, step, document)
         def verify_folder(db):
-            if using_suggestion and (ref_id or expected):
-                verify_references(db)
-            if current_hint(db) != info:
-                raise conflict()
+            image_class.verify_job(db, cube, original, service)
         revision = _record(sessions, cube, state, original, job, document, verify_folder)
         return dict(revision=revision, status=status)

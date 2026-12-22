@@ -105,6 +105,9 @@ def test_erase_materializes_only_touched_prefill_and_undo_is_atomic(proposal):
     assert all(c['status']=='pending' for c in service.read(cube)['candidates'])
     assert files(service) == before
     erase(preview(), y, x)
+    assert not summary(service, [cube])['operation']
+    act(service, cube, 'accept', 1)
+    act(service, cube, 'checked')
     plan = summary(service, [cube])
     assert plan['operation'], plan
     assert 'saved' in submit(service, [cube], plan)[0]
@@ -138,7 +141,7 @@ def test_overlay_cancel_and_confirm_all(proposal):
     for cube in ids:
         job=s.read(cube)
         assert job['image_review']['status']=='checked'
-        assert all(c['status']=='accepted' and c['choice']=='folder' for c in job['candidates'])
+        assert all(c['status']=='accepted' and c['choice']=='image' and c['reviewed_label_id']==job['image_label_id'] for c in job['candidates'])
         assert job['saved_revision']==job['current_revision']
     assert s.read(ids[1])['candidates'][0]['focus_bounds']==first['focus_bounds']
 
@@ -162,10 +165,13 @@ def test_edit_after_summary_and_risk_require_attention(proposal):
     assert s.read(ids[0])['candidates'][0]['status']=='later'
 
 
-def test_confirm_reference_suggestions_once(library):
+def test_old_reference_cannot_assign_classes_or_publish(library):
     s,app,_,cube,keys,pp,_=library
     token=freeze(s,cube,keys)
-    assert prepare(app,cube,reference_id=token)['status']=='ready'
+    with pytest.raises(DataError):
+        prepare(app,cube,reference_id=token)
+    assert not summary(s,[cube])['operation']
+    assert prepare(app,cube,image_label_id=pp)['status']=='ready'
     assert s.read(cube)['candidates'][0]['draft_label_id']==pp
     plan=summary(s,[cube])
     assert plan['operation'],plan
@@ -206,3 +212,28 @@ def test_failed_final_transaction_restores_pending_and_can_retry(proposal, monke
     assert submit(s,target,plan)==failed
     assert 'saved' in submit(s,target,summary(s,target))[0]
     assert not s.sessions.drafts.get(ids[1]) and not summary(s,target)['operation']
+
+
+def test_batch_preview_skips_saved_source_without_granting_a_ticket(proposal, auto, monkeypatch):
+    s, ids, _, _ = proposal
+    first, second = ids
+    assert submit(s, [first], summary(s, [first]))[0]['saved']
+    batch = auto[1].state.annotation_preparation.read(first)['job_ref']
+    original = s.sam.superpixels.source_identity
+    def check_source(cube, **kwargs):
+        assert cube != first
+        return original(cube, **kwargs)
+    monkeypatch.setattr(s.sam.superpixels, 'source_identity', check_source)
+    result = save.summary(s, second, save.Selection(cube_ids=ids, include_suggestions=True, batch_ref=batch))
+    assert not result['operation']
+    assert result['items'][0]['issues'] == ['当前结果已保存']
+    assert not result['items'][1]['issues']
+    narrowed = save.summary(s, second, save.Selection(cube_ids=ids, include_suggestions=True,
+                            batch_ref=batch, narrow_to_ready=True))
+    assert narrowed['operation'] and [i['cube_id'] for i in narrowed['items']] == [second]
+    blocked = save.summary(s, first, save.Selection(cube_ids=ids, include_suggestions=True,
+                           batch_ref=batch, narrow_to_ready=True))
+    assert not blocked['operation'] and len(blocked['items']) == 2
+    subset = save.summary(s, second, save.Selection(cube_ids=[second], include_suggestions=True, batch_ref=batch))
+    assert subset['operation']
+    assert submit(s, [second], narrowed)[0]['saved']

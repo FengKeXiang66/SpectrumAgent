@@ -75,7 +75,7 @@ class TrainingRuns:
     def preflight(self, *, cube_ids, annotation_version_ids, preprocess_run_ids, task, target, cv_strategy, cv_folds, seed, split_strategy="none",
                   evaluation_protocol=None, sample_groups=None):
         if evaluation_protocol is None:
-            _, data, folds, report = self._preflight_data(cube_ids=cube_ids, annotation_version_ids=annotation_version_ids,
+            rows, data, folds, report = self._preflight_data(cube_ids=cube_ids, annotation_version_ids=annotation_version_ids,
                 preprocess_run_ids=preprocess_run_ids, task=task, target=target, cv_strategy=cv_strategy,
                 cv_folds=cv_folds, seed=seed, split_strategy=split_strategy)
         else:
@@ -106,6 +106,8 @@ class TrainingRuns:
                        "cv_strategy,cv_folds,seed,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,'pending',?)",
                        (identifier, _json(cube_ids), _json(annotation_version_ids), _json(preprocess_run_ids),
                         task, target, cv_strategy, cv_folds, seed, _now()))
+            from .sources import training
+            training(db, identifier, rows, purpose='preflight')
             db.executemany("INSERT INTO training_fold VALUES (?,?,?,?,?,?,?)",
                            [(str(uuid4()), identifier, f["fold_index"], f["train_count"], f["test_count"],
                              _json(f["train_groups"]), _json(f["test_groups"])) for f in summaries])
@@ -284,6 +286,8 @@ class TrainingRuns:
                        "VALUES (?,?,?,?,?,?,?,?,?,'plsda',?,'pending',?,'none')",
                        (identifier, _json(cube_ids), _json(annotation_version_ids), _json(preprocess_run_ids),
                         task, target, cv_strategy, cv_folds, seed, _json(params), created))
+            from .sources import training
+            training(db, identifier, rows)
             db.executemany("INSERT INTO training_fold VALUES (?,?,?,?,?,?,?)",
                 [(str(uuid4()), identifier, fold["fold_index"], len(fold["train_idx"]), len(fold["test_idx"]),
                   _json(fold["train_groups"]), _json(fold["test_groups"])) for fold in folds])
@@ -466,6 +470,8 @@ class TrainingRuns:
                        "VALUES (?,?,?,?,?,?,?,?,?,'pls',?,'pending',?,'ks',?)",
                        (identifier, _json(groups.tolist()), _json(params["annotation_version_ids"]), _json(data["preprocess_run_ids"]),
                         task, data["target"], cv_strategy, len(inner), seed, _json(params), _now(), target_schema_id))
+            from .sources import training
+            training(db, identifier, getattr(data, 'members', ()), holdout=params['test_cube_ids'], plan=_plan_evidence)
             # training_fold records the INNER CV folds here; the outer KS hold-out
             # lives only in model_params.train_cube_ids/test_cube_ids. 13.1
             # classification rows use the same table for evaluation folds, so do

@@ -9,7 +9,7 @@ export type ProjectResult = ResultRef & {key:string; category:Category; name:str
   metrics?:Record<string,number|null>; model?:string|null; protocol?:string};
 export type ProjectResultPage = {project_id:string; items:ProjectResult[]; total:number; offset:number; limit:number;
   counts:{total:number;succeeded:number;active:number;attention:number}; categories:Partial<Record<Category,number>>};
-export type ResultDetail = {project_id:string; item:ProjectResult; data:unknown};
+export type ResultDetail = {project_id:string; item:ProjectResult; data:unknown; impact?:import('../preprocess/current').ImpactSummary};
 export type ResultQuery = {offset?:number;limit?:number;category?:Category;status?:string;search?:string};
 export type ProjectOverview = Project & {model_count:number|null;active_count:number|null;attention_count:number|null;updated_at:string;error:string|null};
 export type ProjectsOverview = {projects:ProjectOverview[];current_project_id:string|null};

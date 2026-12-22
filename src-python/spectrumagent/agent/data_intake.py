@@ -19,10 +19,11 @@ from spectrumagent.data import DataError
 from spectrumagent.api.registry import candidates, read_header
 from spectrumagent.annotation.labels import LabelStore, now
 from spectrumagent.annotation.raster import encode_rle
-from spectrumagent.experiments.conversation import PATHS
+from spectrumagent.experiments.language import PATHS, plain_csv_request
 from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.experiments.pairing import resolve_annotation_header
 from .llm import ABSOLUTE_FRAGMENT
+from .workflow_rules import check_inputs
 
 
 IMPORT_PREVIEW = 50
@@ -86,9 +87,9 @@ class DatasetIntake:
         self.database = registry.database
 
     def read(self, sid):
+        from spectrumagent.experiments.session_state import _intake_document
         with connect_database(self.database) as db:
-            row = db.execute('SELECT document_json FROM dataset_intake WHERE session_id=?', (sid,)).fetchone()
-        return json.loads(row[0]) if row else None
+            return _intake_document(db, sid)
 
     def save(self, sid, state):
         with connect_database(self.database) as db:
@@ -99,7 +100,6 @@ class DatasetIntake:
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
-        from .single_loop import plain_csv_request
         csv_request = plain_csv_request(text, paths)
         # Give explicit workbench actions priority over generic CSV intake.
 
@@ -174,7 +174,7 @@ class DatasetIntake:
         if command:
             return self.generate(machine, content, command[1], state, command=command)
         if state and state['stage']=='imported' and not paths and not new_request and re.search(
-                r'错放|放错|多材质|多种材质|异常.*集中|还.*(?:未|没).*标注|更像|(?:未|没有)核验|不能批量保存|优先核查|先检查哪些|'
+                r'错放|放错|异常.*集中|还.*(?:未|没).*标注|更像|(?:未|没有)核验|不能批量保存|优先核查|先检查哪些|'
                 r'^(?:请|帮我|请帮我)?(?:查询|统计|查看|列出|显示|筛选).*(?:图片|张数|多少张|源文件|核验|冲突)',text):
             return None
         if (not planning and state and state['stage']=='imported' and state['mode']=='unlabeled' and state['imported_ids']
@@ -225,6 +225,10 @@ class DatasetIntake:
         if state['stage'] in ('review', 'imported') and state.get('pairs'):
             with connect_database(self.database) as db:
                 missing = missing_labels(db, state['label_project_id'], state['pairs'])
+        return self.present_card(state, missing, len(state['ready_ids']))
+
+    @staticmethod
+    def present_card(state, missing, ready_count):
         return {key: state[key] for key in ('id', 'stage', 'mode')} | {
             'missing_labels': missing,
             'image_names': [Path(path).name for path in state['images'][:20]],
@@ -233,7 +237,7 @@ class DatasetIntake:
             'image_count': len(state.get('headers', [])), 'paired_count': len(state['pairs']),
             'missing_count': len(state.get('unused', [])), 'issue_count': len(state['issues']),
             'classes': sorted({label for pair in state['pairs'] for label in pair['labels']}),
-            'imported_count': len(state['imported_ids']), 'ready_count': len(state['ready_ids']),
+            'imported_count': len(state['imported_ids']), 'ready_count': ready_count,
             'labels': state.get('labels', []),
             'label_form_open': state.get('label_form_open', False),
             'label_draft': state.get('label_draft', []),
@@ -305,6 +309,8 @@ class DatasetIntake:
                 labels = sorted({shape['label'] for shape in doc['shapes']})
                 if not labels or any(not isinstance(label, str) or not label.strip() for label in labels):
                     raise ValueError('标注缺少有效类别名称')
+                if len(labels) != 1:
+                    raise ValueError('同一图片的全部区域必须使用同一类别，请核对外部标注')
                 regions, _ = roi_maps(annotation, dataset.shape[:2], dict(enumerate(labels, 1)), header_hash)
                 if not np.any(regions > 0):
                     raise ValueError('标注没有覆盖有效像素')
@@ -427,6 +433,8 @@ class DatasetIntake:
                                    'WHERE c.cube_id=? AND c.draft_revision=d.revision', (cube,)).fetchone()
         if prior == (pair['annotation_sha256'], pair['header_sha256']) and confirmed:
             return
+        if len(pair['labels']) != 1:
+            raise DataError('IMAGE_CLASS_CONFLICT', '外部标注必须一图一类')
         labels = self.sessions.drafts.labels(cube)
         positions = {}
         for name in pair['labels']:
@@ -641,7 +649,8 @@ class DatasetIntake:
                 return
             if action == '进入人工标注':
                 targets = state['imported_ids']
-                if not targets:
+                missing, _ = check_inputs('annotation', 'workspace', images=bool(targets))
+                if missing:
                     yield finish('本次尚无可进入该步骤的样品，请先完成数据接入。')
                     return
                 # Opening the workbench resolves scope only; no segmentation

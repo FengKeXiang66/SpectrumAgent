@@ -12,6 +12,13 @@ export function RegressionReview({ data }: { data: RegressionPlanView }) {
   const doc = data.document;
   return <section aria-label="回归方案审阅">
     <h4>确认本次训练方案 · 修订 {data.revision}</h4>
+    {data.origin&&<section><strong>根据本次完整样品重新执行 KS 划分</strong>
+      {data.origin.members.every(m=>(m.role==='train')===review.train_cube_ids.includes(m.cube))?
+        <p>训练与独立留出角色均与原方案一致。</p>:
+        <div role="alert">角色已变化，请核对后再确认。
+          {data.origin.members.filter(m=>(m.role==='train')!==review.train_cube_ids.includes(m.cube)).map(m=>
+            <p key={m.cube}>{name(m.cube)} · {m.role==='train'?'训练 → 独立留出':'独立留出 → 训练'}</p>)}</div>}
+    </section>}
     <p>PLS 回归 · {review.target_name}{review.unit ? `（${review.unit}）` : ''} · {review.input_stage}</p>
     <p>KS 测试比例 {doc.test_ratio}；内层 {doc.cv_strategy === 'loo' ? '留一法' : `${review.inner_folds} 折`}；seed {doc.seed}。</p>
     <p>LV：{doc.n_components == null ? `训练集内按 RMSECV 选优及肘点规则，配置上限 ${doc.max_components}` : `固定 ${doc.n_components}`}。当前样品数与原始波段给出的上限 {review.lv_upper_bound}，实际还受折内变换维数和秩约束。</p>
@@ -26,6 +33,8 @@ export function RegressionReview({ data }: { data: RegressionPlanView }) {
   </section>;
 }
 
+import {objectFor,showInteraction} from './workflow-actions';
+
 export default function RegressionPlanCard({ session, onClose }: { session: AssistantSession; onClose(): void }) {
   const [data, setData] = useState<RegressionPlanView | null>(null), [doc, setDoc] = useState<RegressionDocument>({});
   const [dirty, setDirty] = useState(false), [stale, setStale] = useState(false), [busy, setBusy] = useState(false);
@@ -33,8 +42,12 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
   const live = useRef(true), serial = useRef(0), submitting = useRef(false), edited = useRef(false), owner = useRef(session.active?.id);
   owner.current = session.active?.id; edited.current = dirty;
   const disabled = busy || !session.canSend || !!session.state.pending || data?.status === 'running';
+  const view=session.active?.workflow_actions;
+  const current=objectFor(view,'regression','draft',data?.revision);
+  const canConfirm=!view||showInteraction(current,'confirm');
   const accept = (next: RegressionPlanView) => { setData(next); setDoc(next.document); setDirty(false); setStale(false); };
   const read = async () => {
+    if (!live.current || !session.isCurrentEpoch(session.selectionEpoch)) return null;
     const ticket = ++serial.current, sid = await session.ensureSession();
     const next = await agent.regressionPlan(sid);
     return live.current && ticket === serial.current && (!owner.current || owner.current === sid) ? next : null;
@@ -58,7 +71,7 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
   }, [data, busy, session.state.busy]);
   const change = (patch: Partial<RegressionDocument>) => { setDoc(current => ({ ...current, ...patch })); setDirty(true); setNotice(''); };
   const submit = async (action: 'save' | 'review' | 'execute') => {
-    if (disabled || submitting.current || !data) return;
+    if (disabled || submitting.current || !data || action==='execute'&&!canConfirm) return;
     setError(''); setNotice('');
     try {
       if (action === 'save') validateRegression(doc);
@@ -69,6 +82,7 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
         ...(action === 'save' ? { patch: { ...doc, expected_revision: data.revision } } : {}),
         ...(action === 'execute' ? { review_digest: data.review_digest } : {}),
       }) }, { preserveComposer: true });
+      if (!live.current || !session.isCurrentEpoch(session.selectionEpoch)) return;
       const next = await read();
       if (!next) return;
       if (next.last_form_id === formId && next.last_form_ok) { accept(next); setNotice(action === 'save' ? '已保存，尚未训练。' : action === 'review' ? '请核对下方方案，再确认训练。' : '请查看运行状态与报告。'); }
@@ -84,7 +98,10 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
     <button disabled={busy} onClick={() => void refresh()}>刷新最新方案{dirty ? '（放弃当前填写）' : ''}</button>
     {data && <><p>状态：{({ draft: '待审阅', reviewed: '已审阅', running: '训练中', succeeded: '训练完成', failed: '失败，请重新审阅', interrupted: '执行中断，请核对已有运行后重新审阅' } as Record<string,string>)[data.status] ?? data.status} · 修订 {data.revision}</p>
       {data.error && <p role="alert">{data.error}</p>}
-      <form onSubmit={e => { e.preventDefault(); void submit('save'); }}><fieldset disabled={disabled}>
+      {data.origin&&<details><summary>基于原方案新建 · 成员与目标字段固定</summary>
+        {data.origin.members.map((m,i)=><p key={m.cube}>{i+1}. {data.members.find(r=>r.cube_id===m.cube)?.name??m.cube}
+          {' · '}{m.original===m.run?'沿用 '+m.original:m.original+' → '+m.run}</p>)}</details>}
+      <form onSubmit={e => { e.preventDefault(); void submit('save'); }}><fieldset disabled={disabled||!!data.origin}>
         <legend>样品与连续量</legend>
         <p>先保存标注并按配方处理，再选择当前可用结果。每张原图只能选一个结果；全部样品须有测量值且使用相同配方。</p>
         <label>连续量字段<select value={doc.target_schema_id ?? ''} onChange={e => change({ target_schema_id: e.target.value })}><option value="">请选择</option>
@@ -97,7 +114,7 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
         </label>)}
         {(doc.preprocess_run_ids ?? []).filter(id => !data.members.some(row => row.run_id === id)).map(id => <p key={id}>所选引用已非当前可用结果：{id} <button type="button" onClick={() => change({ preprocess_run_ids: doc.preprocess_run_ids?.filter(value => value !== id) })}>移除此引用</button></p>)}
         <p>已选择 {doc.preprocess_run_ids?.length ?? 0} 个样品。</p>
-      </fieldset><fieldset disabled={disabled}><legend>划分与 PLS 参数</legend>
+      </fieldset><fieldset disabled={disabled || !!data.origin && data.status==='succeeded'}><legend>划分与 PLS 参数</legend>
         <button type="button" onClick={() => { change(data.template); setNotice('已选择 KS 五折模板：测试 1/3、seed 17、自动 LV 上限 10；保存后仍需审阅。'); }}>采用 KS 五折模板（查看并可修改）</button>
         <label>外层划分<select value={doc.split_strategy ?? ''} onChange={() => change({ split_strategy: 'ks' })}><option value="">请选择</option><option value="ks">KS（原始均值谱）</option></select></label>
         <label>测试比例<input type="number" step="any" value={doc.test_ratio ?? ''} onChange={e => change({ test_ratio: number(e.target.value) })} /></label>
@@ -110,7 +127,8 @@ export default function RegressionPlanCard({ session, onClose }: { session: Assi
       </fieldset><button type="submit" disabled={disabled || !dirty}>保存方案（不训练）</button></form>
       <button disabled={disabled || dirty || !data.revision || data.status === 'succeeded'} onClick={() => void submit('review')}>核对输入并审阅方案（不拟合）</button>
       <RegressionReview data={data} />
-      <button disabled={disabled || dirty || stale || data.status !== 'reviewed' || !data.review_digest} onClick={() => void submit('execute')}>确认以上方案并训练</button>
+      {current&&<p>{current.note}</p>}
+      <button disabled={disabled || dirty || stale || !canConfirm || data.status !== 'reviewed' || !data.review_digest} onClick={() => void submit('execute')}>确认以上方案并训练</button>
       {data.run_id && <p>运行引用：{data.run_id}；重复确认会复用本次运行。</p>}
       {data.status === 'succeeded' && data.run_id && <ResultCard summary={{ view_kind: 'regression', run_id: data.run_id }} />}
     </>}

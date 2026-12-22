@@ -25,7 +25,8 @@ export type UiAction =
   | { kind: IntakeCardAction; intake_id: string }
   | { kind: 'intake_select_mode'; intake_id: string; mode: 'unlabeled' | 'labeled' }
   | { kind: 'intake_create_labels'; intake_id: string; names: string[] }
-  | { kind: 'experiment_cancel' | 'experiment_resume' | 'study_cancel' | 'inference_cancel' }
+  | { kind: 'experiment_cancel' | 'experiment_resume' | 'inference_cancel'; revision?:number }
+  | { kind: 'study_cancel'; study_preview_id?:string }
   | { kind: 'experiment_confirm' | 'inference_confirm'; revision?: number; review_token?: string }
   | { kind: 'wavelength_adopt'; revision: number }
   | { kind: 'pairing_action'; action: 'approve' | 'edit' | 'train'; preview_id?: string }
@@ -67,7 +68,7 @@ export function actionLabel(action: UiAction): string {
     }
     case 'intake_create_labels': return labelListText(action.names);
     case 'intake_select_mode': return action.mode === 'unlabeled' ? '按未标注直接导入' : '按已有标注导入';
-    case 'study_adopt': return action.candidate_id == null ? '采用最高分方案新建正式训练' : '采用候选 ' + action.candidate_id;
+    case 'study_adopt': return action.candidate_id == null ? '采用最高分候选并审阅训练方案' : '采用候选 ' + action.candidate_id;
     case 'study_switch_target': return action.evaluation_target === 'sample' ? '改为实物评分' : '改为观测评分';
     case 'pairing_action': return {approve:'检查配对关系',edit:'调整目录用途',train:'用配对结果新建训练方案'}[action.action];
     case 'inference_probe': return {probe:'探查前景',adopt:'采用前景建议',disable:'关闭前景筛选'}[action.action];

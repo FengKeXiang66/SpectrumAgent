@@ -2,11 +2,15 @@
 from hashlib import sha256
 from collections import Counter
 import json
+import zlib
 from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import Field, StrictBool
 
+from contextlib import ExitStack
+from pathlib import Path
+import os
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
@@ -30,7 +34,7 @@ LEGACY_ALGORITHM = 'region-median-angle-v3'
 MAX_SPREAD = .25
 MIN_SUPPORT = .8
 ANGLE_TIE = 1e-8
-STALE = '参考来源、用途或已保存内容已变化，请用已保存核查结果更新推荐'
+STALE = '参考来源、用途或已保存内容已变化，请重新核对参考样本'
 MEASUREMENT_CHANGED = '测量声明已变化，请重新预览并冻结参考谱'
 MEASUREMENT_HINT = '，请在数据集列表的“测量信息”中核实'
 UNKNOWN = ('unknown', '')
@@ -150,12 +154,31 @@ def axis(ds, *, legacy=False, indices=None):
                 measurement=measurement(ds))
 
 
+def _compare_axis(actual, expected, name):
+    if actual['unit'] != expected['unit']:
+        fail(f"{name} 的波长单位为 {actual['unit']}，参考为 {expected['unit']}，请核对单位")
+    if actual['wavelengths'] != expected['wavelengths']:
+        fail(name+' 的波长轴与参考不同，请核对通道数和中心波长')
+    if actual['fwhm'] != expected['fwhm']:
+        if actual['fwhm'] is None or expected['fwhm'] is None:
+            fail(name+' 与参考的 FWHM 带宽声明不完整，请核对头文件')
+        for i, (width, other) in enumerate(zip(actual['fwhm'], expected['fwhm'])):
+            if width != other:
+                channel = actual['indices'][i]+1 if 'indices' in actual else i+1
+                unit = actual['unit']
+                fail(f'{name} 第 {channel} 通道 FWHM 带宽换算为 {width:g} {unit}，'
+                     f'参考为 {other:g} {unit}，请核对带宽及单位')
+        fail(name+' 的 FWHM 带宽数量与参考不同')
+
+
 def compatible(actual, expected, name):
-    if (actual.get('indices') != expected.get('indices')
-            or actual.get('source_axis') != expected.get('source_axis')):
-        fail(name+' 的原始波长轴、带宽或有效波段与参考不同，请在数据集“波段质量”中统一配置')
-    if any(actual[k] != expected[k] for k in ('wavelengths', 'unit', 'fwhm')):
-        fail(name+' 的波长轴、单位或 FWHM 带宽与参考不同')
+    if actual.get('source_axis') != expected.get('source_axis'):
+        if actual.get('source_axis') and expected.get('source_axis'):
+            _compare_axis(actual['source_axis'], expected['source_axis'], name)
+        fail(name+' 的原始波长轴记录与参考不同，请重新核对')
+    if actual.get('indices') != expected.get('indices'):
+        fail(name+' 的有效波段与参考不同，请在数据集“波段质量”中统一配置')
+    _compare_axis(actual, expected, name)
     if actual['mode'] != expected['mode'] or actual['scale'] != expected['scale']:
         fail(name+' 的读取模式或数值缩放系数与参考不同')
     # All non-measurement fields must still match exactly, including legacy axes.
@@ -402,7 +425,14 @@ def replace_usage(db, project, old, successor):
                (old['key'], project))
 
 
-def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False):
+def _file_stamp(dataset):
+    def stamp(path):
+        st = Path(path).stat()
+        return path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    return stamp(dataset.header_path), stamp(dataset.data_path)
+
+
+def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, browse=False):
     operation, source, parts = proof
     snap = snapshots.capture(service.sessions, cube)
     doc = snap.document
@@ -414,7 +444,18 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
             or (json.loads(row[3] or '{}').get('saved') or {}).get('id') != row[0]
             or digest(snap.parts) != parts or doc['cube_id'] != cube):
         fail('正式快照、保存回执与确认草稿不一致')
-    ds, _ = service.registry.readable(cube)
+    ds, _ = service.registry.readable(cube, db=db)
+    # Only the read-only listing can reuse display rows. Configure, freeze,
+    # extraction and save never consume this cache.
+    cacheable = browse and not instances and not extract and os.environ.get('SPECTRUMAGENT_SOURCE_HASH_POLICY') != 'strict'
+    if cacheable:
+        slot = (projects.current(db), cube)
+        stamp = (_file_stamp(ds), proof, snap.generation, ds.name, declaration_stamp(ds),
+                 quality.selection(db, cube), digest(labels), digest([u for u in usage.values() if u['cube_id'] == cube]))
+        cached = service.catalog_previews.get(slot)
+        if cached and cached[0] == stamp:
+            snapshots.check(service.sessions, snap)
+            return [r.copy() for r in cached[1]], cached[2]
     if service.sam.superpixels.source_identity(cube, full=True)[0] != source:
         fail('确认后原始文件已改变')
     # Geometry evaluation does not require a calibrated wavelength axis.
@@ -455,7 +496,7 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
                     or provenance.get('reviewed_label_id') != label):
                 reason = '人工核查来源无法核实'
             elif choice not in ('manual_l2','reclassified'):
-                reason = '直接采纳的目录或模型建议不参与学习'
+                reason = '按图片类别直接保留的自动轮廓不作为独立人工参考'
         elif source_kind == 'model' and not provenance.get('method') and provenance.get('candidate_ref'):
             # SAM 智能选物：模型只给轮廓，类别由人工点选，按人工来源对待。
             choice = 'sam_manual'
@@ -494,10 +535,16 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
         fail()
     if instances:
         return result, groups, snap
+    if cacheable and len(result) <= 1000 and _file_stamp(ds) == stamp[0]:
+        with service.sessions._lock:
+            cache = service.catalog_previews
+            if len(cache) >= 32 and slot not in cache:
+                cache.pop(next(iter(cache)))
+            cache[slot] = stamp, [r.copy() for r in result], spec
     return result, spec
 
 
-def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=lambda: None):
+def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=lambda: None, browse=False):
     usage = permissions(db, project)
     labels = {key:(code, name, bg) for key,code,name,bg in db.execute(
         'SELECT id,code,name,is_background FROM label WHERE project_id=? AND deleted_at IS NULL',(project,))}
@@ -507,7 +554,7 @@ def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=la
     wanted = {usage[k]['cube_id'] for k in selected if k in usage} if selected else None
     for cube, op, source, parts in db.execute("""SELECT d.id,p.operation,p.source_hash,p.parts
         FROM dataset_registry d LEFT JOIN annotation_reference_proof p ON p.cube_id=d.id
-        WHERE d.project_id=? ORDER BY d.rowid""", (project,)):
+        WHERE d.project_id=? ORDER BY d.rowid""", (project,)).fetchall():
         check()
         if allowed_cubes is not None and cube not in allowed_cubes or wanted is not None and cube not in wanted:
             continue
@@ -516,7 +563,7 @@ def catalog(service, db, project, selected=None, *, allowed_cubes=None, check=la
                 fail('未确认保存、有未保存修改或核查尚未完成')
             if not op:
                 fail('旧记录缺少确认时的源文件凭据')
-            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected)
+            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected, browse=browse)
             rows.extend(groups)
             axes[cube] = spec
         except (DataError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
@@ -581,7 +628,7 @@ def calibrate(rows, grouping):
     """Leave a whole object (and, optionally, batch) out. Never use test items."""
     if not rows:
         return dict(algorithm=ALGORITHM, grouping=grouping, comparisons=0, max_angle=None, min_gap=None,
-                    reason='没有可靠参考区域，无法生成推荐。请重新选择样本或改用手动指定类别')
+                    reason='没有可靠参考区域，请重新选择样本或仅评估分割')
     objects = [group_id(r['object_id']) for r in rows]
     groups = objects if grouping == 'object' else [group_id(r['batch']) for r in rows]
     vectors = unit(np.asarray([r['curve'] for r in rows]))
@@ -630,8 +677,7 @@ def quick_state(service, db, cube):
     if job['status'] in ('queued', 'running', 'canceling'):
         return 'busy'
     if (job.get('history') or job.get('image_review') or job.get('covered_count')
-            or any(c.get('material', {}).get('status')=='conflict'
-                   or c.get('material', {}).get('review_required') for c in job['candidates'])
+            or not job.get('image_label_id')
             or any(c['status'] != 'pending' or c.get('parent_ref') for c in job['candidates'])):
         return 'review'
     # A failed first search can leave a review-open marker without any work
@@ -642,7 +688,7 @@ def quick_state(service, db, cube):
             and (job.get('error') or {}).get('code') == 'CACHE_MEMORY_BUDGET'):
         return 'new'
     if (not job['candidates'] and job['status'] in ('ready','failed','interrupted','canceled')
-            and not job.get('model') and not job['request'].get('reference_id')):
+            and not job['request'].get('reference_id')):
         return 'retry'
     if (job['status'] == 'ready' and job['candidates'] and contours.bound_key(job)
             and not contours.cache_issue(db, cube, job, refreshing=True)):
@@ -667,7 +713,7 @@ def manual_source(row):
     return row['origin'] in ('manual', 'manual_l2', 'reclassified', 'sam_manual', 'algorithm')
 
 
-def material_sample(row):
+def independent_sample(row):
     # The old quick form generated a unique placeholder *per region*. It
     # cannot establish leave-object-out independence across acquisitions.
     import re
@@ -680,7 +726,7 @@ def material_library(data):
     frozen = data.get('material') or {}
     if frozen.get('version') != 1 or frozen['params']['algorithm'] != ALGORITHM:
         fail('旧轮次缺少独立材质校准，请重新冻结参考谱')
-    examples = [r for r in data['examples'] if material_sample(r)]
+    examples = [r for r in data['examples'] if independent_sample(r)]
     if [r['key'] for r in examples] != frozen['keys']:
         fail()
     return dict(data, examples=examples, params=frozen['params'])
@@ -718,7 +764,7 @@ def plan(service, db, project, req, rows, axes):
         projects.require(db, 'cube', cube)
         if req.remaining_only and not quick_target(service, db, cube):
             fail('目标图片已有标注或核查进度，请重新打开剩余图片列表')
-        ds, _ = service.registry.readable(cube)
+        ds, _ = service.registry.readable(cube, db=db)
         source = service.sam.superpixels.source_identity(cube,full=True)[0]
         indices, settings[cube] = quality.current(db, cube, ds, source)
         spec['measurement'] = compatible(axis(ds, indices=indices), spec, ds.name)
@@ -754,14 +800,7 @@ def plan(service, db, project, req, rows, axes):
             fail('光谱角上限仅适用于人工标注样本')
         # The legacy nearest_angle rule also allowed skipping review on save.
         params.update(rule='manual_angle', max_angle=req.angle_limit)
-    extra = {}
-    if req.edge_mode in ('purify', 'sam') and req.remaining_only:
-        eligible = [r for r in examples if material_sample(r)]
-        calibration = calibrate(eligible, req.grouping)
-        if req.angle_limit is not None and calibration['max_angle'] is not None:
-            calibration['max_angle'] = min(calibration['max_angle'], req.angle_limit)
-        extra['material'] = dict(version=1, keys=[r['key'] for r in eligible], params=calibration)
-    return dict(**extra, project=project, examples=examples, skipped=skipped, axis=spec, targets=targets,
+    return dict(project=project, examples=examples, skipped=skipped, axis=spec, targets=targets,
                 declarations=declarations, band_settings=settings, cross_acquisition=cross,
                 params=params, **({'refinement': {'spectral': 'slic-ring-v1', 'purify': PURIFICATION, 'sam': 'sam'}[req.edge_mode]}
                                   if req.edge_mode else {}),
@@ -776,18 +815,14 @@ def target_state(db,cube):
 
 
 def qualification(data):
-    params = (data.get('material') or {}).get('params')
     return dict(refinement=data.get('refinement'), examples=len(data['examples']),
                 purification=bool(data['examples'] and data.get('refinement') == PURIFICATION),
-                material=bool(params and not params['reason'] and params['max_angle'] is not None
-                              and params['min_gap'] is not None),
-                material_reason=params['reason'] if params else '本轮没有独立材质校准',
-                comparisons=params['comparisons'] if params else 0)
+                comparisons=data['params'].get('comparisons',0))
 
 
 def dialogue_mapping(db, data, check=lambda: None, *, targets=None):
     """Bind a dialogue round to current expectations on both sides of the split."""
-    from .material_check import mapping, available
+    from .class_binding import mapping, available
     checked, items = {}, {}
     members = set(data['targets'] if targets is None else targets)
     for member in sorted(members | {r['cube_id'] for r in data['examples']}):
@@ -800,7 +835,13 @@ def dialogue_mapping(db, data, check=lambda: None, *, targets=None):
 
 
 def request(service, cube, req, *, guard=None, check=lambda: None):
-    with service.sessions._lock, snapshots.publication_lock(), connect_database(service.paths.database) as db:
+    with ExitStack() as stack:
+        # Browsing takes per-snapshot locks in capture/check, leaving the
+        # canvas available while hashing sources and evaluating regions.
+        if req.action != 'catalog':
+            stack.enter_context(service.sessions._lock)
+            stack.enter_context(snapshots.publication_lock())
+        db = stack.enter_context(connect_database(service.paths.database))
         db.execute('BEGIN IMMEDIATE' if req.action in ('configure','freeze') else 'BEGIN')
         projects.require(db,'cube',str(cube))
         project = projects.current(db)
@@ -854,7 +895,7 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
             return dict(**extra, preview=token, params=data['params'], qualification=qualification(data),
                         targets=data['targets'], skipped=data['skipped'],
                         examples=[{k:v for k,v in r.items() if k!='curve'} for r in data['examples']])
-        rows, skipped, _ = catalog(service,db,project,allowed_cubes=allowed_cubes,check=check)
+        rows, skipped, _ = catalog(service,db,project,allowed_cubes=allowed_cubes,check=check,browse=req.action == 'catalog')
         if req.action == 'configure':
             index = {r['key']:r for r in rows}
             usage = permissions(db, project)
@@ -945,38 +986,70 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
                 for r in rows:
                     if guard:
                         r['mapping_excluded'] = r['cube_id'] in excluded
-                    r['material_eligible'] = (r['cube_id'] not in excluded and not r['reserved']
+                    r['reference_eligible'] = (r['cube_id'] not in excluded and not r['reserved']
                                               and not r['reason'] and r['allowed']
-                                              and r['purpose']=='reference' and material_sample(r))
+                                              and r['purpose']=='reference' and independent_sample(r))
                 from .folders import quick_scope, has_expectations
                 result['expected_only'] = has_expectations(db, project, status)
                 if result['expected_only']:
-                    from .material_check import mapping
+                    from .class_binding import mapping
                     checked = {}
                     result['expectations'] = {
-                        cube:dict(status=item['status'], material=item.get('material_basis', False),
+                        cube:dict(status=item['status'],
                                   batch_id=item.get('batch_id'), name=item.get('name',''), label_id=item.get('label_id'))
                         for cube in status if (item := mapping(db, cube, checked))
                     }
                 result['folder_directories'] = {}
-                result['folder_scope'] = quick_scope(db, project, status, result['folder_directories'])
+                result['folder_skipped'] = {}
+                result['folder_scope'] = quick_scope(db, project, status, result['folder_directories'],
+                                                    result['folder_skipped'])
         return result
 
 
 def load(db, token):
+    project = projects.current(db)
     row = db.execute('SELECT payload FROM annotation_reference_round WHERE id=? AND project_id=?',
-                     (token, projects.current(db))).fetchone()
+                     (token, project)).fetchone()
     if not row:
         fail()
-    data = unpacked(row[0])
+    try:
+        data = unpacked(row[0])
+        if not isinstance(data, dict) or digest(data) != token or data['project'] != project:
+            fail()
+        return _frozen_round(data)
+    except (zlib.error, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise DataError('REFERENCE_INVALID', '冻结轮次记录不完整或无法读取，已保留原记录，请重新核对') from exc
+
+
+def _frozen_round(data):
+    if not isinstance(data['targets'], dict) or not data['targets'] or not isinstance(data['axis'], dict):
+        fail('冻结轮次缺少目标范围或光谱轴，请重新核对')
     if 'target_order' in data and list(data['targets']) != data['target_order']:
         fail('参考轮次的目标顺序已改变')
     params = data['params']
-    if digest(data) != token or params['algorithm'] not in (ALGORITHM, V4_ALGORITHM, LEGACY_ALGORITHM, PURIFICATION):
-        fail()
-    if params['algorithm'] in (ALGORITHM, PURIFICATION) and (not data['examples'] or any(
+    if params['algorithm'] not in (ALGORITHM, V4_ALGORITHM, LEGACY_ALGORITHM, PURIFICATION):
+        fail('无法识别冻结轮次的算法版本，请重新核对')
+    examples = data['examples']
+    if not isinstance(examples, list) or not examples:
+        fail('冻结轮次缺少参考样本，请重新核对')
+    members = set(data['targets']) | {r['cube_id'] for r in examples}
+    if 'measurement' in data['axis']:
+        declarations = data.get('declarations')
+        if (not isinstance(declarations, dict) or not members <= declarations.keys()
+                or any(not isinstance(stamp, dict) or 'revision' not in stamp for stamp in declarations.values())):
+            fail('冻结轮次缺少成员测量声明或修订凭据，请重新核对')
+    if 'indices' in data['axis']:
+        settings = data.get('band_settings')
+        if (not isinstance(settings, dict) or not members <= settings.keys()
+                or any(not isinstance(setting, dict) or 'revision' not in setting for setting in settings.values())):
+            fail('冻结轮次缺少有效波段修订凭据，请重新核对')
+    if params['algorithm'] in (ALGORITHM, PURIFICATION) and 'skipped' in data:
+        excluded = {r['key'] for r in data['skipped']}
+        if any(r['key'] in excluded for r in examples):
+            fail('冻结轮次的参考样本与排除记录冲突，请重新核对')
+    if params['algorithm'] in (ALGORITHM, PURIFICATION) and any(
             r['valid'] < 4 or r['valid'] < .8*r['pixels'] or r['spread'] > MAX_SPREAD
-            for r in data['examples'])):
+            for r in examples):
         fail('冻结轮次包含不合格参考区域，请重新预览')
     if params['algorithm'] == LEGACY_ALGORITHM:
         # Preserve old rounds with equivalent groups. A collision can change
@@ -1013,14 +1086,23 @@ def seal_retry(job):
 
 
 def check_start(db, cube, data, token, retry_of):
-    expected = data['targets'][str(cube)]['state']
+    expected = data['targets'][str(cube)].get('state')
+    if not isinstance(expected, list) or len(expected) != 3:
+        fail('冻结轮次缺少目标图片的起始状态，已保留原记录，请重新核对')
     current = target_state(db,cube)
     if expected == current:
         return
     if retry_of and expected[0]==current[0] and current[1]:
         row = db.execute('SELECT status,payload FROM annotation_auto_job WHERE ref=? AND cube_id=?',
                          (current[1],cube)).fetchone()
-        job = unpacked(row[1])
+        if not row:
+            fail('找不到原任务的重试凭据，请重新核对')
+        try:
+            job = unpacked(row[1])
+        except (zlib.error, ValueError, TypeError) as exc:
+            raise DataError('REFERENCE_INVALID', '原任务的重试凭据无法读取，请重新核对') from exc
+        if not isinstance(job, dict):
+            fail('原任务的重试凭据不完整，请重新核对')
         seal = job.pop('retry_digest', None)
         if (job.get('reference_attempt') == [retry_of,token] and row[0]==job['status']
                 and seal and seal==digest(job)):
@@ -1028,10 +1110,10 @@ def check_start(db, cube, data, token, retry_of):
     fail('目标范围或核查状态变化，请重新核对')
 
 
-def verify(service, db, cube, token, *, starting=False, retry_of=None, preview_cache=None):
+def verify(service, db, cube, token, *, starting=False, retry_of=None, preview_cache=None, with_reader=False):
     try:
         return verify_inputs(service, db, cube, load(db, token), starting=starting,
-                             token=token, retry_of=retry_of, preview_cache=preview_cache)
+                             token=token, retry_of=retry_of, preview_cache=preview_cache, with_reader=with_reader)
     except (OSError, KeyError, ValueError, TypeError) as exc:
         raise DataError('REFERENCE_INVALID', STALE) from exc
 
@@ -1045,7 +1127,8 @@ def check_permissions(db, data, targets):
             fail('参考图片或目标图片的映射已变化，请重新预览并冻结')
     usage = permissions(db, data['project'])
     grouping = data['params']['grouping']
-    if data.get('material') and skipped_members(db, data['project'], {r['cube_id'] for r in data['examples']}):
+    if (data.get('remaining_only') or data.get('material')) and skipped_members(
+            db, data['project'], members | {r['cube_id'] for r in data['examples']}):
         fail('参考范围已被排除，请重新准备')
     if any(overlaps_target(usage, cube, data['examples'], grouping)
            for cube in members.intersection(u['cube_id'] for u in usage.values())):
@@ -1065,13 +1148,15 @@ def check_permissions(db, data, targets):
 
 
 def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_of=None, preview_cache=None,
-                  verified_examples=None):
+                  verified_examples=None, with_reader=False):
     """Verify already loaded inputs, including ephemeral evaluation references."""
     # The caller of a scoped batch owns a single DB read snapshot. Check
     # EVERY target's permissions together, once in that same transaction.
     batch = verified_examples is not None and token and db.in_transaction and 'external' not in data
     verified = batch and (db,token) in verified_examples
     if not verified:
+        if data['project'] != projects.current(db):
+            fail()
         check_band_versions(db, data)
     if 'external' in data:
         from . import standards
@@ -1097,7 +1182,11 @@ def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_
         elif member != str(cube):
             check_axis(ds, spec)
 
-    verify_measurement(str(cube), service.registry.readable(cube)[0], target['source'])
+    # Return the same registered reading that passed the declaration and axis
+    # checks. Reopening after verification could pick up a different revision.
+    reader, _ = service.registry.readable(cube, db=db)
+    verify_measurement(str(cube), reader, target['source'])
+    result = (data, reader) if with_reader else data
     if starting:
         check_start(db, cube, data, token, retry_of)
         if data.get('remaining_only') and not retry_of and not quick_target(service, db, str(cube)):
@@ -1110,7 +1199,7 @@ def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_
     if batch:
         verified_examples[db,token,str(cube)] = identity
     if verified:
-        return data
+        return result
     check_permissions(db, data, data['targets'] if batch else [str(cube)])
     # Do not acquire SessionStore._lock here. A panel can be reading under
     # the automatic-job lock while another request holds a canvas lease.
@@ -1141,11 +1230,11 @@ def verify_inputs(service, db, cube, data, *, starting=False, token=None, retry_
                     engine.source_identity(member, preview_cache=preview_cache))
         if identity[0] != proof[1]:
             fail()
-        ds,_ = service.registry.readable(member)
+        ds,_ = service.registry.readable(member, db=db)
         verify_measurement(member, ds, example['source_hash'])
     if batch:
         verified_examples[db,token] = True
-    return data
+    return result
 
 
 def _support(values, vectors, refs, label, limit, check, observer=None):
@@ -1287,21 +1376,6 @@ def match(data, ds, mask, check, *, observe=None):
     if stats['spread']>.25 or agree<.8*len(values):
         return dict(result,risk='mixed',reason='区域内部光谱分歧明显，请检查或拆分')
     return dict(result,label_id=first['label_id'],risk='normal',reason='通过项目参考谱距离与类别差距检查，仍需人工核查')
-
-
-def combine(data, ds, mask, check, archive):
-    rec = match(data,ds,mask,check)
-    if 'external' in data:
-        from . import standards
-        rec = standards.combine(data, ds, mask, check, rec)
-    if archive:
-        rec['archive'] = archive
-        if archive.get('label_id') and rec['label_id'] and archive['label_id']!=rec['label_id']:
-            rec.update(label_id=None, risk='conflict', reason='归档模型与项目参考谱结论不同，请逐项判断')
-        elif archive.get('risk') not in ('normal',None) and (
-                rec['label_id'] or data['params']['algorithm'] != ALGORITHM):
-            rec.update(label_id=None,risk='conflict',reason='归档模型提示风险，请逐项判断')
-    return rec
 
 
 def foreground(db, cube, classes, pixels, label_id):

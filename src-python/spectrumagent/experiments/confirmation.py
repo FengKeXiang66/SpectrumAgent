@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import re
 
 from spectrumagent.data import DataError
+from spectrumagent.agent.workflow_rules import review_issue, unique_target
 
 
 # Only legacy service calls and the separately checked UI paths omit a target.
@@ -20,12 +21,13 @@ class TextConfirmation:
 def matches(db, dialogue, owner, confirmation, target):
     """Called under the domain's write lock, before consuming its review."""
     if isinstance(confirmation, TextConfirmation):
-        if confirmation.pending_candidates is not None and (
-                confirmation.pending_candidates(owner, db)
-                or dialogue.confirmations(owner, db) != [confirmation.target]):
-            raise DataError('CONFIRMATION_AMBIGUOUS', '待确认对象已变化，请在对应卡片上明确选择。未执行任何操作。')
+        if confirmation.pending_candidates is not None:
+            cards = dialogue.confirmations(owner, db)
+            if (not unique_target(cards, competing=confirmation.pending_candidates(owner, db))
+                    or cards[0] != confirmation.target):
+                raise DataError('CONFIRMATION_AMBIGUOUS', '待确认对象已变化，请在对应卡片上明确选择。未执行任何操作。')
         confirmation = confirmation.target
-    return confirmation is UNBOUND or (confirmation is not None and confirmation == target)
+    return confirmation is UNBOUND or review_issue(confirmation, target) is None
 
 
 def command(pattern):
