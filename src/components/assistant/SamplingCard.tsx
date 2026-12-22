@@ -115,12 +115,18 @@ export function useSampling(session:AssistantSession){
 }
 export type SamplingState=ReturnType<typeof useSampling>;
 
-export function validSpec(s:Spec){
+function specError(s:Spec){
   const int=(n:number,min=1)=>Number.isSafeInteger(n)&&n>=min;
-  return !!s.name.trim()&&s.name.length<=100&&int(s.step)&&int(s.patch_size,3)&&s.patch_size%2===1&&
-    int(s.n_clusters,2)&&int(s.radius)&&int(s.minimum_retained_pixels)&&int(s.seed,0)&&s.seed<=4294967295&&
-    [s.max_per_class,s.max_per_region].every(n=>n===null||int(n));
+  if(!s.name.trim()||s.name.length>100)return '请填写项目表名，最多 100 个字符。';
+  if(!int(s.step))return '单像元采样步长须为正整数。';
+  if(!int(s.patch_size,3)||s.patch_size%2!==1)return '完整块边长须为 ≥ 3 的奇数。';
+  if(!int(s.n_clusters,2))return '每区域簇数 K 须为 ≥ 2 的整数。';
+  if(!int(s.radius)||!int(s.minimum_retained_pixels))return '腐蚀半径和至少保留像元数须为正整数。';
+  if(!int(s.seed,0)||s.seed>4294967295)return '请在完整块或聚类采样的更多参数中填写 0 到 4294967295 之间的整数种子。';
+  if(![s.max_per_class,s.max_per_region].every(n=>n===null||int(n)))return '完整块采样上限须为正整数，留空表示不限。';
+  return '';
 }
+export function validSpec(s:Spec){return !specError(s);}
 const modes=['像元级','样品级','聚类采样'];
 export function samplingMode(method:Spec['method']){
   return method==='region_cluster'?2:method.startsWith('region_')||method==='eroded_mean'?1:0;
@@ -128,8 +134,24 @@ export function samplingMode(method:Spec['method']){
 function title(s:Spec){
   if(s.method==='patch_mean')return s.patch_size+' × '+s.patch_size+' 无重叠均值';
   if(s.method==='stride')return '单像元 · 步长 '+s.step;
+  if(s.method==='eroded_mean')return '腐蚀后均值 · 半径 '+s.radius+' 像元';
   if(s.method==='region_cluster')return '每区域 '+s.n_clusters+' 簇 · '+(s.metric==='cosine'?'余弦':'欧氏')+' · '+(s.representative==='mean'?'均值':'中位数');
   return methods[s.method];
+}
+function optionSummary(s:Spec){
+  const items=[];
+  if(s.method==='patch_mean'){
+    if(s.max_per_region!=null)items.push('每区域 '+s.max_per_region+' 条');
+    if(s.max_per_class!=null)items.push('每类 '+s.max_per_class+' 条');
+  }
+  if(s.method==='region_cluster'){
+    if(s.metric==='euclidean')items.push('欧氏距离');
+    if(s.representative==='median')items.push('中位数');
+  }
+  if(s.method==='eroded_mean'&&s.minimum_retained_pixels>1)items.push('至少保留 '+s.minimum_retained_pixels+' 像元');
+  if(s.method!=='eroded_mean'&&s.seed!=null&&s.seed!==42)items.push('种子 '+s.seed);
+  if(s.finite_spectrum)items.push('跳过异常谱');
+  return items.join(' · ')||'使用默认值';
 }
 export async function saveSamplingTable(name:string,tableId:string,filename:string,
   choose=save,write=spectralTables.download){
@@ -147,6 +169,7 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
   const [saved,setSaved]=useState('');
   const mode=samplingMode(s.method);
   const dirty=JSON.stringify(s)!==JSON.stringify(card.spec);
+  const invalid=specError(s);
   const update=(change:Partial<Spec>)=>setSpec({...s,...change});
   const table_id=card.table_id;
   const review_token=card.review_token;
@@ -176,24 +199,32 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
         {mode===0&&<>
           <label>空间范围<select value={s.method} onChange={e=>update({method:e.target.value as Spec['method']})}>
             <option value="stride">1×1 单像元</option><option value="patch_mean">无重叠完整块</option></select></label>
-          {s.method==='stride'?field('step','采样步长（像元）'):<>{field('patch_size','奇数边长（像元）',3)}
-            {field('max_per_region','每区域上限（条）')}{field('max_per_class','每类上限（条）')}</>}
+          {s.method==='stride'?field('step','采样步长（像元）'):field('patch_size','奇数边长（像元）',3)}
         </>}
         {mode===1&&<><label>代表谱<select value={s.method} onChange={e=>update({method:e.target.value as Spec['method']})}>
           <option value="region_mean">均值</option><option value="region_median">中位数</option><option value="eroded_mean">腐蚀后均值</option></select></label>
-          {s.method==='eroded_mean'&&<>{field('radius','腐蚀半径（像元）')}{field('minimum_retained_pixels','至少保留像元')}</>}</>}
-        {mode===2&&<>{field('n_clusters','每区域簇数 K',2)}
-          <label>聚类距离<select value={s.metric} onChange={e=>update({metric:e.target.value as Spec['metric']})}>
-            <option value="cosine">余弦方向</option><option value="euclidean">欧氏距离</option></select></label>
-          <label>原始谱代表值<select value={s.representative} onChange={e=>update({representative:e.target.value as Spec['representative']})}>
-            <option value="mean">均值</option><option value="median">中位数</option></select></label></>}
-        {(s.method==='patch_mean'||mode===2)&&field('seed','随机种子（≥ 0 整数）',0)}
+          {s.method==='eroded_mean'&&field('radius','腐蚀半径（像元）')}</>}
+        {mode===2&&field('n_clusters','每区域簇数 K',2)}
       </div>
-      {['patch_mean','region_cluster','eroded_mean'].includes(s.method)&&<label title="过滤含 NaN 或 ±Inf 的无效像元或谱线，避免影响均值或聚类结果"><input type="checkbox" checked={s.finite_spectrum}
-        onChange={e=>update({finite_spectrum:e.target.checked})}/>跳过异常值光谱（NaN / 无穷大{s.method==='patch_mean'?'，块内含异常则整块跳过':''}）</label>}
-      <p>{title(s)} · 仅采集最终有效标注区域，按原图分组。</p>
-      {dirty?<><button className="draft-primary" disabled={!validSpec(s)} onClick={()=>void act({kind:'sampling_update',spec:s,review_token})}>应用修改并核对</button>
-        {!validSpec(s)&&<p role="alert">请检查表名和整数范围，块边长须为 ≥ 3 的奇数。</p>}</>:<>
+      {['patch_mean','region_cluster','eroded_mean'].includes(s.method)&&<details className="sample-options">
+        <summary>更多参数 <span>{optionSummary(s)}</span></summary>
+        <div className="sample-fields">
+          {s.method==='patch_mean'&&<>{field('max_per_region','每区域上限（条）')}{field('max_per_class','每类上限（条）')}</>}
+          {s.method==='eroded_mean'&&field('minimum_retained_pixels','至少保留像元')}
+          {mode===2&&<>
+            <label>聚类距离<select value={s.metric} onChange={e=>update({metric:e.target.value as Spec['metric']})}>
+              <option value="cosine">余弦方向</option><option value="euclidean">欧氏距离</option></select></label>
+            <label>原始谱代表值<select value={s.representative} onChange={e=>update({representative:e.target.value as Spec['representative']})}>
+              <option value="mean">均值</option><option value="median">中位数</option></select></label>
+          </>}
+          {s.method!=='eroded_mean'&&field('seed','随机种子（≥ 0 整数）',0)}
+        </div>
+        <label title="过滤含 NaN 或 ±Inf 的无效像元或谱线，避免影响均值或聚类结果"><input type="checkbox" checked={s.finite_spectrum}
+          onChange={e=>update({finite_spectrum:e.target.checked})}/>跳过异常值光谱（NaN / 无穷大{s.method==='patch_mean'?'，块内含异常则整块跳过':''}）</label>
+      </details>}
+      <p className="sample-summary">{title(s)} · 仅采集最终有效标注区域，按原图分组。</p>
+      {dirty?<><button className="draft-primary" disabled={!!invalid} onClick={()=>void act({kind:'sampling_update',spec:s,review_token})}>应用修改并核对</button>
+        {invalid&&<p role="alert">{invalid}</p>}</>:<>
         <label><input type="checkbox" checked={ordinary} onChange={e=>setOrdinary(e.target.checked)}/>确认按普通表保存，采集批次与实物关系未知</label>
         <button className="draft-primary" disabled={!ordinary} onClick={()=>void act({kind:'sampling_confirm',review_token,ordinary_without_complete_batches:true})}>确认执行采样</button>
       </>}
@@ -206,11 +237,15 @@ export default function SamplingCard({card,disabled,act,send,onHide,actError,onV
       {!!card.zero_removed&&<p>余弦聚类剔除 {card.zero_removed} 个零范数像元。</p>}
       <div className="work-actions">
         {card.status==='succeeded'&&onViewer&&<button type="button" onClick={()=>onViewer({kind:'spectral_table',tableId:table_id,name:card.spec.name})}>查看提取数据</button>}
-        <button onClick={()=>void download('readable.csv')}>下载通用 CSV（波长表头）</button>
-        <button onClick={()=>void download('data.npz')}>下载标准 NPZ</button>
-        <button disabled={disabled} onClick={()=>void send({kind:'csv_start_training',table_id})}>用此表新建训练方案</button>
-        <button disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
+        <button type="button" className="draft-primary" disabled={disabled} onClick={()=>void send({kind:'csv_start_training',table_id})}>用此表新建训练方案</button>
       </div>
+      <details className="sample-options"><summary>下载与体检</summary>
+        <div className="work-actions">
+          <button type="button" onClick={()=>void download('readable.csv')}>下载通用 CSV（波长表头）</button>
+          <button type="button" onClick={()=>void download('data.npz')}>下载标准 NPZ</button>
+          <button type="button" disabled={disabled} onClick={()=>void send({kind:'data_profile_run',source_kind:'project_csv',table_id})}>查看数据分布与类间差异</button>
+        </div>
+      </details>
     </>}
     {actError&&<p role="alert">{actError}</p>}
     {saved&&<p role="status">{saved}</p>}

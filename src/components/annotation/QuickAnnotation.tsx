@@ -41,7 +41,7 @@ function toggle(set:Set<string>, key:string) {
 
 export function oversizedImage(r:Picture) {
   const shape='dataset' in r ? r.dataset.shape : r.shape;
-  return !!shape && (Math.max(shape[0],shape[1])>4096 || shape[0]*shape[1]>1_000_000);
+  return !!shape && (Math.max(shape[0],shape[1])>4096 || shape[0]*shape[1]>1_500_000);
 }
 
 export function useCatalog(id:string, records:Picture[], active:boolean, version:string) {
@@ -50,7 +50,7 @@ export function useCatalog(id:string, records:Picture[], active:boolean, version
   const ids=records.filter(r=>!oversizedImage(r)).map(r=>r.id);
   const key=JSON.stringify([id,ids,version,retry]);
   useEffect(()=>{
-    if(!active) return;
+    if(!active) {setCatalog(undefined);return;}
     let current=true;
     async function scan() {
       const states:Record<string,QuickState>={};

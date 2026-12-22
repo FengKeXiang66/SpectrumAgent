@@ -27,6 +27,23 @@ test('sampling modes, explicit confirmation and published table actions',async t
   assert.match(view('patch_mean'),/每区域上限（条）.*每类上限（条）.*随机种子（≥ 0 整数）/);
   assert.ok(view('patch_mean').includes('跳过异常值光谱（NaN / 无穷大，块内含异常则整块跳过）'));
   assert.ok(view('region_cluster').includes('跳过异常值光谱（NaN / 无穷大）'));
+  for(const method of ['stride','region_mean','region_median']){
+    assert.doesNotMatch(view(method),/更多参数|随机种子|跳过异常值/);
+  }
+  const custom=(method,options)=>view(method,{spec:{...spec,method,...options}});
+  const summary=html=>html.match(/<details class="sample-options"><summary>(.*?)<\/summary>/s)?.[1];
+  const patch=custom('patch_mean',{max_per_region:20,max_per_class:100,seed:0,finite_spectrum:true});
+  assert.match(patch,/奇数边长.*<details class="sample-options">.*每区域上限.*<\/details>.*确认按普通表保存.*disabled="">确认执行采样/s);
+  assert.match(summary(patch),/每区域 20 条.*每类 100 条.*种子 0.*跳过异常谱/);
+  assert.match(summary(view('patch_mean')),/默认/);
+  const cluster=custom('region_cluster',{metric:'euclidean',representative:'median',seed:7,max_per_class:100});
+  assert.match(cluster,/每区域簇数 K.*<details.*聚类距离.*原始谱代表值.*随机种子/s);
+  assert.match(summary(cluster),/欧氏距离.*中位数.*种子 7/);
+  assert.doesNotMatch(summary(cluster),/每类/);
+  const eroded=custom('eroded_mean',{minimum_retained_pixels:10,finite_spectrum:true,seed:7});
+  assert.match(eroded,/腐蚀半径.*<details.*至少保留像元/s);
+  assert.match(summary(eroded),/至少保留 10 像元.*跳过异常谱/);
+  assert.doesNotMatch(summary(eroded),/种子/);
   for(const [file,path,message] of [['readable.csv','光谱-wavelengths.csv','已保存通用 CSV。'],['data.npz','光谱.npz','已保存标准 NPZ。']]){
     let written;
     const choose=async ({defaultPath})=>defaultPath;
@@ -74,6 +91,9 @@ test('sampling modes, explicit confirmation and published table actions',async t
   const result=view('region_cluster',{status:'succeeded',table_id:'table',shape:[8,200]});
   for(const label of ['8 条光谱 × 200 波段','下载通用 CSV（波长表头）','下载标准 NPZ','用此表新建训练方案','查看数据分布与类间差异'])assert.ok(result.includes(label));
   assert.doesNotMatch(result,/确认执行采样/);
+  const completedView=render(h(Card,{card:completed,disabled:false,onViewer:assert.fail,act:assert.fail,send:assert.fail}));
+  assert.match(completedView,/查看提取数据.*用此表新建训练方案.*<details[^>]*><summary>下载与体检<\/summary>.*下载通用 CSV.*下载标准 NPZ.*查看数据分布与类间差异.*<\/details>/s);
+  assert.doesNotMatch(completedView,/<details[^>]* open|确认执行采样|secret/);
   const {default:Tables}=await server.ssrLoadModule(root+'SpectralTablesPanel.tsx');
   const session={enabled:true,state:{entries:[]}};
   const tables=render(h(Tables,{session,onSampling:assert.fail}));

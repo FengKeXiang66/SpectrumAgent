@@ -67,7 +67,44 @@ def test_cache_switch_and_review(auto, monkeypatch):
     assert not files(s)
 
 
-def test_evidence_on_demand(auto):
+def test_previous_search_is_readable_but_not_selectable():
+    from spectrumagent.annotation.automatic import AutoStart, StoredAutoStart
+    from spectrumagent.annotation.contours import candidate_limit
+    data = request([str(uuid4())]).sam.model_dump() | {'points_per_side': 32}
+    assert StoredAutoStart.model_validate(data).points_per_side == 32
+    with pytest.raises(ValidationError):
+        AutoStart.model_validate(data)
+    assert [candidate_limit(n) for n in (8, 16, 24, 32)] == [128, 128, 512, 1024]
+
+
+def test_fine_search_has_distinct_contours_and_reuses_only_same_search(auto, monkeypatch):
+    s, app, _, cube, _, _ = auto
+    calls = []
+    monkeypatch.setattr(s, '_masks', lambda *args: calls.append(args[1].points_per_side) or masks())
+    prepare(app, cube)
+    prepare(app, cube, points_per_side=24)
+    prepare(app, cube, points_per_side=24, edge_trim_radius=0)
+    assert calls == [8, 24]
+    assert s.read(cube)['statistics']['density'] == 24
+    prepare(app, cube)
+    assert calls == [8, 24, 8]
+    assert not files(s)
+
+
+def test_fine_evaluation_accepts_sam_preview_progress(auto, monkeypatch):
+    from spectrumagent.annotation.evaluation import predict
+    s, _, _, cube, _, _ = auto
+    def search(cube, request, check, progress):
+        progress(8, '自动搜索物体', 576, 'preview')
+        return masks()
+    monkeypatch.setattr(s, '_masks', search)
+    _, stats, _ = predict(s, cube, request([cube], points_per_side=24).sam, None,
+                          {'methods': {}}, lambda: None)
+    assert stats['density'] == 24
+    assert not files(s)
+
+
+def test_evidence_on_demand(auto, monkeypatch):
     s, app, identity, cube, label, data = auto
     job = wait(s,cube,start(s,cube))
     first = job['candidates'][0]
@@ -84,6 +121,21 @@ def test_evidence_on_demand(auto):
         thumbs = client.post(path,json=dict(job_ref=job['job_ref'],mode='thumbnails',
             candidates=[first['candidate_ref']])).json()
         assert list(thumbs['images']) == [first['candidate_ref']]
+        reads = []
+        original = s.sam.superpixels.source_identity
+        def counted(key, **kwargs):
+            reads.append(key)
+            return original(key, **kwargs)
+        monkeypatch.setattr(s.sam.superpixels, 'source_identity', counted)
+        combined = client.post(path,json=dict(args,mode='overlay',candidates=[first['candidate_ref']]))
+        assert combined.is_success, combined.text
+        assert combined.json()['images'] == thumbs['images'] and len(reads) == 1
+        def no_thumbnail_budget(*args):
+            from spectrumagent.data import DataError
+            raise DataError('CACHE_MEMORY_BUDGET', '缩略图预算不足')
+        monkeypatch.setattr(s.sam, '_render', no_thumbnail_budget)
+        fallback = client.post(path,json=dict(args,mode='overlay',candidates=[first['candidate_ref']]))
+        assert fallback.json() == {**combined.json(), 'images': {}}
     assert not files(s)
 
 
@@ -101,6 +153,11 @@ def test_search_cap_and_filters(count):
     assert len(rows)==min(count,128)
     assert stats['at_limit'] == (count>=128)
     assert stats['unprocessed'] == max(0,count-128)
+    if count > 128:
+        fine = request([str(uuid4())], points_per_side=24).sam
+        rows, stats = filter_masks(items,np.ones((80,96),bool),fine,lambda:None)
+        assert len(rows) == count and not stats['at_limit'] and stats['unprocessed'] == 0
+        assert stats['density'] == 24
 
 
 def test_split_and_undo(auto):
@@ -320,7 +377,7 @@ def test_outside_archived_training_scale():
     assert rec['agreement']==1 and rec['outlier_fraction']==1 and not rec['label_id']
 
 
-@pytest.mark.parametrize('shape',[(1,4097,8),(1001,1000,8)])
+@pytest.mark.parametrize('shape',[(1,4097,8),(1501,1000,8)])
 def test_size_limit_is_explicit(auto, monkeypatch, shape):
     s,_,_,cube,_,_=auto
     from spectrumagent.annotation.automatic import AutoStart

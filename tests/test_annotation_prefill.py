@@ -31,6 +31,91 @@ def submit(s,ids,plan):
         revisions={r['cube_id']:r['revision'] for r in plan['items']}))['results']
 
 
+def test_batch_preview_skips_saved_source_without_granting_a_ticket(proposal, auto, monkeypatch):
+    s, ids, _, _ = proposal
+    first, second = ids
+    assert submit(s, [first], summary(s, [first]))[0]['saved']
+    batch = auto[1].state.annotation_preparation.read(first)['job_ref']
+    original = s.sam.superpixels.source_identity
+    def check_source(cube, **kwargs):
+        assert cube != first
+        return original(cube, **kwargs)
+    monkeypatch.setattr(s.sam.superpixels, 'source_identity', check_source)
+    result = save.summary(s, second, save.Selection(cube_ids=ids, include_suggestions=True, batch_ref=batch))
+    assert not result['operation']
+    assert result['items'][0]['issues'] == ['当前结果已保存']
+    assert not result['items'][1]['issues']
+    narrowed = save.summary(s, second, save.Selection(cube_ids=ids, include_suggestions=True,
+                            batch_ref=batch, narrow_to_ready=True))
+    assert narrowed['operation'] and [i['cube_id'] for i in narrowed['items']] == [second]
+    blocked = save.summary(s, first, save.Selection(cube_ids=ids, include_suggestions=True,
+                           batch_ref=batch, narrow_to_ready=True))
+    assert not blocked['operation'] and len(blocked['items']) == 2
+    subset = save.summary(s, second, save.Selection(cube_ids=[second], include_suggestions=True, batch_ref=batch))
+    assert subset['operation']
+    assert submit(s, [second], narrowed)[0]['saved']
+
+
+def test_expand_from_cached_masks_keeps_review_and_restores_folder_prefill(auto, tmp_path, monkeypatch):
+    from test_annotation_auto import wait
+    from test_annotation_preparation import request, wait as wait_batch
+    from spectrumagent.annotation.review import Decision, decide
+    from spectrumagent.data import DataError
+
+    s, app, _, _, pp, _ = auto
+    data = np.zeros((80, 96, 8), dtype=np.float32)
+    masks = []
+    for i in range(135):
+        y, x = divmod(i, 15)
+        mask = np.zeros(data.shape[:2], bool)
+        mask[2+y*7:8+y*7, 2+x*6:8+x*6] = True
+        data[mask] = .9
+        masks.append(dict(segmentation=mask, predicted_iou=.97, stability_score=.99))
+    ids = [add(s, tmp_path/'source', name+'/scene.hdr', data) for name in ('pp','pe')]
+    cube = ids[0]
+    receipt = authorize(s, scan(s, ids)['folder_scope'])
+    batch = app.state.annotation_preparation
+    config = request(ids, points_per_side=16)
+    config.folder_batch = receipt['batch_id']
+    monkeypatch.setattr(s, '_masks', lambda *_: masks)
+    result = wait_batch(batch, cube, batch.start(cube, config)['job_ref'])
+    first = s.read(cube)
+    assert first.get('expand_limit') == 512, result
+    assert len(first['candidates']) == 128 and first['statistics']['unprocessed'] == 7
+    assert not any(c.get('draft_label_id') for c in first['candidates'])
+    monkeypatch.setattr(s, '_masks', lambda *_: pytest.fail('unexpected SAM search'))
+    before = files(s)
+    stale = Decision(job_ref=first['job_ref'], revision=first['current_revision'], action='expand_limit')
+    act(s, cube, 'reject', 0, reason='非目标')
+    assert s.read(cube)['has_review_edits']
+    with pytest.raises(DataError):
+        decide(s, cube, stale)
+    queued = act(s, cube, 'expand_limit')
+    assert queued['job_ref'] == first['job_ref']
+    job = wait(s, cube, queued['job_ref'])
+    assert not job['error'] and job['reused_contours'], job.get('error')
+    assert job['statistics']['density'] == 16 and not job['statistics']['at_limit']
+    assert len(job['candidates']) == 135 and 'expand_limit' not in job
+    assert job['candidates'][0]['status'] == 'rejected'
+    assert job['candidates'][0]['candidate_ref'] == first['candidates'][0]['candidate_ref']
+    assert all(c.get('draft_label_id') == pp['id'] for c in job['candidates'][1:])
+    assert files(s) == before and s.read(ids[1])['statistics']['at_limit']
+    with pytest.raises(DataError):
+        act(s, cube, 'expand_limit')
+    s.sessions.undo(cube)
+    assert len(s.read(cube)['candidates']) == 135
+
+    # A lost cache must not implicitly launch a new search or discard the original job.
+    from backend.database import connect_database
+    with connect_database(s.paths.database) as db:
+        db.execute('DELETE FROM annotation_contour_cache WHERE cube_id=?', (ids[1],))
+    broken = s.read(ids[1])
+    assert 'expand_limit' not in broken and '重新分割' in broken['needs_refresh']
+    with pytest.raises(DataError):
+        act(s, ids[1], 'expand_limit')
+    assert s.read(ids[1])['candidates'] == broken['candidates']
+
+
 def test_overlay_cancel_and_confirm_all(proposal):
     s,ids,receipt,pp=proposal
     before=files(s)

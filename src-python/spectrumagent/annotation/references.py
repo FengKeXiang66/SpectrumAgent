@@ -1,7 +1,10 @@
 """Project references. A selection is frozen only by explicit user action."""
 from hashlib import sha256
 from collections import Counter
+from contextlib import ExitStack
+from pathlib import Path
 import json
+import os
 from typing import Annotated, Literal
 
 import numpy as np
@@ -398,7 +401,14 @@ def replace_usage(db, project, old, successor):
                (old['key'], project))
 
 
-def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False):
+def _file_stamp(dataset):
+    def stamp(path):
+        st = Path(path).stat()
+        return path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    return stamp(dataset.header_path), stamp(dataset.data_path)
+
+
+def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, browse=False):
     operation, source, parts = proof
     snap = snapshots.capture(service.sessions, cube)
     doc = snap.document
@@ -411,6 +421,17 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
             or digest(snap.parts) != parts or doc['cube_id'] != cube):
         fail('正式快照、保存回执与确认草稿不一致')
     ds, _ = service.registry.readable(cube)
+    # Only the read-only listing can reuse display rows. Configure, freeze,
+    # extraction and save never consume this cache.
+    cacheable = browse and not instances and not extract and os.environ.get('SPECTRUMAGENT_SOURCE_HASH_POLICY') != 'strict'
+    if cacheable:
+        slot = (projects.current(db), cube)
+        stamp = (_file_stamp(ds), proof, snap.generation, ds.name, declaration_stamp(ds),
+                 quality.selection(db, cube), digest(labels), digest([u for u in usage.values() if u['cube_id'] == cube]))
+        cached = service.catalog_previews.get(slot)
+        if cached and cached[0] == stamp:
+            snapshots.check(service.sessions, snap)
+            return [r.copy() for r in cached[1]], cached[2]
     if service.sam.superpixels.source_identity(cube, full=True)[0] != source:
         fail('确认后原始文件已改变')
     # Geometry evaluation does not require a calibrated wavelength axis.
@@ -490,10 +511,16 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
         fail()
     if instances:
         return result, groups, snap
+    if cacheable and len(result) <= 1000 and _file_stamp(ds) == stamp[0]:
+        with service.sessions._lock:
+            cache = service.catalog_previews
+            if len(cache) >= 32 and slot not in cache:
+                cache.pop(next(iter(cache)))
+            cache[slot] = stamp, [r.copy() for r in result], spec
     return result, spec
 
 
-def catalog(service, db, project, selected=None):
+def catalog(service, db, project, selected=None, *, browse=False):
     usage = permissions(db, project)
     labels = {key:(code, name, bg) for key,code,name,bg in db.execute(
         'SELECT id,code,name,is_background FROM label WHERE project_id=? AND deleted_at IS NULL',(project,))}
@@ -503,7 +530,7 @@ def catalog(service, db, project, selected=None):
     wanted = {usage[k]['cube_id'] for k in selected if k in usage} if selected else None
     for cube, op, source, parts in db.execute("""SELECT d.id,p.operation,p.source_hash,p.parts
         FROM dataset_registry d LEFT JOIN annotation_reference_proof p ON p.cube_id=d.id
-        WHERE d.project_id=? ORDER BY d.rowid""", (project,)):
+        WHERE d.project_id=? ORDER BY d.rowid""", (project,)).fetchall():
         if wanted is not None and cube not in wanted:
             continue
         try:
@@ -511,7 +538,7 @@ def catalog(service, db, project, selected=None):
                 fail('未确认保存、有未保存修改或核查尚未完成')
             if not op:
                 fail('旧记录缺少确认时的源文件凭据')
-            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected)
+            groups, spec = capture(service, db, cube, (op, source, parts), labels, usage, selected, browse=browse)
             rows.extend(groups)
             axes[cube] = spec
         except (DataError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
@@ -726,7 +753,13 @@ def target_state(db,cube):
 
 
 def request(service, cube, req):
-    with service.sessions._lock, snapshots.publication_lock(), connect_database(service.paths.database) as db:
+    with ExitStack() as stack:
+        # Browsing takes per-snapshot locks in capture/check, leaving the
+        # canvas available while hashing sources and evaluating regions.
+        if req.action != 'catalog':
+            stack.enter_context(service.sessions._lock)
+            stack.enter_context(snapshots.publication_lock())
+        db = stack.enter_context(connect_database(service.paths.database))
         if req.action in ('configure','freeze'):
             db.execute('BEGIN IMMEDIATE')
         projects.require(db,'cube',str(cube))
@@ -765,7 +798,7 @@ def request(service, cube, req):
                            (token, project, packed(data), now()))
             return dict(**extra, preview=token, params=data['params'], targets=data['targets'], skipped=data['skipped'],
                         examples=[{k:v for k,v in r.items() if k!='curve'} for r in data['examples']])
-        rows, skipped, _ = catalog(service,db,project)
+        rows, skipped, _ = catalog(service,db,project,browse=req.action == 'catalog')
         if req.action == 'configure':
             index = {r['key']:r for r in rows}
             usage = permissions(db, project)

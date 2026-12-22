@@ -7,6 +7,7 @@ import { orderedLabels } from './working.ts';
 import { DEFAULT_LUT } from './display/display.ts';
 import { Icon, Sheet } from './WorkbenchControls.tsx';
 import BatchPreparation from './BatchPreparation.tsx';
+import { oversizedImage } from './QuickAnnotation.tsx';
 import ProjectLabels from './ProjectLabels.tsx';
 import { preparationRunning, type PreparationJob } from './preparation-api.ts';
 import { createCardLoader, statuses, type CardLoader, type CardOverlay, type Status, type Summary } from './overview.ts';
@@ -25,10 +26,17 @@ type Props = {
 };
 type Card = {
   record: CatalogRecord; directory: string; folder: Summary['folder']; summary?: Summary;
-  status?: Status; error?: string;
+  status?: Status; error?: string; multipleLabels?: boolean;
 };
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-const ungrouped = '混合/未分组';
+function groupKey(card: Card) {
+  if (card.folder) return card.folder.id;
+  if (oversizedImage(card.record)) return 'oversized';
+  return card.multipleLabels || card.summary?.mixed ? 'mixed' : 'unlinked';
+}
+const groupTitles: Record<string,string> = {
+  oversized: '超出自动标注尺寸', mixed: '混合目录', unlinked: '未关联目录类别',
+};
 const png = 'data:image/png;base64,';
 
 const Picture = memo(function Picture({ card, loader, disabled, open }: {
@@ -68,7 +76,7 @@ const Picture = memo(function Picture({ card, loader, disabled, open }: {
         {status === 'pending' && (pending ? ' '+pending : ' · 整图')}</span>
     </span>
     <strong>{record.display_name}</strong>
-    <span className="ao-location">{directory} · {folder?.name ?? (summary?.mixed ? '混合目录' : '未分组')}</span>
+    <span className="ao-location">{directory} · {folder?.name ?? groupTitles[groupKey(card)]}</span>
     <span className="ao-counts">
       {current?.legend.map(item => <span key={item.color+item.name}>
         <i style={{backgroundColor:item.color}}/>{item.name} × {item.count}
@@ -187,17 +195,20 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
       items.push({record, directory, folder, summary, status:state, error:issue});
     }
     for (const item of items) {
-      if ((directories.get(item.directory)?.size ?? 0) > 1) item.folder = null;
+      if ((directories.get(item.directory)?.size ?? 0) > 1) {
+        item.folder = null;
+        item.multipleLabels = true;
+      }
       item.directory = item.directory.split('/').pop() || '根目录';
     }
     return items;
   }, [records, rows, job, running, scope, mountGrid]);
   const categories = useMemo(() => new Map(cards.map(card =>
-    [card.folder?.id ?? 'mixed', card.folder?.name ?? ungrouped])), [cards]);
+    [groupKey(card), card.folder?.name ?? groupTitles[groupKey(card)]])), [cards]);
   const unavailable = useMemo(() => records.filter(record => !record.available).length, [records]);
   const matches = useMemo(() => {
     const result = cards.filter(card => (!status || card.status === status) &&
-      (!category || (card.folder?.id ?? 'mixed') === category) &&
+      (!category || groupKey(card) === category) &&
       (!query || [card.record.display_name, card.directory, card.folder?.name].join(' ').toLocaleLowerCase().includes(query)));
     if (sort === 'name') result.sort((a,b) => collator.compare(a.record.display_name,b.record.display_name));
     if (sort === 'pending') result.sort((a,b) => (b.summary?.pending ?? 0) - (a.summary?.pending ?? 0));
@@ -207,7 +218,7 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
   const grid = useMemo(() => {
     const groups = new Map<string, Card[]>();
     for (const card of matches) {
-      const key = flat ? 'all' : card.folder?.id ?? 'mixed';
+      const key = flat ? 'all' : groupKey(card);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(card);
     }
@@ -226,7 +237,9 @@ export default function AnnotationOverview({records, datasets, detail, disabled,
           <span>待核对 {count('pending')}</span><span>已保存 {count('saved')}</span>
           <span>未检出 {count('empty')}</span><span>失败 {count('failed')}</span>
         </button>}
-        {!folded && key === 'mixed' && <p>混合、多类或尚未关联的目录不指定类别。可在数据页核对目录关联。</p>}
+        {!folded && key === 'oversized' && <p>自动标注支持最长边 4096、最多 150 万像素。这些图片可手动标注。</p>}
+        {!folded && key === 'unlinked' && <p>尚未关联目录类别，可在数据页核对关联或对剩余图片开始自动标注。</p>}
+        {!folded && key === 'mixed' && <p>混合或多类目录不指定类别。可在数据页核对目录关联。</p>}
         {!folded && <div className="ao-grid">{items.map(card=>
           <Picture key={card.record.id} card={card} loader={loader} disabled={disabled} open={open}/>)}</div>}
       </section>;

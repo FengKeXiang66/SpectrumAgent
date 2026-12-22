@@ -49,10 +49,10 @@ def predict(auto, cube, search, library, basis, check):
             if joint_signature(db, search.model_id, search.class_mapping, adapter.metadata) != methods['archive']['signature']:
                 inputs.fail('归档或映射已变化，请重新预览')
     density = search.points_per_side
-    def progress(completed, phase, total):
+    def progress(completed, phase, total, preview=None):
         nonlocal density
         check()
-        if total >= 256:
+        if density == 8 and total >= 256:
             density = 16
     masks = auto._masks(cube, search, check, progress)
     candidates, stats = contours.filter_masks(masks, np.ones(shape, bool), search, check)

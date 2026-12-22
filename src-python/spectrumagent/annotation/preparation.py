@@ -15,8 +15,9 @@ from pydantic import Field
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
+from spectrumagent.display.falsecolor import select_feature_bands
 from spectrumagent.agent.authorization import source_baseline
-from .automatic import AutoStart
+from .automatic import AutoStart, StoredAutoStart
 from . import schemes
 from .draft import Input
 from .engines.sam import packed, unpacked
@@ -33,6 +34,7 @@ class PrepareStart(Input):
     cube_ids: Annotated[list[UUIDText], Field(min_length=1, max_length=1000)]
     method: Literal['superpixels', 'sam']
     sam: AutoStart | None = None
+    auto_bands: bool = False
     folder_batch: Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')] | None = None
     single_object: bool = False
     inner_dark: bool = False
@@ -120,8 +122,8 @@ class Preparation:
             raise DataError('INVALID_REQUEST', '准备范围不能包含重复图片')
         if (request.method == 'sam') != (request.sam is not None):
             raise DataError('INVALID_REQUEST', 'SAM 准备需要生成设置，超像素准备无需 SAM 设置')
-        for identifier in ids:
-            self.registry.get(identifier)  # All members must belong to the bound project.
+        if request.auto_bands and not request.sam:
+            raise DataError('INVALID_REQUEST', '仅 SAM 自动标注支持自动伪彩')
         if request.inner_dark and not request.single_object:
             raise DataError('INVALID_REQUEST', '亮环内暗区识别需要启用单目标目录赋类')
         if request.scheme is not None and (request.inner_dark or not request.sam or request.sam.resegment):
@@ -141,6 +143,13 @@ class Preparation:
             source = schemes.source_for(request.sam, folder=bool(request.folder_batch), combined=bool(request.mode))
             plan = (schemes.freeze(request.scheme, source) if request.scheme is not None else
                     schemes.preset(source) if request.inner_dark else schemes.template(source))
+        for identifier in ids:
+            dataset, _ = self.registry.get(identifier)  # All members must belong to the bound project.
+            if request.sam and not request.auto_bands and not schemes.uses_index(plan):
+                if max(request.sam.view.bands) >= dataset.shape[2]:
+                    raise DataError('INVALID_BANDS', f'{dataset.name} 只有 {dataset.shape[2]} 个波段，请切换自动伪彩或调整手动波段')
+        if not request.auto_bands:
+            body.pop('auto_bands')
         # Preserve idempotency of pre-scheme clients and receipts. Even implicit
         # defaults have their resolved snapshot on the preparation itself.
         if request.scheme is None:
@@ -317,6 +326,8 @@ class Preparation:
             extra.extend([batch['request'].get('inner_dark'), child.get('inner_dark')])
         if batch.get('scheme'):
             extra.extend([batch['scheme'], child.get('scheme'), row.get('scheme_input'), child.get('scheme_input')])
+        if batch['request'].get('auto_bands'):
+            extra.append('auto_bands')
         return digest([*extra, batch['project_id'], batch['request']['request_id'], batch['request']['sam'],
                        row['cube_id'], row['source_stamp'], row['source_hash'],
                        child['job_ref'], child.get('reference_attempt'), child['request'], child.get('model'),
@@ -399,10 +410,12 @@ class Preparation:
         return self._public(job)
 
     def _sam(self, row, configuration, project, reference, model_hash=None, retry_of=None, expected_joint=None,
-             folder_batch=None, mode=None, single_object=False, inner_dark=False, scheme=None):
+             folder_batch=None, mode=None, single_object=False, inner_dark=False, scheme=None, auto_bands=False):
         cube = row['cube_id']; auto = self.automatic
-        auto.check_size(cube)
+        dataset = auto.check_size(cube)
         request = AutoStart.model_validate(configuration)
+        if auto_bands and not schemes.uses_index(scheme):
+            request.view.bands = list(select_feature_bands(dataset, dataset.shape, dataset.wavelengths)[:3])
         if request.model_id and auto.archive.model_metadata(request.model_id)['sha256'] != model_hash:
             raise DataError('AUTO_MODEL_CHANGED', '模型与本次准备快照不一致，请核查后重新开始')
         with auto.sam._lease(cube), auto.sessions._lock, auto.lock:
@@ -445,7 +458,7 @@ class Preparation:
                         # Preserve a prior SAM search only for another SAM pass.
                         # Dark-region extraction uses the current trim and size settings.
                         if not spectral_change:
-                            request = AutoStart.model_validate(dict(previous['request'], reference_id=None, resegment=False,
+                            request = StoredAutoStart.model_validate(dict(previous['request'], reference_id=None, resegment=False,
                                                                     model_id=None, class_mapping={}))
             request.revision = auto.sessions._state(cube).revision
             child = auto.start(cube, request, enqueue=False, retry_empty=retry_empty,
@@ -522,7 +535,7 @@ class Preparation:
                                                    job['request'].get('folder_batch'), job['request'].get('mode'),
                                                    single_object=job['request'].get('single_object', False),
                                                    inner_dark=job['request'].get('inner_dark', False),
-                                                   scheme=job.get('scheme'))
+                                                   scheme=job.get('scheme'), auto_bands=job['request'].get('auto_bands', False))
                         else:
                             member = {'cube_id': row['cube_id'], 'content_hash': row['source_hash']}
                             result = self.batch._prepare_item(member, row['display_name'], retained=retained)

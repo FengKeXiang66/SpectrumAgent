@@ -14,8 +14,12 @@ type Props = {
 export default function SaveDialog({ id, note, intent, images, cancel, complete, inline, batchRef, disabled, includeSuggestions, initialIds, onSelection, onPublishing }: Props) {
   const batch = intent === 'batch';
   const dialog = useRef<HTMLDialogElement>(null), sending = useRef(false);
-  const [selected, setSelected] = useState(() => initialIds ?? (inline ? images.map(i=>i.id) : batch ? [] as string[] : [id]));
+  const [requested, setSelected] = useState(() => initialIds ?? (inline ? images.map(i=>i.id) : batch ? [] as string[] : [id]));
+  const defaultScope = useRef(inline && batch && !initialIds);
+  const [omitted, setOmitted] = useState(0);
   const select = (ids: string[]) => {
+    defaultScope.current = false;
+    setOmitted(0);
     setSummary(null);
     setSelected(ids);
     onSelection?.(ids);
@@ -33,23 +37,47 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
   const scope = JSON.stringify(images.map(i => i.id));
   useEffect(() => {
     let active = true;
+    const selected = requested;
     let issued: string | null = null;
     const revoke = () => {
       if (issued && !sending.current) void publication.cancel(id, issued).catch(() => {});
     };
     setSummary(null); setError('');
+    if (defaultScope.current) setOmitted(0);
     if (selected.length > 1000) setError('一次最多勾选 1000 张');
     else if (selected.some(key => !images.some(image => image.id === key))) setError('范围已变化，请关闭后重新选择');
-    else if (selected.length) void publication.summary(id, selected, note, inline || includeSuggestions, batchRef)
+    else if (selected.length) void publication.summary(id, selected, note, inline || includeSuggestions, batchRef, defaultScope.current)
       .then(value => {
         issued = value.operation;
-        if (active) setSummary(value);
-        else revoke();
+        if (!active) { revoke(); return; }
+        if (defaultScope.current && batchRef && issued && value.items.length < selected.length) {
+          const returned = new Set(value.items.map(row=>row.cube_id));
+          const subset = selected.filter(key=>returned.has(key));
+          if (!returned.has(id) || subset.length!==value.items.length ||
+              value.items.some((row,i)=>row.cube_id!==subset[i] || row.issues.length)) {
+            setError('保存范围已变化，请重新核对'); return;
+          }
+          setOmitted(selected.length - subset.length);
+        }
+        if (defaultScope.current && !value.operation && value.items.length === selected.length &&
+            value.items.every((row, i) => row.cube_id === selected[i])) {
+          const eligible = value.items.filter(row => !row.issues.length).map(row => row.cube_id);
+          if (eligible.includes(id) && eligible.length < selected.length) {
+            // Recheck the narrowed scope for its own ticket. Never submit on selection.
+            defaultScope.current = false;
+            setOmitted(selected.length - eligible.length);
+            setSelected(eligible);
+            return;
+          }
+        }
+        setSummary(value);
       })
       .catch(e => { if (active) setError(describeAnnotationError(e)); });
     return () => { active = false; revoke(); };
-  }, [id, note, selected, scope, inline, includeSuggestions, batchRef]);
+  }, [id, note, requested, scope, inline, includeSuggestions, batchRef]);
   const rows = summary?.items ?? [];
+  const selected = defaultScope.current && batchRef && summary?.operation && rows.length < requested.length
+    ? rows.map(row=>row.cube_id) : requested;
   const valid = rows.filter(row => !row.issues.length);
   const warnings = valid.filter(row=>row.spectral_warning).length;
   const overwrite = valid.filter(row => row.overwrite).length;
@@ -107,6 +135,7 @@ export default function SaveDialog({ id, note, intent, images, cancel, complete,
       {busy && batch && <p role="status">正在逐张保存并检查写入结果，请保持软件打开。</p>}
       {valid.length > 0 && <p>{[...totals].map(([name,n])=>name+' × '+n).join('　')}</p>}
       {warnings>0 && <p>{warnings} 张有光谱提醒，仍按目录保存。可在下方查看详情。</p>}
+      {omitted>0 && <p>已跳过 {omitted} 张已保存或暂不可保存的图片，可在下方调整范围。</p>}
       {ignored>0 && <p>另有 {ignored} 个候选区域未纳入，原因见保存详情。</p>}
       {overwrite > 0 && <p className="annotation-warning">将覆盖 {overwrite} 张已有标注</p>}
       {note && <p>保存备注 · {note}</p>}

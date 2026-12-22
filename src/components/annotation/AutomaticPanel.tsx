@@ -21,7 +21,8 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const [job, setJob] = useState<AutoJob | null>(null), [selected, setSelected] = useState('');
   const [labelId, setLabelId] = useState(''), [error, setError] = useState('');
   const [working, setWorking] = useState(false), [loading, setLoading] = useState(true);
-  const [radius, setRadius] = useState(1), [density, setDensity] = useState<8 | 16>(8);
+  const [radius, setRadius] = useState(1);
+  const [density, setDensity] = useState<8 | 16 | 24>(8);
   const [minimum, setMinimum] = useState(16), [poll, setPoll] = useState(0);
   const callbacks = useRef({ onPreview, onBusy, onApplied, onController, onState }); callbacks.current = { onPreview, onBusy, onApplied, onController, onState };
   const alive = useRef(true), operation = useRef(false);
@@ -38,15 +39,29 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const [guideError,setGuideError] = useState('');
   const [pictures,setPictures] = useState<{key:string;images:Record<string,string>} | null>(null);
   const [curves,setCurves] = useState<{key:string;data:Curves|null} | null>(null);
+  const [evidenceOpen,setEvidenceOpen] = useState(false);
   const compact = reviewOnly && !adjusting;
   const expected = job?.folder_check;
-  const pending = job?.candidates.filter(unresolved) ?? [];
+  const reviewRisk = (c:AutoCandidate) => c.folder?.conflict ? 'conflict' : c.risk ?? 'unknown';
+  const priority = (c:AutoCandidate) => {
+    if (c.angle_skipped) return 5;
+    if (c.draft_label_id) return 4;
+    if (c.status==='later') return 3;
+    if (c.status==='trim' || c.foreground==='suspect') return 0;
+    // 触及整图候选上限时，普通区域也会带上 miss，优先核对具体异常。
+    const kind = reviewRisk(c);
+    return kind==='normal' ? 2 : kind==='miss' || kind==='unknown' ? 1 : 0;
+  };
+  const pendingRegions = (candidates:AutoCandidate[]) => {
+    const items = candidates.filter(unresolved);
+    return reviewOnly ? items.sort((a,b)=>priority(a)-priority(b)) : items;
+  };
+  const pending = pendingRegions(job?.candidates ?? []);
   const painted = pending.filter(c=>!!c.draft_label_id);
   const skipped = pending.filter(c=>c.angle_skipped).length;
   const remaining = pending.length - painted.length - skipped;
   const accepted = job?.candidates.filter(c=>c.status==='accepted') ?? [];
-  const reviewRisk = (c:AutoCandidate) => c.folder?.conflict ? 'conflict' : c.risk ?? 'unknown';
-  const riskLabel = (c:AutoCandidate) => c.angle_skipped ? '超出光谱角上限' : c.draft_label_id ? (c.folder?.single_object?'目录已预填':expected?'已预填 · 待核查':'已自动标注') : c.folder?.token && !c.recommendation.label_id && reviewRisk(c)==='unknown'
+  const riskLabel = (c:AutoCandidate) => c.angle_skipped ? '超出光谱角上限' : c.draft_label_id ? (c.folder?.single_object?'目录已预填':expected?'已预填 · 待核查':'已预填') : c.folder?.token && !c.recommendation.label_id && reviewRisk(c)==='unknown'
     ? '请手动选择类别' : riskNames[reviewRisk(c)];
   const matches = (c:AutoCandidate) => (!risk || reviewRisk(c)===risk)
     && (!category || (c.folder?.token ? c.folder.label_id : c.recommendation.label_id ?? c.recommendation.ranking?.[0]?.label_id ?? 'none')===category);
@@ -55,6 +70,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const shown = filtered.slice(currentPage*8,currentPage*8+8);
   const candidate = !compact && !overview ? shown.find(c=>c.candidate_ref===selected) : undefined;
   const first = shown.find(c=>!c.draft_label_id && !c.angle_skipped) ?? shown.find(c=>c.draft_label_id) ?? shown[0];
+  const selectingFirst = reviewOnly && !compact && !overview && !candidate && !!first;
   const focus = overview || job?.needs_refresh ? undefined :
     candidate ?? first ?? (!pending.length ? accepted.find(c=>c.candidate_ref===selected) ?? accepted[0] : undefined);
   const suggested = shown.filter(c=>(expected ? !!c.folder?.token && c.draft_label_id===expected.label_id : !c.draft_label_id)
@@ -66,6 +82,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const guideKey = split && candidate ? [curveKey,axis,position].join(':') : '';
   const labelName = (value?:string|null) => labels.find(l=>l.id===value)?.name ?? (value?'标签待核对':'未指定');
   const stats = job?.statistics;
+  const searchLabel = stats?.density===32 ? '历史搜索' : `搜索 ${stats?.density} × ${stats?.density}`;
   const canFinalize = job?.status==='ready' && !job.needs_refresh && !stats?.at_limit &&
     !job.image_review && remaining===0 && painted.length+accepted.length>0;
   const simple = canFinalize && !!onState && (!expected || compact);
@@ -77,26 +94,20 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   const clearSelection = () => {setPage(0);setChosen([]);setSelected('');setOverview(false);};
   useEffect(()=>{setChosen([]); setSplit(false); setReason('');},[galleryKey]);
   useEffect(()=>{setSplit(false);setReason('');setPosition(50);},[curveKey]);
+  useEffect(()=>{if(!candidate)setEvidenceOpen(false);},[candidate]);
   useEffect(()=>{
-    if(compact || !reviewOnly || job?.status!=='ready' || !job.job_ref || !shown.length || !api.thumbnails)return;
-    let active=true;
-    void api.thumbnails(id,job.job_ref,shown.map(c=>c.candidate_ref)).then(value=>{
-      if(active)setPictures({key:galleryKey,images:value.images});
-    }).catch(()=>{if(active)setPictures({key:galleryKey,images:{}});});
-    return ()=>{active=false;};
-  },[api,galleryKey,job?.status,reviewOnly,compact]);
-  useEffect(()=>{
-    if(compact || !reviewOnly || job?.status!=='ready' || !job.job_ref || !candidate || !api.spectra)return;
+    if(!evidenceOpen || compact || !reviewOnly || job?.status!=='ready' || !job.job_ref || !candidate || !api.spectra)return;
+    if(curves?.key===curveKey && curves.data)return;
     let active=true;
     void api.spectra(id,job.job_ref,candidate.candidate_ref).then(data=>{
       if(active && (!data.reference_id || data.reference_id===job.reference_id) && data.candidate_ref===candidate.candidate_ref)setCurves({key:curveKey,data});
     }).catch(()=>{if(active)setCurves({key:curveKey,data:null});});
     return ()=>{active=false;};
-  },[api,curveKey,job?.status,reviewOnly,compact]);
+  },[api,curveKey,job?.status,reviewOnly,compact,evidenceOpen]);
   const model = models.find(m => m.id === modelId);
   useEffect(() => {
-    if (reviewOnly && !compact && !overview && !candidate && first) setSelected(first.candidate_ref);
-  }, [reviewOnly, job, candidate, galleryKey, overview, compact, first]);
+    if (selectingFirst && first) setSelected(first.candidate_ref);
+  }, [selectingFirst, first]);
 
   useEffect(() => {
     alive.current = true; setLoading(true);
@@ -106,7 +117,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
       if (stopped) return;
       const previous = initialView.current;
       if (adjusting && previous?.cube === id && previous.jobRef === current.job_ref && previous.focusRef) {
-        const index = current.candidates.filter(unresolved).findIndex(c=>c.candidate_ref===previous.focusRef);
+        const index = pendingRegions(current.candidates).findIndex(c=>c.candidate_ref===previous.focusRef);
         setPage(Math.max(0, Math.floor(index/8)));
         setSelected(previous.focusRef);
       }
@@ -123,7 +134,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
           })));
         }
         if ([0,1,2,3,5,10].includes(saved?.radius)) setRadius(saved.radius);
-        if ([8,16].includes(saved?.density)) setDensity(saved.density);
+        if ([8,16,24,32].includes(saved?.density)) setDensity(saved.density===32 ? 24 : saved.density);
         if ([4,16,64,256].includes(saved?.minimum)) setMinimum(saved.minimum);
       } catch { /* Preferences are optional; all mappings are revalidated by the backend. */ }
     }).catch(e => { if (!stopped) setError(describeAnnotationError(e)); })
@@ -143,7 +154,12 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
     if (refreshing || !running || !job?.job_ref) return;
     let stopped = false;
     const timer = setTimeout(() => {
-      void api.read(id, job.job_ref!).then(value => { if (!stopped) { setJob(value); setError(''); } })
+      void api.read(id, job.job_ref!).then(async value => {
+        if (stopped) return;
+        setJob(value); setError('');
+        if (value.status==='ready' && value.statistics?.expanded && !job.statistics?.expanded)
+          await callbacks.current.onApplied();
+      })
         .catch(e => { if (!stopped) setError(describeAnnotationError(e)); })
         .finally(() => { if (!stopped) setPoll(n => n + 1); });
     }, 1000);
@@ -153,14 +169,18 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
     let stopped = false;
     callbacks.current.onPreview(null);
     setGuideReady(''); setGuideError('');
-    if (refreshing || job?.needs_refresh || job?.status !== 'ready' || !job.job_ref) return;
-    void api.preview(id, job.job_ref, candidate?.candidate_ref, split && candidate ? {axis,position,revision:job.current_revision} : undefined).then(value => {
-      if (!stopped) { callbacks.current.onPreview(value); setGuideReady(guideKey); }
+    if (selectingFirst || refreshing || job?.needs_refresh || job?.status !== 'ready' || !job.job_ref) return;
+    const known = pictures?.key===key ? pictures.images : {};
+    const missing = !compact && !overview && reviewOnly ? shown.map(c=>c.candidate_ref).filter(ref=>!known[ref]) : [];
+    void api.preview(id, job.job_ref, candidate?.candidate_ref, split && candidate ? {axis,position,revision:job.current_revision} : undefined, missing).then(({images,...value}) => {
+      if (stopped) return;
+      if (images) setPictures({key,images:{...known,...images}});
+      callbacks.current.onPreview(value); setGuideReady(guideKey);
     }).catch(e => {
       if (!stopped) (guideKey ? setGuideError : setError)(describeAnnotationError(e));
     });
     return () => { stopped = true; };
-  }, [id, api, job, candidate?.candidate_ref, split,axis,position,refreshing]);
+  }, [id, api, job, candidate?.candidate_ref, selectingFirst,split,axis,position,refreshing,galleryKey,compact,overview,reviewOnly]);
   useEffect(() => { setLabelId(candidate?.recommendation.label_id ?? ''); }, [candidate?.candidate_ref,candidate?.recommendation.label_id,job?.reference_issue]);
 
   const perform = async (action: () => Promise<void>) => {
@@ -199,9 +219,8 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
       if (!alive.current) return;
       const next = await api.read(id, job.job_ref!);
       setReason(''); setChosen(ids => ids.filter(ref => ref !== target.candidate_ref));
-      const visible = next.candidates.filter(c=>unresolved(c) && matches(c)).slice(currentPage*8,currentPage*8+8);
-      setJob(next); setSelected((visible.find(c=>c.status==='pending' && !c.draft_label_id) ?? visible.find(c=>c.status==='pending') ??
-        visible.find(c=>c.candidate_ref!==selected))?.candidate_ref ?? '');
+      const visible = pendingRegions(next.candidates).filter(matches).slice(currentPage*8,currentPage*8+8);
+      setJob(next); setSelected(visible.find(c=>c.candidate_ref!==target.candidate_ref)?.candidate_ref ?? '');
       if(action==='split'){clearSelection();setRisk('');setCategory('');}
       await callbacks.current.onApplied();
     });
@@ -223,18 +242,31 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
   useEffect(() => { callbacks.current.onState?.({ cube:id, jobRef:job?.job_ref ?? undefined, revision:job?.current_revision,
       focusRef:focus?.candidate_ref, focusBounds:focus?.focus_bounds, overview,
       canFinalize:canFinalize && !refreshing, prefilled:painted.length, pending:pending.length-skipped, accepted:accepted.length,
-      selected: !!candidate, status: job?.status ?? 'empty', saved, checked: checked && job?.image_review?.status === 'checked',
-      noTarget: checked && job?.image_review?.status === 'no_target' }); }, [job, candidate, focus, overview, checked, saved, refreshing, canFinalize, id]);
+      selected: !!candidate, status: loading ? 'loading' : job?.status ?? 'empty', saved, checked: checked && job?.image_review?.status === 'checked',
+      noTarget: checked && job?.image_review?.status === 'no_target' }); }, [job, candidate, focus, overview, checked, saved, refreshing, canFinalize, id, loading]);
   const decide = (action: Decision, candidates = selectedRefs) => {
     if (!job?.job_ref || locked) return;
+    if (action==='expand_limit' && job.has_review_edits && !window.confirm(
+      '本图已有人工调整。将保留已核对的决定和手工标注，重新计算其余候选及类别建议。继续吗？')) return;
     if (action === 'discard' && !window.confirm('放弃本轮的核查和编辑？将恢复开始前的草稿，已保存文件保持不变。')) return;
     void perform(async () => {
       const current = await drafts.get(id);
       await api.decide(id, { ...(job.reference_id ? {reference_id:job.reference_id}:{}), job_ref: job.job_ref!, revision: job.current_revision ?? current.revision, action,
         ...(action === 'adopt' ? { candidates, ...(expected ? {folder_batch:expected.batch_id} : {}) } : {}) });
-      setChosen([]); setSelected(''); setJob(await api.read(id)); await callbacks.current.onApplied();
+      if (action==='expand_limit') { clearSelection(); setRisk(''); setCategory(''); }
+      else { setChosen([]); setSelected(''); }
+      setJob(await api.read(id)); await callbacks.current.onApplied();
     });
   };
+  const limitNotice = stats?.at_limit && job && <>
+    <p className="annotation-warning">已达 {job.candidates.length} 个候选上限，可能漏检。尚有 {stats.unprocessed} 个原始掩膜未处理，数量不代表漏检物体数。</p>
+    {job.expand_limit && <>
+      <p className="annotation-hint">复用本图轮廓，上限提高至 {job.expand_limit} 个。搜索密度不变，生成后仍需核对保存。</p>
+      <button type="button" className="annotation-primary" disabled={locked}
+        onClick={()=>decide('expand_limit')}>提高上限并重新生成</button>
+    </>}
+    {job.cache_notice && <p className="annotation-hint">轮廓缓存不可用，需在生成设置中重新分割本图。</p>}
+  </>;
   const rec = candidate?.recommendation;
   const activeLabel = labels.find(l=>l.id===rec?.label_id);
   if (reviewOnly && refreshing) return <div className="annotation-auto-review-status" aria-label="区域核查">
@@ -265,7 +297,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         {job.folder_issue && <p className="annotation-warning">{job.folder_issue}</p>}
       </>}
       {(simple || (compact && painted.length+accepted.length>0) || !!job.region_legend?.length) && <section className="aw-assigned">
-        <div className="aw-count"><strong>{expected ? `预填 ${painted.length} 个 · 已采纳 ${accepted.length} 个` : `本图已标注 ${painted.length+accepted.length} 个区域`}</strong>
+        <div className="aw-count"><strong>{saved ? '本图已保存' : `本图已预填 ${painted.length} 个 · 已确认 ${accepted.length} 个`}</strong>
           </div>
         <div className="aw-assigned-labels">{job.region_legend?.map(item=>
           <span key={item.name+item.color}><i style={{backgroundColor:item.color}}/>{item.name} × {item.count}</span>
@@ -273,13 +305,15 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
           const count = painted.filter(c=>c.draft_label_id===label.id).length + accepted.filter(c=>c.reviewed_label_id===label.id).length;
           return count ? <span key={label.id}><i style={{backgroundColor:label.color_hex}}/>{label.name} × {count}</span> : null;
         })}</div>
-        {compact && <small>{expected ? '点「调整标注」核对逐区光谱和类别' : (painted.some(c=>c.folder?.token) ? '按文件夹标注' : painted.length ? '按推荐标注' : '类别已指定')+' · 如需修改，点「调整标注」'}</small>}
+        {compact && !saved && <small>{expected ? '点「调整标注」核对逐区光谱和类别' : painted.length
+          ? (painted.some(c=>c.folder?.token) ? '按文件夹预填' : '按推荐预填')+'，无需逐个点标签。核对后确认保存即可用于训练。'
+          : '类别已指定 · 如需修改，点「调整标注」'}</small>}
       </section>}
       {skipped>0 && <p className="annotation-hint">{skipped} 个区域超过光谱角上限，保存时留空。{compact && '可在「调整标注」中手动指定类别。'}</p>}
       {compact && !simple && remaining>0 && <p className="annotation-warning" role="status">
         还有 {remaining} 个区域需要核对，点「调整标注」处理。
       </p>}
-      {!compact && !simple && <><div className="aw-count"><strong>{painted.length && !expected ? `已自动标注 ${painted.length} 个` : `已核查 ${job.candidates.length - pending.length} / ${job.candidates.length}`}</strong>
+      {!compact && !simple && <><div className="aw-count"><strong>{painted.length && !expected ? `已预填 ${painted.length} 个` : `已核查 ${job.candidates.length - pending.length} / ${job.candidates.length}`}</strong>
         {!overview && selectedRefs.length > 0
           ? <button disabled={locked} onClick={()=>decide('adopt')}>采纳所选 {selectedRefs.length} 项到草稿</button>
           : !overview && shown.length>1 && suggested.length===shown.length && !job.reference_issue
@@ -296,7 +330,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
           {rec.reference.nearest[1] && <>，其次为 {rec.reference.nearest[1].name}（{metric(rec.reference.nearest[1].angle)}°）</>}。
           {candidate?.angle_skipped ? <>超过 {rec.reference.params.max_angle}°，不标注。</> :
             candidate?.draft_label_id ? <>已预填 {labelName(candidate.draft_label_id)}，可修改。</> : '请手动核对类别。'}</p>}
-      {stats?.at_limit && <p className="annotation-warning">已达上限，可能漏检 · 仍有 {stats.unprocessed} 个原始掩膜未处理，数量不代表漏检物体数。</p>}
+      {limitNotice}
       {!compact && !!pending.length && <>
         <p className="annotation-hint">{overview ? '点击物体返回逐个核查。' : candidate?.draft_label_id ? '点下方标签改类，或选择非目标。' : '黄色斜纹为当前物体，点标签确认并继续。'}</p>
         {!simple && <details className="aw-filters">
@@ -321,7 +355,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         </div>
         {!overview && !!shown.length && <div className="l2-thumbs" aria-label="待核查缩略图">
           {shown.map(c=>{
-            const ref=c.candidate_ref, image=pictures?.key===galleryKey && pictures.images[ref];
+            const ref=c.candidate_ref, image=pictures?.key===key && pictures.images[ref];
             return <div key={ref} className="l2-thumb">
               <button disabled={locked} aria-pressed={ref===selected} onClick={()=>setSelected(ref)}>
                 {image?<img alt="" src={'data:image/png;base64,'+image}/>:<span>{c.pixel_count} px</span>}
@@ -339,7 +373,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
             {!expected && (rec.label_id || candidate.folder?.token || rec.reference || job.model || candidate.foreground==='suspect') &&
               <p>{candidate.angle_skipped?'留空':rec.label_id?'推荐 '+labelName(rec.label_id):candidate.folder?.token?'目录预填 '+candidate.folder.name:'待人工指定'} · {candidate.folder?.token && !rec.label_id
                 ? '来自图片所在文件夹，请核对轮廓和类别' : rec.reason}</p>}
-            <details><summary>查看判断依据</summary>
+            <details open={evidenceOpen} onToggle={e=>setEvidenceOpen(e.currentTarget.open)}><summary>查看判断依据</summary>
               {!rec.label_id && !rec.reference && !job.model && !candidate.folder?.token && candidate.foreground!=='suspect' && <p>{rec.reason}</p>}
               {candidate.segmentation_evidence ? <p>{job.scheme?.name} · 原始波段 {candidate.segmentation_evidence.indices.join('、')}
                 {' · '}{candidate.segmentation_evidence.automatic?'自动':'手动'}阈值 {Number(candidate.segmentation_evidence.threshold.toPrecision(6))}
@@ -430,7 +464,7 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         {job.reference_id && <p className={job.reference_issue?'annotation-warning':'annotation-hint'}>
           {job.standard?'外部标准库 '+job.standard.metadata.version:'项目参考谱'} · {job.reference_id.slice(0,8)} {job.reference_issue}</p>}
         {job.folder && <p className="annotation-hint">目录 {job.folder.directory} · {job.folder.name} · {job.folder.reason || (expected?'仅预填通过光谱核验的区域':'已按目录为可靠前景标注类别')}</p>}
-        {stats ? <details><summary>搜索 {stats.density} × {stats.density} · {stats.raw} 个原始掩膜 · {job.reused_contours?'复用轮廓':'分割统计'}</summary>
+        {stats ? <details><summary>{searchLabel} · {stats.raw} 个原始掩膜 · {job.reused_contours?'复用轮廓':'分割统计'}</summary>
           <p>过小 {stats.small} · 超大 {stats.large} · 边条 {stats.strip} · 重复 {stats.duplicate} · 被覆盖 {stats.covered} · 部分重叠 {stats.overlap}</p>
         </details> : <p>旧任务缺少完整原始轮廓与统计，更新推荐前请重新生成。</p>}
         {job.cache_notice && <p>{job.cache_notice}</p>}
@@ -462,8 +496,9 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
       <details><summary>生成设置</summary><div className="annotation-auto-controls">
         <label>去边宽度<select disabled={locked} value={radius} onChange={e => setRadius(Number(e.target.value))}>
           {[0, 1, 2, 3, 5, 10].map(n => <option key={n} value={n}>{n ? `${n} 像素` : '关闭'}</option>)}</select></label>
-        <label>搜索密度<select disabled={locked} value={density} onChange={e => setDensity(Number(e.target.value) as 8 | 16)}>
-          <option value={8}>快速 · 8×8</option><option value={16}>细致 · 16×16</option></select></label>
+        <label>搜索密度<select disabled={locked} value={density} onChange={e => setDensity(Number(e.target.value) as 8 | 16 | 24)}>
+          <option value={8}>快速 · 8×8</option><option value={16}>细致 · 16×16</option>
+          <option value={24}>精细 · 24×24</option></select></label>
         <label>最小有效区域<select disabled={locked} value={minimum} onChange={e => setMinimum(Number(e.target.value))}>
           {[4, 16, 64, 256].map(n => <option key={n} value={n}>{n} 像素</option>)}</select></label>
       </div></details></>}
@@ -479,8 +514,8 @@ export default function AutomaticPanel({ id, projectId, labels, view, disabled, 
         {job.standard?'外部标准库 '+job.standard.metadata.version:'项目参考谱'} · {job.reference_id.slice(0,8)} {job.reference_issue}</p>}
       <SkippedReferences rows={job.reference_skipped}/>
       {job.folder && <p className="annotation-hint">目录 {job.folder.directory} · {job.folder.name} · {job.folder.reason || '仅预填有效前景，仍需人工核查'}</p>}
-      {stats?.at_limit && <p className="annotation-warning">已达上限，可能漏检 · 仍有 {stats.unprocessed} 个原始掩膜未处理，数量不代表漏检物体数。</p>}
-      {stats ? <details><summary>搜索 {stats.density} × {stats.density} · {stats.raw} 个原始掩膜 · {job.reused_contours?'复用轮廓':'分割统计'}</summary>
+      {limitNotice}
+      {stats ? <details><summary>{searchLabel} · {stats.raw} 个原始掩膜 · {job.reused_contours?'复用轮廓':'分割统计'}</summary>
         <p>过小 {stats.small} · 超大 {stats.large} · 边条 {stats.strip} · 重复 {stats.duplicate} · 被覆盖 {stats.covered} · 部分重叠 {stats.overlap}</p>
       </details> : <p>旧任务缺少完整原始轮廓与统计，更新推荐前请重新生成。</p>}
       {job.cache_notice && <p>{job.cache_notice}</p>}

@@ -24,6 +24,7 @@ from .projection_io import project_config_path
 
 class Selection(Input):
     include_suggestions: StrictBool = False
+    narrow_to_ready: StrictBool = False
     batch_ref: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     cube_ids: Annotated[list[Annotated[str, Field(pattern=r'^[a-f0-9-]{36}$')]], Field(min_length=1, max_length=1000)]
     note: Annotated[str, Field(max_length=2000)] | None = None
@@ -295,7 +296,6 @@ def summary(service, anchor, request):
     for cube in ids:
         try:
             with service.sam._lease(cube), service.sessions._lock, publication_lock(), connect_database(service.paths.database) as db:
-                state = service.sessions._state(cube)
                 if expected is not None:
                     current = latest(db, cube)
                     member = expected.get(cube)
@@ -306,6 +306,13 @@ def summary(service, anchor, request):
                         if (not batch.get('mode') or not current.get('folder_check')
                                 or member.get('ready_binding') != Preparation._binding(batch, member, current)):
                             raise DataError('SAVE_CHANGED', '目录批次或光谱轮次已变化，请重新核对保存范围')
+                    # A saved member needs neither a ticket nor a rasterized working copy.
+                    if current.get('saved_revision') is not None and db.execute(
+                            'SELECT 1 FROM annotation_draft WHERE cube_id=? AND revision=?',
+                            (cube, current['saved_revision'])).fetchone():
+                        items.append(dict(cube_id=cube, filename=cube, issues=['当前结果已保存']))
+                        continue
+                state = service.sessions._state(cube)
                 proposal = None
                 if request.include_suggestions:
                     from . import prefill
@@ -321,6 +328,13 @@ def summary(service, anchor, request):
             signature = ''
         items.append(item)
         signatures.append((operation, cube, signature))
+    # Only the automatic initial preview may narrow. Issue one ticket for exactly
+    # the displayed subset, never for a manually selected or blocked anchor.
+    if request.narrow_to_ready and request.include_suggestions and request.batch_ref:
+        eligible = {item['cube_id'] for item in items if not item['issues']}
+        if str(anchor) in eligible:
+            items = [item for item in items if item['cube_id'] in eligible]
+            signatures = [entry for entry in signatures if entry[1] in eligible]
     if not any(item['issues'] for item in items):
         with connect_database(service.paths.database) as db:
             db.execute('INSERT INTO annotation_save_request VALUES (?,?,?,?)',

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { DEFAULT_LUT, validLut, type DisplayMode, type InspectionMode, type LutParameters } from './display.ts';
 import type { MeanSpectrum } from '../../datasets/types.ts';
 type Props = { bands: number; wavelengths: number[]; band: number; onBand(value: number): void; selectingBand?: boolean;
-  mode: DisplayMode; onMode(value: DisplayMode): void; rgb: [number, number, number]; onRgb(value: [number, number, number]): void;
+  mode: DisplayMode; onMode(value: DisplayMode): void; rgb?: [number, number, number]; onRgb(value: [number, number, number]): void;
   stretch: 'auto' | 'manual'; onStretch(value: 'auto' | 'manual'): void;
   lut: LutParameters; onLut(value: LutParameters): void;
   inspection: InspectionMode; onInspection(value: InspectionMode): void };
@@ -14,14 +14,14 @@ export default function DisplayToolbar({ bands, wavelengths, band, onBand, stret
     {selectingBand ? <small>单波段灰度 · 在右侧调整选区</small> : <>
     <label>模式<select value={mode} onChange={event => onMode(event.target.value as DisplayMode)}>
       <option value="single">单波段</option><option value="rgb" disabled={bands < 3}>手动伪彩</option>
-      <option value="auto" disabled={bands < 3}>自动伪彩</option>
+      <option value="auto" disabled={bands < 3}>自动伪彩 · R80% G50% B20%</option>
     </select></label>
     <label>画布操作<select value={inspection} onChange={event => onInspection(event.target.value as InspectionMode)}>
       <option value="edit">标注编辑</option><option value="point">单点取谱 · 只读</option>
       <option value="box">框选均值谱 · 只读</option>
     </select></label>
     {mode === 'single' && <label>单波段<select value={band} onChange={event => onBand(Number(event.target.value))}>{options}</select></label>}
-    {mode === 'rgb' && (['R', 'G', 'B'] as const).map((channel, i) => <label key={channel}>{channel}<select value={rgb[i]} onChange={event => {
+    {mode === 'rgb' && rgb && (['R', 'G', 'B'] as const).map((channel, i) => <label key={channel}>{channel}<select value={rgb[i]} onChange={event => {
       const next = [...rgb] as [number, number, number]; next[i] = Number(event.target.value); onRgb(next);
     }}>{options}</select></label>)}
     </>}

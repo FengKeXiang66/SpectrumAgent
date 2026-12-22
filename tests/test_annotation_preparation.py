@@ -38,6 +38,30 @@ def request(ids, method='sam', **configuration):
         sam=AutoStart(revision=0, view={'bands': [5,3,1]}, min_pixels=4, **configuration) if method == 'sam' else None)
 
 
+def test_per_image_auto_bands_and_manual_batch_bounds(auto, tmp_path):
+    automatic, app, _, cube, _, _ = auto
+    service = app.state.annotation_preparation
+    path = tmp_path/'source'/'short.hdr'
+    envi.save_image(str(path), np.ones((12,18,4), dtype=np.float32), ext='.dat')
+    short = str(app.state.dataset_registry.import_path(str(path)).datasets[0].id)
+    config = request([cube, short])
+    try:
+        with pytest.raises(DataError) as err:
+            service.start(cube, config)
+        assert err.value.code == 'INVALID_BANDS'
+        assert automatic._load(cube) is None
+        config.auto_bands = True
+        started = service.start(cube, config)
+        job = wait(service, cube, started['job_ref'])
+        assert job['ready_count'] == 2, job
+        assert automatic._load(cube)['request']['view']['bands'] == [6, 4, 1]
+        assert automatic._load(short)['request']['view']['bands'] == [3, 2, 1]
+        assert config.sam.view.bands == [5, 3, 1]
+        assert service.start(cube, config)['job_ref'] == job['job_ref']
+    finally:
+        service.executor.shutdown(wait=True)
+
+
 def test_zero_candidates_are_not_reported_ready_and_can_be_retried(auto,monkeypatch):
     automatic,app,_,cube,_,_=auto;service=app.state.annotation_preparation
     monkeypatch.setattr(automatic,'_masks',lambda *args:[])

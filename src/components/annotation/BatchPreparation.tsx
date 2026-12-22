@@ -16,9 +16,9 @@ import { describeAnnotationError, type Label, type SamView } from './types.ts';
 
 type Props = { id: string; records: (DatasetReference & {shape?:[number,number,number]})[]; projectId?: string; level: AnnotationLevel; compact?: boolean;
   version?: string; onStarting?(value:boolean):void; onFolderLabels?():Promise<void>; overview?: boolean;
-  view: SamView | null; labels: Label[]; disabled: boolean; blocked: boolean;
+  view: SamView | null; labels: Label[]; disabled: boolean; blocked: boolean; autoBands?: boolean;
   onJob(job: PreparationJob, started?: boolean): void; following?: boolean; previewCube?: string; onFollow?(): void; onNavigate(id: string, method: 'sam' | 'superpixels'): void };
-export default function BatchPreparation({ id, version, onStarting, onFolderLabels, records, projectId, level, compact, view, labels, disabled, blocked, onJob, onNavigate, onFollow, following, previewCube, overview }: Props) {
+export default function BatchPreparation({ id, version, onStarting, onFolderLabels, records, projectId, level, compact, view, labels, disabled, blocked, onJob, onNavigate, onFollow, following, previewCube, overview, autoBands = overview }: Props) {
   const [job, setJob] = useState<PreparationJob | null>(null), [chosenScope, setScope] = useState('');
   const [custom,setCustom] = useState(new Set([id]));
   const [attached,setAttached]=useState(false);
@@ -38,7 +38,8 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
   const configured = useRef(false);
   const [models, setModels] = useState<AutoModel[]>([]), [modelId, setModelId] = useState('');
   const [mapping, setMapping] = useState<Record<string, string>>({});
-  const [radius, setRadius] = useState(1), [density, setDensity] = useState<8 | 16>(8), [minimum, setMinimum] = useState(16);
+  const [radius, setRadius] = useState(1);
+  const [density, setDensity] = useState<8 | 16 | 24>(8), [minimum, setMinimum] = useState(16);
   const callbacks = useRef({ onJob, onNavigate }); callbacks.current = { onJob, onNavigate };
   const operation = useRef(false), mounted = useRef(true);
   const receiptVersion = useRef(0);
@@ -48,7 +49,10 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
   const method = level === 'L2' ? 'sam' : 'superpixels';
   const auto = level === 'L2';
   const labelKey = labels.map(label => label.id).join(',');
-  const {catalog,refresh} = useCatalog(id,records,auto && !!projectId && !running,
+  const hasReceipt=!!job?.job_ref;
+  const resultsVisible=hasReceipt && (running || following || showResults || level==='L0');
+  const settingsVisible = !loading && !running && !following && !resultsVisible && (!compact || expanded);
+  const {catalog,refresh} = useCatalog(id,records,auto && !!projectId && settingsVisible,
     JSON.stringify([projectId,labelKey,version,job?.job_ref,job?.status]));
   const samples = useSamples(catalog,auto && chosenSource==='folder_spectral');
   const suggested:Source = catalog?.folder ? 'folder' : samples.ready ? 'project' : 'direct';
@@ -74,14 +78,18 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
   const targetsOnly = selected.filter(r=>!skipped.has(r.id) && (!combined || !referenceImages.has(r.id)));
   const includedRows = targetsOnly.filter(r => !folderMode || catalog?.directories?.[r.id]);
   const included = includedRows.map(r => r.id);
+  const incompatible = auto && !plan && !autoBands && view && includedRows.find(r => {
+    const shape = 'dataset' in r ? r.dataset.shape : r.shape;
+    return shape && Math.max(...view.bands) >= shape[2];
+  });
   const overLimit = selected.length > 1000;
   const recordIds = new Set(records.map(row => row.id));
   // The retry endpoint always replays the original receipt, including any
   // failed targets now outside the overview's filtered scope.
   const retryOutsideScope = overview && job?.items.some(row => row.status !== 'ready' && !recordIds.has(row.cube_id));
-  const loadingCatalog = auto && !!projectId && !catalog && !running;
+  const loadingCatalog = auto && !!projectId && !catalog && settingsVisible;
   const locked = disabled || blocked || loading || working || running || loadingCatalog;
-  const folder = useFolderPlan(catalog,included,folderMode && !running,combined);
+  const folder = useFolderPlan(catalog,included,folderMode && settingsVisible,combined);
   const combinedIssue = !combined || !catalog || running ? '' :
     !samples.selected.length ? '请选择已确认保存的人工参考区域。' :
     samples.selected.length>256 || samples.selected.some(r=>!r.object_id.trim()) ? '请在「核对样本与实物编号」中补全编号或取消勾选，最多 256 条。' :
@@ -124,7 +132,7 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
           })));
         }
         if ([0,1,2,3,5,10].includes(saved?.radius)) setRadius(saved.radius);
-        if ([8,16].includes(saved?.density)) setDensity(saved.density);
+        if ([8,16,24,32].includes(saved?.density)) setDensity(saved.density===32 ? 24 : saved.density);
         if ([4,16,64,256].includes(saved?.minimum)) setMinimum(saved.minimum);
         if (projectId && saved) configured.current = true;
       } catch { /* Optional local preferences. */ }
@@ -169,6 +177,7 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
     if (combined && (resegment || combinedIssue || targets || modelId)) return;
     if ((plan && resegment) || (auto && editingScheme)) return;
     if (locked || missingArchive || level === 'L0' || overLimit || !included.length || (method === 'sam' && !view)) return;
+    if (incompatible && !resegment) return;
     if (resegment && (!included.includes(id) || !window.confirm(
       '重新分割当前图片将开启新一轮核查，原拒绝和拆分不会带入新一轮。已有草稿保留，可放弃新一轮返回。继续吗？'))) return;
     if (method === 'sam') {
@@ -199,6 +208,7 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
       }
       if(!resegment && inlineSamples && !reference_id) reference_id=await freezeSamples(id,samples,included,samEdges,angleLimit);
       const result = await preparation.start(id, { request_id: crypto.randomUUID(),
+        ...(auto && autoBands ? {auto_bands:true} : {}),
         ...(folder_batch && singleObject ? {single_object:true} : {}),
         ...(plan ? {scheme:plan} : {}),
         ...(combined ? {mode:'folder_spectral' as const} : {}),
@@ -210,10 +220,8 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
       return result;
     }, true);
   };
-  const hasReceipt=!!job?.job_ref;
-  const resultsVisible=hasReceipt && (running || following || showResults || level==='L0');
   const resultAlerts=job?.items.filter(r=>r.status!=='ready' || r.statistics?.subject?.bright_edge).length??0;
-  const canStart = !locked && !(auto && editingScheme) && !missingArchive && !overLimit && !!included.length && !combinedIssue &&
+  const canStart = !locked && !incompatible && !(auto && editingScheme) && !missingArchive && !overLimit && !!included.length && !combinedIssue &&
     (!auto || (!!view && !unmapped && (!folderMode || (!!folder.plan && !folder.error))));
   const setArchive = (value: string) => {
     setModelId(value);
@@ -323,23 +331,25 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
         : '自动保留主体，忽略背景和碎片。'}</small>}
       </div>
     </>}
+    {incompatible && <p role="alert" className="annotation-warning">手选波段超出「{incompatible.display_name || incompatible.id}」的范围，请改用自动伪彩或调整波段。</p>}
     {overLimit && <p className="annotation-warning">每批最多 1000 张，请缩小范围。</p>}
     {!!oversized.length && <details className="annotation-warning"><summary>超出自动标注尺寸限制，将跳过 {oversized.length} 张</summary>
       {oversized.map(r=><p key={r.id}>{r.display_name || ('dataset' in r ? r.dataset.name : r.id)}</p>)}</details>}
     {folderMode && !combined && selected.length>included.length && scope!=='remaining' && <p className="annotation-hint">仅处理可安全赋类的 {included.length} 张，已有标注和核查进度保留。</p>}
     {attached && !working && <p className="annotation-hint">目录关联已保存，可在数据页撤销。组合模式重试会复用仍有效的相同关联。</p>}
     <div className="aw-secondary">
-      {auto && <details><summary>高级设置 <span>去边 {radius} px · 最小 {minimum} px</span></summary>
+      {auto && <details><summary>高级设置 <span>{!plan && density===24 && '精细 · '}去边 {radius} px · 最小 {minimum} px</span></summary>
         <div className="annotation-auto-controls">
           <label>去边宽度<select value={radius} disabled={locked} onChange={e => setRadius(Number(e.target.value))}>
             {[0,1,2,3,5,10].map(n => <option key={n} value={n}>{n ? `${n} 像素` : '关闭'}</option>)}</select></label>
-          {!plan && <label>搜索密度<select value={density} disabled={locked} onChange={e => setDensity(Number(e.target.value) as 8 | 16)}>
-            <option value={8}>自动 · 未检出时细搜</option><option value={16}>细致搜索</option></select></label>}
+          {!plan && <label>搜索密度<select value={density} disabled={locked} onChange={e => setDensity(Number(e.target.value) as 8 | 16 | 24)}>
+            <option value={8}>自动 · 未检出时细搜</option><option value={16}>细致搜索 · 16×16</option>
+            <option value={24}>精细 · 24×24</option></select></label>}
           <label>最小区域<select value={minimum} disabled={locked} onChange={e => setMinimum(Number(e.target.value))}>
             {[4,16,64,256].map(n => <option key={n} value={n}>{n} 像素</option>)}</select></label>
         </div>
         {plan ? <p className="annotation-hint">光谱指数使用方案中的波段，不受画布拉伸影响。重新准备只更新未核查候选。</p> : <>
-          <p className="annotation-hint">{overview ? '使用首张图片的自动伪彩波段和拉伸设置。' : '沿用画布波段与拉伸设置。'}最长边 4096，最多 100 万像素。更换模型后可更新未核查的推荐。</p>
+          <p className="annotation-hint">{autoBands ? '逐图选择伪彩波段（R 80% / G 50% / B 20%）。' : '沿用画布波段与拉伸设置，可在「显示与取谱」里调整。'}最长边 4096，最多 150 万像素。更换模型后可更新未核查的推荐。</p>
           <p className="annotation-hint">重新分割会开启新一轮核查，不带入已有参考谱。</p>
           <button disabled={combined || locked || editingScheme || missingArchive || overLimit || !view || !included.includes(id) || !!unmapped}
             onClick={()=>start(true)}>重新分割本图</button>
@@ -392,7 +402,7 @@ export default function BatchPreparation({ id, version, onStarting, onFolderLabe
       ? <details className="ap-compact" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}>
           <summary>{auto?'批量标注设置与结果':'批量准备与评估'}{!expanded && !!resultAlerts && <span className="ap-alert-count">{resultAlerts} 需关注</span>}</summary>
           {tabs}
-          {!resultsVisible && settings}
+          {expanded && !resultsVisible && settings}
           {resultsVisible && results()}
         </details>
       : <>{tabs}{resultsVisible ? results() : !following && settings}</>}

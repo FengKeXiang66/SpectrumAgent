@@ -21,6 +21,33 @@ test('automatic IPC stays on fixed annotation operations, with explicit review r
   assert.deepEqual(clientModule.defaultClassMapping({classes:[{id:'1',label_id:'p'},{id:'2',label_id:null}]}),{'1':'p'});
 });
 
+test('raising the candidate cap only refreshes the selected job and asks before recomputing edited regions',async()=>{
+  const calls=[];
+  const job={job_ref:'j',current_revision:5,status:'ready',expand_limit:512,has_review_edits:true,
+    statistics:{at_limit:true,unprocessed:8,density:16},candidates:Array.from({length:128},(_,i)=>({
+      candidate_ref:'c'+i,status:'pending',risk:'miss',pixel_count:16,recommendation:{label_id:null}}))};
+  const api={read:async()=>structuredClone(job),preview:async()=>({}),decide:async(id,body)=>{
+    calls.push({id,body});delete job.expand_limit;job.statistics.at_limit=false;job.statistics.expanded=true;
+  }};
+  const ui=panel({id:'cube',labels:[],api,view:null,reviewOnly:true,adjusting:false,
+    onPreview:()=>{},onBusy:()=>{},onApplied:async()=>{}});
+  const previous=globalThis.window;
+  try {
+    await ui.flush();
+    assert.match(ui.text,/128 个候选上限.*512/);
+    const button=ui.button('提高上限并重新生成');
+    globalThis.window={confirm:()=>false};button.props.onClick();await ui.flush();
+    assert.equal(calls.length,0);
+    globalThis.window.confirm=()=>true;
+    button.props.onClick();button.props.onClick();await ui.flush();
+    assert.deepEqual(calls,[{id:'cube',body:{job_ref:'j',revision:5,action:'expand_limit'}}]);
+    assert.doesNotMatch(ui.text,/提高上限并重新生成/);
+  } finally {
+    if(previous===undefined)delete globalThis.window;else globalThis.window=previous;
+    ui.close();
+  }
+});
+
 test('adjustment resumes the selected object on a later page and ignores unrelated jobs',async()=>{
   const candidates=Array.from({length:10},(_,i)=>({candidate_ref:'c'+i,status:'pending',pixel_count:16,
     focus_bounds:[i,0,i+4,4],recommendation:{label_id:null}}));
@@ -38,26 +65,67 @@ test('adjustment resumes the selected object on a later page and ignores unrelat
   }
 });
 
+test('adjustment brings late risks to page one, keeps IDs and advances to the next issue',async()=>{
+  let state,controller;
+  const reviews=[],pages=[];
+  const candidates=Array.from({length:19},(_,i)=>({candidate_ref:'c'+i,status:'pending',pixel_count:20,
+    risk:'normal',draft_label_id:'pe',recommendation:{label_id:'pe'}}));
+  Object.assign(candidates[0],{draft_label_id:null,risk:'miss'});
+  Object.assign(candidates[8],{draft_label_id:null,angle_skipped:true,risk:'unknown'});
+  Object.assign(candidates[16],{draft_label_id:null,risk:'background'});
+  Object.assign(candidates[17],{draft_label_id:null,folder:{conflict:true}});
+  Object.assign(candidates[18],{draft_label_id:null,risk:'segmentation'});
+  const api={read:async()=>({status:'ready',job_ref:'j',candidates:structuredClone(candidates)}),
+    preview:async(_,__,___,guide,refs)=>{
+      if(refs.length)pages.push(refs);
+      return {images:Object.fromEntries(refs.map(r=>[r,'png']))};
+    },
+    pick:async()=>({candidate_ref:'c7'}),
+    review:async(_,body)=>{reviews.push(body);candidates.find(c=>c.candidate_ref===body.candidate_ref).status=body.action;}};
+  const ui=panel({id:'cube',labels:[{id:'pe',name:'PE'}],api,view:null,reviewOnly:true,adjusting:false,
+    onState:v=>state=v,onController:v=>controller=v,onPreview:()=>{},onBusy:()=>{},onApplied:async()=>{}});
+  try {
+    await ui.flush();ui.update({adjusting:true});await ui.flush();
+    assert.deepEqual(pages.at(-1),['c16','c17','c18','c0','c1','c2','c3','c4']);
+    assert.equal(state.focusRef,'c16');
+    assert.match(ui.text,/#17 .*#18 .*#19 .*#1 /);
+    ui.button('后一页').props.onClick();await ui.flush();
+    ui.button('前一页').props.onClick();await ui.flush();
+    assert.deepEqual(pages.map(page=>page.length),[8,8]);
+    ui.button('非目标').props.onClick();await ui.flush();
+    assert.equal(reviews[0].candidate_ref,'c16');
+    assert.equal(state.focusRef,'c17');
+    controller.pick([3,4]);await ui.flush();
+    assert.equal(state.focusRef,'c7');assert.match(ui.text,/2 \/ 3/);
+    ui.update({adjusting:false});await ui.flush();
+    ui.update({adjusting:true});await ui.flush();
+    assert.equal(state.focusRef,'c17');assert.match(ui.text,/1 \/ 3/);
+    assert.equal(reviews.length,1);
+  } finally {ui.close();}
+});
+
 test('one-click adoption only includes the current page and respects a manual subset',async()=>{
   const decisions=[];
   const current={status:'ready',current_revision:3,job_ref:'job',reference_id:'samples',
-    candidates:Array.from({length:10},(_,i)=>({candidate_ref:'c'+i,status:'pending',risk:i===9?'unknown':'normal',
-      batch_allowed:i!==9,pixel_count:20,recommendation:{reason:'样本',label_id:'pe'}}))};
+    candidates:Array.from({length:16},(_,i)=>({candidate_ref:'c'+i,status:'pending',risk:i===15?'unknown':'normal',
+      batch_allowed:i!==15,pixel_count:20,recommendation:{reason:'样本',label_id:'pe'}}))};
   const api={models:async()=>({items:[]}),read:async()=>structuredClone(current),
     preview:async()=>({png_base64:'png'}),decide:async(_,body)=>decisions.push(body)};
   const ui=panel({id:'cube',labels:[{id:'pe',name:'PE'}],view:null,disabled:false,
     blocked:false,reviewOnly:true,api,onPreview:()=>{},onBusy:()=>{},onApplied:async()=>{}});
   try{
     await ui.flush();
+    assert.doesNotMatch(ui.text,/采纳本页/);
+    ui.button('后一页').props.onClick();await ui.flush();
     ui.button('采纳本页 8 项到草稿').props.onClick();await ui.flush();
-    assert.deepEqual(decisions[0].candidates,current.candidates.slice(0,8).map(r=>r.candidate_ref));
+    assert.deepEqual(decisions[0].candidates,current.candidates.slice(7,15).map(r=>r.candidate_ref));
     assert.equal(decisions[0].reference_id,'samples');
-    ui.nodes.find(n=>n.props?.['aria-label']==='勾选区域 2').props.onChange({target:{checked:true}});
+    ui.nodes.find(n=>n.props?.['aria-label']==='勾选区域 9').props.onChange({target:{checked:true}});
     await ui.flush();
     assert.doesNotMatch(ui.text,/采纳本页/);
     ui.button('采纳所选 1 项到草稿').props.onClick();await ui.flush();
-    assert.deepEqual(decisions[1].candidates,['c1']);
-    ui.button('后一页').props.onClick();await ui.flush();
+    assert.deepEqual(decisions[1].candidates,['c8']);
+    ui.button('前一页').props.onClick();await ui.flush();
     assert.doesNotMatch(ui.text,/采纳本页/);
   }finally{ui.close();}
 });
@@ -83,7 +151,7 @@ function panel(props, revision=42, publication=null, folders=null){
     update(changes){Object.assign(props,changes);dirty=true;},
     async flush(){for(let n=0;n<30;n++){
       if(dirty){dirty=false;at=0;tree=component(props);
-        if(publication||folders)tree.props.ref.current={showModal(){},close(){}};
+        if((publication&&!props.inline)||folders)tree.props.ref.current={showModal(){},close(){}};
         while(pending.length)pending.shift()();}
       await new Promise(resolve=>setImmediate(resolve));if(!dirty)return;
     }throw Error('Component effects did not settle');},
@@ -163,6 +231,58 @@ test('production sidebar and number keys share the L2 confirmation handler',()=>
 });
 
 
+test('inline batch accepts one scoped ticket without a second preview or automatic save',async()=>{
+  const calls=[],saved=[];
+  const ui=panel({id:'A',intent:'batch',inline:true,batchRef:'job',images:['A','B'].map(id=>({id,name:id})),
+    note:'',complete:async()=>{}},0,{
+    summary:async(...args)=>{
+      calls.push(args);
+      return {operation:'one',items:[{cube_id:'A',revision:2,regions:37,classes:{PP:37},ignored:[],issues:[]}]};
+    },
+    cancel:async()=>{},
+    submit:async(_,value)=>{saved.push(value.items.map(r=>r.cube_id));return {results:[{cube_id:'A',saved:{export:{ok:true}}}]};}
+  });
+  try {
+    await ui.flush();
+    assert.deepEqual(calls,[['A',['A','B'],'',true,'job',true]]);
+    assert.match(ui.text,/已跳过 1 张/);
+    assert.deepEqual(saved,[]);
+    ui.button('确认保存 1 张').props.onClick({detail:1});await ui.flush();
+    assert.deepEqual(saved,[['A']]);
+  } finally {ui.close();}
+});
+
+test('inline batch narrows the initial selection and confirms only with a new ticket',async()=>{
+  const previews=[],submitted=[];
+  const api={
+    summary:async(_,ids)=>{
+      previews.push(ids);
+      return {operation:ids.length===1?'one':null,items:ids.map(cube_id=>({cube_id,revision:2,regions:37,
+        classes:{PP:37},ignored:[],issues:cube_id==='A'?[]:['当前结果已保存']}))};
+    },
+    cancel:async()=>{},
+    submit:async(_,summary)=>{submitted.push(summary.operation);return {results:[{cube_id:'A',saved:{export:{ok:true}}}]};}
+  };
+  const props={id:'A',intent:'batch',inline:true,images:['A','B','C'].map(id=>({id,name:id})),note:'',complete:async()=>{}};
+  const ui=panel(props,0,api);
+  try {
+    await ui.flush();
+    assert.deepEqual(previews,[['A','B','C'],['A']]);
+    assert.deepEqual(submitted,[]);
+    assert.match(ui.text,/已跳过 2 张/);
+    ui.button('确认保存 1 张').props.onClick({detail:1});await ui.flush();
+    assert.deepEqual(submitted,['one']);
+  } finally {ui.close();}
+  for(const extra of [{initialIds:['A','B']},{id:'B'}]){
+    const manual=panel({...props,...extra},0,api);
+    try {
+      await manual.flush();
+      assert.ok(manual.button('只选可保存的 1 张'));
+      assert.doesNotMatch(manual.text,/已跳过/);
+    } finally {manual.close();}
+  }
+});
+
 test('batch summary revokes stale scope, ignores keyboard clicks, retries only failures',async()=>{
   const revoked=[],submitted=[],completed=[],previews=[];
   const api={
@@ -225,6 +345,7 @@ test('reviewOnly binds evidence, recommendation and filtered batch to visible ca
   const api={models:async()=>({items:[]}),read:async()=>structuredClone(current),
     preview:async(_id,_job,candidate)=>({png_base64:candidate??'all'}),thumbnails:async()=>({images:{}}),
     spectra:async(_id,_job,ref)=>({candidate_ref:ref,mean:[1,2],surround:[2,1]}),
+    pick:async(_,__,point)=>({candidate_ref:'c'+point[0]}),
     decide:async(_,body)=>decisions.push(body),review:async(_,body)=>{
       reviews.push(body);current.candidates.find(c=>c.candidate_ref===body.candidate_ref).status='accepted';
     }};
@@ -233,6 +354,8 @@ test('reviewOnly binds evidence, recommendation and filtered batch to visible ca
     onApplied:async()=>{},onController:c=>controller=c});
   try{
     await ui.flush();
+    assert.equal(renders.at(-1),'c2');
+    controller.pick([0,0]);await ui.flush();
     assert.match(ui.text,/推荐 PE/);assert.match(ui.text,/备选 PP 2 票/);assert.match(ui.text,/不代表正确率/);
     assert.equal(ui.nodes.filter(n=>n.type==='input'&&n.props.type==='checkbox').length,2);
     ui.button('勾选本页正常推荐').props.onClick();await ui.flush();
@@ -242,9 +365,12 @@ test('reviewOnly binds evidence, recommendation and filtered batch to visible ca
     ui.button('采纳所选 1 项到草稿').props.onClick();await ui.flush();
     assert.deepEqual(decisions[0].candidates,['c1']);
     ui.nodes.find(n=>n.props?.['aria-label']==='按类别筛选').props.onChange({target:{value:''}});await ui.flush();
+    controller.pick([0,0]);await ui.flush();
     ui.button('接受推荐 · PE').props.onClick();await ui.flush();
     assert.equal(reviews[0].choice,'recommendation');assert.equal(reviews[0].label_id,'pe');
-    assert.equal(renders.at(-1),'c1');controller.accept('pe');await ui.flush();
+    assert.equal(renders.at(-1),'c2');
+    controller.pick([1,0]);await ui.flush();assert.equal(renders.at(-1),'c1');
+    controller.accept('pe');await ui.flush();
     assert.equal(reviews[1].choice,'manual');assert.equal(reviews[1].label_id,'pe');
     assert.match(ui.text,/疑似背景/);
   } finally {ui.close();}
@@ -271,14 +397,50 @@ test('late curve for an earlier candidate cannot displace the selected spectrum'
   const chart=()=>ui.nodes.find(n=>n.type?.name==='CurveChart').props.curves;
   try {
     await ui.flush();
+    ui.nodes.find(n=>n.type==='details' && n.props.open===false).props.onToggle({currentTarget:{open:true}});
+    await ui.flush();
     assert.equal(chart(),undefined);
     ui.nodes.find(n=>n.props?.['aria-label']==='按类别筛选').props.onChange({target:{value:'pp'}});
+    await ui.flush();
+    ui.nodes.find(n=>n.type==='details' && n.props.open===false).props.onToggle({currentTarget:{open:true}});
     await ui.flush();
     assert.equal(chart().candidate_ref,'pp');
     resolveFirst({candidate_ref:'pe',axis:[700,800],mean:[0,0],surround:[1,1]});
     await ui.flush();
     assert.equal(chart().candidate_ref,'pp');
     assert.match(ui.text,/推荐 PP/);
+  } finally {ui.close();}
+});
+
+test('adjusting defers spectra until evidence opens and reuses previews only for this revision',async()=>{
+  const current={status:'ready',current_revision:1,job_ref:'job',candidates:[{
+    candidate_ref:'a',status:'pending',risk:'normal',pixel_count:20,recommendation:{label_id:null}
+  }]};
+  let curves=0,thumbs=0;
+  const overlays=[];
+  const api={read:async()=>({...current}),preview:async(_,__,ref,guide,refs)=>{
+    overlays.push(ref);if(!refs.length)return {};
+    assert.deepEqual(refs,['a']);thumbs++;return {images:{a:'img'}};},
+    spectra:async()=>{curves++;return {candidate_ref:'a',axis:[700,800],mean:[1,2],surround:[3,4]};}};
+  const ui=panel({id:'cube',labels:[],view:null,reviewOnly:true,adjusting:true,
+    disabled:false,blocked:false,api,onPreview:()=>{},onBusy:()=>{},onApplied:async()=>{}});
+  const toggle=async open=>{
+    ui.nodes.find(n=>n.type==='details' && typeof n.props.open==='boolean').props.onToggle({currentTarget:{open}});
+    await ui.flush();
+  };
+  try {
+    await ui.flush();
+    assert.deepEqual(overlays,['a']);
+    assert.deepEqual([curves,thumbs],[0,1]);
+    await toggle(true);await toggle(false);await toggle(true);
+    assert.equal(curves,1);
+    ui.update({adjusting:false});await ui.flush();
+    ui.update({adjusting:true});await ui.flush();
+    assert.deepEqual([curves,thumbs],[1,1]);
+    current.current_revision++;
+    ui.update({api:{...api}});await ui.flush();
+    await toggle(true);
+    assert.deepEqual([curves,thumbs],[2,2]);
   } finally {ui.close();}
 });
 
@@ -357,7 +519,7 @@ test('compact automatic annotation needs only final save and keeps correction av
   try{
     await ui.flush();
     assert.ok(state.canFinalize);assert.equal(state.prefilled,1);assert.equal(state.accepted,0);
-    assert.match(ui.text,/本图已标注/);assert.match(ui.text,/PE/);
+    assert.match(ui.text,/本图已预填 1 个 · 已确认 0 个/);assert.match(ui.text,/无需逐个点标签/);assert.match(ui.text,/PE/);
     assert.doesNotMatch(ui.text,/目录待核查|接受目录预填|整图已核查|非目标|筛选与批量采纳|放弃本轮/);
     ui.update({adjusting:true});await ui.flush();
     assert.ok(ui.button('非目标'));
@@ -398,7 +560,7 @@ test('folder labels appear directly without a separate acceptance or a review wr
   try {
     await ui.flush();
     assert.equal(reviews.length,0);
-    assert.match(ui.text,/已自动标注/);
+    assert.match(ui.text,/已预填/);
     assert.match(ui.text,/来自图片所在文件夹/);
     assert.doesNotMatch(ui.text,/区域 1 · 16 px · 未知类别|无模型/);
     assert.doesNotMatch(ui.text,/采纳所选/);

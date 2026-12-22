@@ -82,7 +82,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const [base, setBase] = useState<Preview | null>(null), [segmentation, setSegmentation] = useState<Png | null>(null);
   const [segments, setSegments] = useState<SegmentsMap | null>(null);
   const [displayMode, setDisplayMode] = useState<DisplayMode>('auto');
-  const [displayRgb, setDisplayRgb] = useState<[number, number, number]>([0, 1, 2]);
+  const [displayRgb, setDisplayRgb] = useState<[number, number, number]>();
   const [displayBand, setDisplayBand] = useState(0);
   const [displayStretch, setDisplayStretch] = useState<'auto' | 'manual'>('auto');
   const [displayLut, setDisplayLut] = useState<LutParameters>({ ...DEFAULT_LUT });
@@ -127,6 +127,8 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const [renderedBand, setRenderedBand] = useState<Png | null>(null);
   const activeBand = selectingBand ? band.band : displayBand;
   const activeMode = selectingBand ? 'single' : displayMode;
+  // Keep the current preview and SAM view until the first manual channel edit.
+  const previewMode = activeMode === 'rgb' && !displayRgb ? 'auto' : activeMode;
   const [note, setNote] = useState('');
   const [intent, setIntent] = useState<Intent | null>(null);
   const [reviewEpoch, setReviewEpoch] = useState(0);
@@ -309,14 +311,14 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     setBase(null); setDisplayError(''); setRenderedBand(null);
     if (selectingBand && !bandConfiguration) return;
     let selection: ReturnType<typeof displayRequest>;
-    try { selection = displayRequest(activeMode, activeBand, displayRgb, displayStretch === 'manual' ? 'none' : 'auto', record.dataset.shape[2]); }
+    try { selection = displayRequest(previewMode, activeBand, displayRgb, displayStretch === 'manual' ? 'none' : 'auto', record.dataset.shape[2]); }
     catch (failure) { setDisplayError(describeAnnotationError(failure)); return; }
     const load = () => void datasets.preview(id, selection).then(png => { if (!cancelled) setBase(png); })
       .catch(failure => { if (!cancelled) setDisplayError(describeAnnotationError(failure)); });
     const timer = selectingBand ? window.setTimeout(load, 130) : undefined;
     if (!selectingBand) load();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [datasets, id, activeMode, displayRgb, activeBand, displayStretch, record.dataset.shape, selectingBand, bandConfiguration]);
+  }, [datasets, id, previewMode, displayRgb, activeBand, displayStretch, record.dataset.shape, selectingBand, bandConfiguration]);
   useEffect(() => {
     let cancelled = false;
     setSamView(null); setSamPrompt({ points: [], point_labels: [] }); setSamError('');
@@ -761,7 +763,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const saveBlocked = busy || !ready || !hasLabels || pendingSelection || awaitingReview || (inReview && !!autoState.noTarget);
   const saveHint = pendingSelection ? '请先确认选区' : awaitingReview ? '请先完成整图核查' : !hasLabels ? '请先标注区域' : '查看保存范围并确认';
   const stateText = pendingSelection ? '选区待确认' : inReview && autoState.noTarget ? '无目标' :
-    inlineReady ? '待确认保存' : preparationActive && autoState.canFinalize ? '本图已标注' : awaitingReview ? '待核查' : inReview && !autoState.saved ? '待保存' :
+    inlineReady ? '待确认保存' : inReview && autoState.saved ? '已保存' : preparationActive && autoState.canFinalize ? '本图待保存' : awaitingReview ? '待核查' : inReview && !autoState.saved ? '待保存' :
       badge.tone === 'present' ? '已有标注' : hasLabels && badge.label === '未标注' ? '草稿' : badge.label;
   const createLabels = async (create: (project: string) => Promise<string | undefined>) => {
     if (!working || busyRef.current) throw new Error('请等待当前操作完成');
@@ -866,7 +868,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
       {hasSaved && exportStale && <p>训练沿用已保存版本，当前草稿需确认保存后才会生效。</p>}
       <label>保存备注（可选）<textarea value={note} maxLength={2000} onChange={event => setNote(event.target.value)} /></label>
       <section className="annotation-card"><h3>本图统计</h3><dl className="annotation-statistics">
-        {level === 'L2' ? <><dt>已自动标注</dt><dd>{autoState.prefilled ?? 0}</dd><dt>待指定类别</dt><dd>{autoState.pending-(autoState.prefilled ?? 0)}</dd><dt>已确认区域</dt><dd>{autoState.accepted}</dd></> : <><dt>超像素数</dt><dd>{working?.superpixel_count ?? '—'}</dd></>}<dt>已确认</dt><dd>{stats ? `${stats.labeled_percent.toFixed(2)}%` : '—'}</dd>
+        {level === 'L2' ? <><dt>已预填</dt><dd>{autoState.prefilled ?? 0}</dd><dt>待指定类别</dt><dd>{autoState.pending-(autoState.prefilled ?? 0)}</dd><dt>已确认区域</dt><dd>{autoState.accepted}</dd></> : <><dt>超像素数</dt><dd>{working?.superpixel_count ?? '—'}</dd></>}<dt>已确认</dt><dd>{stats ? `${stats.labeled_percent.toFixed(2)}%` : '—'}</dd>
         <dt>不确定</dt><dd>{stats ? `${stats.uncertain_percent.toFixed(2)}%` : '—'}</dd><dt>留白</dt><dd>{stats ? `${stats.blank_percent.toFixed(2)}%` : '—'}</dd>
         {level === 'L1' && <><dt>待确认（并集）</dt><dd>{stats?.pending_pixels.toLocaleString() ?? '—'} px</dd></>}
       </dl>{stats && <div className="annotation-progress" role="progressbar" aria-label="已标注像素占比" aria-valuenow={Number(stats.labeled_percent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${Math.max(0, Math.min(100, stats.labeled_percent))}%` }} /></div>}
@@ -926,10 +928,10 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
           </>}
           <Popup title="显示与取谱" icon="adjust" label={!adjusting} className="aw-display" active={inspection!=='edit'}>
             <DisplayToolbar bands={record.dataset.shape[2]} wavelengths={record.dataset.wavelengths} band={activeBand} onBand={setDisplayBand}
-              selectingBand={selectingBand} mode={activeMode} onMode={setDisplayMode} rgb={displayRgb} onRgb={setDisplayRgb}
+              selectingBand={selectingBand} mode={activeMode} onMode={setDisplayMode} rgb={displayRgb ?? base?.bands} onRgb={setDisplayRgb}
               stretch={displayStretch} onStretch={setDisplayStretch} lut={displayLut} onLut={next => setDisplayLut(previous => changeLut(previous, next))}
               inspection={inspection} onInspection={setInspection} />
-            {base?.bands && <p>伪彩 {(['R', 'G', 'B'] as const).map((channel, i) => `${channel}${base.wavelengths?.[i] === undefined ? `#${base.bands![i]}` : `${base.wavelengths[i]} nm`}`).join(' / ')}{base.fallback ? '（自动退化）' : ''}</p>}
+            {base?.bands && <p>伪彩 {(['R', 'G', 'B'] as const).map((channel, i) => `${channel}${base.wavelengths?.[i] === undefined ? `#${base.bands![i]}` : `${base.wavelengths[i]} nm`}`).join(' / ')}{base.fallback ? '（按波段序号选取）' : ''}</p>}
           </Popup>
         </div>
         <div className="aw-notices">
@@ -1053,14 +1055,14 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
           </>}
         </div>
         <div className="aw-prepare-slot" hidden={!automatic && (!assisted || tab==='sam') && !preparationActive}>
-          {metadataCube === id && <BatchPreparation id={id} records={navigationRecords}
+          {metadataCube === id && <BatchPreparation id={id} records={navigationRecords} autoBands={previewMode === 'auto'}
             onStarting={setStarting} version={`${reviewEpoch}:${draftRevision}:${autoState.saved}`}
             onFolderLabels={async ()=>{
               if (!working) return;
               onFolderChange?.();
               const tree=await api.labels(working.project_id);
               if (alive.current) { setSchemas(tree); setReviewEpoch(n=>n+1); }
-            }} projectId={working?.project_id} level={level} compact={inReview || !automatic} view={samConfig}
+            }} projectId={working?.project_id} level={level} compact={inReview || !automatic || autoState.cube!==id || autoState.status==='loading'} view={samConfig}
             labels={labels} disabled={busy || !ready} blocked={pendingSelection}
             following={!!live}
             previewCube={stage?.phase === 'search' ? mainImage?.cube_id : undefined}

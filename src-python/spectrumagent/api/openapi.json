@@ -14151,7 +14151,8 @@
             "type": "integer",
             "enum": [
               8,
-              16
+              16,
+              24
             ],
             "title": "Points Per Side",
             "default": 8
@@ -16730,7 +16731,8 @@
               "adopt",
               "checked",
               "no_target",
-              "discard"
+              "discard",
+              "expand_limit"
             ],
             "title": "Action"
           },
@@ -21380,6 +21382,11 @@
               }
             ]
           },
+          "auto_bands": {
+            "type": "boolean",
+            "title": "Auto Bands",
+            "default": false
+          },
           "folder_batch": {
             "anyOf": [
               {
@@ -23893,6 +23900,11 @@
           "include_suggestions": {
             "type": "boolean",
             "title": "Include Suggestions",
+            "default": false
+          },
+          "narrow_to_ready": {
+            "type": "boolean",
+            "title": "Narrow To Ready",
             "default": false
           },
           "batch_ref": {

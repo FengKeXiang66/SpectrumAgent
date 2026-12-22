@@ -403,6 +403,11 @@
 .sampling-card header > * { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .sampling-card header span, .sample-modes small { font-size: 12px; color: #536776; }
 .sampling-card fieldset { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.sampling-card .sample-options { min-width: 0; padding: 8px 10px; background: #f5f8fa; border-radius: 8px; font-size: 13px; }
+.sampling-card .sample-options summary { cursor: pointer; color: #0a5670; font-weight: 600; overflow-wrap: anywhere; }
+.sampling-card .sample-options summary span { margin-left: 6px; color: #536776; font-size: 12px; font-weight: 400; }
+.sampling-card .sample-options .sample-fields { margin: 10px 0; }
+.sampling-card .sample-summary { margin: 0; font-size: 12px; color: #536776; }
 .sample-modes button { flex: 1 1 108px; display: grid; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid #d6dfe6; background: white; }
 .sample-modes button[aria-pressed=true] { color: #075975; border-color: #3579a5; background: #eaf5fc; font-weight: 600; }
 .sample-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(155px,100%),1fr)); gap: 10px; }

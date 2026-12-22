@@ -14,6 +14,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
 from . import contours, review, schemes
+from .automatic import MAX_AUTO_PIXELS
 from .band_recommendation import sample_rows
 from .band_selection import reading_limits
 from .raster import decode_rle, rasterize
@@ -226,8 +227,8 @@ def preview(sessions, identifier, request):
             try:
                 ds, _ = registry.readable(cube, raw=False, db=db)
                 size = ds.shape[0] * ds.shape[1]
-                if size > 1_000_000 or max(ds.shape[:2]) > 4096:
-                    _fail('方案预览仅支持最长边 4096、最多 100 万像素')
+                if size > MAX_AUTO_PIXELS or max(ds.shape[:2]) > 4096:
+                    _fail('方案预览仅支持最长边 4096、最多 150 万像素')
                 source = None
                 if action != 'check':
                     source, stamp = sam.superpixels.source_identity(cube, full=True)

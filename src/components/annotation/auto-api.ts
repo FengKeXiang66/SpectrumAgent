@@ -44,7 +44,7 @@ export type ReferenceMatch = {params:ReferenceParams; count:number; supported?:n
 export type Curves = { median?:number[]; reference_id?:string; references?:{name:string;values:number[]}[]; candidate_ref:string; axis:number[]; unit:string; counts:number[];
   mean:number[] | null; surround:number[] | null };
 export type SearchStats = {density:number;raw:number;small:number;large:number;strip:number;
-  duplicate:number;covered:number;overlap:number;at_limit:boolean;unprocessed:number;background_removed?:number;
+  duplicate:number;covered:number;overlap:number;at_limit:boolean;unprocessed:number;background_removed?:number;expanded?:boolean;
   skipped_masks?:number;subject_missing?:boolean;subject?:{index:number;enclosed:boolean;inner_dark?:boolean;index_mask?:boolean;bright_edge?:boolean}};
 export type FolderHint = {directory:string; name:string; label_id:string; batch_id:string;
   reason:string; token?:string; conflict?:boolean; single_object?:boolean; spectral_warning?:string};
@@ -60,11 +60,12 @@ export type AutoJob = { standard?:StandardSource; reference_id?:string; referenc
   scheme?:import('./scheme-api.ts').Scheme;
   region_legend?:{name:string;color:string;count:number}[];
   needs_refresh?:string; statistics?:SearchStats; reused_contours?:boolean; cache_notice?:string;
+  expand_limit?:number; has_review_edits?:boolean;
   current_revision?: number; image_review?: { status: 'checked' | 'no_target'; revision: number }; saved_revision?: number;
   candidates: AutoCandidate[]; covered_count?: number; phase?: string; completed?: number; total?: number; model?: { name: string } | null;
   error?: { code: string; detail: string } | null };
 export type AutoStart = { reference_id?:string;  revision: number; view: SamView; model_id: string | null; class_mapping: Record<string, string>;
-  edge_trim_radius: number; points_per_side: 8 | 16; min_pixels: number; resegment?:boolean };
+  edge_trim_radius: number; points_per_side: 8 | 16 | 24; min_pixels: number; resegment?:boolean };
 export type AutoRequest =
   | { op:'auto_standards'; id:string; body:StandardRequest }
   | { op: 'auto_references'; id:string; body:ReferenceRequest }
@@ -77,7 +78,7 @@ export type AutoRequest =
   | { op: 'auto_review'; id: string; body: { job_ref: string; candidate_ref: string; revision: number;
       action: ReviewAction; reference_id?:string; choice?:'manual'|'recommendation'|'folder'; folder_token?:string; axis?:'x'|'y'; position?:number; label_id?: string; reason?: string } }
   | { op: 'auto_decide'; id: string; body: { job_ref: string; revision: number; action: Decision; reference_id?:string; folder_batch?:string; candidates?: string[] } };
-export type Decision = 'adopt' | 'checked' | 'no_target' | 'discard';
+export type Decision = 'adopt' | 'checked' | 'no_target' | 'discard' | 'expand_limit';
 export type ReviewAction = 'split' | 'accept' | 'reject' | 'trim' | 'later' | 'exclude' | 'non_target';
 export const unresolved = (c: AutoCandidate) => ['pending', 'trim', 'later'].includes(c.status);
 export function autoClient(send: <T>(command: string, args: { request: AutoRequest }) => Promise<T> = invoke) {
@@ -97,8 +98,8 @@ export function autoClient(send: <T>(command: string, args: { request: AutoReque
       body:{job_ref,candidate_ref,mode:'spectra'}}),
     thumbnails: (id:string,job_ref:string,candidates:string[]) => forward<{images:Record<string,string>}>({
       op:'auto_preview',id,body:{job_ref,candidates,mode:'thumbnails'}}),
-    preview: (id: string, job_ref: string, candidate_ref?: string, guide?:{axis:'x'|'y';position:number;revision?:number}) => forward<ReviewPreview>({ op: 'auto_preview', id,
-      body: { job_ref, ...guide, ...(candidate_ref ? { candidate_ref } : {}) } }),
+    preview: (id: string, job_ref: string, candidate_ref?: string, guide?:{axis:'x'|'y';position:number;revision?:number}, candidates?:string[]) => forward<ReviewPreview & {images?:Record<string,string>}>({ op: 'auto_preview', id,
+      body: { job_ref, ...guide, ...(candidate_ref ? { candidate_ref } : {}), ...(candidates?.length ? {candidates} : {}) } }),
     decide: (id: string, body: Extract<AutoRequest, { op: 'auto_decide' }>['body']) => forward({ op: 'auto_decide', id, body }),
     review: (id: string, body: Extract<AutoRequest, { op: 'auto_review' }>['body']) => forward({ op: 'auto_review', id, body }),
   };

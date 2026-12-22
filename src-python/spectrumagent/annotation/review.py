@@ -9,7 +9,7 @@ from pydantic import Field
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
-from .automatic import AutoReview, AutoStart, UNRESOLVED, provenance
+from .automatic import AutoReview, StoredAutoStart, UNRESOLVED, provenance
 from . import contours, folders
 from .review_overlay import split_parts
 from .draft import Input, conflict, remap_document
@@ -25,7 +25,7 @@ class Decision(Input):
     reference_id: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     job_ref: str
     revision: Annotated[int, Field(ge=0)]
-    action: Literal['adopt', 'checked', 'no_target', 'discard']
+    action: Literal['adopt', 'checked', 'no_target', 'discard', 'expand_limit']
     candidates: Annotated[list[str], Field(max_length=128)] = Field(default_factory=list)
 
 
@@ -124,10 +124,11 @@ def reconcile(db, cube, job, document, shape):
         return
     try:
         raw = contours.load_bound(db, cube, job, shape)
-        request = AutoStart.model_validate(job['request'])
+        request = StoredAutoStart.model_validate(job['request'])
         previous = job['candidates']
         candidates, stats = contours.filter_masks(raw['items'], rasterize(document, shape) == -1,
             request, lambda: None, previous, job.setdefault('mask_refs', {}),
+            expanded=job.get('statistics', {}).get('expanded', False),
             background_indices=job.get('statistics', {}).get('background_indices', ()),
             subject=job.get('statistics', {}).get('subject'))
         if job.get('statistics', {}).get('subject_missing'):
@@ -227,8 +228,9 @@ def undo_review(sessions, cube, state):
 
 
 def _split(candidate, job, request, step, occupied):
-    if len(job['candidates']) + 2 > 128:
-            raise DataError('AUTO_LIMIT', '候选已达上限，请排除原区域并用多边形或手绘工具分别补画')
+    if len(job['candidates']) + 2 > contours.candidate_limit(
+            job['request'].get('points_per_side'), job.get('statistics', {}).get('expanded', False)):
+        raise DataError('AUTO_LIMIT', '候选已达上限，请排除原区域并用多边形或手绘工具分别补画')
     mask = decode_rle(candidate['rows'], occupied.shape) & ~occupied
     first, second, _ = split_parts(mask, request.axis, request.position)
     children = []
@@ -246,6 +248,16 @@ def _split(candidate, job, request, step, occupied):
 
 
 def decide(service, cube, request):
+    if request.action == 'expand_limit':
+        job = service._load(cube)
+        if (not job or job['job_ref'] != request.job_ref or not service.can_expand(job)
+                or request.reference_id != job['request'].get('reference_id')
+                or request.candidates or request.folder_batch):
+            raise conflict()
+        # Reuse only this generation. start() rechecks the job and draft under lock.
+        config = StoredAutoStart.model_validate(dict(job['request'], revision=request.revision, resegment=False))
+        return service.start(cube, config, expand_from=job, scheme=job['scheme'],
+                             directory=job['scheme']['class_source'] == 'folder', folder_check=job.get('folder_check'))
     sessions = service.sessions
     with service.sam._lease(cube), sessions._lock, service.lock:
         original = service._load(cube)

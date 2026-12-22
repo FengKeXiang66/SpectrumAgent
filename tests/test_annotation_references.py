@@ -67,6 +67,31 @@ def library(auto,tmp_path):
     return s,app,identity,target,keys,pp['id'],pe['id']
 
 
+def test_catalog_reuses_only_unchanged_display_rows(library, monkeypatch, tmp_path):
+    s,_,_,target,keys,_,_ = library
+    monkeypatch.delenv('SPECTRUMAGENT_SOURCE_HASH_POLICY',raising=False)
+    s.catalog_previews.clear()
+    reads = []
+    original = s.sam.superpixels.source_identity
+    def counted(cube, **kwargs):
+        reads.append(cube)
+        return original(cube, **kwargs)
+    monkeypatch.setattr(s.sam.superpixels,'source_identity',counted)
+    rows = call(s,target)['rows']
+    assert len(set(reads)) == 2
+    reads.clear()
+    assert call(s,target)['rows'] == rows and not reads
+    call(s,target,'preview',selected=keys,targets=[target])
+    assert {r['cube_id'] for r in rows} <= set(reads)
+    reads.clear()
+    monkeypatch.setenv('SPECTRUMAGENT_SOURCE_HASH_POLICY','strict')
+    assert call(s,target)['rows'] == rows and len(set(reads)) == 2
+    monkeypatch.delenv('SPECTRUMAGENT_SOURCE_HASH_POLICY')
+    path = tmp_path/'source'/'ref1.dat'
+    path.write_bytes(bytes(path.stat().st_size))
+    assert len(call(s,target)['rows']) == 2
+
+
 def test_end_to_end(library,workspace):
     s,app,identity,target,keys,pp,pe = library
     before = files(s)

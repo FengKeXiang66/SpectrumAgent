@@ -141,6 +141,35 @@ def test_sam_rejects_revision_conflict_and_wrong_session(scene):
     assert len(sessions.drafts.get(cube)['document']['regions']) == 1
 
 
+@pytest.mark.parametrize('axis, bands, expected', [
+    ([700, 760, 905, 1198, 1500, 1530, 1700], 7, (4, 3, 2, False)),
+    ([1700, 1500, 1200, 900, 700], 5, (1, 2, 3, False)),
+    ([700, 700.1, 700.2, 1700], 4, (3, 2, 1, False)),
+    ([], 11, (8, 5, 2, True)),
+    ([], 4, (3, 2, 1, True)),
+    (None, 3, (2, 1, 0, True)),
+])
+def test_auto_rgb_uses_wavelength_span_without_reading_pixels(axis, bands, expected):
+    from spectrumagent.display.falsecolor import select_feature_bands
+    assert select_feature_bands(None, (10, 20, bands), axis) == expected
+
+
+def test_sam_auto_rgb_matches_full_preview(scene):
+    import base64
+    import io
+    from PIL import Image
+    app, identity, cube, _, _ = scene
+    with TestClient(app, headers={'Authorization': 'Bearer '+identity.token}) as client:
+        response = client.get(f'/api/v1/datasets/{cube}/preview?bands=auto&stretch=auto&size=full')
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview['bands'] == [6, 4, 1]
+        calls = predictor(app.state.sam_engine, (12, 18))
+        app.state.sam_engine.prepare(cube, SamView(bands=preview['bands'], stretch='auto'))
+        with Image.open(io.BytesIO(base64.b64decode(preview['png_base64']))) as png:
+            assert np.array_equal(calls['rgb'], np.asarray(png))
+
+
 def test_sam_lut_matches_canvas_and_negative_points_are_xy(scene):
     app, _, cube, _, data = scene
     sam = app.state.sam_engine

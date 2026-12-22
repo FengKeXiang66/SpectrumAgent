@@ -20,6 +20,7 @@ from .raster import encode_rle, decode_rle, rle_window
 from .labels import now
 
 UNRESOLVED = ('pending', 'trim', 'later')
+MAX_AUTO_PIXELS = 1_500_000
 GENERATOR_VERSION = 'sam2.1-amg-annotation-v5-raw'
 
 
@@ -90,9 +91,14 @@ class AutoStart(Input):
     model_id: Annotated[str, Field(pattern=r'^[a-zA-Z0-9_-]{1,100}$')] | None = None
     class_mapping: dict[str, str] = Field(default_factory=dict)
     edge_trim_radius: Annotated[int, Field(ge=0, le=10)] = 1
-    points_per_side: Literal[8, 16] = 8
+    points_per_side: Literal[8, 16, 24] = 8
     resegment: bool = False
     min_pixels: Annotated[int, Field(ge=4, le=10000)] = 16
+
+
+class StoredAutoStart(AutoStart):
+    """Allow old review jobs to reuse their contours without enabling a new search."""
+    points_per_side: Literal[8, 16, 24, 32] = 8
 
 
 class AutoRead(Input):
@@ -134,6 +140,7 @@ class AutomaticAnnotation:
         self.paths, self.archive = sam.paths, experiments.archive
         self.lock = RLock()
         self.search_previews = {}
+        self.catalog_previews = {}
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='annotation-auto')
         with connect_database(self.paths.database) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS annotation_auto_job (
@@ -200,6 +207,15 @@ class AutomaticAnnotation:
         with self.lock:
             return self._describe(cube, self._load(cube, reference), include_legend=True)
 
+    @staticmethod
+    def can_expand(job):
+        stats = job.get('statistics', {})
+        return (job['status'] == 'ready' and stats.get('at_limit') and not stats.get('expanded')
+                and job['request'].get('points_per_side') in (8, 16)
+                and not job.get('image_review') and job.get('saved_revision') is None
+                and not job.get('needs_refresh') and not job.get('single_object')
+                and job.get('scheme') and not schemes.uses_index(job['scheme']))
+
     def _describe(self, cube, job, *, include_legend=False):
         """Project a freshly decoded, private job under self.lock. Never store this copy."""
         if job is None:
@@ -265,6 +281,10 @@ class AutomaticAnnotation:
                 job['folder'] = info
             if issue:
                 job['needs_refresh'] = issue
+            if self.can_expand(job) and contours.bound_key(job):
+                job['expand_limit'] = contours.EXPANDED_LIMIT
+                job['has_review_edits'] = bool(job.get('history') or any(
+                    c['status'] != 'pending' for c in job['candidates']))
         from . import prefill
         for candidate in job['candidates']:
             # Return half-open bounds with the candidate so adjustment can focus
@@ -327,8 +347,9 @@ class AutomaticAnnotation:
     def check_size(self, cube):
         dataset, _ = self.registry.get(cube)
         h, w = dataset.shape[:2]
-        if h*w > 1_000_000 or max(h,w) > 4096:
-            raise DataError('AUTO_IMAGE_TOO_LARGE', f'{w} × {h} 超出限制，最长边 4096、最多 100 万像素，请裁剪或使用手绘工具')
+        if h*w > MAX_AUTO_PIXELS or max(h,w) > 4096:
+            raise DataError('AUTO_IMAGE_TOO_LARGE', f'{w} × {h} 超出限制，最长边 4096、最多 150 万像素，请裁剪或使用手绘工具')
+        return dataset
 
     def _search_identity(self, baseline, request, plan, binding):
         if schemes.uses_index(plan):
@@ -343,7 +364,7 @@ class AutomaticAnnotation:
 
     def start(self, cube, request, *, enqueue=True, retry_empty=False, preparation=None, retry_of=None,
               expected_joint=None, folder_check=None, single_object=False, inner_dark=False,
-              scheme=None, scheme_input=None, directory=False):
+              scheme=None, scheme_input=None, directory=False, expand_from=None):
         cube = str(cube)
         if inner_dark and not (single_object and preparation):
             raise DataError('INVALID_REQUEST', '亮环内暗区识别需要启用单目标目录赋类')
@@ -358,9 +379,11 @@ class AutomaticAnnotation:
             state = self.sessions._state(cube)
             if state.revision != request.revision:
                 raise conflict()
-            if state.label_map.size > 1_000_000 or max(state.label_map.shape) > 4096:
-                raise DataError('AUTO_IMAGE_TOO_LARGE', '自动标注支持最长边 4096、最多 100 万像素，请先裁剪')
+            if state.label_map.size > MAX_AUTO_PIXELS or max(state.label_map.shape) > 4096:
+                raise DataError('AUTO_IMAGE_TOO_LARGE', '自动标注支持最长边 4096、最多 150 万像素，请先裁剪')
             previous = self._load(cube)
+            if expand_from is not None and previous != expand_from:
+                raise conflict()
             if previous and previous['status'] in ('queued', 'running', 'canceling'):
                 raise DataError('AUTO_BUSY', '本图正在生成候选，请等待或取消')
             with connect_database(self.paths.database) as db:
@@ -384,7 +407,7 @@ class AutomaticAnnotation:
                     raise DataError('REFERENCE_SCOPE','请先单独完成重新分割，再更新推荐')
                 if ready and not switching and not indexed:
                     # A recommendation update cannot silently start another segmentation round.
-                    request = AutoStart.model_validate(dict(previous['request'], revision=state.revision,
+                    request = StoredAutoStart.model_validate(dict(previous['request'], revision=state.revision,
                         model_id=request.model_id, class_mapping=request.class_mapping,
                         reference_id=request.reference_id, resegment=False))
             labels = self.labels(cube)
@@ -449,7 +472,10 @@ class AutomaticAnnotation:
                                    and not previous.get('history'))
                 if not compatible and not retry_empty and not switching:
                     raise DataError('AUTO_CACHE_MISSING', contours.CACHE_MISSING)
-            refresh = switching or (compatible and not retry_empty and (not enqueue or changed_model) and same_filters)
+            expanding = expand_from is not None
+            if expanding and (not compatible or not same_filters or changed_model or not same_search):
+                raise DataError('AUTO_CACHE_MISSING', contours.CACHE_MISSING)
+            refresh = expanding or switching or (compatible and not retry_empty and (not enqueue or changed_model) and same_filters)
             if (refresh and previous.get('folder_check') and not folder_check
                     and any(c['status'] == 'accepted' and c.get('choice') in ('folder', 'batch')
                             for c in previous['candidates'])):
@@ -493,6 +519,7 @@ class AutomaticAnnotation:
                     reference = previous['job_ref']
                     previous.update(status='queued', phase='等待更新推荐', error=None,
                                     refresh=dict(request=job['request'], model=metadata, fingerprint=fingerprint,
+                                                 expanding=expanding,
                                                  folder_check=folder_check, single_object=single_object,
                                                  inner_dark=inner_dark, switching=switching,
                                                  scheme=plan, scheme_input=binding))
@@ -579,7 +606,7 @@ class AutomaticAnnotation:
             single_object = settings.get('single_object', False)
             inner_dark = settings.get('inner_dark', False)
             switching = bool(refresh and refresh.get('switching'))
-            request = AutoStart.model_validate(settings['request'])
+            request = StoredAutoStart.model_validate(settings['request'])
             plan = settings['scheme']
             request._scheme = plan
             binding = settings.get('scheme_input')
@@ -655,7 +682,9 @@ class AutomaticAnnotation:
                     masks, density = schemes.generate(plan, dataset, binding['indices'], check), 0
                 else:
                     masks = schemes.capability(plan, 1).run(self._masks, cube, request, check, progress)
-                    density = 16 if self._load(cube, reference)['total'] >= 256 else request.points_per_side
+                    density = request.points_per_side
+                    if density == 8 and self._load(cube, reference)['total'] >= 256:
+                        density = 16
                     fingerprint, _ = self._search_identity(job['baseline'], request, plan, binding)
                 if fingerprint:
                     payload = contours.serialize(masks, blank.shape, density, check, fingerprint)
@@ -682,9 +711,11 @@ class AutomaticAnnotation:
                 if expected or single_object:
                     background_view = (rgb, border)
             apply_masks = contours.filter_masks if indexed else schemes.capability(plan, 2).run
+            expanded = bool(refresh and not switching and (
+                refresh.get('expanding') or job.get('statistics', {}).get('expanded')))
             candidates, stats = apply_masks(masks, blank, request, check, previous, refs,
                                                        background_view=background_view, single_object=single_object,
-                                                       subject=subject)
+                                                       subject=subject, expanded=expanded)
             if indexed and (not candidates or single_object and not subject):
                 stats['subject_missing'] = True
             stats['density'] = density
@@ -747,7 +778,7 @@ class AutomaticAnnotation:
                     segmentation = dict(name='sam2.1_hiera_tiny', weight_hash=weights)
                 current = self._load(cube, reference)
                 changed = bool(refresh and (candidates != current['candidates'] or current.get('needs_refresh')))
-                config_changed = bool(refresh and (switching or current.get('scheme') != plan
+                config_changed = bool(refresh and (refresh.get('expanding') or switching or current.get('scheme') != plan
                     or current.get('single_object', False) != single_object
                     or current.get('folder_check') != expected
                     or current.get('model') != settings['model'] or any(
@@ -823,6 +854,8 @@ class AutomaticAnnotation:
                     reservation.__exit__(None, None, None)
 
     def _masks(self, cube, request, check, progress):
+        if request.points_per_side == 32:
+            raise DataError('AUTO_CACHE_MISSING', '旧版搜索无法重跑，请选择当前搜索密度重新分割')
         from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
         completed = 0
         class Generator(SAM2AutomaticMaskGenerator):
@@ -929,6 +962,16 @@ class AutomaticAnnotation:
             overlay['legend'] = [dict(id=key, name=c['name'], color=c['color'], count=counts[key])
                                  for key, c in zip(state.label_ids, classes) if key in counts]
             overlay['unassigned'] = sum(n for key, n in counts.items() if key not in colors)
+            if request.candidates:
+                # Render this page under the same source check as its overlay.
+                from .evidence import detail
+                try:
+                    overlay.update(detail(self, cube, job, request.model_copy(update={'mode': 'thumbnails'}), shape))
+                except DataError as error:
+                    if error.code != 'CACHE_MEMORY_BUDGET':
+                        raise
+                    # Keep the checked overlay and the per-region pixel counts.
+                    overlay['images'] = {}
             return overlay
 
     def review(self, cube, request):

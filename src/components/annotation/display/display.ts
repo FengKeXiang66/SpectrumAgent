@@ -35,7 +35,7 @@ export function applyLut(source: Uint8ClampedArray, lut: Uint8ClampedArray): Uin
   }
   return result;
 }
-export function displayRequest(mode: DisplayMode, band: number, rgb: [number, number, number],
+export function displayRequest(mode: DisplayMode, band: number, rgb: [number, number, number] | undefined,
   stretch: 'auto' | 'none', bandCount: number): PreviewOptions {
   const valid = (i: number) => Number.isInteger(i) && i >= 0 && i < bandCount;
   if (mode === 'single') {
@@ -43,6 +43,6 @@ export function displayRequest(mode: DisplayMode, band: number, rgb: [number, nu
     return { band, stretch, size: 'full' };
   }
   if (mode === 'auto') return { bands: 'auto', stretch, size: 'full' };
-  if (!rgb.every(valid) || new Set(rgb).size !== 3) throw new Error('R/G/B 须为三个不同的有效波段。');
+  if (!rgb || !rgb.every(valid) || new Set(rgb).size !== 3) throw new Error('R/G/B 须为三个不同的有效波段。');
   return { bands: rgb.join(','), stretch, size: 'full' };
 }
