@@ -46,14 +46,15 @@ const callbacks=pointerNames.map(name=>`const ${name}=${find(node=>ts.isJsxAttri
 const compiled=ts.transpileModule(callbacks,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 
 // Execute actual pointer handlers; this harness supplies state and DOM boundaries only.
-function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=false,view={scale:1,x:0,y:0}}={}){
-  return new Function('helpers','initialTool','inspection','samMode','candidatePick','viewport',`
+function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=false,direct=false,view={scale:1,x:0,y:0}}={}){
+  return new Function('helpers','initialTool','inspection','samMode','candidatePick','direct','viewport',`
     const {imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion,EraserStroke}=helpers;
     const tool=initialTool,lines=100,samples=100,panHeld=false,prompt='point';
     const erasing=tool==='erase'&&inspection==='edit',eraseVisible=true,combined=true,pendingErase=null,setPendingErase=()=>{};
     const polygonDrawing=tool==='polygon'&&inspection==='edit';let polygon=[],disabled=false,points=[],cursorUpdates=0;
     const events=[],drag={current:null},decoded=null;
-    const props={inspection,samMode,candidatePick,blockClicksEnabled:false,brushPrompt:false,eraseRadius:0,
+    const regionHit=point=>point[1]===20;
+    const props={onRegionClick:direct?(point,remove)=>events.push(['region',point,remove]):undefined,inspection,samMode,candidatePick,blockClicksEnabled:false,brushPrompt:false,eraseRadius:0,
       onCandidatePick:point=>events.push(['pick',point]),
       onGeometry:value=>events.push(['geometry',value]),onErase:async value=>{events.push(['erase',value]);return true;},
       onSpectrum:value=>events.push(['spectrum',value]),onSeed:(...args)=>events.push(['seed',...args])};
@@ -67,10 +68,21 @@ function canvas({tool='polygon',inspection='edit',samMode=false,candidatePick=fa
       up:(x,y)=>onPointerUp(event(x,y)),cancel:onPointerCancel,
       click(x,y,button=0){onPointerDown(event(x,y,button));onPointerUp(event(x,y,button));},
       disable(){disabled=true;},get vertices(){return polygon;},get cursorUpdates(){return cursorUpdates;}};
-  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion,EraserStroke},tool,inspection,samMode,candidatePick,view);
+  `)({imagePoint,polygonStartHit,polygonClick,isBlockClick,blockAction,rectangle,freehandGeometry,pointRegion,boxRegion,EraserStroke},tool,inspection,samMode,candidatePick,direct,view);
 }
 
-test('L2 canvas clicks select generated regions; drags pan and spectrum stays read-only',()=>{
+test('direct editing only adds on blank pixels and removes on labeled pixels',()=>{
+  const ui=canvas({tool:'diffuse',direct:true});
+  for(const x of [10,20]) for(const button of [0,2]) ui.click(x,12,button);
+  ui.down(20,12,2);ui.move(40,50);ui.up(40,50);
+  ui.disable();ui.click(20,12,2);
+  assert.deepEqual(ui.events,[['region',[12,10],false],['region',[12,20],true]]);
+  const spectrum=canvas({tool:'diffuse',direct:true,inspection:'point'});
+  spectrum.click(10,12);
+  assert.equal(spectrum.events[0][0],'spectrum');
+});
+
+test('band selection picks on click, drags pan and spectrum stays read-only',()=>{
   const ui=canvas({tool:'diffuse',candidatePick:true});ui.click(10.5,20.5);
   ui.down(10,20);ui.move(40,50);ui.up(40,50);
   assert.deepEqual(ui.events,[['pick',[20,10]]]);
@@ -136,7 +148,7 @@ test('production drawing uses filled, fixed-screen-size vertex handles and a hig
     const context=new Proxy(target,{get:(object,key)=>key in object?object[key]:()=>{}});
     new Function('context','polygon','viewport',`
       const canvas={current:{getContext:()=>context}},window={devicePixelRatio:2},size={width:500,height:500};
-      const frames=[],visible={},lines=100,samples=100,props={draft:null},points=[],tool='polygon',prompt='point';
+      const baseImage=null,base=null,frames=[],visible={},lines=100,samples=100,props={draft:null},points=[],tool='polygon',prompt='point';
       const mappedBase={},hoverFrame=null,pendingFrame=null,polygonDrawing=true,closingPolygon=true,erasing=false;
       const cursorPosition={x:0,y:0},panHeld=false,drag={current:null},POLYGON_VERTEX_RADIUS=5;
       const setError=()=>{};${drawing}

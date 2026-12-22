@@ -358,3 +358,70 @@ def test_failed_generation_and_invalid_http_bodies_are_explicit(auto,monkeypatch
                      {'revision':0,'view':{'bands':[1,2,3]},'edge_trim_radius':-1},
                      {'revision':0,'view':{'bands':[1,2,3]},'url':'https://example.com'}):
             assert client.post(root+'/start',json=body).status_code==400
+
+def test_canvas_fill_remove_undo_save_and_reopen(auto):
+    from test_sam_annotation import predictor
+    from spectrumagent.annotation.engines.sam import SamView, PredictRequest
+    from spectrumagent.annotation.review import decide, Decision
+
+    service, _, _, cube, label, _ = auto
+    predictor(service.sam, (12, 18))
+    ref = start(service, cube, image_label_id=label['id'], edge_trim_radius=0)
+    assert wait(service, cube, ref)['status'] == 'ready'
+
+    def edit(point, sam_ref=None):
+        overlay = service.preview(cube, AutoPreview(job_ref=ref))
+        request = Decision(job_ref=ref, revision=overlay['revision'], erase_key=overlay['erase_key'],
+                           action='fill_region' if sam_ref else 'remove_region', point=point, sam_ref=sam_ref)
+        decide(service, cube, request)
+        return request
+
+    sessions = service.sessions
+    view = service.sam.prepare(cube, SamView(bands=[5, 3, 1]))
+    prediction = service.sam.predict(cube, PredictRequest(view_ref=view['view_ref'], revision=0,
+        prompt=dict(points=[[4, 10]], point_labels=[1])))
+    edit([4, 10], prediction['candidate_ref'])
+    assert (sessions._state(cube).label_map >= 0).sum() == 12
+    stale = edit([4, 10])
+    assert (sessions._state(cube).label_map >= 0).sum() == 0
+    with pytest.raises(DataError):
+        decide(service, cube, stale)
+    sessions.undo(cube)
+    edit([4, 4])
+    sessions.undo(cube)
+    edit([4, 12])
+    decide(service, cube, Decision(job_ref=ref, revision=sessions._state(cube).revision, action='finalize'))
+    expected = np.zeros((12, 18), bool)
+    expected[2:8, 3:11] = True
+    assert np.array_equal(sessions._state(cube).label_map >= 0, expected)
+    from test_annotation_references import submit, ticket
+    assert submit(service, cube, ticket(service, cube))["results"][0]["saved"]
+    sessions.forget(cube)
+    assert np.array_equal(sessions._state(cube).label_map >= 0, expected)
+    edit([4, 4])
+    assert (sessions._state(cube).label_map >= 0).sum() == 12
+
+
+def test_canvas_overlaps_save_visible_union_once_and_undo_restores_masks(auto, monkeypatch):
+    from test_annotation_references import submit, ticket
+    from spectrumagent.annotation.review import decide, Decision
+
+    service, _, _, cube, label, _ = auto
+    left, right = (np.zeros((12, 18), bool) for _ in range(2))
+    left[2:8, 2:10] = True
+    right[2:8, 8:15] = True
+    monkeypatch.setattr(service, '_masks', lambda *args: [
+        dict(segmentation=m, predicted_iou=.95, stability_score=.99) for m in (left, right)])
+    ref = start(service, cube, image_label_id=label['id'], edge_trim_radius=0)
+    initial = wait(service, cube, ref)
+    assert len(initial['candidates']) == 2
+    sessions = service.sessions
+    for attempt in range(2):
+        decide(service, cube, Decision(job_ref=ref, revision=sessions._state(cube).revision, action='finalize'))
+        assert np.array_equal(sessions._state(cube).label_map >= 0, left | right)
+        regions = sessions.drafts.get(cube)['document']['regions']
+        assert sum(n for r in regions for _, _, n in r['geometry']['rows']) == (left | right).sum()
+        if not attempt:
+            sessions.undo(cube)
+            assert service.read(cube, ref)['candidates'] == initial['candidates']
+    assert submit(service, cube, ticket(service, cube))['results'][0]['saved']

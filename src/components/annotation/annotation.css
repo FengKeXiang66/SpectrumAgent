@@ -101,8 +101,7 @@
 .annotation-save .save-rows section:has(input) p { padding-left:25px; }
 .annotation-save [role=alert] { color:#a34220; }
 .annotation-auto-review-status { max-height:38vh; overflow:auto; }
-.annotation-auto-review-status label { display:flex; align-items:center; gap:6px; }
-.annotation-auto-review-status input[type=checkbox],.annotation-save input[type=checkbox] { width:auto; }
+.annotation-save input[type=checkbox] { width:auto; }
 .review-actions { margin:8px 0; }
 .review-actions input { min-width:80px; flex:1; }
 
@@ -116,12 +115,6 @@
 .l2-evidence {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));gap:12px;
   padding:10px 12px;background:#f1f7fa;border-radius:8px;margin-top:7px;font-size:12px;line-height:1.55;}
 .l2-evidence p {margin:3px 0;}
-.l2-curves {margin:0; align-self:center;}
-.l2-curves svg {width:100%;max-height:90px;}
-.l2-curves figcaption {color:#087790;font-weight:600;}
-.l2-curves span {color:#a0580e;}
-.annotation-auto-review-status summary {cursor:pointer;color:#35566b;}
-.annotation-auto-review-status select {width:auto;max-width:180px;}
 
 .l2-decisions {position:sticky;bottom:0;background:#fff;border-top:1px solid var(--ann-line);padding:7px 0;z-index:1;}
 .l2-decisions button {white-space:nowrap;}

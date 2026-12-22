@@ -308,18 +308,7 @@
 .aw-final [role=alert] { color: #993725; }
 .aw-header .aw-save > .aw-popup:only-child summary { border-radius: 7px; }
 
-.aw-workspace .aw-tools > .aw-adjust {
-  color: var(--aw-accent);
-  background: var(--aw-tint);
-  font-weight: 600;
-  padding-inline: 11px;
-}
-.aw-workspace .aw-tools > .aw-adjust[aria-expanded=true] {
-  background: transparent;
-  border-color: var(--aw-border);
-}
-.aw-workspace .aw-tools > .aw-adjust:hover:not(:disabled) { background: #d8eef1; }
-.aw-tools > .aw-adjust[aria-expanded=false] ~ .aw-display { margin-left: auto; }
+
 .aw-band { min-width: 0; overflow-wrap: anywhere; }
 .aw-band fieldset {
   display: grid;

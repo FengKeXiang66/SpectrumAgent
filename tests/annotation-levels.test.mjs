@@ -16,14 +16,12 @@ function initializer(name){
   }
   visit(source);assert.ok(found,`Missing production value: ${name}`);return found;
 }
-const actual=ts.transpileModule(['pendingSelection','activate','chooseTool','toggleAdjustment'].map(name=>'const '+name+'='+initializer(name)+';').join('\n'),{
+const actual=ts.transpileModule(['pendingSelection','activate','chooseTool'].map(name=>'const '+name+'='+initializer(name)+';').join('\n'),{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 function workbench({mode='automatic',busy=false,unfinished=null}={}){
   return new Function('modeTools','mode','busy','unfinished',`
     let tab=mode, availableTools=modeTools(mode), tool=modeTools(mode)[0]??'diffuse';
     const busyRef={current:busy},draft=unfinished,selectingBand=false;
-  let editingRegions=false,adjusting=mode!=='automatic',inReview=false;
-  const setEditingRegions=value=>{editingRegions=value;};
     let prompt='point',reviewOpen=true,inspection='point',selectedKey='old-candidate',lastGestureRef='old-gesture';const errors=[];
     const setTab=value=>{tab=value;availableTools=modeTools(value);};
     const setInspection=value=>{inspection=value;};
@@ -32,8 +30,6 @@ function workbench({mode='automatic',busy=false,unfinished=null}={}){
     const setError=value=>errors.push(value),setMessage=()=>{};
     ${actual}
     return {activate,chooseTool,errors,
-      toggle(ready){adjusting=tab!=='automatic'||editingRegions;inReview=ready;toggleAdjustment();},
-      get open(){return tab!=='automatic'||editingRegions;},
       get state(){return {tab,tool,prompt,reviewOpen,inspection,selectedKey,lastGestureRef};}};
   `)(modeTools,mode,busy,unfinished);
 }
@@ -53,21 +49,19 @@ test('workbench opens on automation and shows tools rather than levels',()=>{
   assert.doesNotMatch(normal,/AnnotationLevels|未开放|切换等级|半自动标注/);
   assert.match(normal,/aria-label="画布工具"/);
   assert.match(normal,/aria-label="下一张"/);
-  assert.match(normal,/返回核查/);
-  assert.match(normal,/\{adjusting && <>\s*<CanvasTools/);
-  assert.match(normal,/aria-expanded=\{adjusting\}/);
+  assert.doesNotMatch(normal,/返回核查|调整标注|toggleAdjustment/);
+  assert.match(normal,/<CanvasTools/);
+  assert.match(normal,/onRegionClick=\{automatic && inReview \? editRegion : undefined\}/);
 });
 
-test('review stays automatic until adjustment, including blank images and guarded exits',()=>{
+test('direct tools return to full-image editing and guard unfinished drawings',()=>{
   const ui=workbench();
-  assert.equal(ui.open,false);
-  ui.toggle(true); assert.equal(ui.open,true); assert.equal(ui.state.tab,'automatic');
-  ui.toggle(true); assert.equal(ui.open,false);
-  ui.toggle(false); assert.equal(ui.open,true); assert.equal(ui.state.tool,'polygon');
-  ui.chooseTool('brush'); ui.toggle(false); assert.equal(ui.open,false);
+  ui.activate('manual','polygon');
+  ui.activate('automatic');
   assert.equal(ui.state.tab,'automatic');
   const incomplete=workbench({mode:'manual',unfinished:{polygon:[[1,1],[3,3],[3,1]]}});
-  incomplete.toggle(false); assert.equal(incomplete.open,true);
+  incomplete.activate('automatic');
+  assert.equal(incomplete.state.tab,'manual');
   assert.match(incomplete.errors.join(' '),/确认或取消未确认选区/);
 });
 
@@ -105,9 +99,9 @@ test('busy writes and unfinished regions block tool switches including shortcuts
 test('manual mode hides all pending algorithm candidates; SAM only sees its current view',()=>{
   const expression=ts.transpileModule(`const result=${initializer('canvasWorking')};`,{
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
-  const project=new Function('working','tab','samView',`const useMemo=compute=>compute();${expression};return result;`);
+  const project=new Function('working','tab','samView',`const draftRevision=7,useMemo=compute=>compute();${expression};return result;`);
   const confirmed={png_base64:'same-authoritative-overlay'};
-  const working={overlay:confirmed,queue:[{method:'sam',view_ref:'current'}, {method:'sam',view_ref:'old'}, {method:'diffusion'}]};
+  const working={overlay:confirmed,queue:[{method:'sam',revision:7,view_ref:'current'}, {method:'sam',revision:7,view_ref:'old'}, {method:'diffusion'}]};
   assert.deepEqual(project(working,'manual',{view_ref:'current'}).queue,[]);
   assert.deepEqual(project(working,'automatic',{view_ref:'current'}).queue,[]);
   assert.equal(project(working,'manual',null).overlay,confirmed);
@@ -126,7 +120,7 @@ test('adjustment toolbar provides editing and places specialist methods under mo
     editing:true,disabled,activate:(...args)=>actions.push(args)}).props.children);
   const controls=render(false), direct=controls.filter(c=>c.type==='button');
   assert.equal(direct[0].props['aria-pressed'],true);
-  assert.equal(direct[0].props.children.at(-1),'核对轮廓');
+  assert.equal(direct[0].props.children.at(-1),'整图编辑');
   assert.deepEqual(render(false,false).filter(c=>c.type==='button').map(c=>c.props.children.at(-1)),['点选','多边形','手绘','橡皮']);
   direct.forEach(c=>c.props.onClick());
   assert.deepEqual(actions,[['automatic'],['sam'],['manual','polygon'],['manual','brush'],['manual','erase']]);

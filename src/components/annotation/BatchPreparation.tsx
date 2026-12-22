@@ -426,7 +426,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     {auto && redoSaved && !plan ?
       <button className="annotation-primary aw-start-button" disabled={!canRescan} onClick={rescanCurrent}>重新自动标注本图</button> :
     <button className="annotation-primary aw-start-button" disabled={!canStart} onClick={prepare}>{working && !running ? '正在准备…' : action}</button>}
-      {auto && <small>核对后可在标注总览批量保存，或在单图中逐张保存</small>}
+      {auto && <small>自动标注后可在图上修改并直接保存，也可在标注总览批量保存</small>}
     </div>
   </div>;
   const tabs = !following && !running && hasReceipt && level!=='L0' && <div className="ap-switch" role="group" aria-label="切换批量任务视图">

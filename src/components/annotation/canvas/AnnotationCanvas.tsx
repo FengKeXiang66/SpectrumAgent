@@ -24,6 +24,7 @@ type Props = {
   selectedKey: string | null; tool: Tool; prompt: PromptMode; disabled: boolean; panHeld: boolean;
   brushPrompt: boolean;
   samMode?: boolean;
+  onRegionClick?(point: [number, number], remove: boolean): void;
   candidatePick?: boolean; onCandidatePick?(point: [number, number]): void;
   candidateOverlay?: ReviewPreview | null;
   onBaseRendered?(base: Preview | null): void;
@@ -94,6 +95,18 @@ export default function AnnotationCanvas(props: Props) {
   }, [tool, combined]);
   const eraseVisible = combined ? visible.candidates && frames.some(frame => frame.png === props.candidateOverlay)
     : visible.confirmed && frames.some(frame => frame.png === working?.overlay);
+  // The full-resolution overlay has transparent blank pixels. A one-pixel read
+  // avoids running SAM on an existing annotation or deleting empty space.
+  const regionHit = (point: Pixel) => {
+    const frame = frames.find(item => item.png === props.candidateOverlay);
+    if (!frame || frame.image.naturalWidth !== samples || frame.image.naturalHeight !== lines) return null;
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 1;
+    const context = probe.getContext('2d');
+    if (!context) return null;
+    context.drawImage(frame.image, point[1], point[0], 1, 1, 0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data[3] !== 0;
+  };
   const imageCache = useRef(new Map<string, HTMLImageElement>());
   const [points, setPoints] = useState<Pixel[]>([]);
   const drag = useRef<{ startX: number; startY: number; button: number; shiftKey: boolean;
@@ -307,9 +320,9 @@ export default function AnnotationCanvas(props: Props) {
   return <div className="annotation-canvas-panel">
     <div className="annotation-layers" aria-label="画布图层">
       <Popup title="图层" icon="layers" className="aw-layers">
-      {([['base', '底图'], ['superpixels', '超像素轮廓/编号'], ['candidates', '候选高亮'], ['confirmed', '已确认/不确定/留白']] as const).map(([key, label]) =>
+      {([['base', '底图'], ['superpixels', '超像素轮廓/编号'], ['candidates', combined ? '标注区域' : '候选高亮'], ['confirmed', '已确认/不确定/留白']] as const).map(([key, label]) =>
         combined && key==='confirmed' ? null :
-        <label key={key}><input type="checkbox" checked={visible[key]} onChange={event => setVisible({ ...visible, [key]: event.target.checked })}/>{combined && key==='candidates' ? '标注区域' : label}</label>)}
+        <label key={key}><input type="checkbox" checked={visible[key]} onChange={event => setVisible({ ...visible, [key]: event.target.checked })}/>{label}</label>)}
       </Popup>
       <button type="button" aria-label="缩小" onClick={() => setViewport(zoomAt(viewport, size.width/2, size.height/2, .8))}><Icon name="minus"/></button>
       <span>{viewport.scale.toFixed(2)}×</span>
@@ -326,7 +339,7 @@ export default function AnnotationCanvas(props: Props) {
           setViewport(previous => zoomAt(previous, x, y, Math.exp(-event.deltaY / Math.max(size.height, 1))));
         }}
         onPointerDown={event => {
-          if ((props.bandBrush || erasing) && (!event.isPrimary || drag.current)) return;
+          if ((props.bandBrush || erasing || props.onRegionClick) && (!event.isPrimary || drag.current)) return;
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples);
           const pan = panHeld || event.button === 1;
           if (!pan && erasing) {
@@ -350,17 +363,18 @@ export default function AnnotationCanvas(props: Props) {
             stroke.extend(p); setPointer(p);
             return;
           }
-          const click = (props.candidatePick || tool === 'click') && props.inspection === 'edit';
+          const click = (!!props.onRegionClick || props.candidatePick || tool === 'click') && props.inspection === 'edit';
+          if (!pan && props.onRegionClick && click && (disabled || !eraseVisible)) return;
           const closing = polygonDrawing && polygonStartHit(polygon, { x, y }, viewport);
           if (!pan && ((props.inspection === 'edit' && disabled && !(click && props.blockClicksEnabled)) || (!p && !closing) || (event.button !== 0 && !((click || (props.samMode && tool === 'diffuse')) && event.button === 2)))) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           drag.current = { startX: x, startY: y, button: event.button, shiftKey: event.shiftKey,
-            view: viewport, points: p ? [p] : [], pan, click };
+            view: viewport, points: p ? [p] : [], pan, click, eraseFrame:props.candidateOverlay };
           if (polygonDrawing) setCursorPosition({ x, y });
           if (!pan && !click && !polygonDrawing && p) setPoints([p]);
         }}
         onPointerMove={event => {
-          if ((props.bandBrush || erasing) && !event.isPrimary) return;
+          if ((props.bandBrush || erasing || props.onRegionClick) && !event.isPrimary) return;
           const { x, y } = location(event); const p = imagePoint(x, y, viewport, lines, samples); setPointer(p);
           if (polygonDrawing) setCursorPosition({ x, y });
           const current = drag.current;
@@ -380,7 +394,7 @@ export default function AnnotationCanvas(props: Props) {
           }
         }}
         onPointerUp={event => {
-          if ((props.bandBrush || erasing) && !event.isPrimary) return;
+          if ((props.bandBrush || erasing || props.onRegionClick) && !event.isPrimary) return;
           const current = drag.current; drag.current = null; setPoints([]);
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           if (!current || current.pan || (props.inspection === 'edit' && disabled && !(current.click && props.blockClicksEnabled))) return;
@@ -427,6 +441,13 @@ export default function AnnotationCanvas(props: Props) {
               return;
             }
             const point = imagePoint(x, y, current.view, lines, samples);
+            if (props.onRegionClick) {
+              if (!point || disabled || !eraseVisible || current.eraseFrame !== props.candidateOverlay) return;
+              const remove = current.button === 2;
+              const hit = regionHit(point);
+              if (hit === null || hit === remove) props.onRegionClick(point, remove);
+              return;
+            }
             if (props.candidatePick) { if (point && current.button === 0) props.onCandidatePick?.(point); return; }
             const id = decoded && point ? hitTest(decoded, point[0], point[1]) : null;
             if (id !== null) {
@@ -457,6 +478,8 @@ export default function AnnotationCanvas(props: Props) {
       <span>{pointer ? `像素 [行 ${pointer[0]}, 列 ${pointer[1]}]` : '移入画布查看坐标'}</span>
       {hoverId !== null && props.segments && working && <span>{blockBadge(hoverId, props.segments.counts, working.blocks, props.labels)}</span>}
       <span>滚轮缩放 · 空格/中键平移</span>
+      {props.onRegionClick && props.inspection === 'edit' && <span>{!visible.candidates ? '请打开标注区域图层' :
+        !eraseVisible ? '正在同步标注…' : '左键补标 · 右键删除整块'}</span>}
       {props.bandBrush && <span>{!visible.base ? '请打开底图' :
         props.bandBrush.mode === 'erase' ? '擦除采样' : props.bandBrush.mode === 'target' ? '目标采样' : '背景采样'} · 掩码暂隐藏</span>}
       {props.onBandRendered && !props.bandBrush && (!visible.base || !visible.candidates) && <span>请打开底图和候选高亮后应用选区</span>}

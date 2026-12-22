@@ -15,7 +15,7 @@ from .review_overlay import split_parts
 from .draft import EraseRuns, Input, conflict, remap_document
 from .engines.sam import packed, unpacked
 from .labels import now
-from .raster import decode_rle, encode_rle, erase_mask, rasterize
+from .raster import decode_rle, encode_rle, erase_mask, rasterize, polygon_mask, rle_window
 from . import image_class
 from uuid import uuid4
 
@@ -23,8 +23,10 @@ from uuid import uuid4
 class Decision(Input):
     job_ref: str
     revision: Annotated[int, Field(ge=0)]
-    action: Literal['adopt', 'merge', 'checked', 'no_target', 'discard', 'erase', 'expand_limit', 'finalize']
+    action: Literal['adopt', 'merge', 'checked', 'no_target', 'discard', 'erase', 'expand_limit', 'finalize', 'remove_region', 'fill_region']
     candidates: Annotated[list[str], Field(max_length=128)] = Field(default_factory=list)
+    point: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=2, max_length=2)] | None = None
+    sam_ref: Annotated[str, Field(pattern=r'^c-[a-f0-9]{32}$')] | None = None
     erase_box: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=4, max_length=4)] | None = None
     erase_key: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     erase_runs: EraseRuns | None = None
@@ -346,6 +348,24 @@ def _split(candidate, job, request, step, occupied):
     step['children'] = children
 
 
+def _claim_visible(candidate, occupied, prior):
+    """Allocate only visible pixels. Keep the original runs for undo and save provenance."""
+    window, pixels = rle_window(candidate['rows'], occupied.shape)
+    taken = occupied[window]
+    if not pixels.any():
+        return False
+    if np.any(taken & pixels):
+        pixels &= ~taken
+        if not pixels.any():
+            return False
+        prior.update(rows=candidate['rows'], pixel_count=candidate['pixel_count'])
+        top, left = (axis.start for axis in window)
+        candidate.update(rows=[[r + top, a + left, n] for r, a, n in encode_rle(pixels)],
+                         pixel_count=int(pixels.sum()))
+    taken |= pixels
+    return True
+
+
 def _erase(service, cube, request, original, state, document):
     """One gesture, one draft revision and one undo step, even on first contact."""
     from . import prefill, references
@@ -389,11 +409,10 @@ def _erase(service, cube, request, original, state, document):
         label = job['image_label_id']
         if not label or label not in state.label_ids:
             raise conflict()
-        mask = decode_rle(candidate['rows'], state.label_map.shape)
-        if occupied[mask].any():
-            raise DataError('AUTO_OVERLAP', '候选与已有标注重叠，请先核对区域')
-        occupied |= mask
-        step['changes'][ref] = {k:candidate[k] for k in ('status','reason','reviewed_at','choice') if k in candidate}
+        prior = {k:candidate[k] for k in ('status','reason','reviewed_at','choice') if k in candidate}
+        if not _claim_visible(candidate, occupied, prior):
+            continue
+        step['changes'][ref] = prior
         number = prefill.append_prefill(job, candidate, state, document, identifiers, number, timestamp)
     if not hit and not step['changes']:
         raise DataError('AUTO_EMPTY', '选区没有可擦除的标注')
@@ -414,7 +433,105 @@ def _erase(service, cube, request, original, state, document):
     return dict(revision=revision, status='erased')
 
 
+def _visible_region(document, shape, point):
+    """Find the last writer at the click and erase only pixels it still owns."""
+    covered = np.zeros(shape, dtype=bool)
+    for region in reversed(document['regions']):
+        geometry = region['geometry']
+        if geometry['type'] == 'polygon':
+            window = np.s_[:, :]
+            pixels = polygon_mask(shape, geometry['points'])
+        else:
+            window, pixels = rle_window(geometry['rows'], shape)
+        y, x = (v - (axis.start or 0) for v, axis in zip(point, window))
+        if 0 <= y < pixels.shape[0] and 0 <= x < pixels.shape[1] and pixels[y, x]:
+            if region.get('op', 'add') != 'add':
+                break
+            result = np.zeros(shape, dtype=bool)
+            result[window] = pixels & ~covered[window]
+            return result
+        covered[window] |= pixels
+    raise DataError('AUTO_EMPTY', '此处没有可删除的标注')
+
+
+def _canvas_edit(service, cube, request, original, state, document):
+    adding = request.action == 'fill_region'
+    if (original['status'] != 'ready' or request.revision != state.revision or request.candidates
+            or not request.point or not request.erase_key or adding != bool(request.sam_ref)
+            or request.erase_box is not None or request.erase_runs is not None):
+        raise conflict()
+    shape = state.label_map.shape
+    y, x = request.point
+    if y >= shape[0] or x >= shape[1]:
+        raise DataError('INVALID_POINT', '点击超出图像范围')
+    job = deepcopy(original)
+    projection = service._describe(cube, deepcopy(original))
+    displayed = {c['candidate_ref']: c for c in projection['candidates']}
+    if (projection.get('needs_refresh') or projection['current_revision'] != state.revision
+            or request.erase_key != erase_key(job, displayed)):
+        raise conflict()
+    if service.sam.superpixels.source_identity(cube, full=True)[0] != job['baseline']:
+        raise DataError('SOURCE_CHANGED', '源数据已变化，请重新生成标注')
+    regions = document['regions']
+    step = dict(count=len(regions), changes={}, erase=True)
+    review = job.pop('image_review', None)
+    if review and review['revision'] == state.revision:
+        step['review'] = review
+    pending = [c for c in job['candidates'] if c['status'] in UNRESOLVED]
+    occupied = state.label_map != -1
+    timestamp = now()
+    number = state.revision + 1
+    identifiers = {r['region_id'] for r in regions}
+    while f'r-{number:04d}' in identifiers:
+        number += 1
+    region_id = f'r-{number:04d}'
+    if adding:
+        label = job['image_label_id']
+        if label not in state.label_ids:
+            raise conflict()
+        for c in pending:
+            for row, start, length in c['rows']:
+                occupied[row, start:start+length] = True
+        if occupied[y, x]:
+            raise DataError('AUTO_OVERLAP', '这里已有标注，右键可删除整块区域')
+        row = service.sam.candidate(cube, request.sam_ref)
+        if row[1] != state.revision or row[3] != 'pending':
+            raise conflict()
+        service.sam._view(cube, row[0])
+        payload = unpacked(row[2])
+        if payload['prompt']['points'] != [request.point] or payload['prompt']['point_labels'] != [1]:
+            raise conflict()
+        pixels = decode_rle(payload.pop('rows'), shape) & ~occupied
+        if not pixels.any():
+            raise DataError('SAM_EMPTY_MASK', '没有可补标的像素，请尝试手绘')
+        regions.append(dict(region_id=region_id, op='add', source='model', confidence='medium',
+            created_at=timestamp, class_index=state.label_ids.index(label),
+            geometry=dict(type='pixel_set', rows=encode_rle(pixels), segments_fingerprint=None),
+            provenance=dict(payload, candidate_ref=request.sam_ref, pixel_count=int(pixels.sum()))))
+    elif occupied[y, x]:
+        pixels = _visible_region(document, shape, request.point)
+        regions.append(dict(region_id=region_id, op='erase', source='manual', created_at=timestamp,
+            geometry=dict(type='pixel_set', rows=encode_rle(pixels), segments_fingerprint=None)))
+    else:
+        # Priority follows the order used to allocate overlapping pixels on save.
+        target = next((c for c in pending if any(r == y and a <= x < a+n for r, a, n in c['rows'])), None)
+        if not target:
+            raise DataError('AUTO_EMPTY', '此处没有可删除的标注')
+        step['changes'][target['candidate_ref']] = {k: target[k] for k in
+            ('status', 'reason', 'reviewed_at', 'choice', 'reviewed_label_id') if k in target}
+        target.update(status='rejected', choice='rejected', reviewed_at=timestamp, reason='画布删除')
+    _push(job, step, document)
+    revision = _record(service.sessions, cube, state, original, job, document,
+                       lambda db: image_class.verify_job(db, cube, original, service))
+    if adding:
+        service.sam._consume(request.sam_ref, row[5], region_id)
+    return dict(revision=revision, status='added' if adding else 'removed')
+
+
 def decide(service, cube, request):
+    if (isinstance(request, Decision) and request.action not in ('remove_region', 'fill_region')
+            and (request.point is not None or request.sam_ref is not None)):
+        raise conflict()
     if request.action == 'expand_limit':
         job = service._load(cube)
         if (not job or job['job_ref'] != request.job_ref or not service.can_expand(job)
@@ -434,6 +551,8 @@ def decide(service, cube, request):
         action = request.action
         if action != 'discard' and not original.get('image_label_id'):
             raise DataError('LEGACY_AUTO_JOB', '请先放弃旧轮次')
+        if action in ('remove_region', 'fill_region'):
+            return _canvas_edit(service, cube, request, original, state, document)
         if action == 'erase':
             return _erase(service, cube, request, original, state, document)
         job = deepcopy(original)
@@ -475,9 +594,7 @@ def decide(service, cube, request):
         refs = [request.candidate_ref] if single else request.candidates
         occupied = state.label_map != -1
         if action == 'finalize':
-            # One-click save: keep every pending candidate that can be placed without
-            # overlap and skip the rest. No separate whole-image review step is needed;
-            # the user can still edit individual regions afterwards.
+            # Save the visible union once, with existing manual edits taking priority.
             if request.candidates:
                 raise DataError('INVALID_REQUEST', '自动保存不支持指定候选')
             if state.revision != request.revision:
@@ -500,9 +617,7 @@ def decide(service, cube, request):
                 ref = candidate['candidate_ref']
                 step['changes'][ref] = {k: candidate[k] for k in
                     ('status', 'reason', 'reviewed_at', 'choice', 'reviewed_label_id') if k in candidate}
-                mask = decode_rle(candidate['rows'], occupied.shape)
-                if candidate.get('pixel_count', 0) > 0 and mask.any() and not np.any(occupied[mask]):
-                    occupied |= mask
+                if _claim_visible(candidate, occupied, step['changes'][ref]):
                     candidate.update(status='accepted', choice='image', reviewed_label_id=label, reviewed_at=now())
                     while f'r-{number:04d}' in identifiers:
                         number += 1

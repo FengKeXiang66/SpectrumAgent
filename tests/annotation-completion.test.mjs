@@ -160,7 +160,7 @@ test('quick save needs no prior acceptance and advances only after readback when
   const single=workbench({id:'first',auto:{},hasLabels:false});
   await single.save();
   assert.deepEqual(single.events,['finalize','save']);
-  for(const auto of [{pending:0},{cube:'other'},{saved:true},{noTarget:true}]){
+  for(const auto of [{pending:0},{cube:'other'},{saved:true},{pending:0,checked:true}]){
     assert.equal(workbench({id:'first',auto,hasLabels:false}).saveBlocked,true);
   }
   const failed=workbench({id:'first',auto:{},hasLabels:false,projectionFailure:true});

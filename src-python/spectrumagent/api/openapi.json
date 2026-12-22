@@ -17169,7 +17169,9 @@
               "discard",
               "erase",
               "expand_limit",
-              "finalize"
+              "finalize",
+              "remove_region",
+              "fill_region"
             ],
             "title": "Action"
           },
@@ -17180,6 +17182,35 @@
             "type": "array",
             "maxItems": 128,
             "title": "Candidates"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "minimum": 0.0
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "sam_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^c-[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sam Ref"
           },
           "erase_box": {
             "anyOf": [

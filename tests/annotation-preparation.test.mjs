@@ -388,7 +388,7 @@ test('automatic preparation defaults to remaining images and supports current im
     assert.doesNotMatch(ui.text,/L[0-4]|半自动|未开放/);
     assert.equal(ui.nodes.find(n=>n.props?.['aria-label']==='处理范围').props.value,'remaining');
     ui.scope('current');await ui.flush();
-    assert.match(ui.text,/核对后可在标注总览批量保存，或在单图中逐张保存/);
+    assert.match(ui.text,/自动标注后可在图上修改并直接保存，也可在标注总览批量保存/);
     ui.button('开始自动标注').props.onClick();await ui.flush();
     assert.equal(starts[0].method,'sam');assert.equal(starts[0].sam.image_label_id,'pp');
     assert.ok(!('model_id' in starts[0].sam) && !('class_mapping' in starts[0].sam));
