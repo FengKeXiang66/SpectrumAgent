@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import type {AssistantSession} from './useSession';
 import {objectFor,showInteraction} from './workflow-actions';
-import {samplingLabel,guideFill,guideUndo,regressionGroups,operatorGroups,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
+import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 
 export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction[];onSampling?():void;disabled:boolean;fill(prompt:string):void}){
  return <div className="guide-actions">{items.map(item=><button type="button" key={item.label} disabled={disabled} onClick={()=>fill(item.prompt)}><span>{item.label}</span>{item.badge&&<small>{item.badge}</small>}</button>)}
@@ -21,6 +21,15 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  const workflow=session.active?.workflow_state;
  const view=session.active?.workflow_actions;
  const workflowStage=workflow?.stage;
+ const intake=session.active?.current_intake;
+ const inIntake=intake && intake.stage!=='cancelled' &&
+   (stage==='awaiting_annotation'||stage==='intake_active'||stage==='ready_for_training') &&
+   (!workflowStage||workflowStage==='data_intake');
+ const review=session.active?.annotation_card;
+ const manual=inIntake && !review && isManualIntakeReply(session.state.entries.at(-1),intake.id);
+ const advice=inIntake && review?.kind==='automatic' && review.blocked
+   ? '自动标注暂时无法启动。请查看方案中的原因，补充条件后重新预览。'
+   : manual ? '进入工作台，选中或绘制区域，核对类别后保存。' : note;
  const sampling=(!view||showInteraction(objectFor(view,'sampling','entry',undefined,'workspace'),'prepare')) &&
    workflowStage!=='sampling_running' && (workflowStage!=='sampling_review'||!!samplingHidden) &&
    session.records.some(r=>'workflow_status' in r && (r.workflow_status==='need_preprocess'||r.workflow_status==='ready')) ? onSampling : undefined;
@@ -70,16 +79,17 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
     ? projectCsv : !table||!['空间邻域','划分测试集'].includes(item.label))}
     disabled={disabled||!hasInput} fill={fill}/>
  </section>);
+ const shortcuts=(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={session.state.pending?undefined:sampling}/>;
  return <div className="workflow-guide" data-stage={stage}>
   {session.content===lastFill?.prompt&&<div className="guide-fill-note" role="status">
     <span>已填入输入框，可直接编辑或按回车发送</span>
     {previous!==undefined&&<button type="button" disabled={disabled} onClick={()=>{onFill(previous);setLastFill(null);}}>撤销</button>}
   </div>}
-  <p className="guide-note">{regression?'连续目标回归 · PLSR / SVR / 随机森林回归':'支持分类与连续量回归，导入 CSV、NPZ 或 MAT 时可声明任务。'}</p>
+  {!inIntake&&<p className="guide-note">{regression?'连续目标回归 · PLSR / SVR / 随机森林回归':'支持分类与连续量回归，导入 CSV、NPZ 或 MAT 时可声明任务。'}</p>}
   {!view&&<ol className="guide-progress"  aria-label="工作进度">{steps.map(({label,status})=><li key={label} data-status={status}
     aria-current={status==='current'?'step':undefined}><span aria-hidden="true">{status==='done'?'✓':status==='current'?'●':'○'}</span>{label}</li>)}</ol>}
-  <section className="guide-priority"><h3>当下优先建议</h3><p className="guide-note">{note}</p>
-    {(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={session.state.pending?undefined:sampling}/>}
+  <section className="guide-priority"><h3>下一步建议</h3><p className="guide-note">{advice}</p>
+    {inIntake && shortcuts ? <details key={intake.id+intake.stage} className="guide-shortcuts"><summary>快捷指令</summary>{shortcuts}</details> : shortcuts}
   </section>
   {!!pending.length&&<section className="guide-pending"><h3>本对话的方案与任务</h3>
     {pending.map(({label,buttons},index)=><div key={index+label}><span>{label}</span>

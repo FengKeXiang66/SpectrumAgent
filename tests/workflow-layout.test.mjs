@@ -18,7 +18,7 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const render=(patch={})=>renderToStaticMarkup(h(AssistantBar,{session:{...session,...patch},
       onHistory(){},onViewer(){},onOpenExtraction(){}}));
     const welcome=render();
-    assert.match(welcome,/在「测试」中开始/);
+    assert.match(welcome,/今天想分析什么数据？.*项目 · 测试/s);
     assert.match(welcome,/<button[^>]*>选择目录导入数据<\/button>/);
     assert.match(welcome,/<button[^>]*>发送<\/button>/);
 

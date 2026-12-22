@@ -12,7 +12,7 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.annotation import automatic_preflight as preflight
 from spectrumagent.annotation import folders, class_binding, references, schemes
-from spectrumagent.annotation.automatic import AutoStart
+from spectrumagent.annotation.automatic import AutoStart, SearchDensity
 from spectrumagent.annotation.engines.sam import SamView
 from spectrumagent.annotation.preparation import ACTIVE, PrepareStart
 from spectrumagent.data import DataError
@@ -39,7 +39,7 @@ class PlanIntent(ToolInput):
     use_reference: bool | None = None
     single: bool | None = None
     radius: int | None = Field(default=None,ge=0,le=10)
-    density: Literal[8,16,24] | None = None
+    density: SearchDensity | None = None
     minimum: int | None = Field(default=None,ge=4,le=10000)
     question: str = Field(default='',max_length=150)
 

@@ -31,7 +31,13 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
     if (expired || card.remaining_ms===0) return <p>{card.title}已过期，请重新预览。</p>;
     const action = execute[card.operation];
     const suffix = ' #'+card.review_ref;
-    return <section className="draft-review" aria-label={card.title} onKeyDown={event=>event.stopPropagation()}>
+    const inspect = !!card.workbench?.length && <details className="intake-more">
+      <summary>在工作台核对图片</summary>
+      <div className="work-actions">
+        {card.workbench.map(row=><button key={row.id} onClick={()=>void session.openAnnotation([row.id],'sam')}>{row.name}</button>)}
+      </div>
+    </details>;
+    return <section className="draft-review annotation-review" aria-label={card.title} onKeyDown={event=>event.stopPropagation()}>
       <strong>{card.title} · {card.blocked?'需要补充条件':'等待确认'}</strong>
       <p>{card.note}</p>
       {lines.map((line,i)=><p key={i}>{line}</p>)}
@@ -43,18 +49,20 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
         <div className="work-actions">
           {!card.blocked && <button className="draft-primary" disabled={card.independent && !declared && !card.declared}
             onClick={()=>send((card.independent && !card.declared ? declaration+'，':'')+action+suffix)}>{action}</button>}
-          {card.operation!=='retry' && <>
-            <button onClick={()=>send('查看参考轮次')}>查看参考轮次</button>
-            {card.blocked && <button onClick={()=>send('查看参考样本')}>查看参考样本</button>}
-            {!!card.workbench?.length && <details><summary>在工作台核对图片</summary>
-              {card.workbench.map(row=><button key={row.id} onClick={()=>void session.openAnnotation([row.id],'sam')}>{row.name}</button>)}
-            </details>}
-            <details><summary>调整方案</summary><div className="work-actions">
-              {['每张图只有一个主体','一张图可能有多个物体','使用内部取样提纯','使用人工参考样本提纯',
+          {card.blocked && inspect}
+          {card.operation!=='retry' && <details className="intake-more">
+            <summary>调整方案与参考</summary>
+            <div className="work-actions">
+              <button onClick={()=>send('查看参考轮次')}>查看参考轮次</button>
+              {card.blocked && <button onClick={()=>send('查看参考样本')}>查看参考样本</button>}
+              {!card.blocked && inspect}
+            </div>
+            <div className="work-actions">
+              {['每张图只有一个主体','一张图可能有多个物体','使用内部取样提纯',
                 '使用人工参考样本提纯','使用已确认的图片类别','恢复默认设置'].map(text=>
                 <button key={text} onClick={()=>send(text)}>{text}</button>)}
-            </div></details>
-          </>}
+            </div>
+          </details>}
           <button onClick={()=>send('取消当前自动标注方案'+suffix)}>取消方案</button>
         </div>
       </fieldset>
@@ -62,7 +70,7 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
   }
   const change = [object.trim()&&'实物编号为“'+object.trim()+'”',batch.trim()&&'批次为“'+batch.trim()+'”',purpose]
     .filter(Boolean).join('，');
-  return <section className="draft-review" aria-label={card.title} onKeyDown={event=>event.stopPropagation()}>
+  return <section className="draft-review annotation-review" aria-label={card.title} onKeyDown={event=>event.stopPropagation()}>
     <strong>{card.title}</strong>
     <p>{card.note}</p>
     {card.classes?.length ? <p>{card.classes.join(' · ')}</p> : null}

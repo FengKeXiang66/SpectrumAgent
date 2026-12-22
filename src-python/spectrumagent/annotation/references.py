@@ -660,7 +660,7 @@ def calibrate(rows, grouping):
                 min_gap=float(min(margins)*.25) if not reason else None, reason=reason)
 
 
-def quick_state(service, db, cube):
+def quick_state(service, db, cube, *, rescans=None):
     """Separate a previously generated proposal from an actual human edit."""
     if db.execute('SELECT 1 FROM annotation_version WHERE cube_id=?', (cube,)).fetchone() or (
             service.paths.exports / cube / 'manifest.json').exists():
@@ -690,10 +690,35 @@ def quick_state(service, db, cube):
     if (not job['candidates'] and job['status'] in ('ready','failed','interrupted','canceled')
             and not job['request'].get('reference_id')):
         return 'retry'
-    if (job['status'] == 'ready' and job['candidates'] and contours.bound_key(job)
-            and not contours.cache_issue(db, cube, job, refreshing=True)):
-        return 'pending'
+    if job['status'] == 'ready' and job['candidates']:
+        issue = contours.cache_issue(db, cube, job, refreshing=True)
+        # A lost cache must never make an image eligible for an ordinary batch.
+        # Offer a separate, confirmed search only for untouched proposals.
+        if (rescans is not None and issue in (None, contours.CACHE_MISSING)
+                and job.get('mode') in (None, 'prefill') and not job['request'].get('reference_id')):
+            from . import image_class
+            try:
+                image_class.verify_job(db, cube, job, service)
+            except (DataError, ValueError, OSError):
+                pass
+            else:
+                rescans[cube] = dict(
+                    token=digest([cube, job['job_ref'], job.get('configuration_id'), job.get('cache_key'),
+                                  job['image_label_id'], job.get('folder_check')]),
+                    label_id=job['image_label_id'], folder_batch=job.get('folder_batch'),
+                    density=job.get('statistics', {}).get('density'), cache_missing=bool(issue))
+        if contours.bound_key(job) and not issue:
+            return 'pending'
     return 'unavailable'
+
+
+def require_rescan(service, db, cube, token, folder_batch, label_id):
+    rescans = {}
+    quick_state(service, db, cube, rescans=rescans)
+    target = rescans.get(cube)
+    if (not target or target['token'] != token or target['folder_batch'] != folder_batch
+            or (not folder_batch and target['label_id'] != label_id)):
+        raise DataError('AUTO_RISK', '原轮廓、图片类别或核查进度已变化，请刷新后重新确认本图')
 
 
 def quick_target(service, db, cube):
@@ -977,10 +1002,13 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
                 for key,payload,raw,header_key in db.execute("""SELECT id,payload,raw,header_key
                     FROM dataset_registry WHERE project_id=? AND id IN (SELECT value FROM json_each(?))""",
                     (project,json.dumps(req.targets)))}
-            status = {key: quick_state(service, db, key) if available[key] else 'source_unavailable'
+            rescans = {} if req.action == 'catalog' else None
+            status = {key: quick_state(service, db, key, rescans=rescans) if available[key] else 'source_unavailable'
                       for key in req.targets if key in available}
             result['remaining'] = [key for key, state in status.items() if state == 'new']
             result['quick_status'] = status
+            if rescans:
+                result['rescans'] = rescans
             if req.action == 'catalog':
                 excluded = skipped_members(db, project, {r['cube_id'] for r in rows})
                 for r in rows:

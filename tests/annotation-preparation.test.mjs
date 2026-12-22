@@ -202,6 +202,44 @@ test('folder suggestions bind only the selected directories and never include a 
   assert.equal(folder.rules[1].name,'PP');
 });
 
+test('dense SAM grids are selectable, submitted and restored per project', async t => {
+  const saved = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {
+    getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value),
+  }});
+  const starts = [];
+  const panel = () => harness({
+    read: async () => ({status:'empty',items:[]}),
+    start: async (_, body) => { starts.push(body); return {...active,method:'sam'}; },
+  }, 'L2');
+  const density = ui => ui.nodes.find(n => n.type === 'select' &&
+    React.Children.toArray(n.props.children).some(o => o.props?.value === 48));
+  for (const n of [48, 64]) {
+    const ui = panel();
+    try {
+      await ui.flush();
+      assert.deepEqual(React.Children.toArray(density(ui).props.children).map(o => o.props.value), [8,16,24,48,64]);
+      density(ui).props.onChange({target:{value:String(n)}});
+      ui.nodes.find(node => node.props?.['aria-label'] === '统一类别').props.onChange({target:{value:'pp'}});
+      await ui.flush();
+      assert.ok(ui.text.includes(`${n*n} 个网格点`));
+      ui.button('开始自动标注 2 张').props.onClick();
+      await ui.flush();
+      assert.equal(starts.at(-1).sam.points_per_side, n);
+    } finally { ui.close(); }
+    const reopened = panel();
+    try {
+      await reopened.flush();
+      assert.equal(density(reopened).props.value, n);
+    } finally { reopened.close(); }
+  }
+});
+
 test('one panel previews selected folders, carries advanced settings and starts only on click',async()=>{
   const starts=[], applies=[], previews=[];
   const ui=harness({
@@ -372,6 +410,41 @@ test('scope warns before 1001, accepts 1000 and lists oversized images without s
     ui.button('开始自动标注 1 张').props.onClick();await ui.flush();
     assert.deepEqual(calls[1].cube_ids,['0']);
   } finally{ui.close();}
+});
+
+test('a missing folder cache allows only confirmed single-image recovery without reapplying the folder',async()=>{
+  const calls=[],empty={status:'empty',items:[]},previous=globalThis.window;
+  const ui=harness({
+    read:async()=>empty,
+    references:async()=>({rows:[],quick_status:{one:'unavailable',two:'new'},
+      rescans:{one:{token:'snapshot',folder_batch:'previous',label_id:'pp',cache_missing:true,density:24}},
+      folder_directories:{two:'pp'},folder_scope:{project_id:'project',root:'data',mode:'prefill',
+        cube_ids:['two'],rules:[{directory:'pp',name:'PP',same_class:true}]}}),
+    importTreePreview:async()=>({preview_token:'unrelated',changes:[],candidates:[]}),
+    importTreeApply:async()=>{calls.push('unexpected folder change');},
+    start:async(_,body)=>{calls.push(body);return empty;},
+  },'L2');
+  try {
+    ui.clearLabel(); await ui.flush();
+    ui.scope('current'); await ui.flush();
+    assert.match(ui.text,/需单图重新分割/);
+    assert.equal(ui.button('开始自动标注').props.disabled,true);
+    assert.equal(ui.button('重新分割本图').props.disabled,false);
+    const selects=ui.nodes.filter(n=>n.type==='select' && typeof n.props.value==='number');
+    selects[1].props.onChange({target:{value:'64'}}); await ui.flush();
+    globalThis.window={confirm:()=>false};
+    ui.button('重新分割本图').props.onClick();await ui.flush();
+    assert.deepEqual(calls,[]);
+    globalThis.window.confirm=message=>message.includes('PP') && message.includes('64×64');
+    ui.button('重新分割本图').props.onClick();await ui.flush();
+    assert.equal(calls.length,1);
+    assert.deepEqual(calls[0].cube_ids,['one']);
+    assert.equal(calls[0].folder_batch,'previous');
+    assert.equal(calls[0].resegment_from,'snapshot');
+    assert.equal(calls[0].sam.image_label_id,undefined);
+    assert.equal(calls[0].sam.resegment,true);
+    assert.equal(calls[0].sam.points_per_side,64);
+  } finally { ui.close(); if(previous===undefined) delete globalThis.window; else globalThis.window=previous; }
 });
 
 test('explicit resegmentation needs confirmation and targets only the current image',async()=>{

@@ -5,6 +5,7 @@ import { describeAnnotationError, type Label, type MappingDiscovery, type Mappin
 import './mapping-review.css';
 
 type Props = { session:string; project:string; intake:string; disabled:boolean; labels:Label[];
+  onReviewRequired?():void;
   message?(text:string):void;
   legacy:ReactNode; writing(value:boolean):void; refresh():Promise<void> };
 const reasons:Record<string,string> = {mapped:'已匹配',unmatched:'未匹配',missing:'空值或未知',multiple:'多值',
@@ -13,7 +14,7 @@ const reasons:Record<string,string> = {mapped:'已匹配',unmatched:'未匹配',
 const methods:Record<MappingRule['method'],string> = {full:'完整名称',split:'按分隔符拆分',prefix:'前几位',suffix:'后几位',regex:'受限正则'};
 const parts = (text:string)=>text.split(/[、，,\n]/).map(s=>s.trim()).filter(Boolean);
 
-export default function MappingReview({session,project,intake,disabled,labels,legacy,writing,refresh,message}:Props) {
+export default function MappingReview({session,project,intake,disabled,labels,legacy,writing,refresh,message,onReviewRequired}:Props) {
   const scope = {project_id:project,session_id:session,intake_id:intake};
   const [discovery,setDiscovery] = useState<MappingDiscovery>();
   const [preview,setPreview] = useState<MappingPreview>();
@@ -45,6 +46,7 @@ export default function MappingReview({session,project,intake,disabled,labels,le
         const info = await annotations.folderMapping({...scope,action:'discover'});
         if(seq!==sequence.current)return;
         setDiscovery(info); setReceipt(info.receipt??undefined); setPreview(undefined); setDraft(undefined);
+        if(info.changed)onReviewRequired?.();
         if(info.receipt || (!info.tables.length && !info.suggested && !info.active))return;
         query = {action:'preview'};
       }
@@ -70,9 +72,10 @@ export default function MappingReview({session,project,intake,disabled,labels,le
       }
       drafts.current.set(data.plan.basis,data.plan);
       setPreview(data); setDraft(data.plan); setDirty(false); setPage(nextPage); setStatus(filter); setAllowChanges(false);
+      onReviewRequired?.();
       setReceipt(undefined);
     } catch(reason) {
-      if(seq===sequence.current)setError(describeAnnotationError(reason));
+      if(seq===sequence.current){setError(describeAnnotationError(reason));onReviewRequired?.();}
     } finally { if(seq===sequence.current)setBusy(false); }
   }
   useEffect(()=>{

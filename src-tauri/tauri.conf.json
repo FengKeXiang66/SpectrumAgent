@@ -17,7 +17,16 @@
     "active": true,
     "useLocalToolsDir": true,
     "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
     "resources": {"resources/backend/": "resources/backend/"},
-    "windows": {"webviewInstallMode": {"type": "offlineInstaller"}, "nsis": {"installMode": "currentUser", "template": "nsis/installer.nsi"}}
+    "windows": {
+      "webviewInstallMode": {"type": "offlineInstaller"},
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "nsis/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

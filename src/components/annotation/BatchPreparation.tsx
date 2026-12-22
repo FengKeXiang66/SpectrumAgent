@@ -1,4 +1,5 @@
 import { annotations } from './api.ts';
+import type { AutoStart } from './auto-api.ts';
 import SchemePicker from './SchemePicker.tsx';
 import PreparationResults from './PreparationResults.tsx';
 import { schemes, withSource, purificationPlan, type PurificationSource, type Trial, type TargetBrush, type Scheme, type SchemeSource } from './scheme-api.ts';
@@ -11,6 +12,15 @@ import type { DatasetReference } from '../datasets/types.ts';
 import { preparation, preparationRunning, type PreparationJob } from './preparation-api.ts';
 import type { AnnotationLevel } from './annotationLevels.ts';
 import { describeAnnotationError, type Label, type SamView } from './types.ts';
+
+type SearchDensity = AutoStart['points_per_side'];
+const searchDensities: Record<SearchDensity, string> = {
+  8: '自动 · 未检出时细搜',
+  16: '细致搜索 · 16×16',
+  24: '精细 · 24×24',
+  48: '高密度 · 48×48',
+  64: '超高密度 · 64×64',
+};
 
 type Props = { id: string; records: (DatasetReference & {shape?:[number,number,number]})[]; projectId?: string; level: AnnotationLevel; compact?: boolean;
   imageLabel?:string|null;
@@ -36,7 +46,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const [expanded,setExpanded]=useState(false);
   const [chosenSource, setSource] = useState<Source>();
   const configured = useRef(false);
-  const [radius, setRadius] = useState(1), [density, setDensity] = useState<8 | 16 | 24>(8), [minimum, setMinimum] = useState(16);
+  const [radius, setRadius] = useState(1), [density, setDensity] = useState<SearchDensity>(8), [minimum, setMinimum] = useState(16);
   const callbacks = useRef({ onJob, onNavigate }); callbacks.current = { onJob, onNavigate };
   const operation = useRef(false), mounted = useRef(true);
   const receiptVersion = useRef(0);
@@ -104,6 +114,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     if(processing.has(row.id))continue;
     const state=catalog?.states[row.id], status=catalog?.expectations?.[row.id]?.status;
     const reason=state==='source_unavailable'?'源文件不可用':status==='skip'?'人工排除或映射跳过':status==='stale'?'来源失效':
+      catalog?.rescans?.[row.id]?.cache_missing?'需单图重新分割':
       referenceImages.has(row.id) && (fromSamples)?'已作为参考':
       state==='saved'?'已保存':state==='review'||state==='draft'||state==='protected'?'受保护核查进度':
       oversizedImage(row)||state==='unavailable'?'无法处理':state==='busy'?'正在处理':
@@ -159,7 +170,8 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
         if (configured.current) return;
         const saved = JSON.parse(localStorage.getItem(`spectrum.annotation.auto.${projectId}`) ?? 'null');
         if ([0,1,2,3,5,10].includes(saved?.radius)) setRadius(saved.radius);
-        if ([8,16,24,32].includes(saved?.density)) setDensity(saved.density===32 ? 24 : saved.density);
+        if (saved?.density === 32) setDensity(24);
+        else if (typeof saved?.density === 'number' && Object.hasOwn(searchDensities, saved.density)) setDensity(saved.density);
         if ([4,16,64,256].includes(saved?.minimum)) setMinimum(saved.minimum);
         if (projectId && saved) configured.current = true;
       } catch { /* Optional local preferences. */ }
@@ -212,26 +224,38 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       return undefined;
     });
   };
-  const start = (resegment = false, reference_id?:string, targets?:string[]) => {
-    if (incompatible) return;
-    if (targets && (!targets.length || targets.some(key=>!processing.has(key)))) {
-      setError('核查范围已变化，请重新选择本次目标。');
-      return;
-    }
-    if (boundByMapping && (resegment || combinedIssue || targets)) return;
-    if (auto && !folderMode && !labels.some(l=>l.id===targetLabel && !l.is_background)) return;
-    if ((plan && resegment) || (auto && editingScheme)) return;
-    if (locked || level === 'L0' || overLimit || !included.length || (method === 'sam' && !view)) return;
-    if (resegment && (!included.includes(id) || !window.confirm(
-      '重新分割当前图片将开启新一轮核查，原拒绝和拆分不会带入新一轮。已有草稿保留，可放弃新一轮返回。继续吗？'))) return;
+  // Only a confirmed current-image search may bypass batch eligibility.
+  const current = records.find(r=>r.id===id);
+  const rescan = eligible(id) && current && !oversizedImage(current) ? catalog?.rescans?.[id] : undefined;
+  const rescanLabel = labels.find(l=>!l.is_background && l.id===(rescan?.label_id || targetLabel || imageLabel));
+  const canRescan = auto && !locked && !!view && !plan && !editingScheme && !!rescanLabel &&
+    (!!rescan || (!folderMode && included.includes(id) && !incompatible));
+  const rememberSettings = () => {
     if (method === 'sam' && !mapped) {
       try { localStorage.setItem(`spectrum.annotation.auto.${projectId}`, JSON.stringify({ radius, density, minimum })); }
       catch { /* Optional preferences. */ }
     }
+  };
+  const rescanCurrent = () => {
+    if (!canRescan || !view || !rescanLabel) return;
+    if (!window.confirm(`仅重新分割「${current?.display_name || id}」？类别「${rescanLabel.name}」，搜索密度${searchDensities[density]}。\n重新运行 SAM，成功后替换本图待核查轮廓。已有草稿和其他图片保持不变。`)) return;
+    rememberSettings();
+    void perform(()=>preparation.start(id, {
+      request_id:crypto.randomUUID(), cube_ids:[id], method:'sam',
+      ...(autoBands ? {auto_bands:true} : {}),
+      ...(rescan ? {resegment_from:rescan.token} : {}),
+      ...(rescan?.folder_batch ? {folder_batch:rescan.folder_batch, single_object:folderMode && singleObject} : {}),
+      sam:{revision:0, view, resegment:true, points_per_side:density, edge_trim_radius:radius, min_pixels:minimum,
+        ...(!rescan?.folder_batch ? {image_label_id:rescanLabel.id} : {})},
+    }), true);
+  };
+  const start = () => {
+    rememberSettings();
     void perform(async () => {
+      let reference_id:string|undefined;
       let folder_batch:string|undefined;
       if(plan && projectId){
-        const result=await schemes.check(id,{project_id:projectId,cube_ids:targets??included,
+        const result=await schemes.check(id,{project_id:projectId,cube_ids:included,
           class_source:assignment,references_available:!!reference_id || !!samples.selected.length,
           single_object:folderMode && singleObject,edge_trim_radius:radius,min_pixels:minimum},[plan]);
         const check=result.checks[0];
@@ -242,11 +266,11 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
         reference_id = await freezeSamples(id,samples,included,'purify',undefined,false);
         if(fromSamples && !reference_id)throw new Error('缺少合格的人工前景参考，请改用内部取样。');
       }
-      if(!resegment && folderMode && !mapped) {
+      if(folderMode && !mapped) {
         // Scheme checks and reference freezing may outlive the original card.
         if(!mounted.current || !folder.plan || !folder.request || folder.error ||
            activePreview.current!==folder.plan.preview_token || folder.request.project_id!==projectId ||
-           JSON.stringify(folder.request.cube_ids)!==JSON.stringify(targets??included))
+           JSON.stringify(folder.request.cube_ids)!==JSON.stringify(included))
           throw new Error('目录或图片范围已变化，请重新预览并确认。');
         if (boundByMapping && folder.request.mode!=='folder_spectral') throw new Error('请重新核对目录关联。');
         const receipt = await annotations.importTreeApply({...folder.request,preview_token:folder.plan.preview_token});
@@ -260,8 +284,8 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
         ...(plan ? {scheme:boundByMapping ? withSource(plan,'folder_spectral') : plan} : {}),
         ...(boundByMapping ? {mode:mapped?'expected' as const:'folder_spectral' as const} : {}),
         ...(auto && autoBands && (!plan || combined) ? {auto_bands:true} : {}),
-        cube_ids: targets ?? (resegment ? [id] : included), method, ...(folder_batch ? {folder_batch} : {}),
-        ...(method === 'sam' && view ? { sam: { ...(reference_id ? {reference_id} : {}), ...(resegment ? {resegment:true} : {}),
+        cube_ids: included, method, ...(folder_batch ? {folder_batch} : {}),
+        ...(method === 'sam' && view ? { sam: { ...(reference_id ? {reference_id} : {}),
           revision: 0, view, ...(!folderMode ? {image_label_id:targetLabel}:{}),
           edge_trim_radius: radius, points_per_side: density, min_pixels: minimum } } : {}) });
       setAttached(false);
@@ -269,7 +293,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     }, true);
   };
   const resultAlerts=job?.items.filter(r=>r.status!=='ready' || r.statistics?.subject?.bright_edge || r.statistics?.purification?.skipped.length).length??0;
-  const canStart = !locked && !incompatible && !(auto && editingScheme) && !overLimit && !!included.length && !combinedIssue &&
+  const canStart = level !== 'L0' && !locked && !incompatible && !(auto && editingScheme) && !overLimit && !!included.length && !combinedIssue &&
     (!auto || (!!view && (folderMode ? mapped || (!!folder.plan && !folder.error) : labels.some(l=>l.id===targetLabel && !l.is_background))));
   const prepare = () => { if (canStart) start(); };
   const action = !auto ? '提前生成超像素' : (fromSamples && samples.fresh.length ? '授权并开始自动标注' : '开始自动标注') +
@@ -286,7 +310,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     </select></label>
     {auto && catalog && !catalog.error && <small className="ap-caption">
       本次处理 {included.length} 张{Array.from(skipCounts,([name,n])=>' · '+name+' '+n+' 张')}
-      {!included.length && '。没有可处理的图片，请调整范围或查看最近结果。'}
+      {!included.length && !rescan?.cache_missing && '。没有可处理的图片，请调整范围或查看最近结果。'}
     </small>}
     {scope==='custom' && <div className="aq-list ap-file-list">{records.map(r=><label key={r.id}>
       <input type="checkbox" checked={custom.has(r.id)} disabled={locked} onChange={e=>{
@@ -369,25 +393,30 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
     {folderMode && !mapped && !combined && selected.length>included.length && scope!=='remaining' && <p className="annotation-hint">仅处理可安全赋类的 {included.length} 张，已有标注和核查进度保留。</p>}
     {attached && !working && <p className="annotation-hint">目录关联已保存，可在数据页撤销。组合模式重试会复用仍有效的相同关联。</p>}
     <div className="aw-secondary">
-      {auto && <details><summary>高级设置 · {(!plan || combined) && density===24 && '精细 · '}去边 {radius} px · 最小 {minimum} px</summary>
+      {auto && <details><summary>高级设置 · {(!plan || combined) && density >= 24 && searchDensities[density] + ' · '}去边 {radius} px · 最小 {minimum} px</summary>
         <div className="annotation-auto-controls">
           <label>去边宽度<select value={radius} disabled={locked} onChange={e => setRadius(Number(e.target.value))}>
             {[0,1,2,3,5,10].map(n => <option key={n} value={n}>{n ? `${n} 像素` : '关闭'}</option>)}</select></label>
-          {(!plan || combined) && <label>搜索密度<select value={density} disabled={locked} onChange={e => setDensity(Number(e.target.value) as 8 | 16 | 24)}>
-            <option value={8}>自动 · 未检出时细搜</option><option value={16}>细致搜索 · 16×16</option>
-            <option value={24}>精细 · 24×24</option></select></label>}
+          {(!plan || combined) && <label>搜索密度<select value={density} disabled={locked} onChange={e => setDensity(Number(e.target.value) as SearchDensity)}>
+            {Object.entries(searchDensities).map(([n, label]) => <option key={n} value={Number(n)}>{label}</option>)}</select></label>}
           <label>最小区域<select value={minimum} disabled={locked} onChange={e => setMinimum(Number(e.target.value))}>
             {[4,16,64,256].map(n => <option key={n} value={n}>{n} 像素</option>)}</select></label>
         </div>
         {plan && !combined ? <p className="annotation-hint">光谱指数使用方案中的波段，不受画布拉伸影响。重新准备只更新未核查候选。</p> : <>
+          {density >= 48 && <p className="annotation-hint">每张图搜索 {density * density} 个网格点，适合密集小目标。耗时较长，建议先试一张。</p>}
           <p className="annotation-hint">{autoBands ? '逐图选择伪彩波段（R 80% / G 50% / B 20%）。' : '沿用画布波段与拉伸设置。'}最长边 4096，最多 200 万像素。</p>
-          {!folderMode && <><p className="annotation-hint">重新分割会开启新一轮核查，不带入已有参考谱。</p>
-          <button disabled={!canStart || !included.includes(id)}
-            onClick={()=>start(true)}>重新分割本图</button></>}
+          {!folderMode && !rescan && <button disabled={!canRescan} onClick={rescanCurrent}>重新分割本图</button>}
           <button className="aw-link" disabled={locked} onClick={()=>setEvaluating(true)}>物体评估</button>
         </>}
       </details>}
     </div>
+    {auto && rescan && <div className="aw-secondary">
+      <p className="annotation-hint">{rescan.cache_missing ? '本图原始轮廓缓存不可用，已跳过批量处理。' : ''}
+        {!!rescan.density && !plan && rescan.density !== density && `上次搜索为 ${rescan.density}×${rescan.density}，本次选用${searchDensities[density]}。`}
+        {plan ? '请切换到「SAM 自动选区」后重新分割本图。' :
+          `单独重新分割「${current?.display_name || id}」将沿用原类别「${rescanLabel?.name || '待核对'}」，不更改目录关联。`}</p>
+      {!plan && <button type="button" disabled={!canRescan} onClick={rescanCurrent}>重新分割本图</button>}
+    </div>}
     <div className="ap-footer">
     <button className="annotation-primary aw-start-button" disabled={!canStart} onClick={prepare}>{working && !running ? '正在准备…' : action}</button>
       {auto && <small>核对后可在标注总览批量保存，或在单图中逐张保存</small>}

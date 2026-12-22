@@ -67,7 +67,7 @@ def test_previous_search_is_readable_but_not_selectable():
     assert StoredAutoStart.model_validate(data).points_per_side == 32
     with pytest.raises(ValidationError):
         AutoStart.model_validate(data)
-    assert [candidate_limit(n) for n in (8, 16, 24, 32)] == [128, 128, 512, 1024]
+    assert [candidate_limit(n) for n in (8, 16, 24, 32, 48, 64)] == [128, 128, 512, 1024, 512, 512]
 
 
 def test_fine_search_has_distinct_contours_and_reuses_only_same_search(auto, monkeypatch):
@@ -75,12 +75,12 @@ def test_fine_search_has_distinct_contours_and_reuses_only_same_search(auto, mon
     calls = []
     monkeypatch.setattr(s, '_masks', lambda *args: calls.append(args[1].points_per_side) or masks())
     prepare(app, cube)
-    prepare(app, cube, points_per_side=24)
-    prepare(app, cube, points_per_side=24, edge_trim_radius=0)
-    assert calls == [8, 24]
-    assert s.read(cube)['statistics']['density'] == 24
+    for density in (24, 48, 64):
+        prepare(app, cube, points_per_side=density)
+        prepare(app, cube, points_per_side=density, edge_trim_radius=0)
+        assert s.read(cube)['statistics']['density'] == density
     prepare(app, cube)
-    assert calls == [8, 24, 8]
+    assert calls == [8, 24, 48, 64, 8]
     assert not files(s)
 
 

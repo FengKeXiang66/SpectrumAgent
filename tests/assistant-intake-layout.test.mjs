@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+const intake = {
+  id: 'batch', stage: 'imported', mode: 'unlabeled', image_names: ['plastic'], annotation_names: [],
+  image_count: 11, imported_count: 11, ready_count: 0, issue_count: 0, classes: [],
+};
+const labels = ['pet','pp','pe'].map(name => ({id: name, name}));
+const render = (Component, props) => renderToStaticMarkup(createElement(Component, props));
+const beforeMore = html => html.split('<details class="intake-more"')[0];
+const buttons = html => Array.from(html.matchAll(/<button[^>]*>([^<]*)<\/button>/g), match => match[1]);
+
+test('chat keeps the current intake decision visible and secondary tools accessible', async t => {
+  const server = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(() => server.close());
+  const component = async name => (await server.ssrLoadModule('/src/components/assistant/'+name+'.tsx')).default;
+  const Intake = await component('DataIntakeCard');
+  const Guide = await component('WorkflowGuidePanel');
+  const Bar = await component('AssistantBar');
+  const Review = await component('AnnotationReviewCard');
+  const card = (changes, props) => render(Intake, {
+    card:{...intake,...changes}, active:true,enabled:true,message(){},send(){},edit(){},...props,
+  });
+  const session = {
+    canSend:true,enabled:true,content:'',projectId:'p',projects:[{id:'p',name:'测试'}],
+    records:[],choices:[],historyBefore:null,activeSessionId:'chat',
+    active:{id:'chat',project_id:'p',current_intake:{...intake,labels},
+      annotation_brief:{stage:'imported',imported:11,remaining:11,saved:0,label_count:3}},
+    state:{entries:[]},
+  };
+  await t.test('mode selection and label creation', () => {
+    const choose = card({stage:'choose_mode',imported_count:0});
+    assert.deepEqual(buttons(beforeMore(choose)),['尚未标注','已有标注']);
+    assert.match(choose,/<summary>更多操作<\/summary>.*检查目录中的标注文件.*取消本次导入/);
+    assert.deepEqual(buttons(beforeMore(card())),['创建标签','进入人工标注']);
+    assert.match(card(),/更多操作.*预览本批自动标注.*补充标注路径/);
+    assert.match(beforeMore(card({issue_count:1})),/查看接入异常/);
+    assert.doesNotMatch(card({label_form_open:true}),/更多操作|进入人工标注/);
+  });
+  await t.test('annotation, manual requests, mapping and training', () => {
+    assert.deepEqual(buttons(beforeMore(card({labels}))),['预览本批自动标注','进入人工标注']);
+    assert.deepEqual(buttons(beforeMore(card({}, {labelCount:3}))),['预览本批自动标注','进入人工标注']);
+    assert.deepEqual(buttons(beforeMore(card({labels},{manualRequested:true}))),['进入人工标注']);
+    assert.deepEqual(buttons(beforeMore(card({labels,ready_count:11}))),['配置预处理与训练']);
+    assert.match(card({labels},{mappingReview:true}),/class="intake-more" open=""><summary>核对类别映射/);
+    assert.match(card({labels,ready_count:1}),/更多操作.*配置预处理与训练/);
+  });
+  await t.test('the guide keeps its shortcuts folded during intake', () => {
+    const html = render(Guide,{session,onFill(){}});
+    assert.match(html,/下一步建议.*11 张.*<details class="guide-shortcuts"><summary>快捷指令<\/summary>.*预览自动标注.*进入人工标注/);
+    assert.doesNotMatch(html.split('快捷指令')[0],/<button/);
+    const entries = [{event:'done',data:{content:'进入工作台核对区域',step_count:1,data_intake:intake,task_result:'needs_input',annotation_target_cube_ids:['1']}}];
+    const manual = {...session,state:{entries}};
+    assert.match(render(Guide,{session:manual}),/进入工作台，选中或绘制区域/);
+    assert.deepEqual(buttons(beforeMore(render(Bar,{session:manual}))).filter(name=>name.includes('标注')),['进入人工标注']);
+  });
+  await t.test('a confirmed label plan has one set of follow-up actions', () => {
+    const entries = [
+      {event:'done',data:{data_intake:{...intake,stage:'choose_mode',imported_count:0},content:'选择标注情况'}},
+      {event:'user',data:{content:'确认创建标签'}},
+      {event:'step',data:{tool:'annotation.review',status:'ok',result_summary:{stage:'completed',kind:'labels'}}},
+      {event:'done',data:{data_intake:{...intake,labels},content:'已新增 3 个标签'}},
+    ];
+    const html = render(Bar,{session:{...session,state:{entries}}});
+    assert.doesNotMatch(html,/导入 0 张/);
+    assert.equal(buttons(html).filter(name=>name==='进入人工标注').length,1);
+    assert.equal(buttons(html).filter(name=>name.includes('自动标注')).length,1);
+    assert.match(beforeMore(html),/预览自动标注.*进入人工标注/);
+  });
+  await t.test('a blocked preview offers inspection without starting a task', () => {
+    const card = {kind:'automatic',operation:'start',review_ref:'a'.repeat(32),blocked:true,workbench:[{id:'1',name:'图一'}]};
+    const html = render(Review,{card,session});
+    const blocked = {...session,active:{...session.active,annotation_card:card}};
+    assert.match(render(Guide,{session:blocked}),/自动标注暂时无法启动/);
+    assert.match(html,/在工作台核对图片.*图一.*调整方案与参考.*取消方案/);
+    assert.doesNotMatch(html,/确认开始自动标注/);
+    assert.equal(buttons(html).filter(name=>name==='使用人工参考样本提纯').length,1);
+    const entries = [{event:'user',data:{content:'取消当前自动标注方案 #'+card.review_ref}}];
+    const history = render(Bar,{session:{...session,state:{entries}}});
+    assert.match(history,/取消当前自动标注方案/);
+    assert.ok(!history.includes(card.review_ref));
+  });
+});

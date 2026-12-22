@@ -49,36 +49,79 @@ test('project guidance distinguishes shared data, individual chats and unverifie
       assert.match(html, /项目内共享数据、标签、配方、实验和模型/);
       assert.match(html, /新对话单独保存消息和方案，无需重复导入数据/);
       assert.match(html, /当前对话：基线分类/);
-      assert.match(html, /当前操作项目：<strong>鸡蛋/);
-      assert.doesNotMatch(html, /新建全局会话|开始本项目的对话/);
+      assert.match(html, /class="conversation-header"/);
+      assert.doesNotMatch(html, /新建全局会话|开始本项目的对话|今天想分析什么数据|class="welcome-tasks"/);
       const fresh = renderToStaticMarkup(createElement(S01, {session: {...session, active: null}}));
       assert.match(fresh, /开始本项目的对话/);
-      assert.match(fresh, /当前对话：新对话/);
+      assert.match(fresh, /class="assistant-s01-left".*class="assistant-s01-mid".*data-welcome="true".*class="assistant-s01-right"/s);
+      assert.match(fresh, /今天想分析什么数据？.*导入数据.*智能标注.*分类建模.*项目 · 鸡蛋/s);
+      assert.match(fresh, /<button[^>]*>历史与模型<\/button>/);
+      for (const page of [fresh,html]) {
+        assert.doesNotMatch(page, /class="assistant-heading"|project-start-steps|本项目历史与模型|class="agent-avatar"/);
+        assert.match(page,/class="assistant-bar assistant-conversation".*class="welcome-brand".*src="\/spectrum.svg"/s);
+        assert.match(page,/当前操作项目：鸡蛋.*项目 · 鸡蛋.*Enter 发送/s);
+        assert.equal((page.match(/id="assistant-message"/g) ?? []).length,1);
+        const id = page.match(/<div id="([^"]+)" popover="auto" class="welcome-sources"/)[1];
+        assert.equal(page.match(/class="welcome-add"[^>]*popoverTarget="([^"]+)"/)[1],id);
+      }
     });
 
-    await t.test('onboarding fills a data query without submitting a job or clearing existing data', () => {
+    await t.test('ordinary replies stay quiet while confirmations keep their status and attachment picker', async () => {
+      const {default: AssistantBar} = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+      const entries = [
+        {event:'user',data:{content:'查看已导入的数据'}},
+        {event:'done',data:{content:'共 8 张图片',step_count:0,reply_status:'replied'}},
+        {event:'user',data:{content:'创建标签：PP'}},
+        {event:'done',data:{content:'请核对标签名称',step_count:0,reply_status:'needs_confirmation'}},
+      ];
+      const html=renderToStaticMarkup(createElement(AssistantBar,{session:{...session,canSend:true,state:{...session.state,entries}}}));
+      assert.match(html,/共 8 张图片.*智能助手 · 需要你确认.*请核对标签名称/s);
+      assert.doesNotMatch(html,/已回复|编排助手|本项目历史与模型/);
+      assert.match(html,/选择目录导入数据.*选择文件.*继续提问.*添加数据/s);
+    });
+
+    await t.test('welcome shortcuts preserve the draft and do not submit a job or clear existing data', () => {
       const actions = [];
-      const tree = Welcome({session, onImport: () => actions.push('import'),
-        onEdit: text => actions.push(text), onHistory: () => actions.push('history')});
+      const tree = Welcome({session:{...session,canSend:true,content:'已有草稿'}, pickerId:'sources',
+        onImport: () => actions.push('directory'), onImportFile: () => actions.push('file'),
+        onEdit: text => actions.push(text)});
       function buttons(node) {
         if (!node || typeof node !== 'object') return [];
         if (node.type === 'button') return [node];
         return [node.props?.children].flat(Infinity).flatMap(buttons);
       }
       const controls = buttons(tree);
-      for (const control of controls) control.props.onClick();
-      assert.deepEqual(actions, ['import', '查看已导入的数据', 'history']);
+      for (const control of controls) {
+        assert.equal(control.props.type,'button');
+        control.props.onClick?.();
+      }
+      assert.deepEqual(actions, ['已有草稿\n开始自动标注', '已有草稿\n使用当前已标注数据新建训练方案',
+        'directory','file','已有草稿\n查看已导入的数据']);
       assert.equal(session.records.length, 8);
       const pending = {...session, canSend: false};
-      const html = renderToStaticMarkup(createElement(Welcome, {session: pending, onImport() {}, onEdit() {}, onHistory() {}}));
-      assert.equal((html.match(/<button[^>]*disabled=""/g) ?? []).length, 3);
+      const html = renderToStaticMarkup(createElement(Welcome, {session: pending, pickerId:'sources', onImport() {}, onImportFile() {}, onEdit() {}}));
+      assert.equal((html.match(/<button[^>]*disabled=""/g) ?? []).length, 6);
+    });
+
+    await t.test('a restored intake, request error or busy session keeps the conversation visible', async () => {
+      const {default: AssistantBar} = await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
+      for (const patch of [
+        {state:{...session.state,busy:true}},
+        {state:{...session.state,error:'请求失败'}},
+        {activeSessionId:'chat',active:{...session.active,current_intake:{stage:'choose_mode',id:'a',image_names:['plastic'],annotation_names:[]}}},
+      ]) {
+        const html=renderToStaticMarkup(createElement(AssistantBar,{session:{...session,...patch}}));
+        assert.doesNotMatch(html,/data-welcome="true"/);
+        assert.match(html,/class="assistant-content assistant-messages"/);
+        if (patch.active) assert.match(html,/尚未标注/);
+      }
     });
 
     await t.test('intake cards identify their parent project even when showing a historical record', () => {
       const card = {id: 'intake', stage: 'choose_mode', image_names: ['test'], annotation_names: [], classes: []};
       const html = renderToStaticMarkup(createElement(Intake, {card, active: false, enabled: true,
         projectName: '鸡蛋', send() {}, edit() {}}));
-      assert.match(html, /所属项目：<strong>鸡蛋/);
+      assert.match(html, /class="intake-meta".*项目 · 鸡蛋/);
       assert.match(html, /历史导入记录，操作已停用/);
     });
   } finally {await server.close();}

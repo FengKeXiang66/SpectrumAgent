@@ -1,4 +1,6 @@
 fn main() {
+    // Windows loads the title-bar icon from the executable's compiled resources.
+    println!("cargo:rerun-if-changed=icons/icon.ico");
     let attributes = tauri_build::Attributes::new()
         .windows_attributes(
             tauri_build::WindowsAttributes::new()

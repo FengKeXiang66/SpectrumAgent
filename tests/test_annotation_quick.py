@@ -27,6 +27,78 @@ def run(app, ids, receipt):
     return wait(service, ids[0], service.start(ids[0], req)['job_ref'])
 
 
+def test_folder_rescan_recovers_only_current_missing_cache_and_preserves_edits(auto, tmp_path, monkeypatch):
+    from backend.database import connect_database
+    from test_annotation_auto import masks
+    from test_annotation_publication import act
+    s, app, _, _, _, data = auto
+    prep = app.state.annotation_preparation
+    ids = [add(s, tmp_path/'beans', f'PP/{i}.hdr', data) for i in range(2)]
+    a, b = ids
+    receipt = authorize(s, scan(s, ids)['folder_scope'])
+    assert run(app, ids, receipt)['ready_count'] == 2
+    before, sibling = s._load(a), s._load(b)
+    with connect_database(s.paths.database) as db:
+        db.execute('DELETE FROM annotation_contour_cache WHERE cube_id=?', (a,))
+    catalog = scan(s, ids)
+    assert catalog['quick_status'][a] == 'unavailable'
+    assert a not in catalog['folder_directories']
+    target = catalog['rescans'][a]
+    assert target['cache_missing'] and target['folder_batch'] == receipt['batch_id']
+    def rescan():
+        req = request([a], resegment=True, points_per_side=64)
+        req.folder_batch = target['folder_batch']
+        req.resegment_from = target['token']
+        return wait(prep, a, prep.start(a, req)['job_ref'])
+    calls = []
+    def search(cube, config, *_):
+        calls.append((cube, config.points_per_side))
+        if len(calls) == 1:
+            raise DataError('AUTO_CANCELED', '取消')
+        if len(calls) == 2:
+            return []
+        return masks()
+    monkeypatch.setattr(s, '_masks', search)
+    rescan()
+    assert s._load(a)['candidates'] == before['candidates']
+    assert s.read(a)['needs_refresh']
+    assert rescan()['items'][0]['error']['code'] == 'AUTO_NO_CANDIDATES'
+    assert s._load(a)['candidates'] == before['candidates']
+    result = rescan()
+    assert result['ready_count'] == 1, result
+    assert calls == [(a,64)] * 3
+    assert s._load(b) == sibling
+    current = s.read(a)
+    assert not current.get('needs_refresh') and current['statistics']['density'] == 64
+    assert current['image_label_id'] == before['image_label_id']
+    assert scan(s, ids)['quick_status'][a] == 'pending'
+    with pytest.raises(DataError):
+        rescan()  # The confirmed request predates the new contours.
+    target = scan(s, ids)['rescans'][a]
+    act(s, a, 'reject', 0)
+    assert a not in scan(s, ids).get('rescans', {})
+    with pytest.raises(DataError):
+        rescan()
+    assert s._load(a)['candidates'][0]['status'] == 'rejected'
+
+
+def test_folder_density_change_performs_new_search(auto, tmp_path, monkeypatch):
+    from test_annotation_auto import masks
+    s, app, _, _, _, data = auto
+    cube = add(s, tmp_path/'beans', 'PP/a.hdr', data)
+    receipt = authorize(s, scan(s, [cube])['folder_scope'])
+    assert run(app, [cube], receipt)['ready_count'] == 1
+    prep = app.state.annotation_preparation
+    calls = []
+    monkeypatch.setattr(s, '_masks', lambda _, req, *args: calls.append(req.points_per_side) or masks())
+    for density in (48, 48, 64):
+        req = request([cube], points_per_side=density)
+        req.folder_batch = receipt['batch_id']
+        assert wait(prep, cube, prep.start(cube, req)['job_ref'])['ready_count'] == 1
+        assert s.read(cube)['statistics']['density'] == density
+    assert calls == [48, 64]
+
+
 def test_quick_folder_reuse_before_review_and_skip_edits(auto, tmp_path):
     s, app, _, _, pp, data = auto
     root = tmp_path/'source'/'plastic'

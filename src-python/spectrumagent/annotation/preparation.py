@@ -37,6 +37,7 @@ class PrepareStart(Input):
     method: Literal['superpixels', 'sam']
     sam: AutoStart | None = None
     auto_bands: StrictBool = False
+    resegment_from: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None = None
     folder_batch: Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')] | None = None
     single_object: bool = False
     inner_dark: bool = False
@@ -135,7 +136,7 @@ class Preparation:
         if job['request'].get('inner_dark'):
             result['inner_dark'] = True
         private = ('source_hash', 'source_stamp', 'attempt_ref', 'ready_binding', 'scheme_input', 'binding_input',
-                   'admission','attempt_guard','attempt_job_ref','attempt_state','view','retry_empty')
+                   'admission','attempt_guard','attempt_job_ref','attempt_state','view','retry_empty','resegment_from')
         result['items'] = [{k: v for k, v in row.items() if k not in private} for row in result['items']]
         result['ready_count'] = sum(r['status'] == 'ready' for r in job['items'])
         result['failed_count'] = sum(r['status'] == 'failed' for r in job['items'])
@@ -177,6 +178,9 @@ class Preparation:
         if request.scheme is not None and (request.inner_dark or not request.sam or request.sam.resegment):
             raise DataError('SCHEME_INVALID', '请在自动标注中选用一种方案，不能与旧选区开关或重新分割同时使用')
         mapped = request.mode == 'expected'
+        if request.resegment_from and (ids != [str(cube)] or not request.sam or not request.sam.resegment
+                                       or request.mode or request.sam.reference_id or admission):
+            raise DataError('INVALID_REQUEST', '确认重新分割仅适用于当前单张图片的 SAM 搜索')
         if request.single_object and not (mapped or request.folder_batch):
             raise DataError('INVALID_REQUEST', '单目标目录赋类需要已确认的目录关联')
         if request.mode:
@@ -184,9 +188,11 @@ class Preparation:
                     or request.sam.image_label_id or request.sam.resegment):
                 raise DataError('INVALID_REQUEST', '文件夹光谱模式需要目录批次，请使用已确认的目录关联')
         elif request.folder_batch and (not request.sam or request.sam.reference_id or request.sam.image_label_id
-                                     or request.sam.resegment):
+                                     or (request.sam.resegment and not request.resegment_from)):
             raise DataError('INVALID_REQUEST', '目录预填只能生成或复用普通候选')
         body = request.model_dump(mode='json')
+        if not request.resegment_from:
+            body.pop('resegment_from')
         if not request.auto_bands:
             body.pop('auto_bands')
         plan = None
@@ -235,6 +241,10 @@ class Preparation:
             library = None
             binding_inputs = {}
             retry_targets = set()
+            if request.resegment_from:
+                from .references import require_rescan
+                require_rescan(self.automatic, db, ids[0], request.resegment_from,
+                               request.folder_batch, request.sam.image_label_id)
             if request.sam and request.sam.reference_id:
                 from .references import check_band_versions, load
                 library = load(db, request.sam.reference_id)
@@ -262,7 +272,7 @@ class Preparation:
                     JOIN folder_batch b ON i.batch_id=b.id WHERE b.id=? AND b.project_id=?
                     AND b.undone IS NULL AND b.mode='prefill' AND i.same_class=1 AND i.live=1''',
                     (request.folder_batch, project))}
-                if members != set(ids):
+                if not set(ids) <= members or (not request.resegment_from and members != set(ids)):
                     raise DataError('FOLDER_STALE', '目录批次或图片范围已变化，请重新核对')
             if request.method == 'sam' and not mapped:
                 from . import class_binding
@@ -288,6 +298,7 @@ class Preparation:
                         db, identifier, request.sam.image_label_id, expected, resegment=request.sam.resegment)
             names = self.registry.display_names()
             items = [{'cube_id': identifier, 'display_name': names.get(identifier, '样品'), 'status': 'pending',
+                      **({'resegment_from': request.resegment_from} if request.resegment_from else {}),
                       'source_stamp': [list(s) for s in source_baseline(self.registry, identifier)],
                       'source_hash': None, 'error': None,
                       **({'image_label_id': targets[identifier]} if targets else {}),
@@ -644,6 +655,7 @@ class Preparation:
         with auto.sam._lease(cube), auto.sessions._lock, auto.lock:
             folder_check = None
             retry_empty = row.get('retry_empty', False)
+            rescan = row.get('resegment_from')
             admission = row.get('admission')
             if admission:
                 from .automatic_preflight import check_worker
@@ -677,12 +689,12 @@ class Preparation:
                 with connect_database(self.paths.database) as db:
                     info = folders.hint(db, cube, {'baseline': row['source_hash']})
                     state = references.quick_state(auto, db, cube)
-                    retry_empty = state != 'pending'
+                    retry_empty = not rescan and state != 'pending'
                     if (not info or info['batch_id'] != folder_batch or info['reason']
-                            or state not in ('new', 'pending', 'retry')):
+                            or (not rescan and state not in ('new', 'pending', 'retry'))):
                         raise folders.stale()
                     folder_check = dict(info, mode='prefill')
-                    if state == 'pending':
+                    if state == 'pending' and not rescan:
                         # Folder suggestions are computed at read time. Do not replace
                         # previous contours, configuration, evidence or review history.
                         previous = review.latest(db, cube)
@@ -690,7 +702,8 @@ class Preparation:
                             raise folders.stale()
                         spectral_change = (schemes.uses_index(scheme) or schemes.uses_index(previous.get('scheme'))
                                            or inner_dark or previous.get('inner_dark'))
-                        if (not spectral_change and previous.get('image_label_id') == row['image_label_id']
+                        density_changed = previous['request']['points_per_side'] != request.points_per_side
+                        if (not spectral_change and not density_changed and previous.get('image_label_id') == row['image_label_id']
                                 and previous.get('folder_check') == folder_check and not single_object
                                 and not previous.get('single_object')):
                             return dict(auto_job_ref=previous['job_ref'], action='retained',
@@ -698,7 +711,7 @@ class Preparation:
                                         candidate_count=len(previous['candidates']), reused_contours=True)
                         # Preserve a prior SAM search only for another SAM pass.
                         # Dark-region extraction uses the current trim and size settings.
-                        if not spectral_change:
+                        if not spectral_change and not density_changed:
                             request = StoredAutoStart.model_validate(dict(previous['request'], reference_id=None, resegment=False))
             from . import image_class
             with connect_database(self.paths.database) as db:
@@ -709,7 +722,7 @@ class Preparation:
                                preparation=reference, retry_of=row.get('attempt_ref', retry_of),
                                folder_check=folder_check, single_object=single_object,
                                inner_dark=inner_dark, scheme=scheme, scheme_input=row.get('scheme_input'),
-                               directory=bool(folder_batch),admission=admission)['job_ref']
+                               directory=bool(folder_batch),admission=admission, rescan=rescan)['job_ref']
         with self.lock:
             job = self._load(project, reference)
             # Only advance after the automatic job has actually been admitted.

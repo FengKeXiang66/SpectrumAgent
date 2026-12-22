@@ -24,7 +24,9 @@ export type DataIntake = {
 };
 
 export default function DataIntakeCard({ card, active, enabled, send, edit, projectName, projectId, sessionId, records, onExtract,
-  message,mappingPaused,hideMapping,canPreview=true }: {
+  message,mappingPaused,hideMapping,mappingReview,hasNextActions,manualRequested,labelCount,canPreview=true,children }: {
+  mappingReview?:boolean; hasNextActions?:boolean; manualRequested?:boolean; labelCount?:number;
+  children?:React.ReactNode;
   canPreview?:boolean;
   message?(text:string):void; mappingPaused?:boolean; hideMapping?:boolean;
   sessionId?: string;
@@ -50,6 +52,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   const showReview = active && !!projectId && card.stage === 'imported' && !card.annotation_retry &&
     (card.mode==='unlabeled' || card.imported_count > card.ready_count);
   const [mappingBusy,setMappingBusy] = useState(false);
+  const more = useRef<HTMLDetailsElement>(null);
   const mapping = active && sessionId && projectId && card.mode==='unlabeled' && !card.annotation_retry;
   const sources = useMemo(() => showReview ? records?.filter((row): row is CatalogRecord =>
     'source_path' in row && 'available' in row && row.available === true) : undefined, [records, showReview]);
@@ -87,6 +90,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
   }
   const retryPaired = card.annotation_retry && !card.missing_labels?.length;
   const remaining = Math.max(0, card.imported_count - card.ready_count);
+  const hasLabels = (labelCount ?? card.labels?.length ?? 0) > 0;
   const act = (kind: IntakeCardAction) => send({kind, intake_id: card.id});
   const choose = async (directory: boolean) => {
     setError(''); setPicking(true);
@@ -105,28 +109,48 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>按未标注直接导入</button>;
   const viewIssues = card.issue_count > 0 &&
     <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看接入异常</button>;
+  const cancel = active && <button disabled={!canAct} onClick={() => act('intake_cancel')}>取消本次导入</button>;
   const folderReview = projectId && loadedProject === projectId && !!sources?.length && !labelForm &&
     <FolderNameReview key={projectId} records={sources} labels={projectLabels} disabled={!canAct} previewOnly
       confirm={async names => {
         await send({kind:'intake_create_labels', intake_id:card.id, names});
       }}/>;
-  return <section className="draft-review" aria-label="数据接入">
-    <strong>数据接入</strong>
-    {projectName && <p className="intake-project">所属项目：<strong>{projectName}</strong> · 数据可在本项目的其他对话中继续使用</p>}
-    {card.image_names.length > 0 && <p>原图：{card.image_names.join('、')}</p>}
-    {card.annotation_names.length > 0 && <p>标注：{card.annotation_names.join('、')}</p>}
+  const standard = !hasNextActions && !hideMapping && !mappingReview && !card.annotation_retry;
+  const manualFirst = standard && manualRequested;
+  const annotate = standard && remaining > 0 && !manualFirst;
+  const createFirst = annotate && !hasLabels && !card.ready_count;
+  const trainFirst = standard && !remaining && !manualFirst;
+  const labelsButton = <button type="button" className={createFirst ? 'draft-primary' : undefined}
+    disabled={!canAct||mappingBusy} aria-expanded={labelForm}
+    onClick={() => { setError(''); setLabelForm(true); }}>{hasLabels ? '添加标签' : '创建标签'}</button>;
+  const preview = canPreview && remaining>0 && !retryPaired && !hideMapping && !labelForm && message &&
+    <button className={annotate && !createFirst ? 'draft-primary' : undefined} disabled={!canAct||mappingBusy}
+      onClick={()=>message('自动标注当前导入批次')}>预览本批自动标注</button>;
+  const manual = !hasNextActions && <button className={manualFirst ? 'draft-primary' : undefined} disabled={!canAct||mappingBusy}
+    onClick={() => act('intake_enter_annotation')}>进入人工标注</button>;
+  const train = card.ready_count > 0 && <button className={trainFirst ? 'draft-primary' : undefined}
+    disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>;
+  return <section className="draft-review intake-card" aria-label="数据接入">
+    <header className="intake-meta">
+      <strong>{card.image_names.length ? card.image_names.join('、') : '数据接入'}</strong>
+      {projectName && <span>项目 · {projectName}</span>}
+      {card.annotation_names.length > 0 && <span>标注 · {card.annotation_names.join('、')}</span>}
+    </header>
     {card.stage === 'labels' && <>
-      <p>在对话中填写标签名称，提交后由助手创建并保存。</p>
       {!!card.labels?.length && <p role="status">标签已就绪：{card.labels.map(label => label.name).join('、')}</p>}
-      <button type="button" disabled={!canAct} aria-expanded={labelForm} onClick={() => setLabelForm(value => !value)}>创建标签</button>
+      {!labelForm && <div className="work-actions">{labelsButton}{cancel}</div>}
     </>}
     {card.stage === 'choose_mode' && <>
-      <p>请选择这批数据的标注情况。</p>
       <div className="work-actions">
         <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'unlabeled'})}>尚未标注</button>
         <button disabled={!canAct} onClick={() => send({kind:'intake_select_mode', intake_id:card.id, mode:'labeled'})}>已有标注</button>
-        <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>检查目录中的标注文件</button>
         {viewIssues}
+        <details className="intake-more"><summary>更多操作</summary>
+          <div className="work-actions">
+            <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>检查目录中的标注文件</button>
+            {cancel}
+          </div>
+        </details>
       </div>
     </>}
     {(card.stage === 'need_images' || card.stage === 'need_annotations') && <>
@@ -134,16 +158,21 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       <div className="work-actions">
         <button disabled={!canAct} onClick={() => void choose(true)}>选择目录</button>
         <button disabled={!canAct} onClick={() => void choose(false)}>选择文件</button>
-        {card.stage === 'need_annotations' && <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>与原图同目录</button>}
-        {card.stage === 'need_annotations' && importUnlabeled}
-        {card.stage === 'need_annotations' && card.imported_count > 0 &&
-          <button disabled={!canAct} onClick={() => act('intake_enter_annotation')}>返回人工标注</button>}
         {viewIssues}
+        <details className="intake-more"><summary>更多操作</summary>
+          <div className="work-actions">
+            {card.stage === 'need_annotations' && <button disabled={!canAct} onClick={() => act('intake_check_same_dir')}>与原图同目录</button>}
+            {card.stage === 'need_annotations' && importUnlabeled}
+            {card.stage === 'need_annotations' && card.imported_count > 0 &&
+              <button disabled={!canAct} onClick={() => act('intake_enter_annotation')}>返回人工标注</button>}
+            {cancel}
+          </div>
+        </details>
       </div>
     </>}
     {(card.stage === 'review' || (card.stage === 'imported' && card.annotation_retry)) && !!card.missing_labels?.length && <div className="draft-todo">
         <p>当前项目缺少标签：{card.missing_labels.join('、')}</p>
-        <button disabled={!canAct} onClick={() => send({kind:'intake_create_labels', intake_id:card.id,
+        <button className="draft-primary" disabled={!canAct} onClick={() => send({kind:'intake_create_labels', intake_id:card.id,
           names:card.missing_labels!.slice(0,100)})}>预览创建缺失标签（{card.missing_labels.length > 100 ? '前 100 个' : card.missing_labels.length}）</button>
       </div>}
     {card.stage === 'review' && <>
@@ -156,43 +185,55 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
       <div className="work-actions">
         <button disabled={!canAct || !card.paired_count} onClick={() => act('intake_use_paired')}>使用成功配对的 {card.paired_count} 个标注</button>
         <button disabled={!canAct} onClick={() => act('intake_adjust_annotations')}>调整标注路径</button>
-        {importUnlabeled}
         <button disabled={!canAct} onClick={() => act('intake_view_issues')}>查看异常与未配对原图</button>
+        <details className="intake-more"><summary>更多操作</summary>
+          <div className="work-actions">{importUnlabeled}{cancel}</div>
+        </details>
       </div>
     </>}
     {card.stage === 'imported' && <>
-      <p>已导入 {card.imported_count} 张图片 · 已保存 {card.ready_count} 张 · 待标注 {remaining} 张</p>
-      {!!card.labels?.length && <details><summary>已有标签 · {card.labels.length}</summary>{card.labels.map(label=>label.name).join('、')}</details>}
+      <div className="intake-status">
+        <span>已导入 {card.imported_count} 张图片 · 已保存 {card.ready_count} 张 · 待标注 {remaining} 张</span>
+        {!!card.labels?.length && <details><summary>已有标签 · {card.labels.length}</summary>{card.labels.map(label=>label.name).join('、')}</details>}
+      </div>
       {retryPaired && <p className="draft-todo">标签已补齐，请重新接入已配对的 ROI 标注。</p>}
       {mapping && mappingPaused && !hideMapping && <button disabled={!canAct} onClick={()=>message?.('选择整个导入批次')}>
         重新选择整个导入批次（{card.imported_count} 张）</button>}
-      {mapping && projectId && sessionId && !labelForm && !mappingPaused && !hideMapping && <MappingReview
-        key={[sessionId,projectId,card.id,card.mapping_revision].join('-')}
-        session={sessionId} project={projectId} intake={card.id} labels={projectLabels}
-        message={message}
-        disabled={!canAct} writing={setMappingBusy} refresh={async()=>{
-          const palette=await annotations.labels(projectId);
-          if(live.current)setProjectLabels(palette.flatMap(schema=>schema.labels));
-        }} legacy={folderReview}/>}
-      {!mapping && folderReview}
-      <div className="work-actions">
-        {card.ready_count > 0 && <button className={retryPaired ? undefined : 'draft-primary'} disabled={!canAct} onClick={() => act('intake_start_training')}>配置预处理与训练</button>}
-        {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
-        {card.ready_count > 0 && <button type="button" disabled={!canAct}
-          onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
-        {card.annotation_retry && <button className={retryPaired ? 'draft-primary' : undefined} disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
-        <button type="button" className={retryPaired || card.labels?.length || mapping ? undefined : 'draft-primary'} disabled={!canAct||mappingBusy} aria-expanded={labelForm}
-          onClick={() => { setError(''); setLabelForm(value => !value); }}>{card.labels?.length ? '添加标签' : '创建标签'}</button>
-        {canPreview && remaining>0 && !retryPaired && !hideMapping && !labelForm && message &&
-          <button className="draft-primary" disabled={!canAct||mappingBusy}
-            onClick={()=>message('自动标注当前导入批次')}>预览本批自动标注</button>}
-        <button disabled={!canAct||mappingBusy} onClick={() => act('intake_enter_annotation')}>进入人工标注</button>
+      {!labelForm && <div className="work-actions intake-actions">
+        {children}
+        {card.annotation_retry && <button className={retryPaired ? 'draft-primary' : undefined}
+          disabled={!canAct} onClick={() => act('intake_use_paired')}>重新接入标注</button>}
+        {trainFirst && train}
+        {createFirst && labelsButton}
+        {annotate && !createFirst && preview}
+        {(annotate || manualFirst) && manual}
         {viewIssues}
-      </div>
-      <details><summary>已有区域标注文件？</summary>
-        <p>如果已有 ROI JSON，可提供路径直接接入；在画布中人工标注无需填写标注路径。</p>
-        <button disabled={!canAct} onClick={() => act('intake_adjust_annotations')}>补充标注路径</button>
-      </details>
+        <details ref={more} className="intake-more" open={mappingReview}>
+          <summary>{mappingReview ? '核对类别映射' : '更多操作'}</summary>
+          <div className="work-actions">
+            {!createFirst && labelsButton}
+            {(!annotate || createFirst) && preview}
+            {!annotate && !manualFirst && manual}
+            {!trainFirst && train}
+            {card.ready_count > 0 && onExtract && <button type="button" disabled={!canAct} onClick={onExtract}>采样提取为轻数据（CSV / NPZ）</button>}
+            {card.ready_count > 0 && <button type="button" disabled={!canAct}
+              onClick={() => send({kind:'data_profile_run',source_kind:'workspace_annotations'})}>查看数据分布与类间差异</button>}
+          </div>
+          {mapping && projectId && sessionId && !mappingPaused && !hideMapping && <MappingReview
+            key={[sessionId,projectId,card.id,card.mapping_revision].join('-')}
+            session={sessionId} project={projectId} intake={card.id} labels={projectLabels}
+            message={message} onReviewRequired={()=>{if(more.current)more.current.open=true;}}
+            disabled={!canAct} writing={setMappingBusy} refresh={async()=>{
+              const palette=await annotations.labels(projectId);
+              if(live.current)setProjectLabels(palette.flatMap(schema=>schema.labels));
+            }} legacy={folderReview}/>}
+          {!mapping && folderReview}
+          <details><summary>已有区域标注文件？</summary>
+            <p>有 ROI JSON 时可直接接入。人工标注无需填写路径。</p>
+            <button disabled={!canAct} onClick={() => act('intake_adjust_annotations')}>补充标注路径</button>
+          </details>
+        </details>
+      </div>}
     </>}
       {active && labelForm && ['imported', 'labels', 'review', 'need_annotations', 'need_images', 'choose_mode'].includes(card.stage) && <form className="intake-label-form" aria-label="批量创建标签" onSubmit={event => {
         event.preventDefault();
@@ -204,7 +245,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
           {labelNames.map((name, index) => {
             const parts = slashLabelParts(name);
             return <div key={index} className="intake-label-row">
-              <input aria-label={'标签名称 ' + (index + 1)} placeholder={index === 0 ? '例如 PE' : '标签名称'}
+              <input autoFocus={index === 0} aria-label={'标签名称 ' + (index + 1)} placeholder={index === 0 ? '例如 PE' : '标签名称'}
                 disabled={!canAct} value={name} ref={input => { labelInputs.current[index] = input; }}
                 onChange={event => {
                   const value = event.target.value;
@@ -240,11 +281,12 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
               onClick={() => void deleteUnusedLabel(label.id)}>删除空标签</button>
           </li>)}
         </ul>}
-        <button type="submit" disabled={!canAct || !labelNames.some(name => name.trim())}>预览创建标签</button>
+        <div className="work-actions">
+          <button type="submit" disabled={!canAct || !labelNames.some(name => name.trim())}>预览创建标签</button>
+          <button type="button" disabled={!canAct} onClick={() => { setLabelForm(false); setError(''); }}>收起</button>
+          {card.stage==='labels' && cancel}
+        </div>
       </form>}
-    {active && !['imported', 'cancelled'].includes(card.stage) && <div className="work-actions">
-      <button disabled={!canAct} onClick={() => act('intake_cancel')}>取消本次导入</button>
-    </div>}
     {!active && <small>历史导入记录，操作已停用。</small>}
     {error && <p role="alert">{error}</p>}
   </section>;

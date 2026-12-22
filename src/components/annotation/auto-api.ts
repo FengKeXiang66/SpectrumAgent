@@ -35,7 +35,8 @@ export type ReferencePlan = {external?:StandardReport;preview:string; examples:R
 export type TestDeclaration = Pick<ReferenceRow,'key'|'revision'|'image'|'region_id'|'object_id'|'batch'>;
 export type QuickState = 'new'|'pending'|'retry'|'saved'|'draft'|'review'|'busy'|'protected'|'unavailable'|'source_unavailable';
 export type ExpectationSummary = {name?:string;label_id?:string|null;status:string; batch_id:string|null};
-export type ReferenceCatalog = {expectations?:Record<string,ExpectationSummary>;expected_only?:boolean;folder_directories?:Record<string,string>;folder_skipped?:Record<string,string>;quick_status?:Record<string,QuickState>;folder_scope?:import('./types.ts').ImportTreeScope|null;remaining?:string[];history?:TestDeclaration[]; rows:ReferenceRow[]; skipped:{cube_id:string;image:string;reason:string}[]};
+export type RescanTarget = {token:string; label_id:string; folder_batch:string|null; density:number|null; cache_missing:boolean};
+export type ReferenceCatalog = {rescans?:Record<string,RescanTarget>;expectations?:Record<string,ExpectationSummary>;expected_only?:boolean;folder_directories?:Record<string,string>;folder_skipped?:Record<string,string>;quick_status?:Record<string,QuickState>;folder_scope?:import('./types.ts').ImportTreeScope|null;remaining?:string[];history?:TestDeclaration[]; rows:ReferenceRow[]; skipped:{cube_id:string;image:string;reason:string}[]};
 type ReferenceChange = Pick<ReferenceRow,'key'|'purpose'|'allowed'|'object_id'|'batch'|'revision'>;
 export type ReferenceRequest = {action:'catalog'|'configure';remaining_only?:boolean;targets?:string[];changes?:ReferenceChange[];grouping?:'object'|'batch'}
   | {action:'preview'|'freeze';remaining_only?:boolean;cross_acquisition?:boolean;edge_mode?:'spectral'|'sam'|'purify';angle_limit?:number;standard_id?:string;selected:string[];targets:string[];grouping:'object'|'batch';preview?:string};
@@ -64,7 +65,7 @@ export type AutoJob = { image_label_id?:string; can_prefill?:boolean; reference_
   candidates: AutoCandidate[]; covered_count?: number; phase?: string; completed?: number; total?: number;
   error?: { code: string; detail: string } | null };
 export type AutoStart = { reference_id?:string; revision:number; view:SamView; image_label_id?:string;
-  edge_trim_radius: number; points_per_side: 8 | 16 | 24; min_pixels: number; resegment?:boolean };
+  edge_trim_radius: number; points_per_side: 8 | 16 | 24 | 48 | 64; min_pixels: number; resegment?:boolean };
 export type AutoRequest =
   | { op:'auto_standards'; id:string; body:StandardRequest }
   | { op: 'auto_references'; id:string; body:ReferenceRequest }

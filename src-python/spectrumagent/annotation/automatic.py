@@ -22,6 +22,7 @@ from .labels import now
 MAX_AUTO_PIXELS = 2_000_000
 UNRESOLVED = ('pending', 'trim', 'later')
 GENERATOR_VERSION = 'sam2.1-amg-annotation-v5-raw'
+SearchDensity = Literal[8, 16, 24, 48, 64]
 
 
 def _abort_refresh(job):
@@ -108,14 +109,14 @@ class AutoStart(Input):
     view: SamView
     image_label_id: str | None = None
     edge_trim_radius: Annotated[int, Field(ge=0, le=10)] = 1
-    points_per_side: Literal[8, 16, 24] = 8
+    points_per_side: SearchDensity = 8
     resegment: bool = False
     min_pixels: Annotated[int, Field(ge=4, le=10000)] = 16
 
 
 class StoredAutoStart(AutoStart):
     """Allow old review jobs to reuse their contours without enabling a new search."""
-    points_per_side: Literal[8, 16, 24, 32] = 8
+    points_per_side: Literal[SearchDensity, 32] = 8
 
 
 class AutoRead(Input):
@@ -299,7 +300,7 @@ class AutomaticAnnotation:
 
     def start(self, cube, request, *, enqueue=True, retry_empty=False, preparation=None, retry_of=None,
               folder_check=None, single_object=False, inner_dark=False,
-              scheme=None, scheme_input=None, directory=False, admission=None, expand_from=None):
+              scheme=None, scheme_input=None, directory=False, admission=None, expand_from=None, rescan=None):
         cube = str(cube)
         if inner_dark and not (single_object and preparation):
             raise DataError('INVALID_REQUEST', '亮环内暗区识别需要启用单目标目录赋类')
@@ -350,8 +351,15 @@ class AutomaticAnnotation:
             switching = bool(ready and preparation and not enqueue and not retry_empty and (
                 schemes.geometry(previous.get('scheme')) != schemes.geometry(plan)
                 or previous.get('scheme_input') != scheme_input
+                or (directory and not indexed and not purify and
+                    previous['request']['points_per_side'] != request.points_per_side)
                 or bool(previous.get('inner_dark')) != inner_dark))
-            if switching:
+            if rescan:
+                # Use the atomic refresh path, but never reuse old masks or candidate IDs.
+                if not (ready and preparation and not enqueue and request.resegment):
+                    raise conflict()
+                switching = True
+            elif switching:
                 from .references import quick_target
                 with connect_database(self.paths.database) as db:
                     if not quick_target(self, db, cube):
@@ -371,6 +379,8 @@ class AutomaticAnnotation:
                         reference_id=request.reference_id, resegment=False))
             request.image_label_id = target
             baseline = self.sam.superpixels.source_identity(cube, full=True)[0]
+            if rescan and previous['baseline'] != baseline:
+                raise DataError('SOURCE_CHANGED', '源文件已变化，请重新核对图片')
             if admission and admission['hash']!=baseline:
                 raise DataError('SOURCE_CHANGED','预览后图片来源已变化')
             reference = 'a-' + uuid4().hex
@@ -467,6 +477,9 @@ class AutomaticAnnotation:
                 from .review import latest
                 if latest(db, cube) != previous:
                     raise conflict()
+                if rescan:
+                    from .references import require_rescan
+                    require_rescan(self, db, cube, rescan, (folder_check or {}).get('batch_id'), target)
                 if admission:
                     from .automatic_preflight import fingerprint as admission_fingerprint
                     if admission_fingerprint(db,cube)!=admission['proof']:
@@ -486,6 +499,7 @@ class AutomaticAnnotation:
                     reference = previous['job_ref']
                     previous.update(status='queued', phase='等待更新轮廓', error=None,
                                     refresh=dict(request=job['request'], fingerprint=fingerprint, expanding=expanding,
+                                                 rescan=bool(rescan),
                                                  sample_binding=job['sample_binding'],mapping_binding=job['mapping_binding'],
                                                  folder_check=folder_check, single_object=single_object,
                                                  inner_dark=inner_dark, switching=switching, reuse_raw=bool(compatible),
@@ -714,6 +728,8 @@ class AutomaticAnnotation:
             if purify:
                 stats['purification'] = purification.summary(candidates)
             check()
+            if settings.get('rescan') and not candidates:
+                raise DataError('AUTO_NO_CANDIDATES', '重新分割未检出可用轮廓，已保留原候选，请调整搜索设置')
             if self.sam.superpixels.source_identity(cube, full=True)[0] != job['baseline']:
                 raise DataError('SOURCE_CHANGED', '生成期间源数据变化，请重新生成')
             with self.sam._lease(cube), self.sessions._lock, self.lock:
@@ -765,7 +781,7 @@ class AutomaticAnnotation:
                 if expected:
                     result.update(mode=expected.get('mode', folders.SPECTRAL), folder_batch=expected['batch_id'], folder_check=expected)
                 result.pop('needs_refresh', None)
-                if raw:
+                if raw or cache_ref:
                     result.pop('cache_notice', None)
                 if refresh:
                     result.update(sample_binding=refresh['sample_binding'],mapping_binding=refresh['mapping_binding'])
@@ -796,7 +812,7 @@ class AutomaticAnnotation:
                 # An untouched combination refresh has no draft edit. Keep it
                 # eligible for later rounds, even after a restart.
                 leaving_folder = current.get('folder_check') or current.get('single_object')
-                if changed and not expected and not single_object and not (
+                if changed and not refresh.get('rescan') and not expected and not single_object and not (
                         leaving_folder and not state.revision and not current.get('history')):
                     self.sessions.drafts._change_checked(cube, state.revision,
                         lambda doc, rev: (doc, {}), on_write=commit)

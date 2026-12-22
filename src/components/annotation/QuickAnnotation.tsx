@@ -8,6 +8,7 @@ import { automatic, type ReferenceRow, type ReferenceCatalog, type QuickState } 
 type Picture = DatasetReference & {shape?:[number,number,number]};
 export type Source = 'folder' | 'folder_spectral' | 'direct';
 type Catalog = { key:string; states:Record<string,QuickState>; rows:ReferenceRow[];
+  rescans?:ReferenceCatalog['rescans'];
   folderSkipped?:Record<string,string>;
   expectations?:ReferenceCatalog['expectations']; expectedOnly?:boolean; folder?:ImportTreeScope|null; directories?:Record<string,string>; error?:string };
 
@@ -55,6 +56,7 @@ export function useCatalog(id:string, records:Picture[], active:boolean, version
     let current=true;
     async function scan() {
       const states:Record<string,QuickState>={};
+      const rescans:NonNullable<ReferenceCatalog['rescans']>={};
       let first:ReferenceCatalog|undefined;
       let expectedOnly=false;
       const expectations:NonNullable<ReferenceCatalog['expectations']>={};
@@ -66,10 +68,11 @@ export function useCatalog(id:string, records:Picture[], active:boolean, version
         first??=result;
         expectedOnly ||= !!result.expected_only;
         Object.assign(states,result.quick_status);
+        Object.assign(rescans,result.rescans);
         Object.assign(expectations,result.expectations);
         Object.assign(folderSkipped,result.folder_skipped);
       }
-      setCatalog({key,states,expectations,folderSkipped,rows:sampleChoices(first?.rows??[]),
+      setCatalog({key,states,rescans,expectations,folderSkipped,rows:sampleChoices(first?.rows??[]),
         expectedOnly,folder:!expectedOnly && ids.length<=1000 ? first?.folder_scope : undefined,directories:first?.folder_directories});
     }
     void scan().catch(e=>{if(current)setCatalog({key,states:{},rows:[],error:describeAnnotationError(e)});});

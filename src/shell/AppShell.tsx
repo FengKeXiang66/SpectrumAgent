@@ -8,7 +8,7 @@ export default function AppShell({ screen, onNavigate, topActions, children, ass
 }) {
   return <div className="app-main" data-current-screen={screen}>
     <aside className="p-nav">
-      <div className="p-brand">光谱数据 AI Agent</div>
+      <div className="p-brand"><img src="/spectrum.svg" width="30" height="24" alt=""/>光谱数据 AI Agent</div>
       <nav aria-label="主导航">
         {NAV.map(group => <section className="p-nav-group" key={group.group} aria-label={group.group}>
           <h2>{group.group}</h2>

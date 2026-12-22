@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import SamplingCard,{type SamplingState} from './SamplingCard';
 import ActiveActionDock, {deriveActiveDock,draftAccess,samplingDock} from './ActiveActionDock';
 import {objectFor,showInteraction} from './workflow-actions';
@@ -36,12 +36,13 @@ import { formInputLabel } from './preprocessing-form';
 import { regressionInputLabel } from './regression-plan-form';
 import { currentProjectName } from './SessionScope';
 import ProjectWelcome from './ProjectWelcome';
-import { annotationPreview, guideCards, type GuideTaskUpdate } from './workflow-guide';
+import SidebarIcon from './SidebarIcon';
+import { annotationPreview, guideCards, isManualIntakeReply, type GuideTaskUpdate } from './workflow-guide';
 import PreprocessingEditorCard from './PreprocessingEditorCard';
 
 function entryText(entry: ChatEntry): string {
   switch (entry.event) {
-    case 'user': return entry.data.content.startsWith('提交实物评价定义 ') ? '声明实物评价并生成报告' : entry.data.content.startsWith('应用推理参数 ') ? '应用推理参数微调' : regressionInputLabel(formInputLabel(labelCommandText(entry.data.content.replace(/^切换到普通对话：/,'').replace(/^草稿 [a-zA-Z0-9_.:-]+ 修订 [1-9]\d*[：:]\s*/,'').replace(/^(确认.+|取消当前方案) #[0-9a-f]{32}$/,'$1'))));
+    case 'user': return entry.data.content.startsWith('提交实物评价定义 ') ? '声明实物评价并生成报告' : entry.data.content.startsWith('应用推理参数 ') ? '应用推理参数微调' : regressionInputLabel(formInputLabel(labelCommandText(entry.data.content.replace(/^切换到普通对话：/,'').replace(/^草稿 [a-zA-Z0-9_.:-]+ 修订 [1-9]\d*[：:]\s*/,'').replace(/^(确认.+|取消当前(?:自动标注)?方案) #[0-9a-f]{32}$/,'$1'))));
     case 'step': return `${entry.data.seq}. ${entry.data.tool} · ${entry.data.status} · ${scalarText(entry.data.result_summary)}`;
     case 'clarify': return entry.data.question;
     case 'human_check': return `${entry.data.reason} · ${entry.data.tool} · ${scalarText(entry.data.summary)}`;
@@ -59,7 +60,7 @@ function agentName(event: ChatEntry['event'], business = '已回复'): string {
     case 'plan': return '智能助手 · 执行计划';
     case 'clarify': return '智能助手 · 需要补充信息';
     case 'human_check': return '智能助手 · 人工确认';
-    case 'done': return `智能助手 · ${business}`;
+    case 'done': return business === '已回复' ? '' : `智能助手 · ${business}`;
     default: return '智能助手';
   }
 }
@@ -152,7 +153,28 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
+  const pickerId = useId();
+  const firstSend = useRef<{element: HTMLElement; before: DOMRect}[]>([]);
+  const welcome = !session.loading && !state.entries.length && session.historyBefore == null &&
+    !state.pending && !state.busy && !state.error && !session.syncError && !session.stopError &&
+    !session.active?.current_intake && !session.active?.annotation_card && !session.active?.automatic_task &&
+    !['running','interrupted','failed'].includes(session.active?.request?.status ?? '') &&
+    !(sampling?.card && !sampling.hidden) && !sampling?.busy && !sampling?.error && !sampling?.actError;
   const container = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const positions = firstSend.current;
+    firstSend.current = [];
+    if (welcome || !active || !positions.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // Animate from the actual welcome layout, including narrow panes and attached files.
+    const motions = positions.map(({element, before}) => {
+      const after = element.getBoundingClientRect();
+      const x = before.left - after.left;
+      const y = before.top - after.top;
+      return element.animate([{transform: `translate(${x}px, ${y}px)`}, {transform: 'none'}],
+        {duration: 280, easing: 'cubic-bezier(.2,.7,.3,1)'});
+    });
+    return () => motions.forEach(motion => motion.cancel());
+  }, [welcome, active]);
   const [pendingAttachments,setAttachments]=useState<Attachment[]>([]);
   const attachmentsRef=useRef<Attachment[]>([]);
   const replaceAttachments=useCallback((items:Attachment[])=>{
@@ -187,7 +209,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   },[editorOwner,session.active?.id,replaceAttachments]);
   useLayoutEffect(()=>{
     const root=scrollRoot.current;
-    if(!active||!root)return;
+    if(!active||!root||welcome)return;
     const follow=()=>{if(pinned.current)root.scrollTop=root.scrollHeight;};
     follow();
     if(typeof ResizeObserver==='undefined')return;
@@ -195,9 +217,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     observer.observe(root);
     for(const child of Array.from(root.children))observer.observe(child);
     return ()=>observer.disconnect();
-  },[active,editorOwner,state.entries,state.busy]);
+  },[active,editorOwner,state.entries,state.busy,welcome]);
   async function submit(){
     if(!session.canSend||state.busy)return;
+    if (welcome && container.current) {
+      const shared = container.current.querySelectorAll<HTMLElement>('.welcome-brand, #assistant-compose-form, .welcome-keys');
+      firstSend.current = Array.from(shared, element => ({element, before: element.getBoundingClientRect()}));
+    }
     if(!pendingAttachments.length)return session.submitComposer(content);
     const ticket=session.currentEpoch();
     const outgoing=composeOutgoingMessage(content,pendingAttachments);
@@ -286,7 +312,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const pendingAnchor=pending?state.entries.reduce((found,entry,index)=>(entry.event==='plan'&&'plan_id' in pending&&entry.data.plan_id===pending.plan_id
     ||entry.event==='human_check'&&'check_id' in pending&&entry.data.check_id===pending.check_id)?index:found,-1):-1;
   const pendingMessage=state.pending&&<li className="agent-msg agent-msg-ai" data-event="pending-action" key="pending-action">
-    <span className="agent-avatar" aria-hidden="true">AI</span><div className="agent-bubble">
+    <div className="agent-bubble">
       <div className="agent-name">智能助手 · 请确认</div>
       {approval&&<p>{approval.note}</p>}
       {'plan_id' in state.pending?<PlanCard key={state.pending.plan_id} plan={{...state.pending,blocked:state.pending.blocked||approvalBlocked}} disabled={!enabled||state.busy}
@@ -300,13 +326,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     <div className="assistant-content"><p>请在左侧填写项目名称，然后点击“创建并打开”。</p>
       <p>创建后即可导入 ENVI 数据、进行标注，并在项目中保存导出文件和对话上下文。</p></div>
   </section>;
-  return <section className="assistant-bar" ref={container} data-drag-over={dragOver || undefined} aria-label="S01 助手">
-    <header className="assistant-heading"><div className="assistant-heading-context"><h2>编排助手</h2>
-      <p>项目：<strong>{currentProjectName(session)}</strong><span aria-hidden="true"> / </span>
-        当前对话：{session.loading ? '正在加载…' : session.active?.title || (state.entries.length ? '未命名对话' : '新对话')}</p>
-    </div>
-    </header>
+  return <section className="assistant-bar assistant-conversation" ref={container} data-welcome={welcome || undefined} data-drag-over={dragOver || undefined} aria-label="S01 助手">
     {dragOver && <p className="assistant-drop-banner" role="status">松开即可添加附件（不会自动发送）</p>}
+    <ProjectWelcome key={editorOwner} session={session} pickerId={pickerId}
+      conversationTitle={welcome ? undefined : session.loading ? '正在加载…' : session.active?.title || '新对话'}
+      onImport={() => void pickPath(true, welcome)} onImportFile={() => void pickPath(false,welcome)} onEdit={editDraft}/>
+    {!welcome && <>
     <div className="assistant-scroll-frame">
     <div className="assistant-content assistant-messages" ref={scrollRoot}
       onWheel={()=>{returning.current=false;}} onPointerDown={()=>{returning.current=false;}} onScroll={event=>{
@@ -316,10 +341,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       if(gap<=120)returning.current=false;
       setAway(!returning.current&&gap>120);
     }}>
-    {!state.entries.length && !session.loading && <ProjectWelcome session={session}
-      onImport={() => void pickPath(true, true)} onImportFile={() => void pickPath(false,true)} onEdit={editDraft} onHistory={onHistory} />}
-    <button type="button" disabled={!enabled||session.loading} onClick={onHistory}>本项目历史与模型</button>
-      {session.historyBefore!==null&&<button type="button" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
+      {session.historyBefore!=null&&<button type="button" className="chat-older" disabled={!enabled} onClick={()=>void session.loadOlder()}>加载更早历史</button>}
     {(() => {
       // TASK-07b R2: step/error events leave the conversation flow. Steps fold
       // into a collapsible "执行日志" panel; errors surface via the alert below.
@@ -340,9 +362,23 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         (row.data.tool==='annotation.guide' || row.data.tool==='annotation.review' &&
           row.data.result_summary.stage==='completed' &&
           ['labels','mapping','freeze','reuse'].includes(String(row.data.result_summary.kind))));
-      const showNext=nextAnnotation?.event==='step' && !review && intake?.stage==='imported' &&
+      const lastReply=state.entries.reduce((last,entry,index)=>entry.event==='done'?index:last,-1);
+      const showNext=lastReply>=requestStart && nextAnnotation?.event==='step' && !review && intake?.stage==='imported' &&
         !intake.annotation_retry && !['queued','running','canceling'].includes(facts?.task?.status??'');
       const manualOnly=nextAnnotation?.event==='step' && nextAnnotation.data.result_summary.kind==='manual';
+      const reply=state.entries[lastReply];
+      const inlineNext=showNext && reply?.event==='done' && reply.data.data_intake?.id===intake?.id;
+      const manualRequested=isManualIntakeReply(reply,intake?.id);
+      const nextDisabled=!enabled || state.busy || !!state.pending || session.loading || !session.canSend;
+      const nextActions=showNext && intake && <>
+        {!manualOnly && (facts?.remaining??intake.imported_count-intake.ready_count)>0 &&
+          <button className="draft-primary" disabled={nextDisabled}
+            onClick={()=>void request({content:previewAction.prompt},{preserveComposer:true})}>
+            {previewAction.label}</button>}
+        <button className={manualOnly?'draft-primary':undefined} disabled={nextDisabled}
+          onClick={()=>void sendAction({kind:'intake_enter_annotation',intake_id:intake.id})}>
+          {facts?.selected?'打开本批人工标注':'进入人工标注'}</button>
+      </>;
       const liveIntake=intake && owner && intake.stage!=='cancelled' && <DataIntakeCard
         key={[owner.id,intake.id,review?.review_ref,owner.mapping_paused].join('-')}
         card={facts?.stage==='imported' && intake.stage==='imported' && facts.imported===intake.imported_count
@@ -351,9 +387,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         records={session.catalogPhase==='ready'?records:undefined}
         projectId={session.projectId} projectName={currentProjectName(session)} send={sendAction}
         mappingPaused={owner.mapping_paused} hideMapping={!!review&&review.kind!=='mapping'}
+        mappingReview={review?.kind==='mapping'} hasNextActions={showNext} manualRequested={manualRequested}
+        labelCount={facts?.stage==='imported' ? facts.label_count : undefined}
         canPreview={!review && !showNext && !['queued','running','canceling'].includes(facts?.task?.status??'')}
         message={content=>void request({content},{preserveComposer:true})}
-        edit={editDraft} onExtract={onOpenExtraction}/>;
+        edit={editDraft} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       const latestCsvBySource = new Map<Scalars[string], number>();
@@ -462,8 +500,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             return [visible&&<li ref={candidate?node=>{if(candidate===dock)dockElement.current=node;}:undefined} key={`message:${index}`} data-event={entry.event}
               data-draft={draftContent?(currentDraft?(ready?'ready':'incomplete'):'history'):undefined}
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
-            <span className="agent-avatar" aria-hidden="true">{entry.event === 'user' ? '我' : 'AI'}</span>
-            <div className="agent-bubble">
+            <div className="agent-bubble" aria-label={entry.event === 'user' ? '我' : '智能助手'}>
               {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
                 ? draftTitle+(inference && inference.editable !== true ? ' · 只读记录' : access.confirm?' · 待确认':' · 待核对')
                 :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
@@ -504,16 +541,9 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 canAct={draftEnabled && csvView.index === latestCsvBySource.get(csvView.card.source_ref)} send={sendAction}/>}
               {entry.event==='done' && entry.data.data_intake && (index===latestIntake &&
                 entry.data.data_intake.id===intake?.id && review?.kind!=='mapping' ? liveIntake :
-                <small>接入记录 · 导入 {entry.data.data_intake.imported_count} 张</small>)}
-              {current && entry.event==='done' && showNext && intake && <div className="work-actions">
-                {!manualOnly && (facts?.remaining??intake.imported_count-intake.ready_count)>0 &&
-                  <button className="draft-primary" disabled={!canAct||!session.canSend}
-                    onClick={()=>void request({content:previewAction.prompt},{preserveComposer:true})}>
-                    {previewAction.label}</button>}
-                <button disabled={!canAct||!session.canSend}
-                  onClick={()=>void sendAction({kind:'intake_enter_annotation',intake_id:intake.id})}>
-                  {facts?.selected?'打开本批人工标注':'进入人工标注'}</button>
-              </div>}
+                entry.data.data_intake.imported_count>0 && entry.data.data_intake.id!==intake?.id &&
+                  <small>接入记录 · 导入 {entry.data.data_intake.imported_count} 张</small>)}
+              {index===lastReply && !inlineNext && nextActions && <div className="work-actions intake-actions">{nextActions}</div>}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
             </div>
@@ -574,7 +604,6 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 <InferenceTaskCard sessionId={session.active.id} modelId={entry.data.result_summary.model_id} runId={entry.data.result_summary.inference_run_id} enabled={enabled} onView={showInference} onStatus={onTaskStatus}/>
               </div></li>,
             choice&&<li key={`choice:${index}`} className="agent-msg agent-msg-ai" data-event="annotation-choice">
-            <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><section aria-label="开始数据标注" className="batch-prepare-card">
               <p>人工标注范围：{scope.cubeIds.length||choice.selected?scope.label:'尚未选择'}{scope.memberCount!==undefined&&`，共 ${scope.memberCount} 张`}。可在工作台点选和核对区域。</p>
               {choice.selected?<p>已选择{choice.selected==='per_image'?'逐张生成':'提前生成全部'}。</p>:!scope.cubeIds.length?
@@ -599,13 +628,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               </>}
             </section></div>
           </li>,...(tasks.get(index)??[]).map(card=><li key={`task:${card.taskId}`} className="agent-msg agent-msg-ai" data-event="annotation-task">
-            <span className="agent-avatar" aria-hidden="true">AI</span>
             <div className="agent-bubble"><AsyncPrepareCard card={card} bootId={session.bootId}
               actionsDisabled={state.busy||!!state.pending||session.loading}
               disabled={!enabled||!session.taskActive(card)} onOpen={result=>session.openTask(card,result)}
               onRetry={(id,requestId,mode)=>session.retriedTask(card,id,requestId,mode)}/></div>
           </li>),...legacy.filter(item=>item.anchor===index).map(({card})=><li key={card.key} className="agent-msg agent-msg-ai" data-event="annotation-batch">
-            <span className="agent-avatar" aria-hidden="true">AI</span><div className="agent-bubble">
+            <div className="agent-bubble">
               <BatchPrepareCard result={card.result}
                 disabled={!enabled || state.busy || !session.isBatchActive(card)}
                 onOpen={() => session.openBatch(card)} onRetry={() => session.retryBatch(card)} />
@@ -664,18 +692,22 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     }}>↓</button>}
     </div>
     <ActiveActionDock dock={samplingAction??dock} root={scrollRoot} target={samplingAction?samplingTarget:target} send={sendAction}/>
+    </>}
     <form id="assistant-compose-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <p className="assistant-project-destination">当前操作项目：<strong>{currentProjectName(session)}</strong> · 新导入的数据保存在此项目</p>
       <label htmlFor="assistant-message">对话</label>
       {pendingAttachments.length>0&&<Chips items={pendingAttachments} remove={item=>replaceAttachments(pendingAttachments.filter(v=>v!==item))}/>}
-      <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}/>
+      <MessageInput attached={pendingAttachments.length>0} id="assistant-message" session={session} inputRef={input}
+        placeholder={welcome ? '描述你的分析需求，或拖入文件和目录…' : '继续提问，或拖入文件和目录…'}/>
+      {welcome && pickerError && <p role="alert" className="agent-error">{pickerError}</p>}
       {!session.canSend&&!state.busy&&session.sendBlockedReason&&<p role="status" className="assistant-hint">{session.sendBlockedReason}</p>}
       <div className="assistant-compose-actions">
-      <button type="button" disabled={!enabled} onClick={()=>void pickPath(true)}>选择目录</button>
-      <button type="button" disabled={!enabled} onClick={()=>void pickPath(false)}>选择文件</button>
+        <button type="button" className="welcome-add" disabled={welcome ? !session.canSend : !enabled} popoverTarget={pickerId}>
+          <SidebarIcon name="plus"/>添加数据</button>
+        <span className="welcome-project" title={'当前操作项目：'+currentProjectName(session)}>项目 · {currentProjectName(session)}</span>
       {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止…':'停止'}</button>
         :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>
+    <p className="welcome-keys">Enter 发送<span>·</span>Shift + Enter 换行</p>
   </section>;
 }

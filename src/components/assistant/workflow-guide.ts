@@ -1,5 +1,5 @@
 import type { AnnotationBrief, WorkflowActions, WorkflowState } from './api';
-import {liveTask,objectFor,showInteraction} from './workflow-actions';
+import {liveTask,objectFor,showInteraction} from './workflow-actions.ts';
 import type { CatalogRecord } from '../datasets/types';
 import type { InferenceDraft } from './InferenceDraftCard';
 import type { ChatEntry, Scalars } from './sse';
@@ -128,6 +128,10 @@ export const samplingLabel='采样提取为轻数据（CSV / NPZ）';
 const training = action('用当前已保存标注建立分类训练方案', '使用当前已标注数据新建训练方案');
 const annotate = action('预览自动标注', '开始自动标注');
 const manual = action('进入人工标注');
+export function isManualIntakeReply(reply:ChatEntry|undefined, intakeId?:string) {
+  return !!intakeId && reply?.event==='done' && reply.data.data_intake?.id===intakeId &&
+    reply.data.task_result==='needs_input' && !!reply.data.annotation_target_cube_ids?.length;
+}
 export function annotationPreview(facts?:AnnotationBrief|null) {
   if (facts?.expired || !facts?.selected && facts?.browsed!=null)
     return action('预览整个导入批次', '自动标注当前导入批次');
@@ -149,8 +153,8 @@ function annotationGuide(facts:AnnotationBrief):Guide {
     : `本批 ${facts.remaining} 张尚未保存标注。`;
   const hint = facts.round_selected ? '已选择参考轮次，预览时会检查适用性。'
     : facts.mapping_record ? '已有映射记录，预览时会核对预期类别。'
-    : facts.label_count ? '已有 '+facts.label_count+' 个前景标签。仅凭名称无法确定材质，可先生成轮廓。'
-    : '可先设置标签，或预览自动生成轮廓的方案。';
+    : facts.label_count ? '已有 '+facts.label_count+' 个前景标签。自动标注前，请核对每张图对应的类别。'
+    : '先创建标签。若文件夹名就是类别，可在“更多操作”中批量创建。';
   return guide('awaiting_annotation',1,scope+hint,annotationPreview(facts),manual,
     ...(facts.task?[action('查看本次自动标注结果')]:[]),listData,...(facts.saved?[training]:[]));
 }

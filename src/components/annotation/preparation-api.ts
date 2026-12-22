@@ -17,7 +17,7 @@ export type PreparationJob = { job_ref: string | null;
   error?: { code: string; detail: string } | null };
 export type PreparationRequest =
   | { op: 'preparation_start'; id: string; body: { request_id: string; cube_ids: string[]; mode?:'folder_spectral'|'expected';
-      folder_batch?:string; single_object?:boolean; inner_dark?:boolean;
+      folder_batch?:string; resegment_from?:string; single_object?:boolean; inner_dark?:boolean;
       scheme?:import('./scheme-api.ts').Scheme; method: 'sam' | 'superpixels'; sam?: AutoStart; auto_bands?: boolean } }
   | { op: 'preparation_read' | 'preparation_cancel' | 'preparation_retry'; id: string; body: { job_ref?: string } };
 export function preparationClient(send: <T>(command: string, args: { request: PreparationRequest }) => Promise<T> = invoke) {

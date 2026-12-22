@@ -231,7 +231,9 @@ def single_subject(items, view, minimum, check, target=None):
 
 def candidate_limit(density, expanded=False):
     # Old adaptive jobs may still have more than 512 cached candidates.
-    return {24: EXPANDED_LIMIT, 32: 1024}.get(density, EXPANDED_LIMIT if expanded else LIMIT)
+    if density == 32:
+        return 1024
+    return EXPANDED_LIMIT if expanded or density in (24, 48, 64) else LIMIT
 
 
 def filter_masks(items, blank, request, check, previous=(), references=None, *,
