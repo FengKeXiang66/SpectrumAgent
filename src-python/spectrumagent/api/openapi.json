@@ -2880,6 +2880,84 @@
         }
       }
     },
+    "/api/v1/preprocess/current/rebuild": {
+      "post": {
+        "tags": [
+          "current workspace"
+        ],
+        "summary": "Rebuild",
+        "operationId": "rebuild_api_v1_preprocess_current_rebuild_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RebuildInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/preprocess/current/impact": {
+      "post": {
+        "tags": [
+          "current workspace"
+        ],
+        "summary": "Impact",
+        "operationId": "impact_api_v1_preprocess_current_impact_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImpactInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/preprocess/current/recipes/{recipe_id}": {
       "put": {
         "tags": [
@@ -10162,6 +10240,66 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/spatial-preview/{preview_id}/{number}": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Spatial Image",
+        "operationId": "spatial_image_api_v1_agent_sessions__session_id__spatial_preview__preview_id___number__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "preview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Preview Id"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/data-profiles/{profile_id}": {
       "get": {
         "tags": [
@@ -11504,7 +11642,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SessionWorkflowResponse"
+                }
               }
             }
           },
@@ -12216,21 +12356,147 @@
             "type": "object"
           },
           "experiments.workspace_split": {
-            "additionalProperties": false,
-            "properties": {
-              "test_numbers": {
-                "items": {
-                  "minimum": 1,
-                  "type": "integer"
+            "$defs": {
+              "SpatialPreview": {
+                "additionalProperties": false,
+                "properties": {
+                  "axis": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "vertical",
+                          "horizontal"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Axis"
+                  },
+                  "position": {
+                    "anyOf": [
+                      {
+                        "exclusiveMaximum": 1,
+                        "exclusiveMinimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Position"
+                  },
+                  "shift": {
+                    "anyOf": [
+                      {
+                        "exclusiveMaximum": 1,
+                        "exclusiveMinimum": -1,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Shift"
+                  },
+                  "basis": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "annotations",
+                          "image"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Basis"
+                  },
+                  "test_side": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "before",
+                          "after"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Test Side"
+                  },
+                  "image_number": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Image Number"
+                  }
                 },
-                "minItems": 1,
-                "title": "Test Numbers",
-                "type": "array"
+                "title": "SpatialPreview",
+                "type": "object"
               }
             },
-            "required": [
-              "test_numbers"
-            ],
+            "additionalProperties": false,
+            "properties": {
+              "spatial": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SpatialPreview"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "test_numbers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Test Numbers"
+              },
+              "region_test_fraction": {
+                "anyOf": [
+                  {
+                    "exclusiveMaximum": 1,
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Region Test Fraction"
+              },
+              "seed": {
+                "default": 42,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "title": "Seed",
+                "type": "integer"
+              }
+            },
             "title": "WorkspaceSplit",
             "type": "object"
           },
@@ -13024,6 +13290,63 @@
         ],
         "title": "ActionCard"
       },
+      "ActionHint": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "phase": {
+            "type": "string",
+            "title": "Phase"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "unchecked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unchecked"
+          },
+          "requires_confirmation": {
+            "type": "boolean",
+            "title": "Requires Confirmation"
+          },
+          "recovery": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recovery"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "phase",
+          "reason",
+          "note",
+          "missing",
+          "unchecked",
+          "requires_confirmation",
+          "recovery"
+        ],
+        "title": "ActionHint"
+      },
       "ActionImageInput": {
         "properties": {
           "cube_id": {
@@ -13122,6 +13445,9 @@
                 "$ref": "#/components/schemas/PairingAction"
               },
               {
+                "$ref": "#/components/schemas/SpatialAction"
+              },
+              {
                 "$ref": "#/components/schemas/ApplyExplicitBandsAction"
               },
               {
@@ -13209,6 +13535,8 @@
                 "intake_view_issues": "#/components/schemas/IntakeAction",
                 "pairing_action": "#/components/schemas/PairingAction",
                 "sample_evaluation_submit": "#/components/schemas/SampleEvaluationSubmit",
+                "spatial_apply": "#/components/schemas/SpatialAction",
+                "spatial_move": "#/components/schemas/SpatialAction",
                 "split_action": "#/components/schemas/SplitAction",
                 "study_adopt": "#/components/schemas/StudyAdopt",
                 "study_auto_start": "#/components/schemas/StudyAutoStart",
@@ -13367,6 +13695,53 @@
           "members"
         ],
         "title": "ActionReceipt"
+      },
+      "ActionTarget": {
+        "properties": {
+          "domain": {
+            "type": "string",
+            "title": "Domain"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "domain",
+          "kind",
+          "reference",
+          "revision",
+          "label"
+        ],
+        "title": "ActionTarget"
       },
       "AddProposal": {
         "properties": {
@@ -14210,6 +14585,17 @@
           "view": {
             "$ref": "#/components/schemas/SamView"
           },
+          "image_label_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Label Id"
+          },
           "edge_trim_radius": {
             "type": "integer",
             "maximum": 10.0,
@@ -14222,7 +14608,9 @@
             "enum": [
               8,
               16,
-              24
+              24,
+              48,
+              64
             ],
             "title": "Points Per Side",
             "default": 8
@@ -14238,17 +14626,6 @@
             "minimum": 4.0,
             "title": "Min Pixels",
             "default": 16
-          },
-          "image_label_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Image Label Id"
           }
         },
         "additionalProperties": false,
@@ -16791,7 +17168,8 @@
               "no_target",
               "discard",
               "erase",
-              "expand_limit"
+              "expand_limit",
+              "finalize"
             ],
             "title": "Action"
           },
@@ -17735,6 +18113,19 @@
             "type": "string",
             "const": "experiment_cancel",
             "title": "Kind"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -18064,6 +18455,19 @@
             "type": "string",
             "const": "experiment_resume",
             "title": "Kind"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -18588,6 +18992,16 @@
       },
       "ImageMember": {
         "properties": {
+          "region_split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegionSplit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "header_path": {
             "type": "string",
             "title": "Header Path"
@@ -18642,6 +19056,96 @@
           "sample_id"
         ],
         "title": "ImageMember"
+      },
+      "ImpactInput": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "annotation",
+              "recipe",
+              "target"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "history"
+            ],
+            "title": "Mode",
+            "default": "preview"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "projected": {
+            "type": "boolean",
+            "title": "Projected",
+            "default": false
+          },
+          "pipeline": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pipeline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "kind",
+          "id"
+        ],
+        "title": "ImpactInput"
       },
       "ImportReceipt": {
         "properties": {
@@ -19043,6 +19547,19 @@
             "type": "string",
             "const": "inference_cancel",
             "title": "Kind"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -20829,6 +21346,83 @@
         ],
         "title": "NoForeground"
       },
+      "ObjectActions": {
+        "properties": {
+          "domain": {
+            "type": "string",
+            "title": "Domain"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "primary": {
+            "type": "string",
+            "title": "Primary"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionHint"
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "domain",
+          "kind",
+          "reference",
+          "revision",
+          "label",
+          "status",
+          "note",
+          "primary",
+          "actions"
+        ],
+        "title": "ObjectActions"
+      },
       "Open": {
         "properties": {
           "kind": {
@@ -21642,6 +22236,18 @@
             "title": "Auto Bands",
             "default": false
           },
+          "resegment_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resegment From"
+          },
           "folder_batch": {
             "anyOf": [
               {
@@ -22429,6 +23035,99 @@
         ],
         "title": "ReadSuperpixelsReady"
       },
+      "RebuildInput": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Session Id"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "legacy_model",
+              "experiment",
+              "experiment_task"
+            ],
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "create",
+              "compute",
+              "assemble",
+              "abandon",
+              "resume_archive",
+              "select_run"
+            ],
+            "title": "Action"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "session_id",
+          "source_id",
+          "request_id",
+          "kind",
+          "action"
+        ],
+        "title": "RebuildInput"
+      },
       "RecipeUpdate": {
         "properties": {
           "pipeline": {
@@ -22719,6 +23418,70 @@
           "values"
         ],
         "title": "RegionResponse"
+      },
+      "RegionSplit": {
+        "properties": {
+          "spatial": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpatialLine"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "train",
+              "test"
+            ],
+            "title": "Role"
+          },
+          "fraction": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Fraction"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4294967295.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "test_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Test Ids"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 2.0,
+            "title": "Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "fraction",
+          "test_ids",
+          "total"
+        ],
+        "title": "RegionSplit"
       },
       "RegisterModel": {
         "properties": {
@@ -24258,6 +25021,16 @@
         "properties": {
           "workflow_state": {
             "$ref": "#/components/schemas/WorkflowState"
+          },
+          "workflow_actions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowActions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": true,
@@ -24366,6 +25139,109 @@
           "source_sha256"
         ],
         "title": "Source"
+      },
+      "SpatialAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "spatial_apply",
+              "spatial_move"
+            ],
+            "title": "Kind"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "image_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Number"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "preview_id"
+        ],
+        "title": "SpatialAction"
+      },
+      "SpatialLine": {
+        "properties": {
+          "axis": {
+            "type": "string",
+            "enum": [
+              "vertical",
+              "horizontal"
+            ],
+            "title": "Axis"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "annotations",
+              "image"
+            ],
+            "title": "Basis"
+          },
+          "position": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Position"
+          },
+          "test_side": {
+            "type": "string",
+            "enum": [
+              "before",
+              "after"
+            ],
+            "title": "Test Side"
+          },
+          "overrides": {
+            "additionalProperties": {
+              "type": "number",
+              "exclusiveMaximum": 1.0,
+              "exclusiveMinimum": 0.0
+            },
+            "type": "object",
+            "title": "Overrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "axis",
+          "basis",
+          "position",
+          "test_side",
+          "overrides"
+        ],
+        "title": "SpatialLine"
       },
       "SpectralView": {
         "properties": {
@@ -24856,6 +25732,18 @@
             "type": "string",
             "const": "study_cancel",
             "title": "Kind"
+          },
+          "study_preview_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Study Preview Id"
           }
         },
         "additionalProperties": false,
@@ -24919,7 +25807,8 @@
               "image",
               "batch",
               "npz_group",
-              "exploratory"
+              "exploratory",
+              "region"
             ],
             "title": "Grouping"
           },
@@ -26608,6 +27497,40 @@
           "revision"
         ],
         "title": "WavelengthAdopt"
+      },
+      "WorkflowActions": {
+        "properties": {
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectActions"
+            },
+            "type": "array",
+            "title": "Objects"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ActionTarget"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActionHint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "objects",
+          "choices"
+        ],
+        "title": "WorkflowActions"
       },
       "WorkflowState": {
         "properties": {

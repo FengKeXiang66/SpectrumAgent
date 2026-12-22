@@ -742,8 +742,8 @@ class StateMachine:
             if routed is not None:
                 return routed
         from .workflow import generate
-        def with_reply_state():
-            events=generate(self,**kwargs)
+        def with_reply_state(**extra):
+            events=generate(self,**kwargs,**extra)
             try:
                 for kind,payload in events:
                     if kind in {'done','clarify','plan','human_check'}:

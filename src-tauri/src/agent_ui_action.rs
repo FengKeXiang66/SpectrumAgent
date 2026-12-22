@@ -52,6 +52,13 @@ pub enum UiAction {
         preview_id: Option<String>,
     },
     ExperimentExplain { experiment_id: String },
+    SpatialApply { preview_id: String },
+    SpatialMove {
+        preview_id: String,
+        position: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        image_number: Option<u32>,
+    },
     ApplyExplicitBands {
         wavelengths_nm: Vec<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -331,6 +338,11 @@ impl UiAction {
     pub(super) fn validate(&self) -> Result<(), ForwardError> {
         let rev = |n| boundary(n <= MAX_SAFE_INTEGER);
         match self {
+            Self::SpatialApply { preview_id } => canonical_id(preview_id),
+            Self::SpatialMove { preview_id, position, image_number } => {
+                canonical_id(preview_id)?;
+                boundary(*position > 0.0 && *position < 1.0 && *image_number != Some(0))
+            }
             Self::ApplyExplicitBands { wavelengths_nm, tolerance_nm, source_experiment_id, .. } => {
                 optional_id(source_experiment_id.as_deref())?;
                 boundary(tolerance_nm.is_none_or(|v| v.is_finite() && v >= 0.0))?;
@@ -448,6 +460,16 @@ impl UiAction {
 mod band_tests {
     use super::UiAction;
     use serde_json::json;
+
+    #[test]
+    fn spatial_line_contract() {
+        let id = "01234567-1234-4123-8123-123456789abc";
+        for (pos, valid) in [(0.0, false), (0.2, true), (1.1, false)] {
+            let body = json!({"kind":"spatial_move","preview_id":id,"position":pos});
+            assert_eq!(serde_json::from_value::<UiAction>(body).unwrap().validate().is_ok(), valid);
+        }
+        assert!(serde_json::from_value::<UiAction>(json!({"kind":"spatial_apply","preview_id":id,"position":0.1})).is_err());
+    }
 
     #[test]
     fn explicit_bands_wire_contract() {

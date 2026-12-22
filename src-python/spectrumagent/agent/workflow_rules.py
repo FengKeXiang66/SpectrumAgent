@@ -141,7 +141,7 @@ def training_reviewable(*, active, status, claimed, preview, awaiting_edit):
 
 
 def study_exploratory(grouping, evaluation_mode):
-    return grouping == 'exploratory' or grouping == 'image' and evaluation_mode in (None, 'MIXED')
+    return grouping in ('region', 'exploratory') or grouping == 'image' and evaluation_mode in (None, 'MIXED')
 
 
 def valid_study_candidate(row, evaluation_target):

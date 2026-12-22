@@ -29,6 +29,7 @@ import ForegroundProbeCard from './ForegroundProbeCard';
 import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
+import SpatialSplitCard from './SpatialSplitCard';
 import DataProfileCard from './DataProfileCard';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
@@ -394,8 +395,16 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         edit={editDraft} onExtract={onOpenExtraction}>{inlineNext && nextActions}</DataIntakeCard>;
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
+      let latestSpatial = -1;
       const latestCsvBySource = new Map<Scalars[string], number>();
       state.entries.forEach((entry, index) => {
+        if (entry.event === 'step' && entry.data.status === 'ok') {
+          if (entry.data.tool === 'experiments.workspace_split' && entry.data.result_summary.spatial_id) latestSpatial = index;
+          if (entry.data.tool === 'experiments.draft_presentation' && latestSpatial >= 0) {
+            const previous = state.entries[latestSpatial];
+            if (previous.event === 'step' && entry.data.result_summary.draft_revision !== previous.data.result_summary.spatial_revision) latestSpatial = -1;
+          }
+        }
         if (entry.event === 'step' && entry.data.tool === 'experiments.csv_import_presentation')
           latestCsvBySource.set(entry.data.result_summary.source_ref, index);
       });
@@ -560,6 +569,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
             </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
             <li key={`result:${index}`} className="agent-msg agent-msg-ai" data-event="local-result"><ResultCard summary={entry.data.result_summary}/></li>,
+            index===latestSpatial&&entry.event==='step'&&session.active&&enabled&&
+            <li key={String(entry.data.result_summary.spatial_id)} className="agent-msg agent-msg-ai">
+              <SpatialSplitCard sessionId={session.active.id} card={entry.data.result_summary}
+                disabled={!session.canSend||!!state.pending} send={sendAction}/>
+            </li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.data_profile_presentation'&&
               typeof entry.data.result_summary.profile_id==='string'&&session.active&&
               <li key={'profile:'+entry.data.result_summary.profile_id} className="agent-msg agent-msg-ai"><div className="agent-bubble">

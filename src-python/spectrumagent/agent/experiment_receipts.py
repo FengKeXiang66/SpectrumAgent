@@ -38,7 +38,10 @@ class ExperimentReceipts:
     def after_tool(self, call, result, error, *, last, turn, note, check) -> Iterator[DisplayStep | Reply]:
         name = call['name']
         if error:
-            if error.code == 'STUDY_PREPARE_INVALID':
+            if name == 'experiments.workspace_split' and error.code in {
+                    'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
+                yield Reply(result['detail'], True)
+            elif error.code == 'STUDY_PREPARE_INVALID':
                 detail = '\n\n'.join(dict.fromkeys(filter(None,
                     (error.payload.detail, call['arguments'].get('advice'), note))))
                 yield from self.study_rejected(detail)
@@ -47,6 +50,10 @@ class ExperimentReceipts:
                           'experiments.draft_resume', 'experiments.study_adopt', 'experiments.reuse_bands',
                           'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
                 yield Reply(self.context.redact(result['detail']), True)
+            return
+        if name == 'experiments.workspace_split' and result.get('spatial_id'):
+            from spectrumagent.experiments.spatial_split import answer
+            yield Reply(answer(result), True)
             return
         if name == 'experiments.explain_result' and result.get('topic') == 'coefficients':
             self.explanation = result['answer']

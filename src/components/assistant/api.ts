@@ -151,6 +151,7 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | {op:'pairing_file';id:string;preview_id:string;index:number;kind:'hdr'|'annotation'}
   | {op:'select_experiment';id:string;experiment_id:string}
   | {op:'compare_experiments';id:string;first_id:string;second_id:string}
+  | {op:'spatial_preview';id:string;preview_id:string;number:number}
   | {op:'data_profile';id:string;profile_id:string}
   | {op:'data_profile_plot';id:string;profile_id:string;name:DataProfilePlotName}
   | {op:'archived_experiment_result';id:string;experiment_id:string}
@@ -314,6 +315,9 @@ export function agentClient(send: InvokeAgent = invoke) {
     experimentHistory:(id:string,offset=0)=>forward<ExperimentHistory>({op:'experiment_history',id,offset,limit:20}),
     selectExperiment:(id:string,experiment_id:string)=>forward<{archived_experiment_id:string;status:string}>({op:'select_experiment',id,experiment_id}),
     compareExperiments:(id:string,first_id:string,second_id:string)=>forward<ExperimentComparison>({op:'compare_experiments',id,first_id,second_id}),
+    spatialPreview:(id:string,preview_id:string,number:number)=>forward<{
+      cube_id:string;width:number;height:number;low:number;high:number;mask:string;regions:number[][];
+    }>({op:'spatial_preview',id,preview_id,number}),
     dataProfile:(id:string,profile_id:string)=>forward<DataProfile>({op:'data_profile',id,profile_id}),
     dataProfilePlot:(id:string,profile_id:string,name:DataProfilePlotName)=>
       forward<{name:DataProfilePlotName;png_base64:string}>({op:'data_profile_plot',id,profile_id,name}),

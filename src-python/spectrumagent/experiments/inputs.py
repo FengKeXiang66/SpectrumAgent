@@ -146,12 +146,22 @@ def quality_mask(mapped, used, quality):
     return valid
 
 
-def roi_maps(path, shape, classes, header_hash=None):
+def roi_maps(path, shape, classes, header_hash=None, region_split=None):
     """Separate region identities prevent mixing adjacent ROIs of the same class."""
     if path.suffix.lower() == ".npz":
         with np.load(path, allow_pickle=False) as archive:
-            regions, labels = archive["region_map"].copy(), archive["label_map"].copy()
-    elif path.suffix.lower() == ".json":
+            key = 'annotation_regions' if region_split else 'region_map'
+            regions, labels = archive[key].copy(), archive["label_map"].copy()
+            if region_split:
+                ids = np.unique(regions[regions > 0])
+                held = region_split.test_ids
+                if (len(ids) != region_split.total or len(set(held)) != len(held)
+                        or not set(held) < set(ids)):
+                    raise DataError('INVALID_SPLIT', '图内留出区域与标注快照不一致。')
+                exclude = np.isin(regions, held) == (region_split.role == 'train')
+                regions[exclude] = 0
+                labels[exclude] = 0
+    elif path.suffix.lower() == ".json" and not region_split:
         document = json.loads(path.read_text("utf-8-sig"))
         if document.get("material_confirmed") is False:
             raise DataError("EXPERIMENT_ROI_INVALID", "标注文件明确标记为未确认")
@@ -337,7 +347,7 @@ def image_samples(spec, target, classes, progress=None):
         if unit and unit not in WAVELENGTH_UNITS[spec.wavelength_unit]:
             raise DataError("EXPERIMENT_AXIS_INVALID", "声明单位与HDR波长单位冲突")
         weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
-        regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"])
+        regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"], member.region_split)
         if len(np.unique(truth[regions > 0])) > 1:
             raise DataError('ANNOTATION_NOT_TRAINABLE', '同一图片的所有 ROI 必须使用同一类别。')
         center_mask = regions > 0
@@ -490,7 +500,9 @@ def split_preflight(config, fingerprints=None, *, check=None):
         independence = 'declared_one_image_one_sample'
     else:
         independence = 'known_ids_disjoint' if train_known and test_known else 'unknown'
-    return paths, {'status':'preflight', 'conflicts':conflicts, 'duplicate_test_spectra':None,
+    by_region = (config.train.kind == 'roi_images' and config.test_usage == 'development_regression'
+                 and all(m.region_split for m in config.train.members))
+    return paths, {'status':'preflight', 'conflicts':conflicts, **({'region_holdout': True} if by_region else {}), 'duplicate_test_spectra':None,
                    'physical_sample_independence':independence}
 
 
@@ -510,6 +522,8 @@ def split_check_text(checks, *, show_conflicts=True):
     independence = {'unknown':'实物独立性未知', 'known_ids_disjoint':'已提供的实物编号无交叉',
                     'declared_one_image_one_sample':'按用户声明每图独立实物无交叉',
                     'overlap':'发现相同原图或实物编号'}[checks['physical_sample_independence']]
+    if checks.get('region_holdout'):
+        return f'划分核验：{phase}。{spectra}。训练与测试共用原图，按标注区域留出，仅作同图探索性验证。'
     conflicts = checks['conflicts']
     detail = f'发现 {len(conflicts)} 项冲突' if conflicts else '未发现文件、原图或已知实物编号交叉'
     if conflicts and show_conflicts:

@@ -268,3 +268,149 @@ def test_manual(application, tmp_path):
     assert dialogue._config(record, training_only=True)
     with pytest.raises(DataError, match='保存'):
         prepare(dialogue, registry, sessions, owner, cubes)
+
+
+def test_region_split_keeps_annotation_identity_and_study_folds(application, tmp_path, monkeypatch):
+    from spectrumagent.experiments.study import make_folds
+    from spectrumagent.experiments.workspace_training import split
+    def adjacent(folder, count, source=source):
+        images, annotations = source(folder, count)
+        for file in annotations.glob('*.json'):
+            doc = json.loads(file.read_text('utf8'))
+            # Five touching objects of one class would merge in a component mask.
+            doc['shapes'] = [dict(doc['shapes'][0], points=[[x, y], [x+1, y+2]])
+                             for x, y in [(0,0), (2,0), (4,0), (0,3), (2,3)]]
+            file.write_text(json.dumps(doc), encoding='utf8')
+        return images, annotations
+    monkeypatch.setattr('test_workspace_training.source', adjacent)
+    sid, dialogue, _ = imported(application, tmp_path, count=2)
+    application.state.agent_sessions.activate(sid)
+    model = ScriptedModel(tool('experiments.workspace_split', {'region_test_fraction': .2}))
+    events = list(machine_for(application, sid, model).message(content='请按每张图内标注区域固定留出20%测试'))
+    assert len(model.requests) == 1
+    names = {t['function']['name'] for t in model.requests[0][1]}
+    assert 'experiments.workspace_split' in names and 'dialogue.delegate' not in names
+    assert any(k == 'step' and v['tool'] == 'experiments.workspace_split' and v['status'] == 'ok'
+               for k, v in events), events
+    record = dialogue._read(sid)
+    assert dialogue.view(sid)['can_run'], dialogue.view(sid)
+    config = dialogue._config(record)
+    assert config.test_usage == 'development_regression'
+    with pytest.raises(DataError, match='独立测试'):
+        dialogue.update(sid, DraftUpdate(expected_revision=record['revision'], test_usage='independent_test'))
+    assert dialogue._read(sid)['revision'] == record['revision']
+    def read(side):
+        return image_samples(side, np.array(config.wavelengths_nm), config.classes)
+    train, test = read(config.train), read(config.test)
+    def regions(data):
+        return {(r['source'], r['region']) for r in data.origins}
+    assert len(regions(train)) == 8 and len(regions(test)) == 2
+    assert len(set(test.y)) == 2
+    assert not regions(train) & regions(test)
+    assert len(train.y)+len(test.y) == sum(sum(r['counts'].values()) for r in record['document']['workspace_selection'])
+    study = dialogue._config(record, training_only=True)
+    assert regions(read(study.train)) == regions(train)
+    kind = group_kind(study, {'grouping':'auto'})
+    assert kind == 'region'
+    groups, folds, _, _ = make_folds(train, kind, {'folds':2, 'seed':42}, study)
+    for a, b in folds:
+        assert not set(groups[a]) & set(groups[b])
+    split(dialogue, sid, region_test_fraction=.2)
+    assert dialogue._read(sid)['document']['train'] == record['document']['train']
+    model = ScriptedModel(tool('experiments.study_prepare', {'folds':2, 'components_min':1, 'components_max':2}))
+    events = list(machine_for(application, sid, model).message(content='准备两折寻优'))
+    assert '确认探索性寻优' in events[-1][1].get('question',''), events
+    assert not dialogue.tasks.latest(sid)
+    chat(application, sid, '确认探索性寻优')
+    job = dialogue.study.latest(sid)
+    result = until(dialogue.study, sid, job['study_id'])
+    assert result['status'] == 'succeeded', result
+    adoption = chat(application, sid, '采用最高分候选新建正式训练',
+                    enable_kit('experiment'), tool('experiments.study_adopt', {}))
+    assert any(k == 'step' and v['tool'] == 'experiments.study_adopt' and v['status'] == 'ok'
+               for k, v in adoption), adoption
+    assert dialogue._read(sid)['document']['test'] == record['document']['test']
+    assert not dialogue.tasks.latest(sid)
+    events = chat(application, sid, '确认训练')
+    assert dialogue.tasks.latest(sid), events
+    state = wait_task(dialogue.tasks, sid, dialogue.tasks.latest(sid))
+    assert state['status'] == 'succeeded', state
+    trained = dialogue.service.get(state['experiment_id'])
+    assert trained['metrics']['test']['n'] == len(test.y)
+
+
+def test_training_question_after_import_uses_only_main_model(application, tmp_path):
+    from spectrumagent.agent.llm import ChatResult
+    sid, dialogue, _ = imported(application, tmp_path, count=2)
+    application.state.agent_sessions.activate(sid)
+    model = ScriptedModel(ChatResult(content='可以按区域探索性划分。', finish_reason='stop', tool_calls=[]))
+    events = list(machine_for(application, sid, model).message(content='每类只有一张图，能不能图内划分出百分之20%的样本固定为测试集？'))
+    assert len(model.requests) == 1
+    assert 'experiments.workspace_split' in {t['function']['name'] for t in model.requests[0][1]}
+    assert 'annotation.guide' not in {t['function']['name'] for t in model.requests[0][1]}
+    assert events[-1][1].get('content') == '可以按区域探索性划分。', events
+    assert not dialogue._read(sid)['document'].get('test')
+
+
+def test_legacy_workspace_without_region_ids_keeps_original_draft(application, tmp_path, monkeypatch):
+    from spectrumagent.experiments import workspace_training
+    original = workspace_training.save_arrays
+
+    def legacy(path, **arrays):
+        arrays.pop('annotation_regions')
+        original(path, **arrays)
+
+    monkeypatch.setattr(workspace_training, 'save_arrays', legacy)
+    sid, dialogue, _ = imported(application, tmp_path, count=2)
+    before = dialogue._read(sid)
+    model = ScriptedModel(tool('experiments.workspace_split', {'region_test_fraction': .2}))
+    events = list(machine_for(application, sid, model).message(content='按图内区域留出20%'))
+    assert events[-1][0] == 'clarify' and '重新建立训练方案' in events[-1][1]['question'], events
+    assert dialogue._read(sid)['document'] == before['document']
+    assert dialogue._read(sid)['revision'] == before['revision']
+
+
+def test_spatial_preview_adjust_apply(application, tmp_path):
+    from fastapi.testclient import TestClient
+    from test_ui_actions import action, step
+    from spectrumagent.experiments.spatial_split import latest
+
+    sid, dialogue, _ = imported(application, tmp_path, count=2)
+    client = TestClient(application, headers={'Authorization':'Bearer '+application.state.testing_identity.token})
+    application.state.agent_sessions.activate(sid)
+    revision = dialogue._read(sid)['revision']
+    def preview(text, **params):
+        model = ScriptedModel(tool('experiments.workspace_split', {'spatial':params}))
+        events = list(machine_for(application, sid, model).message(content=text))
+        assert events[-1][0] == 'clarify', events
+        assert 'mask' not in str(model.requests[0][0])
+        return latest(dialogue, sid, revision)
+    card = preview('左半边测试', axis='vertical', position=.5, test_side='before')
+    assert card['test_regions'] == card['training_regions'] == 2
+    url = f"/api/v1/agent/sessions/{sid}/spatial-preview/{card['spatial_id']}/1"
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert len(view['regions']) == 2 and view['mask'] and 'hdr' not in view
+    card2 = preview('仅第二张往右移动5%', shift=.05, image_number=2)
+    assert client.get(url).status_code >= 400
+    assert json.loads(card2['spatial_json'])['overrides'] == {'2':.55}
+    horizontal = preview('改为上半部分测试', axis='horizontal', position=.5)
+    assert horizontal['invalid_images'] and horizontal['crossing'] == 4
+    action(client, sid, 'spatial_apply', preview_id=horizontal['spatial_id'])
+    assert dialogue._read(sid)['revision'] == revision
+    vertical = preview('恢复竖线，按整图', axis='vertical', basis='image')
+    events = action(client, sid, 'spatial_move', preview_id=vertical['spatial_id'], position=.47)
+    moved = step(events, 'experiments.workspace_split')
+    assert json.loads(moved['spatial_json'])['position'] == .47
+    assert dialogue._read(sid)['revision'] == revision
+    events = action(client, sid, 'spatial_apply', preview_id=moved['spatial_id'])
+    assert '空间分界线' in step(events, 'experiments.draft_presentation')['draft_summary'], events
+    record = dialogue._read(sid)
+    config = dialogue._config(record)
+    assert record['revision'] == revision+1
+    assert all(m.region_split.test_ids == [1] for m in config.train.members)
+    assert group_kind(config, {'grouping':'auto'}) == 'region'
+    assert not dialogue.tasks.latest(sid)
+    action(client, sid, 'spatial_apply', preview_id=moved['spatial_id'])
+    assert dialogue._read(sid)['revision'] == revision+1

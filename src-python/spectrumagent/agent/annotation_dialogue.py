@@ -337,11 +337,10 @@ names 是原始类别，name 是新名；恢复某类别或原字段、取消合
 
 def registry_for(session):
     from . import reference_dialogue, mapping_dialogue, automatic_dialogue
-    from .annotation_planner import GuideIntent, DelegateIntent, guide
+    from .annotation_planner import GuideIntent, guide
     registry = ToolRegistry()
     registry.register('annotation.guide',GuideIntent,'解释下一步、询问一个必要问题或提供人工入口。保留当前方案。',
                       lambda a:guide(session,a))
-    registry.register('dialogue.delegate',DelegateIntent,'交还原请求给标注状态查询、指定图片的画布操作或其他业务。')
     registry.register('automatic.plan',automatic_dialogue.PlanIntent,'开始标注待处理数据的默认入口。预览批量方案、调整配置或重新核验。',
                       lambda a:automatic_dialogue.preview(session,a))
     registry.register('automatic.task',automatic_dialogue.TaskIntent,'查询本会话真实进度和结果，或预览指定类型的重试。',

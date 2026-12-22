@@ -14,7 +14,7 @@ from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, ChatResult, _egress_block
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tool_catalog import WORKSPACE_KITS
 from spectrumagent.agent.tools.experiments import DraftUpdate
-from spectrumagent.agent.workflow import CORE_TOOLS
+from spectrumagent.agent.tool_policy import CORE_TOOLS
 from spectrumagent.app import create_app
 from spectrumagent import projects
 from spectrumagent.experiments.session_state import snapshot

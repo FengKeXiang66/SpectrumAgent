@@ -303,6 +303,11 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
 def group_kind(config, settings):
     spec = config.train
     definition = config.sample_evaluation
+    if spec.kind == 'roi_images' and any(m.region_split for m in spec.members):
+        if (settings.get('evaluation_target') == 'sample' or settings['grouping'] != 'auto'
+                or definition and definition.mode != 'MIXED'):
+            raise ValueError('图内留出仅支持按训练区域分折的探索性观测评分，请使用自动分组。')
+        return 'region'
     if settings.get('evaluation_target') == 'sample':
         if spec.kind!='roi_images': raise ValueError('NPZ不能启用实物排序；groups字段语义不明')
         if not definition or definition.mode=='MIXED': raise ValueError('实物排序需要明确IMAGE（一图一物）或MAPPED（完整sample_id表）；MIXED不适用')
@@ -339,6 +344,15 @@ def roi_group_support(config, rows, kind):
         from .study_metrics import physical_ids
         physical=physical_ids(config,[{'source':member.header_path} for member in config.train.members])
     for index, member in enumerate(config.train.members):
+        if kind == 'region':
+            with np.load(member.roi_path, allow_pickle=False) as archive:
+                regions = archive['annotation_regions']
+                mask = (regions > 0) & ~np.isin(regions, member.region_split.test_ids)
+                labels = archive['label_map']
+                for label in np.unique(labels[mask]):
+                    ids = np.unique(regions[mask & (labels == label)])
+                    support[config.classes[int(label)]].update((index, int(r)) for r in ids)
+            continue
         if physical is not None:
             group=physical[index]
         elif kind == 'batch':
@@ -400,6 +414,9 @@ def make_folds(data, kind, opts, config):
     if physical:
         from .study_metrics import physical_ids
         groups=physical_ids(config,data.origins)
+    elif kind == 'region':
+        sources = {m.header_path: i for i, m in enumerate(config.train.members)}
+        groups = np.asarray([f"{sources[row['source']]}:{row['region']}" for row in data.origins])
     elif kind != 'exploratory':
         key = ('group_id' if kind == 'npz_group' and getattr(config.train,'csv_group_kind',None) in ('source', 'batch')
                else 'batch' if kind == 'batch' else 'sample_id')
@@ -873,7 +890,8 @@ class StudyService:
         base = '基于归档实验 '+record['base_experiment_id']+'。\n' if record['base_experiment_id'] else ''
         candidates = '、'.join(item['name'] for item in settings['preparations'])
         windows = list(dict.fromkeys(step['window'] for item in settings['preparations'] for step in item['steps'] if step['op']=='savgol'))
-        grouping_text = {'sample':'按实物分组','batch':'按批次分组','npz_group':f'按 NPZ 字段 {getattr(config.train,"groups_key",None)} 分组',
+        grouping_text = {'region':'图内按训练区域探索性分组（同一区域不跨折，同图非独立）',
+                         'sample':'按实物分组','batch':'按批次分组','npz_group':f'按 NPZ 字段 {getattr(config.train,"groups_key",None)} 分组',
                          'image':'按原图分组（探索性，同图不跨折，已知同一实物保持同组，其余实物独立性未知）',
                          'exploratory':'缺少实物／批次分组，仅能作探索性分层 CV，同源邻域可能泄漏'}[grouping]
         if grouping == 'npz_group' and (csv_group := getattr(config.train, 'csv_group_kind', None)):

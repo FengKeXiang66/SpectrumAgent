@@ -66,6 +66,7 @@ def restore_selection(dialogue, record):
     document, sources = record['document'], record['sources']
     members = [row for role in ('train', 'test') for row in document.get(role, {}).get('members', [])]
     root = (dialogue.service.paths.exports / 'workspace-training').resolve()
+    members = list({row['roi_ref']: row for row in members}.values())
     masks = [Path(sources[row['roi_ref']]).resolve() for row in members]
     if not masks or any(path.parent.parent != root for path in masks):
         return []
@@ -156,7 +157,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                 raise DataError('INVALID_LABEL_MAP', '已保存标注尺寸与原图不一致。')
             # Runtime reader bindings aren't dataclass fields. Retain metadata
             # only and release the source file before opening the next image.
-            captured.append((cube, replace(dataset), snapshot, mapping, indices))
+            captured.append((cube, replace(dataset), snapshot, mapping, indices, doc))
             bindings[cube] = (Sources(db).head('annotation', row[4]), row[4], row[3],
                               annotation_identity(raster, mapping), file_key(dataset.header_path), file_key(dataset.data_path))
             del raster, dataset
@@ -179,7 +180,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     root = dialogue.service.paths.exports/'workspace-training'/str(uuid4())
     guard.mkdir(root, parents=True)
     axes, units = [], set()
-    for cube, dataset, snapshot, mapping, indices in captured:
+    for cube, dataset, snapshot, mapping, indices, doc in captured:
         check()
         raster = _label_map(snapshot)
         regions = np.zeros(raster.shape, np.int32)
@@ -198,7 +199,10 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         if not counts:
             continue
         roi = root/(cube+'.npz')
-        save_arrays(roi, region_map=regions, label_map=truth)
+        from spectrumagent.exports.region_map import replay
+        owners, _ = replay(doc, cube, raster.shape)
+        owners[truth == 0] = -1
+        save_arrays(roi, region_map=regions, label_map=truth, annotation_regions=owners + 1)
         header = reference(dataset.header_path)
         member = dict(header_ref=header, data_ref=reference(dataset.data_path),
                       roi_ref=reference(roi), sample_id=header)
@@ -243,7 +247,53 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     return document
 
 
-def split(dialogue, owner, test_numbers):
+def snapshot_regions(record, row):
+    ref = row["roi_ref"]
+    return read_snapshot(Path(record['sources'][ref]), row['roi_sha256'])
+
+
+def read_snapshot(path, digest):
+    if sha256(path) != digest:
+        raise DataError('ANNOTATION_SNAPSHOT_CHANGED', '已保存的区域副本发生变化，请重新建立方案。')
+    with np.load(path, allow_pickle=False) as archive:
+        if 'annotation_regions' not in archive:
+            raise DataError('REGION_SNAPSHOT_REQUIRED', '旧方案未保存标注区域编号，请用当前已保存标注重新建立训练方案。')
+        regions = archive['annotation_regions']
+        if not np.array_equal(regions > 0, archive['label_map'] > 0):
+            raise DataError('INVALID_SPLIT', '标注区域与已保存像元不一致，请重新核对标注。')
+    return regions
+
+
+def _region_plan(record, rows, fraction, seed):
+    rng = np.random.default_rng(seed)
+    plans = {}
+    for row in rows:
+        ref = row['roi_ref']
+        regions = snapshot_regions(record, row)
+        ids = np.unique(regions[regions > 0])
+        if len(ids) < 2:
+            raise DataError('REGION_COUNT_INSUFFICIENT', '图内划分要求每张图至少有两个有效标注区域。')
+        count = min(len(ids)-1, max(1, int(len(ids)*fraction + .5)))
+        plans[ref] = dict(test_ids=sorted(rng.choice(ids, count, replace=False).tolist()),
+                          fraction=fraction, seed=seed, total=len(ids))
+    return plans
+
+
+def region_holdout(document):
+    """Only paired, complementary selectors can share image paths in Study."""
+    train, test = ((document.get(role) or {}).get('members', []) for role in ('train', 'test'))
+    if not any(m.get('region_split') for m in train + test):
+        return False
+    if (not train or len(train) != len(test) or len({m['header_ref'] for m in train}) != len(train)
+            or document.get('test_usage') != 'development_regression'
+            or any(not m.get('region_split') or m['region_split']['role'] != 'train'
+                   or {**m, 'region_split': {**m['region_split'], 'role': 'test'}} != other
+                   for m, other in zip(train, test))):
+        raise DataError('INVALID_SPLIT', '图内留出须使用配套的训练与测试区域清单，不能声明为独立测试。')
+    return True
+
+
+def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
@@ -252,19 +302,46 @@ def split(dialogue, owner, test_numbers):
         record['document']['workspace_selection'] = restore_selection(dialogue, record)
     if not record or not record['document'].get('workspace_selection'):
         raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
-    selected = set(test_numbers)
+    selected = set(test_numbers or [])
     document = deepcopy(record['document'])
     members = {item['roi_ref']: item for role in ('train', 'test') for item in document.get(role, {}).get('members', [])}
     rows = document['workspace_selection']
-    if not selected or not selected < {r['number'] for r in rows}:
+    plans = {}
+    if spatial_id:
+        from .spatial_split import latest, partition
+        if record is not original or not record['active']:
+            raise DataError('INVALID_SPLIT', '训练方案已切换，请重新预览。')
+        card = latest(dialogue, owner, record['revision'], spatial_id)
+        settings = json.loads(card['spatial_json'])
+        for item in rows:
+            plan, _ = partition(record, item, settings)
+            if not 0 < len(plan['test_ids']) < plan['total']:
+                raise DataError('INVALID_SPLIT', '每幅图须同时有训练和测试区域。')
+            plans[item['roi_ref']] = plan
+        document['test_usage'] = 'development_regression'
+    elif region_test_fraction is not None:
+        plans = _region_plan(record, rows, region_test_fraction, seed)
+        document['test_usage'] = 'development_regression'
+    elif not selected or not selected < {r['number'] for r in rows}:
         raise DataError('INVALID_SPLIT', '请指定清单中部分图片作为测试集，其余保留训练，例如“将第2、4张设为测试”。')
     covered = {name for item in rows if item['number'] not in selected for name in item['counts']}
     missing = {item['name'] for item in document['classes']} - covered
     if missing:
         raise DataError('INVALID_SPLIT', '该划分的训练集缺少类别：'+'、'.join(sorted(missing))+'。请调整测试图片。')
+    if not plans and region_holdout(record['document']):
+        document['test_usage'] = 'independent_test'
     for role, is_test in (('train', False), ('test', True)):
         spec = deepcopy(document['train'])
-        spec['members'] = [members[r['roi_ref']] for r in rows if (r['number'] in selected) == is_test]
+        spec['members'] = []
+        for item in rows:
+            ref = item['roi_ref']
+            member = members[ref].copy()
+            member.pop('region_split', None)
+            if plans:
+                member['region_split'] = dict(plans[ref], role=role)
+            elif (item['number'] in selected) != is_test:
+                continue
+            spec['members'].append(member)
         if is_test:
             spec.pop('max_per_class', None)
         document[role] = spec
@@ -280,6 +357,10 @@ def split(dialogue, owner, test_numbers):
         if not updated.rowcount:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
+    if plans:
+        return dict(training_count=len(rows), test_count=len(rows),
+                    test_regions=sum(len(p['test_ids']) for p in plans.values()),
+                    training_regions=sum(p['total']-len(p['test_ids']) for p in plans.values()))
     return {'training_count': len(rows)-len(selected), 'test_count': len(selected)}
 
 

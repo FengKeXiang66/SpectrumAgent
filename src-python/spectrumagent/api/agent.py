@@ -406,6 +406,11 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         data = results.export(session_id, None, kind, experiment_id=experiment_id)
         return Response(data, media_type='application/octet-stream')
 
+    @router.get('/sessions/{session_id}/spatial-preview/{preview_id}/{number}')
+    def spatial_image(session_id: UUIDText, preview_id: UUIDText, number: int):
+        from spectrumagent.experiments.spatial_split import image
+        return image(experiment_archive(session_id).dialogue, session_id, preview_id, number)
+
     @router.get('/sessions/{session_id}/data-profiles/{profile_id}')
     def data_profile_summary(session_id: UUIDText, profile_id: UUIDText):
         dialogue = experiment_archive(session_id).dialogue

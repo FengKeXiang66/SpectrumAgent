@@ -76,7 +76,25 @@ class ArchiveInput(InputModel):
         return self
 
 
+class SpatialLine(InputModel):
+    axis: Literal['vertical', 'horizontal']
+    basis: Literal['annotations', 'image']
+    position: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+    test_side: Literal['before', 'after']
+    overrides: dict[str, Annotated[FiniteFloat, Field(gt=0, lt=1)]]
+
+
+class RegionSplit(InputModel):
+    spatial: SpatialLine | None = None
+    role: Literal['train', 'test']
+    fraction: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+    seed: Annotated[int, Field(ge=0, le=2**32-1)] | None = None
+    test_ids: Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1)]
+    total: Annotated[int, Field(ge=2)]
+
+
 class ImageMember(InputModel):
+    region_split: RegionSplit | None = None
     header_path: str
     roi_path: str
     data_path: str | None = None
@@ -420,7 +438,7 @@ class StudySelection(InputModel):
     study_id: str
     candidate_id: Annotated[int, Field(ge=1)] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluation_target: Literal['pixel', 'sample']
-    grouping: Literal['sample', 'image', 'batch', 'npz_group', 'exploratory']
+    grouping: Literal['sample', 'image', 'batch', 'npz_group', 'exploratory', 'region']
     scoring: Literal['fold_mean_rmse','fold_mean_macro_f1', 'pooled_oof_sample_macro_f1', 'pooled_oof_sample_macro_f1_fixed_cohort_v2']
     definition_digest: str | None = None
 

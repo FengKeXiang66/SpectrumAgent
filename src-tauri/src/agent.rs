@@ -248,6 +248,7 @@ pub enum AgentRequest {
     CompareExperiments { id: String, first_id: String, second_id: String },
     ArchivedExperimentResult { id: String, experiment_id: String },
     ArchivedExperimentPlot { id: String, experiment_id: String, name: String },
+    SpatialPreview { id: String, preview_id: String, number: u32 },
     DataProfile { id: String, profile_id: String },
     DataProfilePlot { id: String, profile_id: String, name: String },
     ArchivedExperimentExport { id: String, experiment_id: String, kind: String, destination: String },
@@ -478,6 +479,12 @@ impl AgentRequest {
                 uuid(id)?; uuid(experiment_id)
             }
             Self::CompareExperiments { id, first_id, second_id } => { uuid(id)?; uuid(first_id)?; uuid(second_id) }
+            Self::SpatialPreview { id, preview_id, number } => {
+                uuid(id)?;
+                uuid(preview_id)?;
+                if *number == 0 { return Err(invalid_request()); }
+                Ok(())
+            }
             Self::DataProfile { id, profile_id } => { uuid(id)?; uuid(profile_id) }
             Self::DataProfilePlot { id, profile_id, name } => {
                 uuid(id)?;
@@ -738,6 +745,8 @@ impl AgentRequest {
             Self::ArchivedExperimentResult { id, experiment_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/result"), Method::GET, None),
             Self::ArchivedExperimentPlot { id, experiment_id, name } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/plots/{name}"), Method::GET, None),
             Self::ArchivedExperimentExport { id, experiment_id, kind, .. } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/export/{kind}"), Method::GET, None),
+            Self::SpatialPreview { id, preview_id, number } =>
+                (format!("/api/v1/agent/sessions/{id}/spatial-preview/{preview_id}/{number}"), Method::GET, None),
             Self::DataProfile { id, profile_id } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}"), Method::GET, None),
             Self::DataProfilePlot { id, profile_id, name } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}/plots/{name}"), Method::GET, None),
             Self::ExperimentResult { id, task_id } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/result"), Method::GET, None),
@@ -1455,6 +1464,9 @@ mod streaming_tests {
         use serde_json::json;
         let id = "12345678-0000-4000-8000-123456789abc";
         let profile = "32145678-0000-4000-8000-123456789abc";
+        let (url, method, _) = parse_request(json!({"op":"spatial_preview","id":id,"preview_id":profile,"number":2}))?.destination(12345)?;
+        assert_eq!(url.path(), format!("/api/v1/agent/sessions/{id}/spatial-preview/{profile}/2"));
+        assert_eq!(method, Method::GET);
         let root = format!("/api/v1/agent/sessions/{id}/data-profiles/{profile}");
         let (url, method, body) = parse_request(json!({"op":"data_profile","id":id,"profile_id":profile}))?.destination(12345)?;
         assert_eq!(url.path(), root);

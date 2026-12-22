@@ -156,6 +156,9 @@ class ExperimentContext:
                 view = {key: view[key] for key in ('revision', 'active', 'ready', 'state', 'run_status', 'next_step')}
             elif selection := self.dialogue.workspace_selection(self.owner, document=facts.training_document or {}):
                 view['workspace_selection'] = selection
+                from spectrumagent.experiments.spatial_split import latest
+                if card := latest(self.dialogue, self.owner, facts.training_revision):
+                    view['spatial_preview'] = json.loads(card['spatial_json'])
             context = {'experiment_draft': view, 'input_sources': self.dialogue.source_summary(
                 self.owner, sources=facts.training_sources or {})}
             focus = facts.focus

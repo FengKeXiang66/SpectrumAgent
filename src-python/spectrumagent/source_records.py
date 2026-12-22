@@ -185,4 +185,4 @@ def products(book, key, limit, offset):
             queries.append(query)
     rows = db.execute(' UNION ALL '.join(queries)+' ORDER BY 2,4 LIMIT ? OFFSET ?',
                       (*args, limit+1, offset)).fetchall() if queries else []
-    return book._page(rows, 'partial', limit)
+    return book._page([row[:3] for row in rows], 'partial', limit)

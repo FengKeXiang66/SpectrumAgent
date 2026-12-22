@@ -252,6 +252,18 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
     try:
         from spectrumagent.experiments.pairing import TRAIN_COMMAND
         from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP
+        if kind in ('spatial_apply', 'spatial_move'):
+            from spectrumagent.experiments import spatial_split, workspace_training
+            row = store.new_round(session, content, [], 'running')
+            if kind == 'spatial_move':
+                patch = {k:v for k,v in ui_action.items() if k in ('position','image_number') and v is not None}
+                card = spatial_split.preview(dialogue, session, patch, preview_id=ui_action['preview_id'])
+                yield machine._step_event(store.add_step(row, 'experiments.workspace_split', {}, 'ok', card, 0))
+                yield from finish(spatial_split.answer(card), clarify=True)
+            else:
+                workspace_training.split(dialogue, session, spatial_id=ui_action['preview_id'])
+                yield from present({'draft_changed': True})
+            return
         if kind == 'apply_explicit_bands':
             from .ui_actions import ApplyExplicitBandsAction
             row = store.new_round(session, content, [], 'running')

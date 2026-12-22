@@ -83,6 +83,20 @@ class PairingAction(ToolInput):
     preview_id: Uuid | None = None
 
 
+class SpatialAction(ToolInput):
+    kind: Literal['spatial_apply', 'spatial_move']
+    preview_id: Uuid
+    position: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
+    image_number: Positive | None = None
+
+    @model_validator(mode='after')
+    def valid_move(self):
+        if self.kind == 'spatial_move' and self.position is None or self.kind == 'spatial_apply' and (
+                self.position is not None or self.image_number is not None):
+            raise ValueError('应用已预览的划分，或单独更新分界线。')
+        return self
+
+
 class ApplyExplicitBandsAction(ToolInput):
     kind: Literal['apply_explicit_bands']
     wavelengths_nm: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=2, max_length=256)]
@@ -246,7 +260,7 @@ class DataProfileRunAction(DataProfileQuery):
 UiAction = Annotated[
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
-    ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
+    SpatialAction | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
     Field(discriminator='kind'),
@@ -275,6 +289,10 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind == 'spatial_apply':
+        return '应用空间划分'
+    if kind == 'spatial_move':
+        return '调整空间分界线'
     if kind == 'apply_explicit_bands':
         n = len(action['wavelengths_nm'])
         return {'key_bands': f'用前 {n} 个关键波段更新训练方案',
@@ -382,7 +400,7 @@ def dispatch(machine, action):
         gate = decide(facts, 'prepare', entry)
         if gate.phase in ('blocked', 'needs_input', 'choose'):
             return _answer(machine, content, describe(gate))
-    if kind == 'apply_explicit_bands' and getattr(machine.tools, 'work', False):
+    if kind in ('apply_explicit_bands', 'spatial_apply', 'spatial_move') and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
     if kind == 'data_profile_run':
         if getattr(machine.tools, 'work', False):

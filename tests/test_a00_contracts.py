@@ -86,11 +86,15 @@ def test_save_annotation_only_guides(application, tmp_path, monkeypatch):
 def test_annotation_task_dispatch(application, action, operation):
     state = application.state
     sid = state.agent_sessions.create()["id"]
-    tasks = Mock(spec=["view", "cancel", "retry", "receipts"])
+    state.agent_sessions.activate(sid)
+    tasks = Mock(spec=["view", "cancel", "retry", "receipts", "context"])
     task, request = str(uuid4()), str(uuid4())
     tasks.receipts = {task: {"grant": {"session_id": sid}}}
     tasks.view.return_value = tasks.cancel.return_value = dict(task_id=task, counts={"ok": 1})
     scoped = ScopedToolRegistry(state.agent_tools, state.agent_sessions, sid, tasks=tasks, request_id=request)
+    tasks.context.return_value = [{"task_id": task}]
+    scoped.user_content = {"get":"查看准备任务", "cancel":"取消准备任务",
+                           "retry_failed":"重试失败项", "continue_remaining":"继续未完成项"}[action]
     scoped.invoke("annotations.task", dict(task_id=task, action=action))
     if action == "cancel":
         tasks.cancel.assert_called_once_with(sid, task)
@@ -133,20 +137,20 @@ def test_label_preview_needs_live_user(application, scenario):
     else:
         state.agent_llm_factory = lambda owner: None
 
-    def send(text, request=None):
+    def send(text, request=None, *, expected="replied"):
         response = client.post(f"/api/v1/agent/sessions/{sid}/messages",
                                json=dict(content=text, request_id=request or str(uuid4())))
         assert response.status_code == 200, response.text
         rows = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-        assert rows[-1]["reply_status"] == "replied", rows
+        assert rows[-1]["reply_status"] == expected, rows
         return rows
 
     def labels():
         with connect_database(service.database) as db:
             return db.execute("SELECT name FROM label ORDER BY name").fetchall()
 
-    send("创建标签：PE、PET")
-    card = annotation_dialogue.live(service, sid)["annotation_card"]
+    send("创建标签：PE、PET", expected="needs_confirmation")
+    card = annotation_dialogue.session_state(service, sid).card
     assert card["kind"] == "labels" and labels() == []
     ref = card["review_ref"]
     confirm = "确认创建标签 #"+ref

@@ -313,8 +313,34 @@ class CompareExperiments(ToolInput):
     second_id: Reference
 
 
+class SpatialPreview(ToolInput):
+    axis: Literal['vertical', 'horizontal'] | None = None
+    position: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
+    shift: Annotated[FiniteFloat, Field(gt=-1, lt=1)] | None = None
+    basis: Literal['annotations', 'image'] | None = None
+    test_side: Literal['before', 'after'] | None = None
+    image_number: Annotated[int, Field(ge=1)] | None = None
+
+    @model_validator(mode='after')
+    def validate_move(self):
+        if self.shift is not None and self.position is not None:
+            raise ValueError('绝对位置和增量二选一')
+        if self.image_number and (self.axis or self.test_side or self.basis):
+            raise ValueError('单图微调仅支持位置')
+        return self
+
+
 class WorkspaceSplit(ToolInput):
-    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)]
+    spatial: SpatialPreview | None = None
+    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = None
+    region_test_fraction: Annotated[float, Field(gt=0, lt=1)] | None = None
+    seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
+
+    @model_validator(mode='after')
+    def one_method(self):
+        if sum(v is not None for v in (self.test_numbers, self.region_test_fraction, self.spatial)) != 1:
+            raise ValueError('请选择测试图片编号、图内随机比例或空间分界线预览。')
+        return self
 
 
 class ArchiveSplit(AdviceOnly):
@@ -370,7 +396,10 @@ def archive_split(dialogue, args):
 def workspace_split(dialogue, args):
     from spectrumagent.experiments.workspace_training import split
 
-    return split(dialogue, owner_session.get(), args.test_numbers)
+    if args.spatial:
+        from spectrumagent.experiments.spatial_split import preview
+        return preview(dialogue, owner_session.get(), args.spatial.model_dump(exclude_none=True))
+    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed)
 
 
 def study_prepare(dialogue, args):
@@ -560,7 +589,7 @@ def register_experiments(registry, dialogue):
                       '读取本会话的训练测试实验草稿、修订号、方案与待补字段',
                       get_draft)
     registry.register('experiments.workspace_split', WorkspaceSplit,
-                      '按当前工作台草稿的图片清单编号设置完整测试集，其余图片留作训练。只改划分，不训练或寻优。',
+                      '空间分界线用 spatial 仅预览，待用户点击应用。工作台草稿按图片编号指定测试集，或按每幅图内完整标注区域固定留出比例 region_test_fraction（如 0.2，探索性，同图非独立）。只改划分，不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
     registry.register('experiments.csv_split', CsvSplit,
                       '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',

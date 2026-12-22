@@ -20,6 +20,8 @@ export type ApplyExplicitBandsAction = {
 };
 
 export type UiAction =
+  | {kind:'spatial_move';preview_id:string;position:number;image_number?:number}
+  | {kind:'spatial_apply';preview_id:string}
   | ApplyExplicitBandsAction
   | { kind: 'annotation_complete'; cube_ids: string[] }
   | { kind: IntakeCardAction; intake_id: string }
@@ -59,6 +61,8 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'spatial_apply': return '应用空间划分';
+    case 'spatial_move': return '调整空间分界线';
     case 'apply_explicit_bands': {
       const n = action.wavelengths_nm.length;
       if (action.source_label === 'frozen_bands') return `用冻结入选波段（${n} 个）更新训练方案`;

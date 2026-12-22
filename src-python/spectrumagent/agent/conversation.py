@@ -53,6 +53,8 @@ def model_tool_content(tool, raw):
     if 'partial_confirmation_token' in raw:
         from .execution import public_summary
         raw = _json(public_summary(json.loads(raw)))
+    if tool == 'experiments.workspace_split' and 'spatial_id' in raw:
+        return _json({k:v for k,v in json.loads(raw).items() if k not in ('spatial_id', 'spatial_json')})
     if tool == 'experiments.study_prepare':
         return _json({key:value for key,value in json.loads(raw).items()
                       if key in ('training_revision','task_type','study_overview','study_fold_note','error')})

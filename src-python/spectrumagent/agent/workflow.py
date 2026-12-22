@@ -32,7 +32,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round=N
     return result
 
 
-def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None, guard=None):
+def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None, guard=None, annotation_preview=None):
     from .state import State
     from .task import evaluate_task, RECOVERABLE, REVISION_CONFLICTS, SOURCE_ERRORS
     store, session_id = machine.store, machine.session_id
@@ -338,10 +338,21 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if correction:
                         messages.append({'role': 'system', 'content': correction})
                     messages = single.context.messages(messages, content, enabled_kits, workflow=facts.workflow)
+                preview_names = set()
+                if annotation_preview and row is None:
+                    from . import annotation_planner
+                    turn, before = annotation_preview
+                    previews = annotation_planner.preview_tools(turn)
+                    preview_names = {tool['function']['name'] for tool in previews}
+                    offered_tools = [*offered_tools, *previews]
+                    messages.insert(1, annotation_planner.preview_messages(turn))
                 reply = machine._chat(messages, offered_tools, available_names=available_names)
                 correction = None
                 validate_tool_response(reply)
                 require_agent_access(call.name for call in reply.tool_calls)
+                if any(call.name in preview_names for call in reply.tool_calls):
+                    yield from annotation_planner.execute_preview(turn, before, reply.tool_calls)
+                    return
                 model_note = (reply.content or '').strip()
                 if not reply.tool_calls:
                     if row is None:

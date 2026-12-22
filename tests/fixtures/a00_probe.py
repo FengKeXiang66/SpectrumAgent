@@ -7,6 +7,7 @@ import httpx
 
 from test_experiment_conversation import application, workspace, machine_for, enable_kit, tool
 from spectrumagent.agent import llm, workflow, annotation_planner, annotation_dialogue
+from spectrumagent.agent.tool_policy import KIT_NAMES
 
 MARKER = "SYNTHETIC_A00_ONLY"
 
@@ -17,7 +18,7 @@ def test_collect_probes(application):
     sessions = state.agent_sessions
     result = {}
     sent = []
-    assert llm.OPEN_ACCESS == workflow.OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
+    assert workflow.OPEN_ACCESS == (os.environ["SPECTRUMAGENT_OPEN_ACCESS"] == "1")
 
     def respond(request):
         body = json.loads(request.content)
@@ -70,10 +71,12 @@ def test_collect_probes(application):
     def planner():
         sid = sessions.create()["id"]
         sessions.activate(sid)
-        turn = annotation_dialogue.Turn(machine_for(application, sid, client(sid)), "创建标签 PE")
+        machine = machine_for(application, sid, client(sid))
+        turn = annotation_dialogue.Turn(machine, "创建标签 PE")
         turn.facts = annotation_planner.hints(turn)
-        name, args = annotation_planner.interpret(turn)
-        assert (name, args) == ("labels.plan", {"names": ["PE"]})
+        reply = machine.llm.chat([annotation_planner.preview_messages(turn), dict(role="user", content=turn.text)],
+                                 annotation_planner.preview_tools(turn))
+        assert reply.tool_calls[0].name == "labels.plan"
         return "ok"
 
     wire = client(sessions.create()["id"])
@@ -87,7 +90,7 @@ def test_collect_probes(application):
                                                egress_enabled=enabled))
         prefix = "" if enabled else "off-"
         measure(prefix+"cold", greeting)
-        for kit in sorted(workflow.unified.KITS | workflow.unified.WORKSPACE_ADDITIONS):
+        for kit in sorted(KIT_NAMES):
             measure(prefix+kit, lambda: greeting(kit))
         measure(prefix+"planner", planner)
         for name, text in {

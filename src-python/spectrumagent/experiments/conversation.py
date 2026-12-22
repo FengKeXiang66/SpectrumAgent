@@ -376,6 +376,8 @@ def describe(document, *, wavelengths_nm=None):
     else:
         lines.append('目标波长：' + ('读取' + ('训练' if axis['role'] == 'train' else '测试') + '归档波长字段并换算为 nm' if axis else '待补充'))
     lines.append('额外指标：' + '、'.join(document.get('additional_metrics', [])))
+    if any(m.get('region_split') for m in (document.get('train') or {}).get('members', [])):
+        lines.append('同图按完整标注区域留出，测试仅用于探索性验证。')
     lines.append('测试用途：' + {'independent_test': '新的独立测试', 'development_regression': '既有数据开发复现核验'}.get(document.get('test_usage'), '待补充'))
     return '\n'.join(lines)
 
@@ -795,6 +797,11 @@ class ExperimentDialogue:
             except DataError as error:
                 raise DraftIssue(error.payload.detail) from None
             document.pop('csv_snapshot', None)
+        from .workspace_training import region_holdout
+        try:
+            by_region = region_holdout(document)
+        except DataError as error:
+            raise DraftIssue(error.payload.detail) from None
         selection = document.pop('workspace_selection', None)
         roles = ('train',) if training_only else ('train', 'test')
         if selection:
@@ -886,7 +893,7 @@ class ExperimentDialogue:
                 refs = (test.get('source_refs',[]) if test.get('kind')=='npz' else
                         [member.get('header_ref') for member in test.get('members',[])])
                 test_paths = [Path(record['sources'][ref]) for ref in refs if ref in record['sources']]
-            if any(path.is_relative_to(other) or other.is_relative_to(path)
+            if not by_region and any(path.is_relative_to(other) or other.is_relative_to(path)
                    for path in declared+sources for other in test_paths):
                 raise DraftIssue('训练来源与已声明留出集路径交叉，无法在训练集内独立寻优')
         if 'classes' in document:
@@ -1231,6 +1238,12 @@ class ExperimentDialogue:
         rows = document.get('workspace_selection') or []
         if not rows:
             return []
+        partitions = {m['roi_ref']: m['region_split'] for m in document.get('train', {}).get('members', [])
+                      if m.get('region_split')}
+        if partitions:
+            return [dict(number=r['number'], class_counts=r['counts'], role='region_split',
+                         regions=p['total'], test_regions=len(p['test_ids']), **({'spatial': p['spatial']} if p.get('spatial') else {'seed': p['seed']}))
+                    for r in rows for p in [partitions[r['roi_ref']]]]
         test_refs = {item['roi_ref'] for item in (document.get('test') or {}).get('members', [])}
         return [{'number': item['number'], 'class_counts': item['counts'],
                  'role': 'test' if item['roi_ref'] in test_refs else 'train'} for item in rows]
@@ -1301,7 +1314,17 @@ class ExperimentDialogue:
                 if detail and role+'_range' in detail:
                     summary.append(f"{title} {detail[role+'_total']} 条 · 目标范围 {detail[role+'_range']}")
         workspace = bool(document.get('workspace_selection'))
-        if document.get('test') and (counts or workspace or detail):
+        partitions = [m['region_split'] for m in document.get('train', {}).get('members', []) if m.get('region_split')]
+        if partitions:
+            held = sum(len(p['test_ids']) for p in partitions)
+            total = sum(p['total'] for p in partitions)
+            summary = [f"图内按完整标注区域固定划分 · 训练 {total-held} 区域 · 测试 {held} 区域",
+                       f"每图留出约 {partitions[0]['fraction']:.1%} · 种子 {partitions[0].get('seed')} · 同图探索性验证，非独立测试，按中心像元评价"]
+            if partitions[0].get('spatial'):
+                summary[1] = '空间分界线 · 按区域重心整体归组 · 同图探索性验证，非独立测试，按中心像元评价'
+            pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 测试 {len(p['test_ids'])} 区域"
+                        for i, p in enumerate(partitions, 1)]
+        elif document.get('test') and (counts or workspace or detail):
             from .split_detail import describe_split, image_split
             if workspace:
                 detail = image_split(document)
@@ -1319,7 +1342,7 @@ class ExperimentDialogue:
                 split_line, pictures = describe_split(detail, images=bool(counts or workspace), workspace=workspace)
                 summary.append(split_line)
         usage = document.get('test_usage')
-        if usage:
+        if usage and not partitions:
             summary.append('测试用途：开发复现核验' if usage == 'development_regression' else '测试用途：独立测试')
         plan_lines = view['plan'].splitlines()
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
@@ -1331,7 +1354,7 @@ class ExperimentDialogue:
         if model:
             summary.append(model.split('，', 1)[0])
         checks = view.get('split_checks')
-        if checks and checks['conflicts']:
+        if checks and checks['conflicts'] and not partitions:
             summary.append(f"划分核验发现 {len(checks['conflicts'])} 项交叉，请展开核对。")
         if checks and checks['physical_sample_independence'] == 'unknown':
             summary.append('实物独立性未知。')
@@ -1550,6 +1573,10 @@ class ExperimentDialogue:
                 raise DataError('CSV_TRAINING_INPUT_FIXED', '项目 CSV 决定来源和类别。请用 CSV 划分工具指定测试集，可裁剪或重采样波段。')
         elif 'method' in grid:
             raise DataError('TOOL_ARGS_INVALID', '只有项目 CSV 训练方案支持指定网格重采样方法。')
+        if not reset and patch.get('test_usage') == 'independent_test':
+            from .workspace_training import region_holdout
+            if region_holdout(record['document']):
+                raise DataError('INVALID_SPLIT', '图内留出共用原图，不能改称独立测试，请按独立图片重新划分。')
         if (not reset and patch.get('test_usage') == 'independent_test' and
                 (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
             from .csv_training import STUDY_OVERLAP

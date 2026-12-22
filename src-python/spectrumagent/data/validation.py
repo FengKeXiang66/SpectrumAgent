@@ -135,6 +135,10 @@ def safe_error(error):
         prefix = f'该排名只有 {count} 个波段，' if type(count) is int and 0 <= count < 256 else ''
         return {**result, 'detail': prefix + '波段数量不足，请核对来源或减少选取数量。'}
     state_messages = {
+        'SPATIAL_DRAFT_REQUIRED': '请先从已保存标注建立可编辑的工作台训练方案。',
+        'SPATIAL_POSITION_INVALID': '请核对图片编号和分界线位置，位置须在 0% 与 100% 之间。',
+        'REGION_SNAPSHOT_REQUIRED': '旧方案未保存区域编号，请用当前已保存标注重新建立训练方案，再按区域划分。无需重新标注。',
+        'REGION_COUNT_INSUFFICIENT': '图内划分要求每张图至少有两个有效标注区域，请核对后再划分。',
         'INSUFFICIENT_CLASSES': '分类训练至少需要两个不同的前景类别，请补充标注或检查目标列。',
         'EXPERIMENT_BUSY': '后台任务正在运行，请等待任务结束或使用任务卡取消。',
         'EXPERIMENT_DRAFT_REQUIRED': '当前没有训练方案。请先新建方案或打开已归档的实验。',

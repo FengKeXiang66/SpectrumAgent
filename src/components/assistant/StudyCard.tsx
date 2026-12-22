@@ -5,7 +5,7 @@ import { RegressionRanking, CandidateSort, CandidateTable, pct, topCandidates, S
 import { compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
 
 const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
-const grouping:Record<string,string>={image:'按原图探索性分组（实物独立性未知）',sample:'实物分组',batch:'批次分组',npz_group:'NPZ 分组字段',exploratory:'探索性分层，实物分组未知'};
+const grouping:Record<string,string>={region:'图内按区域探索性分组（同图非独立）',image:'按原图探索性分组（实物独立性未知）',sample:'实物分组',batch:'批次分组',npz_group:'NPZ 分组字段',exploratory:'探索性分层，实物分组未知'};
 
 type PlsCandidate = StudyCandidate & {n_components:number};
 const plsCandidate=(row:StudyCandidate):row is PlsCandidate=>
