@@ -1,6 +1,6 @@
 from typing import Annotated, Literal, Union
 from pydantic import Field, FiniteFloat, model_validator
-from . import ToolInput, Reference, NoArguments
+from . import ToolInput, Reference
 from .experiments import AdviceOnly, QualityDraft, InspectInput
 from ..tool_context import owner_session
 from spectrumagent.experiments.inference import NoForeground
@@ -65,6 +65,10 @@ class ENVIDraft(ToolInput):
     exclusions_ref: Reference | None = None
 
 
+class InferenceGet(ToolInput):
+    query: Literal['draft', 'current', 'latest'] = 'draft'
+
+
 class InferenceUpdate(ToolInput):
     advice: DraftAdvice | None = None
     expected_revision: Annotated[int,Field(ge=0)]
@@ -86,8 +90,11 @@ def register_inference(registry, dialogue):
 
     registry.register('experiments.inference_cancel', AdviceOnly,
                       '只退出尚未提交的推理草稿。后台推理只能由用户在任务卡取消。', cancel)
-    registry.register('experiments.inference_get',NoArguments,'读取本会话推理草稿、修订号、模型与待补字段；不执行预测',
-                      lambda args:dialogue.tool_view(owner_session.get()))
+    registry.register('experiments.inference_get', InferenceGet,
+                      '空参读取推理草稿。查进度、是否结束或结果摘要时，query=current 核对本次，'
+                      'latest 核对上次提交。只读，不打开报告、不切换焦点或执行预测。',
+                      lambda args: (dialogue.tool_view(owner_session.get()) if args.query == 'draft'
+                                    else dialogue.observe_run(owner_session.get(), args.query)))
     registry.register('experiments.inference_inspect',InspectInput,'检查 I 引用的 NPZ/MAT/ENVI/CSV 格式、字段或维度，也可查询项目 CSV 表 ID。不返回谱值、标签或路径',
                       lambda args:dialogue.inspect(owner_session.get(),args.source_ref))
     registry.register('experiments.inference_update',InferenceUpdate,

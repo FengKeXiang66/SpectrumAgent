@@ -108,7 +108,8 @@ class SessionHistory:
                     for step in steps:
                         # Old execution records are a partial projection, never
                         # a claim that every original display event was saved.
-                        value=json.loads(step['result_summary'])
+                        from .execution import public_summary
+                        value = public_summary(json.loads(step['result_summary']))
                         from .llm import _egress_blocked
                         summary={k:v for k,v in value.items() if type(v) in (str,int,float,bool) or v is None}
                         summary={k:v for k,v in summary.items() if k not in {'path','filename','partial_confirmation_token','geometry','spectra'} and not _egress_blocked({k:v})}

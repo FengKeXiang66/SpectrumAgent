@@ -34,6 +34,8 @@ export type AnnotationAction =
 export type UiAction =
   | AnnotationAction
   | {kind:'spatial_move';preview_id:string;position:number;image_number?:number}
+  | {kind:'workspace_repreview';preview_id:string;mode:'mapping'|'group'|'images';csv_text?:string;replace?:boolean;goal?:'object'|'batch';test_numbers?:number[]}
+  | {kind:'workspace_split_apply'|'workspace_split_discard';preview_id:string}
   | {kind:'spatial_apply';preview_id:string}
   | ApplyExplicitBandsAction
   | { kind: 'annotation_complete'; cube_ids: string[] }
@@ -85,6 +87,9 @@ export function actionLabel(action: UiAction): string {
       single:'每张图只有一个主体',multiple:'一张图可能有多个物体',interior:'使用内部取样提纯',samples:'使用人工参考样本提纯',
       expected:'使用已确认的图片类别',defaults:'恢复默认设置',previous:'上一页',next:'下一页',use_all:'使用已授权参考样本',
       replace:'更换参考样本',close:'关闭参考目录'}[action.operation];
+    case 'workspace_repreview': return '重新预览工作台分组';
+    case 'workspace_split_apply': return '确认应用工作台预览';
+    case 'workspace_split_discard': return '放弃工作台预览';
     case 'spatial_apply': return '应用空间划分';
     case 'spatial_move': return '调整空间分界线';
     case 'apply_explicit_bands': {

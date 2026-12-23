@@ -458,7 +458,7 @@ class InferenceService:
                 raise
         return {'inference_run_id': run_id, 'model_id': config.model_id, 'status': 'queued'}
 
-    def _state(self, model_id, run_id, *, recovering=False):
+    def _state(self, model_id, run_id, *, recovering=False, observing_owner=None):
         folder = storage.resolved_path(self.folder(model_id, run_id))
         try:
             disk = read_json(inference_report.archive_path(folder, 'status.json'))
@@ -474,6 +474,8 @@ class InferenceService:
             if row and (row[1] != model_id or row[3] not in (None, project)):
                 raise projects.denied()
             sid = row[0] if row else (disk or {}).get('owner_session_id')
+            if observing_owner is not None and (sid != observing_owner or not row or row[3] != project):
+                raise projects.denied()
             if not isinstance(sid, str) or not db.execute(
                     'SELECT 1 FROM agent_session WHERE id=? AND project_id=?', (sid,project)).fetchone():
                 raise projects.denied()
@@ -554,10 +556,19 @@ class InferenceService:
                      phase=phase if phase in ('checking','preparing','predicting','reporting') else 'checking')
         for field in ('checked_files','completed_files','total_files','completed_rows','total_rows'):
             count = source.get(field)
-            state[field] = count if type(count) is int and count >= 0 else 0
+            if type(count) is int and count >= 0:
+                state[field] = count
+            elif observing_owner is None:
+                state[field] = 0
+        if observing_owner is not None:
+            # Do not report the public API's compatibility defaults as observed progress.
+            if phase != state['phase']:
+                state.pop('phase')
+            state['cancel_requested'] = live and bool(
+                saved and saved.get('cancel_requested') is True or source.get('cancel_requested') is True)
         if status == 'succeeded' and source.get('result_sha256'):
             state['result_sha256'] = source['result_sha256']
-        if status == 'succeeded' and row:
+        if status == 'succeeded' and row and observing_owner is None:
             try:
                 result = read_json(inference_report.archive_path(folder, 'result.json'))
                 if (result.get('model_id') != model_id or result.get('run_id') != run_id or not result.get('files')
@@ -568,6 +579,46 @@ class InferenceService:
         if recovering and row:
             state['revision'] = row[6]
         return state
+
+    def observe(self, owner, model_id, run_id):
+        """Session-only observation. No report generation, recovery or focus change."""
+        from spectrumagent.agent.workflow_rules import task_phase
+        with self.lock:
+            state = self._state(model_id, run_id, observing_owner=owner)
+            active = self.active.get((model_id, run_id))
+            if active and active[0] != owner:
+                raise projects.denied()
+            cancel = state['cancel_requested'] or bool(active and active[1].is_set())
+            status = task_phase(state['status'], cancel)
+        summary = dict(status=status)
+        if status in ('queued', 'running', 'cancel_requested'):
+            if 'phase' in state:
+                summary['phase'] = state['phase']
+            for key, total in (('checked_files', 'total_files'), ('completed_files', 'total_files'),
+                               ('completed_rows', 'total_rows')):
+                if state.get(total) and key in state and state[key] <= state[total]:
+                    summary.update({key: state[key], total: state[total]})
+        elif status == 'succeeded':
+            try:
+                folder = storage.resolved_path(self.folder(model_id, run_id))
+                result = self._checked_result(folder, model_id, run_id, state)
+                rows = result['files']
+                for index, item in enumerate(rows):
+                    if (item['file_index'] != index or
+                            any(type(item[k]) is not int or item[k] < 0 for k in ('classified', 'excluded', 'total'))
+                            or item['classified'] + item['excluded'] != item['total']):
+                        raise ValueError()
+                    name = f'{index}.npz'
+                    path = inference_report.archive_path(folder, name)
+                    if (not result['artifacts'][name]['sha256'] or not storage.io_path(path).is_file()
+                            or storage.io_path(path).stat().st_size != result['artifacts'][name]['bytes']):
+                        raise ValueError()
+                summary.update(result_verified=True, file_count=len(rows),
+                               predictions=sum(r['classified'] for r in rows),
+                               excluded=sum(r['excluded'] for r in rows))
+            except (DataError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                summary['result_verified'] = False
+        return summary
 
     def status(self, model_id, run_id, owner=None):
         with self.lock:

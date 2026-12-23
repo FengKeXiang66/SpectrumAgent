@@ -85,6 +85,29 @@ class PairingAction(ToolInput):
     preview_id: Uuid | None = None
 
 
+class WorkspaceRepreview(ToolInput):
+    kind: Literal['workspace_repreview']
+    preview_id: Uuid
+    mode: Literal['mapping', 'group', 'images']
+    csv_text: Annotated[str, Field(max_length=200000)] | None = None
+    replace: bool = False
+    goal: Literal['object', 'batch'] | None = None
+    test_numbers: Annotated[list[Positive], Field(min_length=1, max_length=4096)] | None = None
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if ((self.mode == 'mapping') != (self.csv_text is not None)
+                or (self.mode == 'images') != (self.test_numbers is not None)
+                or self.mode != 'mapping' and self.replace or self.mode == 'mapping' and self.goal):
+            raise ValueError('一次只预览一个操作。')
+        return self
+
+
+class ImageSplitAction(ToolInput):
+    kind: Literal['workspace_split_apply', 'workspace_split_discard']
+    preview_id: Uuid
+
+
 class SpatialAction(ToolInput):
     kind: Literal['spatial_apply', 'spatial_move']
     preview_id: Uuid
@@ -263,7 +286,7 @@ UiAction = Annotated[
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
-    SpatialAction | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
+    WorkspaceRepreview | ImageSplitAction | SpatialAction | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
     Field(discriminator='kind'),
@@ -276,6 +299,7 @@ INTAKE_COMMANDS = {
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
 }
 LABELS = {
+    'workspace_repreview': '重新预览工作台分组', 'workspace_split_apply': '确认应用工作台预览', 'workspace_split_discard': '放弃工作台预览',
     'experiment_cancel': '取消训练草稿', 'experiment_resume': '回到训练方案编辑',
     'study_cancel': '取消寻优', 'inference_cancel': '取消推理草稿',
     'annotation_complete': '标注完成，配置预处理与训练',
@@ -408,7 +432,8 @@ def dispatch(machine, action):
         gate = decide(facts, 'prepare', entry)
         if gate.phase in ('blocked', 'needs_input', 'choose'):
             return _answer(machine, content, describe(gate))
-    if kind in ('apply_explicit_bands', 'spatial_apply', 'spatial_move') and getattr(machine.tools, 'work', False):
+    if kind in ('apply_explicit_bands', 'spatial_apply', 'spatial_move', 'workspace_split_apply',
+                'workspace_split_discard', 'workspace_repreview') and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话更新训练方案。')
     if kind == 'data_profile_run':
         if getattr(machine.tools, 'work', False):

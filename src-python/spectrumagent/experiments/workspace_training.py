@@ -18,6 +18,7 @@ from spectrumagent.projects import current as current_project
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS
 from .class_order import class_key
+from . import workspace_audit, workspace_evidence
 from .service import save_arrays, sha256, write_json
 
 OPEN = '使用当前已标注数据新建训练方案'
@@ -59,7 +60,7 @@ def verified_output(path, digest):
     raise DataError('ANNOTATION_SNAPSHOT_CHANGED', '训练区域副本与生成记录不一致，请重新建立训练方案。')
 
 
-def restore_selection(dialogue, record):
+def restore_selection(dialogue, record, *, training_only=False):
     """Recover the numbered image list from a managed, archived workbench snapshot."""
     from spectrumagent import projects
     from .service import read_json
@@ -71,6 +72,7 @@ def restore_selection(dialogue, record):
     masks = [Path(sources[row['roi_ref']]).resolve() for row in members]
     if not masks or any(path.parent.parent != root for path in masks):
         return []
+    train_refs = {m['roi_ref'] for m in document['train']['members']}
     inventory = read_json(dialogue.service.folder(record['base_experiment_id']) / 'sources.json')
     classes = {item['label']: item['name'] for item in document['classes']}
     rows = []
@@ -80,6 +82,12 @@ def restore_selection(dialogue, record):
             projects.require(db, 'cube', cube)
             source = inventory.get(str(path), {})
             digest = source.get('sha256')
+            hashes = dict(source_hash=inventory[sources[member['data_ref']]]['sha256'],
+                          header_hash=inventory[sources[member['header_ref']]]['sha256'])
+            if training_only and member['roi_ref'] not in train_refs:
+                rows.append(dict(number=number, cube_id=cube, name=safe_name(Path(sources[member['header_ref']]).stem),
+                                 counts={}, roi_ref=member['roi_ref'], roi_sha256=digest, **hashes))
+                continue
             with _sample_diagnostic(safe_name(Path(sources[member['header_ref']]).stem)):
                 if not digest or sha256(path) != digest:
                     raise DataError('ANNOTATION_SNAPSHOT_CHANGED', '归档中的标注副本已变化，请用当前标注重新建立方案。')
@@ -90,7 +98,7 @@ def restore_selection(dialogue, record):
                         raise DataError('ANNOTATION_NOT_TRAINABLE', '该归档含有不符合一图一类的标注，仅供回看。')
             rows.append(dict(number=number, cube_id=cube, name=safe_name(Path(sources[member['header_ref']]).stem),
                              counts={classes[label]: int(count) for label, count in zip(labels, counts) if label in classes},
-                             roi_ref=member['roi_ref'], roi_sha256=digest))
+                             roi_ref=member['roi_ref'], roi_sha256=digest, **hashes))
     return rows
 
 
@@ -153,12 +161,13 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                 if identifier not in labels:
                     raise DataError('LABEL_MAPPING_INVALID', '已保存标注引用的类别不存在，请核对后重新保存。')
                 catalog[identifier] = labels[identifier]
-            dataset, _ = registry.readable(cube, raw=True)
+            dataset, _ = registry.readable(cube, raw=True, db=db)
+            source_version = workspace_evidence.registry_version(db, cube)
             if raster.shape != dataset.shape[:2]:
                 raise DataError('INVALID_LABEL_MAP', '已保存标注尺寸与原图不一致。')
             # Runtime reader bindings aren't dataclass fields. Retain metadata
             # only and release the source file before opening the next image.
-            captured.append((cube, replace(dataset), snapshot, mapping, indices, doc))
+            captured.append((cube, replace(dataset), snapshot, mapping, indices, doc, source_version))
             bindings[cube] = (Sources(db).head('annotation', row[4]), row[4], row[3],
                               annotation_identity(raster, mapping), file_key(dataset.header_path), file_key(dataset.data_path))
             del raster, dataset
@@ -182,7 +191,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     root = dialogue.service.paths.exports/'workspace-training'/str(uuid4())
     guard.mkdir(root, parents=True)
     axes, units = [], set()
-    for cube, dataset, snapshot, mapping, indices, doc in captured:
+    for cube, dataset, snapshot, mapping, indices, doc, source_version in captured:
         check()
         raster = _label_map(snapshot)
         regions = np.zeros(raster.shape, np.int32)
@@ -202,15 +211,23 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             continue
         roi = root/(cube+'.npz')
         from spectrumagent.exports.region_map import replay
-        owners, _ = replay(doc, cube, raster.shape)
+        owners, region_index = replay(doc, cube, raster.shape)
         owners[truth == 0] = -1
         save_arrays(roi, region_map=regions, label_map=truth, annotation_regions=owners + 1)
         header = reference(dataset.header_path)
         member = dict(header_ref=header, data_ref=reference(dataset.data_path),
                       roi_ref=reference(roi), sample_id=header)
         members.append(member)
+        header_stamp, header_hash = workspace_evidence.pin(sources[header], check)
+        data_stamp, data_hash = workspace_evidence.pin(sources[member['data_ref']], check)
+        roi_stamp, roi_hash = workspace_evidence.pin(roi, check)
+        effective = [dict(index=int(i)+1, region_id=str(region_index[int(i)]['region_id']))
+                     for i in np.unique(owners[owners >= 0])]
         summaries.append(dict(number=len(members), cube_id=cube, name=dataset.name, counts=counts,
-                              roi_ref=member['roi_ref'], roi_sha256=sha256(roi)))
+                              roi_ref=member['roi_ref'], roi_sha256=roi_hash, regions=effective,
+                              annotation_version=bindings[cube][1], annotation_sha256=bindings[cube][2],
+                              source_hash=data_hash, header_hash=header_hash, registry_version=source_version,
+                              stamps=dict(header=header_stamp, data=data_stamp, roi=roi_stamp)))
         unit = str(dataset.metadata.get('wavelength units', '')).lower()
         units.add(next((key for key, aliases in WAVELENGTH_UNITS.items() if unit in aliases), None))
         axes.append(np.sort(np.asarray(dataset.wavelengths, float)))
@@ -223,8 +240,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     document = dict(name='当前标注 PLS-DA', train=settings, classes=[dict(label=i, name=name) for i, name in enumerate(names, 1)],
                     class_colors={class_numbers[key]: catalog[key][2] for key in used},
                     preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000), additional_metrics=['kappa'],
-                    test_usage='independent_test', workspace_selection=summaries,
-                    notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study；实物分组未知。')
+                    test_usage='development_regression', workspace_selection=summaries, mapping_version=0,
+                    notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study。')
     if no_defaults:
         document.pop('preprocessing', None)
         document['model'] = {}
@@ -237,6 +254,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
+        workspace_evidence.recheck(db, document)
         book = Sources(db, owner=owner)
         for cube, key, sha in masks:
             projects.require(db, 'cube', cube)
@@ -295,19 +313,104 @@ def region_holdout(document):
     return True
 
 
-def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None):
+def image_plan(document, test_numbers, *, goal=None, exposed=()):
+    """Calculate both sides from the same immutable numbered selection."""
+    rows = document['workspace_selection']
+    numbers = {r['number'] for r in rows}
+    refs = {r['roi_ref']: r['number'] for r in rows}
+    shared = region_holdout(document)
+    try:
+        current = {role: [refs[m['roi_ref']] for m in (document.get(role) or {}).get('members', [])]
+                   for role in ('train', 'test')}
+    except KeyError:
+        raise DataError('INVALID_SPLIT', '草稿中有清单外的图片，请重新接入已保存标注。') from None
+    members = current['train'] + current['test']
+    if (len(numbers) != len(rows) or len(refs) != len(rows) or set(members) != numbers
+            or len(members) != len(rows) * (2 if shared else 1)):
+        raise DataError('INVALID_SPLIT', '图片清单与训练来源不一致，请重新接入已保存标注。')
+    selected = set(test_numbers)
+    classes = {c['name'] for c in document['classes']}
+    details = dict(available=sorted(numbers), current=current, shared=shared,
+                   classes=sorted(classes), requested=sorted(selected))
+    if not selected:
+        return None, details, '测试集为空，请至少选择一张测试图片，并保留训练图片。'
+    if unknown := selected - numbers:
+        return None, details, '图片编号超出清单：' + '、'.join(map(str, sorted(unknown)[:12])) + '。请按有效编号重新选择。'
+    sides = {'train': numbers - selected, 'test': selected}
+    coverage = {role: {name for r in rows if r['number'] in chosen
+                       for name, count in r['counts'].items() if count > 0}
+                for role, chosen in sides.items()}
+    missing = {role: sorted(classes - names) for role, names in coverage.items()}
+    previous = set(current['test'])
+    details.update(proposed={k: sorted(v) for k, v in sides.items()},
+                   covered={k: sorted(v) for k, v in coverage.items()}, missing=missing,
+                   added=sorted(selected - previous), removed=sorted(previous - selected))
+    if not sides['train']:
+        return None, details, '不能将全部图片用于测试，请为每个类别保留训练图片。'
+    candidate = _partition(document, selected, {})
+    candidate['isolation_goal'] = goal or document.get('isolation_goal', 'object')
+    report = workspace_audit.refresh(candidate, exposed=exposed)
+    details['audit'] = report
+    if report['blocked']:
+        details['alternatives'] = workspace_audit.alternatives(candidate, report, selected)
+    if missing['train']:
+        return None, details, '训练集缺少类别：' + '、'.join(missing['train'][:10]) + '。请将对应类别的图片留在训练集。'
+    if report['blocked']:
+        return None, details, report['summary']
+    return candidate, details, ''
+
+
+def _touching_edges(regions, test_ids):
+    # Count actual adjacent foreground pixel pairs across different roles (4-connectivity).
+    held = np.isin(regions, test_ids)
+    count = 0
+    for axis in (0, 1):
+        mask = np.moveaxis(regions > 0, axis, 0)
+        test = np.moveaxis(held, axis, 0)
+        count += int(np.count_nonzero(mask[1:] & mask[:-1] & (test[1:] != test[:-1])))
+    return count
+
+
+def _partition(original, selected, plans):
+    document = deepcopy(original)
+    members = {item['roi_ref']: item for role in ('train', 'test')
+               for item in (document.get(role) or {}).get('members', [])}
+    document.pop('split_seed', None)
+    document.pop('study_selection', None)
+    if plans:
+        document['isolation_goal'] = 'object'
+    for role, is_test in (('train', False), ('test', True)):
+        spec = deepcopy(original.get(role) or original['train'])
+        spec['members'] = []
+        for item in document['workspace_selection']:
+            ref = item['roi_ref']
+            item.pop('touching_edges', None)
+            member = members[ref].copy()
+            member.pop('region_split', None)
+            if plans:
+                member['region_split'] = dict(plans[ref], role=role)
+            elif (item['number'] in selected) != is_test:
+                continue
+            spec['members'].append(member)
+        if is_test:
+            spec.pop('max_per_class', None)
+        document[role] = spec
+    return document
+
+
+def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，暂不能修改划分。')
-    if record is not original:
+    if record is not original and not record['document'].get('workspace_selection'):
         record['document']['workspace_selection'] = restore_selection(dialogue, record)
     if not training_editable(record) or not record['document'].get('workspace_selection'):
         raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
     selected = set(test_numbers or [])
-    document = deepcopy(record['document'])
-    members = {item['roi_ref']: item for role in ('train', 'test') for item in document.get(role, {}).get('members', [])}
-    rows = document['workspace_selection']
+    files = workspace_evidence.check_files(record)
+    source_doc = workspace_evidence.legacy_sources(record['document'], record['sources'], files)
+    rows = source_doc['workspace_selection']
     plans = {}
     if spatial_id:
         from .spatial_split import latest, partition
@@ -320,41 +423,57 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
             if not 0 < len(plan['test_ids']) < plan['total']:
                 raise DataError('INVALID_SPLIT', '每幅图须同时有训练和测试区域。')
             plans[item['roi_ref']] = plan
-        document['test_usage'] = 'development_regression'
     elif region_test_fraction is not None:
         plans = _region_plan(record, rows, region_test_fraction, seed)
-        document['test_usage'] = 'development_regression'
-    elif not selected or not selected < {r['number'] for r in rows}:
-        raise DataError('INVALID_SPLIT', '请指定清单中部分图片作为测试集，其余保留训练，例如“将第2、4张设为测试”。')
-    covered = {name for item in rows if item['number'] not in selected for name in item['counts']}
-    missing = {item['name'] for item in document['classes']} - covered
-    if missing:
-        raise DataError('INVALID_SPLIT', '该划分的训练集缺少类别：'+'、'.join(sorted(missing))+'。请调整测试图片。')
-    if not plans and region_holdout(record['document']):
-        document['test_usage'] = 'independent_test'
-    for role, is_test in (('train', False), ('test', True)):
-        spec = deepcopy(record['document'].get(role) or record['document']['train'])
-        spec['members'] = []
-        for item in rows:
-            ref = item['roi_ref']
-            member = members[ref].copy()
-            member.pop('region_split', None)
-            if plans:
-                member['region_split'] = dict(plans[ref], role=role)
-            elif (item['number'] in selected) != is_test:
-                continue
-            spec['members'].append(member)
-        if is_test:
-            spec.pop('max_per_class', None)
-        document[role] = spec
-    if document == record['document'] and document.get('resume_pending_revision') == record['revision']:
+    if plans:
+        covered = {name for item in rows for name in item['counts']}
+        missing = {item['name'] for item in record['document']['classes']} - covered
+        if missing:
+            raise DataError('INVALID_SPLIT', '该划分的训练集缺少类别：'+'、'.join(sorted(missing))+'。请调整测试图片。')
+        document = _partition(source_doc, set(), plans)
+        for row in document['workspace_selection']:
+            row['touching_edges'] = _touching_edges(snapshot_regions(record, row), plans[row['roi_ref']]['test_ids'])
+    else:
+        document, details, reason = image_plan(source_doc, selected, goal=goal)
+        if reason:
+            if details.get('alternatives'):
+                reason += '请先预览，核对冲突组和可选的测试图片。'
+            raise DataError('INVALID_SPLIT', reason)
+
+    # Refreshed audit metadata alone is not an edit to a reopened split.
+    if (record['document'].get('resume_pending_revision') == record['revision']
+            and all(document.get(k) == source_doc.get(k) for k in ('train', 'test'))
+            and document.get('isolation_goal', 'object') == source_doc.get('isolation_goal', 'object')):
         raise DataError('INVALID_SPLIT', '划分未变化，原方案已保留。请调整分界线或测试集。')
-    document.pop('resume_pending_revision', None)
+
+    def verify(db):
+        from .inputs import file_snapshot
+        if any(file_snapshot(path) != stamp for path, (stamp, _) in files.items()):
+            raise DataError('EXPERIMENT_INPUT_CHANGED', workspace_evidence.CHANGED)
+
+    save_split(dialogue, owner, original, record, document, verify=verify)
+    if plans:
+        return dict(training_count=len(rows), test_count=len(rows),
+                    test_regions=sum(len(p['test_ids']) for p in plans.values()),
+                    training_regions=sum(p['total']-len(p['test_ids']) for p in plans.values()))
+    return {'training_count': len(rows)-len(selected), 'test_count': len(selected)}
+
+
+def save_split(dialogue, owner, original, record, document, *, verify=None):
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
+        if verify:
+            verify(db)
         dialogue._check_training_change(db, owner)
         if dialogue._read(owner, db) != original:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请重新预览。')
+        workspace_evidence.check_versions(db, document)
+        report = workspace_audit.refresh(document, exposed=workspace_evidence.history(db, document))
+        if report['blocked'] and document.get('mapping_version') == record['document'].get('mapping_version'):
+            raise DataError('INVALID_SPLIT', report['summary'])
+        if record is original and document == original['document']:
+            return original
+        document.pop('resume_pending_revision', None)
         if record is not original:
             dialogue._save_resumed_training(db, owner, original, record)
         updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
@@ -366,11 +485,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
         dialogue.study.discard_preview(db, owner)
-    if plans:
-        return dict(training_count=len(rows), test_count=len(rows),
-                    test_regions=sum(len(p['test_ids']) for p in plans.values()),
-                    training_regions=sum(p['total']-len(p['test_ids']) for p in plans.values()))
-    return {'training_count': len(rows)-len(selected), 'test_count': len(selected)}
+        return dialogue._read(owner, db)
 
 
 def sides(document, sources):

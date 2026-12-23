@@ -29,8 +29,9 @@ def display_only(step, native_names):
 
 
 def public_summary(summary):
-    if isinstance(summary, dict) and 'partial_confirmation_token' in summary:
-        return {k:v for k,v in summary.items() if k!='partial_confirmation_token'}
+    if isinstance(summary, dict):
+        return {k: v for k, v in summary.items() if k not in {
+            'partial_confirmation_token', 'local_answer', 'query_binding', 'filter_binding', 'page_binding', 'source_binding'}}
     return summary
 
 

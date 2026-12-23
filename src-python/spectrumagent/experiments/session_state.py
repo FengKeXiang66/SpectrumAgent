@@ -357,6 +357,10 @@ class WorkflowFacts:
     training: TrainingDraft | None = None
     training_document: dict | None = None
     training_sources: dict | None = None
+    pairing_pending: bool = False
+    pairing_ready: bool = False
+    split_pending: bool = False
+    split_available: bool = False
     training_revision: int = 0
     training_missing: tuple[str, ...] = ()
     training_task: TaskFact | None = None
@@ -375,6 +379,7 @@ class WorkflowFacts:
     imports: list[CsvImport] = field(default_factory=list)
     intake: Intake | None = None
     intake_document: dict | None = None
+    sampling_spec: dict | None = field(default=None, repr=False)
 
     @property
     def training_needs_input(self):
@@ -387,6 +392,24 @@ class WorkflowFacts:
 
 def _training_in(db, facts, tables, include_document):
     sid = facts.session_id
+    if include_document and 'experiment_pairing' in tables:
+        pair = db.execute("""SELECT json_extract(report_json,'$.training_split_id'),
+            json_array_length(report_json,'$.issues')=0 AND
+            (SELECT count(DISTINCT json_extract(value,'$.role')) FROM json_each(report_json,'$.pairs')
+             WHERE json_extract(value,'$.role') IN ('训练','测试'))=2
+            FROM experiment_pairing WHERE session_id=?""", (sid,)).fetchone()
+        facts.pairing_pending = bool(pair and not pair[0])
+        facts.pairing_ready = bool(pair and pair[1])
+    if include_document and 'experiment_pairing_intake' in tables:
+        collecting = db.execute("""SELECT 1 FROM experiment_pairing_intake
+            WHERE session_id=? AND json_extract(document,'$.listening')""", (sid,)).fetchone()
+        if collecting:
+            facts.pairing_pending, facts.pairing_ready = True, False
+    if include_document and 'experiment_group_split' in tables:
+        split = db.execute("""SELECT json_extract(document,'$.saved') FROM experiment_group_split
+            WHERE session_id=?""", (sid,)).fetchone()
+        facts.split_available = bool(split)
+        facts.split_pending = bool(split and not split[0])
     row = None
     if 'experiment_dialogue' in tables:
         row = db.execute("""SELECT revision,active,run_status,experiment_id,
@@ -450,7 +473,8 @@ def _study_in(db, facts, tables):
     if not train or train.run_status != 'idle' or not {'experiment_confirmation','study_draft'} <= tables:
         return
     row = db.execute("""SELECT c.plan_id,json_extract(d.document,'$.options'),
-            json_extract(d.document,'$.grouping'),json_extract(d.document,'$.config.sample_evaluation.mode')
+            json_extract(d.document,'$.grouping'),json_extract(d.document,'$.config.sample_evaluation.mode'),
+            json_array_length(d.document,'$.config.workspace_evidence.audit.counts.train.unknown')
         FROM study_draft d JOIN experiment_confirmation c USING(session_id)
         WHERE c.session_id=? AND c.flow='study' AND c.revision=?
         AND json_extract(d.document,'$.id')=c.plan_id AND json_extract(d.document,'$.revision')=c.revision
@@ -459,7 +483,7 @@ def _study_in(db, facts, tables):
     if row and projects.owned(db, 'study', row[0]):
         facts.preview = Study(study_id=row[0], status='preview', preview_pending=True,
             candidate_count=candidate_count(json.loads(row[1])),
-            exploratory=study_exploratory(row[2], row[3]))
+            exploratory=study_exploratory(row[2], row[3]) or bool(row[4]))
 
 
 def _inference_in(db, facts, tables):
@@ -508,15 +532,20 @@ def _inference_in(db, facts, tables):
             facts.inference_task = task
 
 
-def _imports_in(db, facts, tables):
+def _imports_in(db, facts, tables, *, include_document=False):
     sid, project = facts.session_id, facts.project_id
     if 'sampling_review' in tables:
         row = db.execute("""SELECT json_extract(state_json,'$.card.status'),
-            json_extract(state_json,'$.card.review_token') FROM sampling_review WHERE session_id=?""",
-            (sid,)).fetchone()
+            json_extract(state_json,'$.card.review_token'),
+            CASE WHEN ? AND json_extract(state_json,'$.card.status')='review'
+                 AND json_type(state_json,'$.card.spec')='object' THEN json_extract(state_json,'$.card.spec') END
+            FROM sampling_review WHERE session_id=?""",
+            (include_document, sid)).fetchone()
         if row:
             facts.sampling = row[0]
             facts.sampling_review = row[1]
+            if row[2]:
+                facts.sampling_spec = json.loads(row[2])
             if row[1] and {'csv_intake_request','csv_user_operation','configuration_draft'} <= tables:
                 binding = db.execute("""SELECT r.reference,d.id,d.revision FROM csv_intake_request r
                     JOIN csv_user_operation u USING(project_id,session_id,reference)
@@ -605,7 +634,7 @@ def read_workflow_in(db, session_id, *, include_document=False):
     _training_in(db, facts, tables, include_document)
     _study_in(db, facts, tables)
     _inference_in(db, facts, tables)
-    _imports_in(db, facts, tables)
+    _imports_in(db, facts, tables, include_document=include_document)
     if 'dataset_intake' in tables:
         document = _intake_document(db, session_id)
         if document:

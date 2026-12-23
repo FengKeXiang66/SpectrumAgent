@@ -345,6 +345,35 @@ def structured_options(spec, waves, current, default_target='pixel', *, current_
                 model_kinds=model_kinds, other_models=other_models)
 
 
+def workspace_groups(config, kind):
+    saved = config.workspace_evidence
+    if not saved:
+        return None
+    from .workspace_audit import components, identities
+    from functools import lru_cache
+    rows = {r['roi_ref']: r for r in saved['selection']}
+    train = [rows[ref] for ref in saved['sides']['train']]
+    goal = 'batch' if kind == 'batch' else saved['audit']['goal']
+    groups, edges = components(train, goal)
+    by_number = {n: group[0] for group in groups for n in group}
+    by_source = {str(Path(m.header_path).resolve()): r for m, r in zip(config.train.members, train, strict=True)}
+
+    @lru_cache(maxsize=16384)
+    def group(source, region=None):
+        row = by_source[source]
+        if kind != 'region':
+            return str(by_number[row['number']])
+        # Unknown ROIs retain the existing exploratory region fold policy.
+        # Never split a known object, or duplicate imagery, between folds.
+        if len(edges.get(('source', row.get('source_hash') or row['cube_id']), [])) > 1:
+            return 'group:' + str(by_number[row['number']])
+        obj = identities(row, {region})['object_id']
+        if obj:
+            return 'group:' + str(by_number[row['number']])
+        return f"region:{row['number']}:{region}"
+    return group
+
+
 def group_kind(config, settings):
     spec = config.train
     definition = config.sample_evaluation
@@ -353,6 +382,19 @@ def group_kind(config, settings):
                 or definition and definition.mode != 'MIXED'):
             raise ValueError('图内留出仅支持按训练区域分折的探索性观测评分，请使用自动分组。')
         return 'region'
+    if config.workspace_evidence:
+        report = config.workspace_evidence['audit']
+        if settings.get('evaluation_target') == 'sample' and (not definition or definition.mode != 'MAPPED'):
+            raise ValueError('实物投票需完整的一图一物映射，多实物图请按观测评分。')
+        if report['goal'] == 'batch' or settings['grouping'] == 'batch':
+            if report['counts']['train']['no_batch']:
+                raise ValueError('请先补齐训练侧批次编号。')
+            return 'batch'
+        if report['counts']['train']['unknown']:
+            if settings['grouping'] == 'sample':
+                raise ValueError('实物编号不完整，请补录或使用自动探索分组。')
+            return 'image'
+        return 'sample'
     if settings.get('evaluation_target') == 'sample':
         if spec.kind!='roi_images': raise ValueError('NPZ不能启用实物排序；groups字段语义不明')
         if not definition or definition.mode=='MIXED': raise ValueError('实物排序需要明确IMAGE（一图一物）或MAPPED（完整sample_id表）；MIXED不适用')
@@ -384,8 +426,9 @@ def roi_group_support(config, rows, kind):
     support = {name:set() for name in config.classes.values()}
     batch_by_sample = {}
     complete_labels = True
+    workspace = workspace_groups(config, kind)
     physical=None
-    if config.sample_evaluation and config.sample_evaluation.mode!='MIXED' and kind in ('sample','image'):
+    if not workspace and config.sample_evaluation and config.sample_evaluation.mode!='MIXED' and kind in ('sample','image'):
         from .study_metrics import physical_ids
         physical=physical_ids(config,[{'source':member.header_path} for member in config.train.members])
     for index, member in enumerate(config.train.members):
@@ -396,9 +439,13 @@ def roi_group_support(config, rows, kind):
                 labels = archive['label_map']
                 for label in np.unique(labels[mask]):
                     ids = np.unique(regions[mask & (labels == label)])
-                    support[config.classes[int(label)]].update((index, int(r)) for r in ids)
+                    support[config.classes[int(label)]].update(
+                        workspace(str(Path(member.header_path).resolve()), int(r)) if workspace else (index, int(r))
+                        for r in ids)
             continue
-        if physical is not None:
+        if workspace:
+            group = workspace(str(Path(member.header_path).resolve()))
+        elif physical is not None:
             group=physical[index]
         elif kind == 'batch':
             group = member.batch
@@ -456,7 +503,10 @@ def make_folds(data, kind, opts, config):
 
     groups = None
     physical = config.sample_evaluation and config.sample_evaluation.mode!='MIXED' and kind in ('sample','image')
-    if physical:
+    workspace = workspace_groups(config, kind)
+    if workspace:
+        groups = np.asarray([workspace(row['source'], row.get('region')) for row in data.origins])
+    elif physical:
         from .study_metrics import physical_ids
         groups=physical_ids(config,data.origins)
     elif kind == 'region':
@@ -490,6 +540,8 @@ def make_folds(data, kind, opts, config):
     labels = sorted(config.classes)
     support = {str(label):int(len(np.unique(groups[data.y == label])) if groups is not None
                               else np.count_nonzero(data.y == label)) for label in labels}
+    if workspace and min(support.values()) < n:
+        raise ValueError('按不可拆分组计算，每个类别都须有足够的训练组，请补充数据或减少折数。')
     if opts.get('evaluation_target')=='sample':
         from .study_metrics import SampleScorer
         support=SampleScorer(config,data).support()
@@ -526,9 +578,10 @@ def evaluate(config, data, folds, opts, progress, groups=None):
         from .study_metrics import SampleScorer
         fixed_cohort = not config.study_selection or config.study_selection.scoring == FIXED_COHORT_SCORING
         scorer=SampleScorer(config,data,fixed_cohort=fixed_cohort)
-        if groups is None or not np.array_equal(groups,scorer.groups):
+        if groups is None or (not config.workspace_evidence and not np.array_equal(groups, scorer.groups)):
             raise ValueError('Study实物编号与评分定义不一致')
-        if any(set(groups[t]) & set(groups[v]) for t,v in folds): raise ValueError('发现同实物跨折，停止评分')
+        if any(set(scorer.groups[t]) & set(scorer.groups[v]) or set(groups[t]) & set(groups[v]) for t, v in folds):
+            raise ValueError('发现同实物或同一不可拆分组跨折，停止评分')
     def prepare_folds(steps, candidate_id, components, model_label):
         transformed = []
         for fold, (train, validation) in enumerate(folds, 1):
@@ -880,6 +933,13 @@ class StudyService:
         inherited = self.service.sample_evaluations.declared(record['base_experiment_id']) if resumed and record['base_experiment_id'] else None
         if changing and previous['revision'] == record['revision'] and previous.get('sample_specification') is not None:
             inherited = previous['sample_specification']
+        if config.workspace_evidence:
+            from .workspace_evidence import check_files
+            check_files(record, training_only=True)
+            inherited = None
+            if patch.get('sample_mode') and (not config.sample_evaluation or
+                    config.sample_evaluation.mode != patch['sample_mode']):
+                raise ValueError('请先通过工作台映射卡确认实物定义，寻优不能重定义实物。')
         if inherited:
             config = config.model_copy(update={'sample_evaluation': SampleDefinition.model_validate(inherited)})
         prior = config.sample_evaluation
@@ -951,11 +1011,16 @@ class StudyService:
                              'source': '按项目 CSV 来源分组',
                              'batch': '按项目 CSV 采集批次分组',
                              'row': '按项目 CSV 记录分组'}[csv_group]
-        exploratory = study_exploratory(grouping, config.sample_evaluation.mode if config.sample_evaluation else None)
+        exploratory = (study_exploratory(grouping, config.sample_evaluation.mode if config.sample_evaluation else None)
+                       or bool(config.workspace_evidence and config.workspace_evidence['audit']['counts']['train']['unknown']))
         confirmation = '确认探索性寻优' if exploratory else '确认寻优'
         notice = '所有候选仅使用训练集。在每折训练侧拟合；留出测试集用于之后单独确认的正式实验。'
         if config.sample_evaluation and config.sample_evaluation.mode!='MIXED' and grouping in ('sample','image'):
             grouping_text=f'按已声明 {config.sample_evaluation.mode} 实物分组'
+        if config.workspace_evidence:
+            notice += ' ' + config.workspace_evidence['audit']['summary']
+            if grouping != 'region':
+                grouping_text = '按不可拆分组分折（重复源、实物' + ('、批次' if grouping == 'batch' else '') + '）'
         if settings['evaluation_target']=='sample':
             notice += (f' 有效观测阈值 N={config.sample_evaluation.minimum_valid}，作用于质量筛选／抽样后保存的观测，不等于原图全部前景。真值须唯一，所有视图观测合并投票，平票保留并计识别失败，不猜类别。'
                        ' 排序目标为固定评价总体的实物级 pooled OOF Macro-F1；真值冲突和观测不足统一排除，每折须覆盖全部类别，否则候选无效，绝不降级。'
@@ -1029,7 +1094,9 @@ class StudyService:
             submission.check_step(db)
             exploratory = command and command['exploratory']
             definition = draft['config'].get('sample_evaluation')
-            if study_exploratory(draft['grouping'], definition['mode'] if definition else None) and not (
+            saved = draft['config'].get('workspace_evidence')
+            if (study_exploratory(draft['grouping'], definition['mode'] if definition else None)
+                    or saved and saved['audit']['counts']['train']['unknown']) and not (
                     exploratory or preview_id is not None):
                 raise DataError('STUDY_CONFIRMATION_REQUIRED','此方案使用探索性分组或分层，请单独回复“确认探索性寻优”')
             # The preview already owns its study ID. Never register it here.
@@ -1041,6 +1108,13 @@ class StudyService:
                 db.execute('BEGIN')
                 submission = Submission.capture(db, owner, 'study')
                 draft, current = review(db, submission)
+            if current['document'].get('workspace_selection'):
+                from .workspace_evidence import check_files, recheck
+                check_files(current, training_only=True)
+                with connect_database(self.dialogue.database) as db:
+                    report = recheck(db, deepcopy(current['document']))
+                if report != (draft['config'].get('workspace_evidence') or {}).get('audit'):
+                    raise DataError('STUDY_CONFIRMATION_REQUIRED', '工作台审计依据变化，请重新预览寻优。')
             identifier = draft['id']
             self.service.acquire_compute()
             try:
@@ -1109,6 +1183,11 @@ class StudyService:
             config = ExperimentConfig.model_validate(raw)
             opts = draft['options']
             with threadpool_limits(limits=2):
+                if config.workspace_evidence:
+                    from .workspace_evidence import validate_config, record_access, check_stamps
+                    check_stamps(draft['snapshot'])
+                    validate_config(config, training_only=True)
+                    access = record_access(self.dialogue.database, config.workspace_evidence, identifier, 'study')
                 data = load_input(config.train,config.wavelengths_nm,config.classes,progress=progress)
                 for path, expected in draft.get('expected_hashes',{}).items():
                     if data.sources[path]['sha256'] != expected:
@@ -1121,6 +1200,9 @@ class StudyService:
                 write_json(folder/'sources.json',data.sources)
                 progress(phase='evaluating')
                 result = evaluate(config,data,folds,opts,progress,groups=groups)
+                if config.workspace_evidence:
+                    result.update(workspace_audit=config.workspace_evidence['audit'], access=access,
+                                  validation_groups=[sorted(set(groups[v].tolist())) for _, v in folds])
                 check_sources(data.sources,progress)
             result.update(study_id=identifier,folds=opts['folds'],grouping=draft['grouping'],
                           group_count=len(set(groups)) if groups is not None else None,
@@ -1247,6 +1329,13 @@ class StudyService:
             raise DataError('STUDY_RESULT_CHANGED','归档的寻优方案校验失败')
         plan = read_json(folder/'plan.json')
         snapshot = plan['snapshot']
+        if snapshot['document'].get('workspace_selection'):
+            from .workspace_evidence import check_files
+            check_files(snapshot, training_only=True)
+            current = (previous[0] or {}).get('document', {})
+            if current.get('workspace_selection') and any(current.get(k) != snapshot['document'].get(k)
+                    for k in ('workspace_selection', 'mapping_version', 'isolation_goal', 'train', 'test')):
+                raise DataError('STUDY_SOURCE_CHANGED', '工作台映射、划分或取谱设置已变化，请重新寻优。')
         from .evaluation_definition import normalize_config
         from .schema import SampleDefinition
         current_config=self.dialogue._config(snapshot,training_only=True,normalize_evaluation=False)
@@ -1259,6 +1348,13 @@ class StudyService:
         if current_train != saved_train:
             raise DataError('STUDY_SOURCE_CHANGED','训练目录成员已变化，请重新寻优')
         document = deepcopy(snapshot['document'])
+        if document.get('workspace_selection'):
+            from .workspace_evidence import recheck
+            if snapshot.get('base_experiment_id') and any(not r['counts'] for r in document['workspace_selection']):
+                from .workspace_training import restore_selection
+                document['workspace_selection'] = restore_selection(self.dialogue, snapshot)
+            with connect_database(self.dialogue.database) as db:
+                recheck(db, document)
         if 'sample_specification' in plan:
             if plan['sample_specification'] is not None: document['sample_evaluation']=plan['sample_specification']
             else: document.pop('sample_evaluation',None)

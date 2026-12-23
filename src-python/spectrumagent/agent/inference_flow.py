@@ -9,7 +9,6 @@ from spectrumagent.experiments.inference_dialogue import CONFIRM
 from .execution import RequestCancelled
 from .workflow_rules import task_phase
 
-from .experiment_prompts import INFERENCE_PROMPT as PROMPT
 
 
 def task_answer(result):
@@ -29,6 +28,43 @@ def task_answer(result):
         return prefix + '后台推理已取消。', 'cancelled'
     note = '推理中断，请核对原任务和已保存的产物。' if status == 'interrupted' else '推理失败，请查看任务卡。'
     return prefix + note + '重试需重新审阅方案并单独确认。', 'failed'
+
+
+def observation_answer(result):
+    """A successful observation is not a successful run."""
+    target = result['target']
+    notices = {
+        'absent': ('当前没有可核实的本次推理任务。' if result['query'] == 'current' else
+                   '本会话没有可核实的已提交推理。可从归档模型准备推理方案。'),
+        'unsubmitted': ('当前推理草稿尚未提交，没有本次进度。可查看推理方案，或查询上次推理。'
+                        if result['query'] == 'current' else '本会话只有未提交的推理草稿，尚无可核实的推理结果。'),
+        'unverified': '无法核实原任务的归属或状态，请在本会话的原任务卡核对。',
+        'changed': '查询期间推理目标已变化，请核对原任务卡后再查。',
+        'ambiguous': '无法确定最近一次提交。请先在原任务卡核对要查看的推理。',
+    }
+    if target in notices:
+        return notices[target], 'needs_input'
+    status = result['status']
+    if status == 'succeeded' and result.get('result_verified') is not True:
+        return '推理任务记录显示成功，但结果文件未通过核验。请核对原任务卡和归档。', 'needs_input'
+    text, outcome = task_answer(result)
+    if status == 'queued':
+        text = '推理任务正在排队，请等待启动。'
+    elif status == 'running':
+        phase = {'checking': '核对输入', 'preparing': '准备数据', 'predicting': '执行预测',
+                 'reporting': '整理报告'}.get(result.get('phase'), '执行')
+        text = f'推理任务正在{phase}，可在任务卡跟踪进度。'
+    if outcome == 'working':
+        field = 'checked_files' if result.get('phase') == 'checking' else 'completed_files'
+        if field in result:
+            label = '已核对' if field == 'checked_files' else '已完成'
+            text += f"{label} {result[field]}/{result['total_files']} 个文件。"
+        if 'completed_rows' in result and result.get('phase') == 'predicting':
+            text += f"当前文件已处理 {result['completed_rows']}/{result['total_rows']} 行。"
+    elif result.get('result_verified'):
+        text += (f"共 {result['file_count']} 个文件，得到 {result['predictions']} 条预测，"
+                 f"排除 {result['excluded']} 条。没有真值标签，无法据此评价精度。")
+    return text, outcome
 
 
 def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=False, expected_draft=UNBOUND):
@@ -130,10 +166,7 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
             yield from finish(answer, outcome=outcome)
             return
         if kind == 'inference_view_latest':
-            draft = dialogue.read(owner)
-            focus = dialogue.base.focus(owner)
-            model_id, run_id = ((draft['document']['model_id'], draft['run_id']) if draft and draft['run_id']
-                                else (focus[1], focus[2]) if focus and focus[0]=='inference' else (None, None))
+            _, model_id, run_id = dialogue.run_target(owner, 'open')
             if run_id:
                 state = dialogue.focus_run(owner, model_id, run_id)
                 step = store.add_step(row,'experiments.inference_status',{},'ok',

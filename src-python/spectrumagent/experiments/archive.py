@@ -161,6 +161,8 @@ class ExperimentArchive:
                   'source_fingerprints': a['artifacts']['sources.json']['sha256'] == b['artifacts']['sources.json']['sha256'],
                   'wavelength_axis': a['config']['wavelengths_nm'] == b['config']['wavelengths_nm'],
                   'metric_definition': scores[0]['test']['definition'] == scores[1]['test']['definition']}
+        if any(r['config'].get('workspace_evidence') for r in (a,b)):
+            checks['workspace_evidence'] = a['config'].get('workspace_evidence') == b['config'].get('workspace_evidence')
         if a['config'].get('task_type') == 'regression':
             checks['target'] = all(a['config'].get(k)==b['config'].get(k) for k in ('target_name','target_unit'))
         # Verify both provenance manifests rather than trusting a listed hash alone.

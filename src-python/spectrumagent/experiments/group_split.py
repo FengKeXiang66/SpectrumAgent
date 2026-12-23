@@ -47,6 +47,15 @@ def inputs(text, paths):
     return fields
 
 
+def mapping_table(stream):
+    reader = csv.DictReader(stream)
+    columns = set(reader.fieldnames or ())
+    if (len(columns) != len(reader.fieldnames or ()) or 'source' not in columns
+            or not columns.intersection({'sample_id', 'batch'})):
+        raise ValueError('分组表需要 source（HDR绝对路径）和 sample_id 或 batch 列，列名不能重复')
+    return reader
+
+
 def scan(fields, custom=None):
     roots = {}
     for key in ('原图','标注'):
@@ -77,10 +86,7 @@ def scan(fields, custom=None):
         excluded = {Path(row['file']) for row in result['excluded']}
         seen = set()
         with Path(mapping[0]).open(encoding='utf-8-sig', newline='') as stream:
-            reader = csv.DictReader(stream)
-            columns = set(reader.fieldnames or ())
-            if 'source' not in columns or not columns.intersection({'sample_id','batch'}):
-                raise ValueError('分组表需要 source（HDR绝对路径）和 sample_id 或 batch 列')
+            reader = mapping_table(stream)
             for item in reader:
                 path = Path(item['source'] or '')
                 if path.is_absolute() and path.resolve() in excluded:

@@ -332,7 +332,141 @@ class SpatialPreview(ToolInput):
         return self
 
 
+class WorkspaceIdentity(ToolInput):
+    number: int = Field(ge=1, description='当前草稿图片编号')
+    region_id: str | None = Field(default=None, min_length=1, max_length=160, description='有效标注区域原始 ID，省略表示整图')
+    object_id: str | None = Field(default=None, min_length=1, max_length=160, description='用户明确指定的实物编号，同物多图重复使用同一值')
+    batch: str | None = Field(default=None, min_length=1, max_length=160, description='用户指定的采集批次')
+
+
+class ParameterQuery(ToolInput):
+    topic: Literal['model', 'preprocessing', 'extraction']
+    model: Literal['rf', 'svm', 'plsda', 'cnn1d'] | None = None
+    step: int | None = Field(default=None, ge=1, description='当前方案步骤，从1起。')
+    op: Literal['savgol', 'pca', 'band_select', 'band_aggregate'] | None = None
+    field: str | None = Field(default=None, pattern=r'^[A-Za-z][A-Za-z_0-9]{0,39}$')
+    target: Literal['draft', 'candidate'] = 'draft'
+    plan_ref: str | None = Field(default=None, pattern=r'^P[0-9a-f]{12}$')
+    expected_revision: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode='after')
+    def scope_matches(self):
+        if (self.target == 'candidate') != (self.plan_ref is not None):
+            raise ValueError('仅查询候选时须传有效 plan_ref。')
+        if (self.model and self.topic != 'model' or
+                (self.topic == 'preprocessing') != bool(self.step or self.op)):
+            raise ValueError('按主题传模型或预处理步骤。')
+        return self
+
+
+class DraftGet(ToolInput):
+    query: ParameterQuery | None = Field(default=None, description='工作台参数只读查询。省略时沿用草稿摘要。')
+
+
+class PreviewBands(BandSelectDraft):
+    tolerance_nm: FiniteFloat | None = None
+    top_k: int | None = None
+    threshold: FiniteFloat | None = None
+    n_components: int | None = None
+
+
+class PreviewEdit(PreprocessingEdit):
+    step: Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft, Absorbance, MSC, Continuum,
+                          PreviewBands, BandAggregateDraft], Field(discriminator='op')] | None = None
+
+
+class WorkspaceExtraction(ToolInput):
+    """Shared image settings only. Members and source metadata stay server-owned."""
+    region_method: RegionMethod | None = None
+    erosion_radius: int | None = None
+    neighborhood: int | None = None
+    sampling_stride: int | None = None
+    non_overlapping: bool | None = None
+    max_per_class: int | None = None
+    sampling_seed: int | None = None
+
+
+class PreviewModel(ModelDraft):
+    # Keep numerical requests, even out of range, for validation with the full
+    # classifier. A blocked card can then be corrected without losing other edits.
+    C: FiniteFloat | None = None
+    gamma: Literal['scale', 'auto'] | FiniteFloat | None = None
+    n_estimators: int | None = None
+    max_depth: int | None = None
+    min_samples_leaf: int | None = None
+    random_state: int | None = None
+    epochs: int | None = None
+    conv_channels: list[int] | None = None
+    kernel_sizes: list[int] | None = None
+    dropout: FiniteFloat | None = None
+    batch_size: int | None = None
+    learning_rate: FiniteFloat | None = None
+    weight_decay: FiniteFloat | None = None
+
+
+class WorkspaceChanges(ToolInput):
+    extraction: WorkspaceExtraction | None = None
+    preprocessing_edits: list[PreviewEdit] | None = Field(default=None, min_length=1, max_length=64)
+    clear_preprocessing: bool = False
+    model: PreviewModel | None = None
+    restore: list[Literal['preprocessing', 'model', 'extraction']] = Field(default_factory=list,
+        description='仅续改。将指定部分恢复为正式草稿值，再应用本轮增量。')
+
+    @model_validator(mode='after')
+    def consistent(self):
+        if self.clear_preprocessing and self.preprocessing_edits:
+            raise ValueError('清空和逐步修改预处理只能选一种。')
+        if not (self.model or self.extraction or self.preprocessing_edits or self.clear_preprocessing or self.restore):
+            raise ValueError('请明确要预检的参数或要恢复的部分。')
+        return self
+
+
+class WorkspaceSplitPreview(ToolInput):
+    changes: WorkspaceChanges | None = Field(default=None, description='组合修改只传本轮变化，步骤按候选从1编号。')
+    based_on: str | None = Field(default=None, pattern=r'^P[0-9a-f]{12}$',
+        description='续改或放弃使用 pending_image_preview.plan_ref，省略划分时继承该候选。')
+    expected_revision: int | None = Field(default=None, ge=0)
+    # Keep integer range/empty-set errors in the service so it can return
+    # corrections against this session's actual selection.
+    test_numbers: list[int] | None = Field(default=None, description='固定整图留出，完整测试编号数组，其余训练，绝不自动挪动。')
+    mode: Literal['images', 'audit', 'mapping', 'group', 'keep', 'discard'] | None = Field(default=None,
+        description='audit 审计现状和缺号；mapping 录入预览；group 按不可拆分组试算；images 固定编号；keep 保持正式划分；discard 仅放弃候选。')
+    goal: Literal['object', 'batch'] | None = Field(default=None, description='object 实物隔离，batch 同时隔离批次。默认沿用草稿。')
+    declaration: Literal['single', 'distinct'] | None = Field(default=None,
+        description='仅映射。single 每张图仅一个实物但跨图身份未知；distinct 用户明确声明每图对应不同实物。')
+    same_numbers: Annotated[list[int], Field(min_length=2, max_length=4096)] | None = Field(default=None,
+        description='仅用户明确这些整图是同一件实物时传入。复用唯一已有编号，否则预览新编号。')
+    rows: list[WorkspaceIdentity] = Field(default_factory=list, max_length=4096)
+    fraction: FiniteFloat = Field(default=.2, gt=0, lt=1, description='group 模式目标测试组比例，优先保留训练类别。')
+    seed: int = Field(default=42, ge=0, le=2**32-1)
+
+    @model_validator(mode='after')
+    def consistent(self):
+        mode = self.mode or ('images' if self.test_numbers is not None else
+                             'keep' if self.changes or self.based_on else 'audit')
+        if mode == 'discard' and (not self.based_on or self.changes):
+            raise ValueError('请单独指定要放弃的预览引用。')
+        if mode in ('audit', 'mapping') and (self.changes or self.based_on):
+            raise ValueError('审计现状和录入映射与参数预检分开执行。')
+        if mode in ('keep', 'discard') and self.goal:
+            raise ValueError('请在明确划分时指定隔离目标。')
+        if mode == 'keep' and not (self.based_on or self.changes):
+            raise ValueError('保持划分时请指定参数或候选。')
+        if self.changes and self.changes.restore and not self.based_on:
+            raise ValueError('恢复部分原参数须引用当前候选。')
+        if (mode == 'images') != (self.test_numbers is not None):
+            raise ValueError('指定图片只能用 images 模式，不能同时自动分组。')
+        if self.same_numbers and (self.rows or self.declaration):
+            raise ValueError('同一实物声明请单独预览。')
+        if (self.rows or self.declaration or self.same_numbers) and mode != 'mapping' or mode == 'mapping' and self.goal:
+            raise ValueError('映射与划分目标分开预览。')
+        if mode != 'group' and (self.fraction != .2 or self.seed != 42):
+            raise ValueError('比例和种子只用于自动分组试算。')
+        return self
+
+
 class WorkspaceSplit(ToolInput):
+    goal: Literal['object', 'batch'] | None = Field(default=None, description='仅固定图片可指定，默认沿用草稿隔离目标。')
     spatial: SpatialPreview | None = None
     test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = None
     region_test_fraction: Annotated[float, Field(gt=0, lt=1)] | None = None
@@ -340,6 +474,8 @@ class WorkspaceSplit(ToolInput):
 
     @model_validator(mode='after')
     def one_method(self):
+        if self.goal and self.test_numbers is None:
+            raise ValueError('图内留出只作开发验证，不能指定独立评价目标。')
         if sum(v is not None for v in (self.test_numbers, self.region_test_fraction, self.spatial)) != 1:
             raise ValueError('请选择测试图片编号、图内随机比例或空间分界线预览。')
         return self
@@ -395,13 +531,25 @@ def archive_split(dialogue, args):
     return prepare(dialogue, owner_session.get(), args, check=control.check if control else None)
 
 
+def workspace_split_preview(dialogue, args):
+    from spectrumagent.experiments.image_preview import preview
+
+    control = request_control.get()
+    card = preview(dialogue, owner_session.get(), check=control.check if control else None,
+                   **args.model_dump(mode='json', exclude_unset=True))
+    # A failed reference/version check must not become the latest successful receipt.
+    if card.get('issue_code') and 'split_details_json' not in card and card['issue_code'] != 'INVALID_SPLIT':
+        raise DataError(card['issue_code'], card['issue'])
+    return card
+
+
 def workspace_split(dialogue, args):
     from spectrumagent.experiments.workspace_training import split
 
     if args.spatial:
         from spectrumagent.experiments.spatial_split import preview
         return preview(dialogue, owner_session.get(), args.spatial.model_dump(exclude_none=True))
-    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed)
+    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed, goal=args.goal)
 
 
 def study_prepare(dialogue, args):
@@ -545,7 +693,7 @@ def register_experiments(registry, dialogue):
 
     registry.experiment_dialogue = dialogue
     registry.register('experiments.session_summary', NoArguments,
-                      '只读核对本会话真实待办、运行中任务、草稿状态和最近寻优。已关闭草稿不属于待办。',
+                      '只读核对本会话待办、待确认项、下一步建议、运行中任务和阻断原因。已关闭草稿不属于待办。',
                       lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
     registry.register('experiments.data_profile', DataProfileQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
@@ -581,17 +729,24 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.history_compare', CompareExperiments,
                       '并列核对两个成功实验的指标和输入、划分、评价单位一致性；口径不同不可直接判断优劣，不自动选参',
                       lambda args: dialogue.compare(args.first_id, args.second_id))
-    def get_draft(_):
+    def get_draft(args):
         owner = owner_session.get()
+        if args.query:
+            from spectrumagent.experiments.image_preview import query_parameters
+            control = request_control.get()
+            return query_parameters(dialogue, owner, args.query, check=control.check if control else None)
         from ..experiment_context import draft_metadata
         return {key: _json(value) if isinstance(value, (dict, list)) else value
                 for key, value in draft_metadata(dialogue, owner).items()}
 
-    registry.register('experiments.draft_get', NoArguments,
-                      '读取本会话的训练测试实验草稿、修订号、方案与待补字段',
+    registry.register('experiments.draft_get', DraftGet,
+                      '空参数读草稿。query 单独只读查工作台正式或候选参数、合法范围、依赖和修正依据，不生成预览。',
                       get_draft)
+    registry.register('experiments.workspace_split_preview', WorkspaceSplitPreview,
+                      '工作台只读，单独调用。audit 查数据泄漏、独立性、缺号、不可拆组；mapping 预览用户声明或打开分组表单；group 按实物或采集批次重划预览；test_numbers 试算固定图片。组合修改或参数预检传 changes，续改传 based_on，禁止拆成多个写操作。仅卡片可应用。',
+                      lambda args: workspace_split_preview(dialogue, args))
     registry.register('experiments.workspace_split', WorkspaceSplit,
-                      '工作台训练清单按图片序号划分训练集与测试集，例“第2张测试，其余训练”传 test_numbers=[2]。空间分界线用 spatial 仅预览，待用户点击应用。也可按每幅图内完整标注区域固定留出比例 region_test_fraction（如 0.2，探索性，同图非独立）。只改划分，不训练或寻优。',
+                      '用户明确直接修改时用 test_numbers 写入工作台整图划分。试算用 workspace_split_preview。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
     registry.register('experiments.csv_split', CsvSplit,
                       '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',
@@ -612,9 +767,16 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.input_inspect', InspectInput,
                       '检查用户提供的输入源引用；只返回文件类型、NPZ 或 MAT 字段及维度，不返回谱值、路径或材质猜测',
                       lambda args: dialogue.inspect(owner_session.get(), args.source_ref))
+    def update_draft(args):
+        owner = owner_session.get()
+        # Enabling the kit and inspecting its options must not create a draft.
+        if not dialogue._read(owner) and args.expected_revision == 0:
+            dialogue.capture(owner, '', pairing=True)
+        return dialogue.update(owner, args, resume_focused=True)
+
     registry.register('experiments.draft_update', DraftUpdate,
-                      '增量保存用户明确给出的实验信息，不启动计算。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
+                      '直接保存单项修改。工作台组合修改或预检只用 workspace_split_preview。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
                       'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
                       'SG缺参允许留空以便追问。波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）'
                       '取均值或中位数。不得猜测聚合基准或缺失参数。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
-                      lambda args: dialogue.update(owner_session.get(), args, resume_focused=True))
+                      update_draft)

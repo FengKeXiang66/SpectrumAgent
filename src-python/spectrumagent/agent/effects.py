@@ -194,7 +194,12 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=Fa
             if rule == "save_recipe":
                 saves[args["draft_id"]] = call, args.get("recipe_id")
         effects.append(effect)
+    from .observations import check_group
+    check_group(calls, effective, effects)
     if experiment:
+        from .experiment_arguments import IMAGE_PREVIEW
+        if len(calls) > 1 and any(call['name'] == IMAGE_PREVIEW for call in calls):
+            raise DataError('EXPERIMENT_TOOL_PROTOCOL', '工作台训练方案预览必须单独执行。')
         for index, (call, effect) in enumerate(zip(calls, effects)):
             policy = tools.resolve(call["name"]).policy
             if policy.experiment and effect.writes and (

@@ -379,6 +379,9 @@ class DataProfiles:
 
         config = self.dialogue._config(record, training_only=True)
         check()
+        if config.workspace_evidence:
+            from .workspace_evidence import check_files
+            check_files(record, training_only=True, check=check)
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
         waves = np.asarray(config.wavelengths_nm)
         labels = [config.classes[int(value)] for value in samples.y] if config.classes else None
@@ -386,12 +389,21 @@ class DataProfiles:
                             '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。', None if config.classes else samples.y)
         return data, config, samples
 
-    def _workspace(self, project, check):
+    def _workspace(self, project, check, identifier):
         from .workspace_training import confirmed_cube_ids
         from spectrumagent.exports import snapshots
 
         with connect_database(self.database) as db:
             cubes = confirmed_cube_ids(db)
+            held = set()
+            for (raw,) in db.execute('''SELECT d.document_json FROM experiment_dialogue d
+                    JOIN agent_session s ON s.id=d.session_id WHERE s.project_id=?
+                    AND json_type(d.document_json,'$.workspace_selection')='array' ''', (project,)):
+                document = json.loads(raw)
+                refs = {m['roi_ref'] for m in (document.get('test') or {}).get('members', [])}
+                held.update(r['cube_id'] for r in document['workspace_selection'] if r['roi_ref'] in refs)
+            if held.intersection(cubes):
+                raise DataError('DATA_PROFILE_INPUT_INVALID', '全部标注包含已留出的图片，请使用对应训练草稿的训练侧体检。')
             labels = {row[0]:row[1] for row in db.execute(
                 'SELECT id,name FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0', (project,))}
 
@@ -428,6 +440,9 @@ class DataProfiles:
                         yield spectra, [indexed[int(key)] for key in block[keep]]
                 snapshots.check(self.sessions, snap)
 
+        from .workspace_evidence import record_profile
+        hashes = [sha256(self.sessions.registry.get(cube)[0].data_path, check) for cube in cubes]
+        record_profile(self.database, identifier, cubes, hashes)
         stream = batches()
         first = next(stream, None)
         if first is None:
@@ -460,15 +475,18 @@ class DataProfiles:
                 raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先导入一张项目 CSV。')
         if kind is None:
             kind = 'workspace_annotations'
+        identifier = str(uuid4())
         try:
             if kind == 'project_csv':
                 data = self._csv(table_id)
             elif kind == 'active_draft':
                 data, config, samples = self._draft(record, check)
+                if config.workspace_evidence:
+                    from .workspace_evidence import record_access
+                    record_access(self.database, config.workspace_evidence, identifier, 'profile')
             else:
-                data = self._workspace(project, check)
+                data = self._workspace(project, check, identifier)
             summary, axis, curves, scores = analyze(data, check=check)
-            identifier = str(uuid4())
             folder = self.folder(project, identifier)
             comparison = processed_plots = None
             if kind == 'active_draft' and record['document'].get('preprocessing'):

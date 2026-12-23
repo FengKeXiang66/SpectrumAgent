@@ -50,6 +50,9 @@ def table_split(strategy, classes, splits, *, seed=None, numbers=None, groups=No
 
 def image_split(document, manifest=None):
     result = dict(strategy='工作台按图片编号划分', truncated=False)
+    if not manifest and document.get('split_seed') is not None:
+        result.update(strategy='工作台按实物及批次划分' if document.get('isolation_goal') == 'batch'
+                      else '工作台按实物关联组划分', seed=document['split_seed'])
     if manifest:
         result['strategy'] = ('外部显式配对' if manifest.get('source_kind') == 'explicit_pairs' else
                               '按批次划分' if manifest.get('group_by') == 'batch' else

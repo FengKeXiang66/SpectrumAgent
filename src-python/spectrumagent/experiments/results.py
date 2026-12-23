@@ -49,6 +49,12 @@ class ExperimentResults:
         record = self.record(owner, task_id, experiment_id=experiment_id)
         scores = json.loads(self.read(record, 'metrics.json'))
         checks = record.get('split_checks') or {'status':'unavailable'}
+        audit = checks.get('workspace_audit')
+        split_text = split_check_text(checks)
+        if audit:
+            split_text += f" 工作台映射版本 {audit['mapping_version']} · {len(audit['groups'])} 组。" + audit['summary']
+            if audit['eligible'] and record['config']['test_usage'] == 'independent_test':
+                split_text += '该留出集已完成评价，继续调参须另留独立测试组。'
         optional = {key: record[key] for key in ('wavelength_importance', 'processed_wavelengths_nm') if key in record}
         return {**optional, 'task_type':record['config'].get('task_type','classification'), 'experiment_id': record['experiment_id'], 'name': record['config']['name'],
                 'sample_evaluation': self.service.sample_evaluations.view(record['experiment_id']),
@@ -57,7 +63,7 @@ class ExperimentResults:
                 'has_importance_plot': OPTIONAL_PLOTS[0] in (record.get('artifacts') or {}),
                 'score_definition': record.get('score_definition', SCORE_DEFINITIONS['plsda']),
                 'training_sampling': record['config'].get('training_sampling'),
-                'split_checks': checks, 'split_check_text': split_check_text(checks),
+                'split_checks': checks, 'split_check_text': split_text,
                 'split_warning': independent_duplicate_warning(record['config']['test_usage'], checks),
                 'model': self.service.archive.model_metadata(record['experiment_id'])}
 

@@ -550,7 +550,9 @@ class StateMachine:
             from .clarification_flow import active as active_configuration, bound_reply
             # Even a replaced or cancelled draft owns its revision-bound reply.
             bound = bound_reply(kwargs.get('content') or '')
-            annotation = None if bound else annotation_route(self, kwargs.get('content'))
+            from .router import inquiry
+            query = None if bound else inquiry(kwargs.get('content'), self)
+            annotation = None if bound or query else annotation_route(self, kwargs.get('content'))
             _, configuration = active_configuration(self)
             direct_turn = configuration is not None or bound is not None or annotation is not None
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
@@ -585,7 +587,7 @@ class StateMachine:
             else:
                 try:
                     with request.bind():
-                        events = self._project_message(**kwargs)
+                        events = self._project_message(**kwargs, admitted_query=query if content == original else None)
                 except DataError as error:
                     if error.code == 'LOCAL_ADMIN_REQUIRED':
                         events = iter([('error', {'code': error.code, 'detail': error.payload.detail})])
@@ -594,7 +596,8 @@ class StateMachine:
                     else:
                         raise
         def stream():
-            receipt_only = False
+            from .router import inquiry
+            receipt_only = bool(query or content and inquiry(content))
             # An unrelated follow-up or an ordinary chat answer is not evidence
             # that the current instruction was handled.
             step_answer = bool(record and content and (content != original or
@@ -611,6 +614,9 @@ class StateMachine:
                     return
                 if record and item[0] == 'step':
                     result = item[1].get('result_summary', {})
+                    if item[1].get('tool') in ('experiments.session_summary', 'annotations.observe') or (
+                            item[1].get('tool') == 'experiments.inference_get' and result.get('query')):
+                        receipt_only = True
                     if item[1].get('status') == 'ok' and (kwargs.get('action') == 'approve'
                             or kwargs.get('decision') == 'approve'
                             or result.get('regression_plan') and result.get('plan_status') in ('draft', 'reviewed')):
@@ -644,7 +650,7 @@ class StateMachine:
     def _unavailable():
         yield 'error', {'code': 'TOOL_NOT_IMPLEMENTED', 'detail': '当前会话没有可用的流程工具目录，请重新打开会话。'}
 
-    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None, guard=None):
+    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None, guard=None, admitted_query=None):
         def check_approval(row, check=None):
             require_agent_access(call['name'] for call in json.loads(row["calls_json"]))
             require_safe_record(row["calls_json"])
@@ -668,8 +674,17 @@ class StateMachine:
                 code = 'PLAN_STEP_BOUNDARY' if gate.reason.startswith('PLAN_') else 'PROJECT_RECONFIRM_REQUIRED'
                 raise _failure(code, describe(gate), 409)
 
+        if content is not None and all(v is None for v in (ui_action, check_id, decision, plan_id, action, step_ref, reason)):
+            from .router import inquiry
+            from .clarification_flow import bound_reply
+            if not bound_reply(content) and (query := admitted_query or inquiry(content, self)):
+                self.store.preflight(self.session_id)
+                route_trace.mark('workflow_query')
+                route_trace.observation('admitted', origin=query.origin, topic=query.topic)
+                from .workflow import generate
+                return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
         if hasattr(self.tools, 'check_workspace'):
-            self.tools.check_workspace(workspace)
+            self.tools.check_workspace(workspace, bind=not self.tools.defer_context(content))
         if ui_action is not None:
             from .ui_actions import dispatch
             self.store.preflight(self.session_id)
@@ -698,11 +713,6 @@ class StateMachine:
             raise _failure("INVALID_REQUEST", "消息形态不合法")
         if content is not None and check_id is None and decision is None:
             self.store.preflight(self.session_id)
-            if getattr(self.tools, 'experiment_dialogue', None):
-                from .router import next_answer, next_question
-                if next_question(content):
-                    route_trace.mark("next_answer")
-                    return next_answer(self, content)
             from .clarification_flow import route
             # Explicit composer mode only changes routing, never grants execution.
             # Keep the original draft/task persisted while chatting or accessing history.
@@ -843,12 +853,17 @@ class StateMachine:
         # These local inventory pages include user paths and discovered filenames.
         from pathlib import PureWindowsPath
         from spectrumagent.experiments.language import PATHS, pairing_requested as requested, split_requested
+        from .observations import PRIVATE_HANDLE
         for message in messages:
             text = message.get('content')
             if not isinstance(text, str):
                 continue
-            if message['role'] == 'user' and (requested(text, PATHS) or split_requested(text, PATHS)):
+            if message['role'] == 'user' and PRIVATE_HANDLE.search(text):
+                message['content'] = '此前输入包含本地引用，请按当前授权重新核对。'
+            elif message['role'] == 'user' and (requested(text, PATHS) or split_requested(text, PATHS)):
                 message['content'] = '查看本地原图与标注配对预览'
+            elif message['role'] == 'assistant' and text.startswith('标注查询 ·'):
+                message['content'] = '已展示本地标注查询结果，后续需重新核实。'
             elif message['role'] == 'assistant' and text.startswith((
                     'ENVI 原图与标注配对预览', '配对明细 ·', '未配对原图 ·', '配对异常 ·', '未生成新的配对预览。',
                     '中心取谱核验通过', '中心取谱核验未完成', '数据划分 ·','原图与标注目录用途')):

@@ -24,7 +24,7 @@ from .exclusions import read_exclusions
 from .service import read_json
 from .session_state import inference_receipt
 
-from .language import INFERENCE_INTENT as INTENT
+from .language import INFERENCE_INTENT as INTENT, source_aliases
 QUERY = re.compile(r'(?:请)?(?:查询|查看|打开|展示)?(?:本次|上次|最近)?推理(?:结果|进度)[。！!\s]*')
 CONFIRM = confirmation_command(r'(?:确认(?:并)?(?:执行)?推理|开始推理|确认执行)')
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?推理[。！!\s]*')
@@ -159,32 +159,39 @@ class InferenceDialogue:
         return bool(CANCEL.fullmatch(content.strip()) or QUERY.fullmatch(content.strip())
                     or INTENT.search(semantic) or row and row['active'] and not row['run_id'])
 
-    def capture(self, owner, content):
+    def capture(self, owner, content, *, expected=None):
         with self.lock:
-            return self._capture(owner, content)
+            return self._capture(owner, content, expected=expected)
 
-    def _capture(self, owner, content):
+    def projected_input(self, owner, content, row):
+        """Compute the input revision without creating a draft or invalidating review."""
+        paths, model_id = self._input_references(owner, content)
+        current = row or {'revision': 0, 'document': {}, 'sources': {}}
+        sources = source_aliases(current['sources'], paths, 'I')
+        document = dict(current['document'])
+        if model_id:
+            document['model_id'] = model_id
+        changed = document != current['document'] or sources != current['sources']
+        return dict(sources=sources, document=document, revision=current['revision'] + int(changed))
+
+    def _capture(self, owner, content, *, expected=None):
         with connect_database(self.database) as db:
             db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)', (owner,))
         row = self.read(owner)
         if row['run_id'] or not row['active']:
             raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
-        paths, model_id = self._input_references(owner, content)
-        previous = deepcopy(row)
-        for value in paths:
-            if value not in row['sources'].values():
-                row['sources']['I'+str(len(row['sources'])+1)] = value
-        if model_id and model_id != row['document'].get('model_id') and not row['run_id']:
-            row['document']['model_id'] = model_id
-        if row == previous:
+        projected = self.projected_input(owner, content, row)
+        if expected is not None and projected != expected:
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '推理输入已变化，请重新核对方案。')
+        if projected['revision'] == row['revision']:
             return self.redact(owner, content)
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            self._require_current(db, owner, previous)
+            self._require_current(db, owner, row)
             db.execute("""UPDATE inference_draft SET sources_json=?,document_json=?,revision=revision+1,
                         previous_document_json=document_json,reviewed_revision=NULL,review_turn=NULL,review_json=NULL
                         WHERE session_id=?""",
-                       (json.dumps(row['sources'],ensure_ascii=False),json.dumps(row['document'],ensure_ascii=False),owner))
+                       (json.dumps(projected['sources'],ensure_ascii=False),json.dumps(projected['document'],ensure_ascii=False),owner))
             self.base.clear_confirmation(db, owner, 'inference')
         return self.redact(owner, content)
 
@@ -808,12 +815,13 @@ class InferenceDialogue:
             self.base.clear_confirmation(db, owner, 'inference')
         return probe
 
-    def probe_result(self, owner):
+    def probe_result(self, owner, *, row=None):
         with connect_database(self.database) as db:
             record = db.execute('SELECT revision,payload FROM inference_foreground_probe WHERE session_id=?',(owner,)).fetchone()
         if not record:
             raise DataError('INFERENCE_PROBE_REQUIRED','当前会话没有前景探查记录')
-        row = self.read(owner)
+        if row is None:
+            row = self.read(owner)
         return {**json.loads(record[1]), 'revision': record[0], 'current':record[0] == row['revision'] and not row['run_id']}
 
     @staticmethod
@@ -914,6 +922,59 @@ class InferenceDialogue:
                           WHERE session_id=?""",(owner,))
             db.execute('DELETE FROM inference_restart_request WHERE session_id=?', (owner,))
             self.base.clear_confirmation(db, owner, 'inference')
+
+    def _run_target(self, db, owner, query):
+        """Resolve a session pointer without opening it. Never skip a stale pointer."""
+        projects.require(db, 'session', owner)
+        project = projects.current(db)
+        draft = db.execute("""SELECT active,run_id,json_extract(document_json,'$.model_id')
+                              FROM inference_draft WHERE session_id=?""", (owner,)).fetchone()
+        if draft and draft[1]:
+            return 'submitted', draft[2], draft[1]
+        if query == 'current' and draft and draft[0]:
+            return 'unsubmitted', None, None
+        focus = db.execute("""SELECT model_id,run_id FROM experiment_result_focus
+                              WHERE session_id=? AND flow='inference'""", (owner,)).fetchone()
+        if focus:
+            return 'focus', *focus
+        if query == 'latest':
+            # A UUID, file mtime or project-wide history cannot establish submission order.
+            rows = db.execute("""SELECT model_id,run_id,started_at FROM experiment_inference_task
+                WHERE session_id=? AND project_id=? ORDER BY started_at DESC""", (owner, project)).fetchall()
+            if rows:
+                if (any(type(t) not in (int, float) or not 0 < t < 253402300799 for _, _, t in rows)
+                        or len(rows) > 1 and rows[0][2] == rows[1][2]):
+                    return 'ambiguous', None, None
+                return 'history', *rows[0][:2]
+            if draft and draft[0]:
+                return 'unsubmitted', None, None
+        return 'absent', None, None
+
+    def run_target(self, owner, query):
+        with connect_database(self.database) as db:
+            db.execute('BEGIN')
+            target = self._run_target(db, owner, query)
+            source, model, run = target
+            if query != 'open' and source in ('submitted', 'focus', 'history'):
+                if not projects.owned(db, 'experiment', model) or not db.execute(
+                        """SELECT 1 FROM experiment_inference_task
+                           WHERE session_id=? AND project_id=? AND model_id=? AND run_id=?""",
+                        (owner, projects.current(db), model, run)).fetchone():
+                    return 'unverified', None, None
+            return target
+
+    def observe_run(self, owner, query):
+        target = self.run_target(owner, query)
+        source, model_id, run_id = target
+        if source in ('absent', 'unsubmitted', 'ambiguous', 'unverified'):
+            return dict(query=query, target=source)
+        try:
+            result = self.service.observe(owner, model_id, run_id)
+        except (DataError, OSError, ValueError, TypeError, KeyError):
+            return dict(query=query, target='unverified')
+        if self.run_target(owner, query) != target:
+            return dict(query=query, target='changed')
+        return dict(query=query, target=source, **result)
 
     def focus_run(self, owner, model_id, run_id):
         state = self.service.status(model_id, run_id, owner=owner)

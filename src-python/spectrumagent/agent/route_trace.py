@@ -38,10 +38,62 @@ def mark(route):
         trace.route = route
 
 
-def offered(tools):
+def observation(stage, *, origin=None, reason=None, tool=None, conclusion=None, topic=None):
+    """Only fixed categories. Never accept raw model names, arguments or error text."""
+    if trace := _current.get():
+        from .observations import READS
+        states = {'pending', 'idle', 'working', 'absent', 'unsubmitted', 'unverified', 'changed',
+                  'ambiguous', 'queued', 'registered', 'running', 'cancel_requested', 'cancelled',
+                  'failed', 'interrupted', 'completed', 'needs_reconciliation', 'succeeded',
+                  'result_invalid', 'unavailable', 'blocked', 'needs_input', 'observed', 'canceled', 'canceling'}
+        origins = {'next_answer', 'inference_view_latest', 'natural', 'model', 'automatic.task',
+                   'references.catalog', 'task', 'followup', 'explicit'}
+        topics = {'task', 'session', 'current', 'latest', 'progress', 'results', 'errors', 'empty', 'references', 'rounds'}
+        reasons = {'scope', 'unavailable', 'mixed', 'restore', 'arguments', 'workspace_boundary', 'target',
+                   'multiple', 'unique', 'absent', 'changed', 'page', 'explicit',
+                   'prior_operation', 'execution', 'no_model', 'unconfigured', 'egress_disabled',
+                   'model_error', 'no_evidence'}
+        trace.emit('agent_route_query', stage=stage, origin=origin if origin in origins else None,
+                   topic=topic if topic in topics else None,
+                   reason=reason if reason in reasons else None,
+                   tool=tool if tool in READS else None,
+                   conclusion=conclusion if conclusion in states else None)
+
+
+def offered(tools, *, offer=None, reasons=()):
     if trace := _current.get():
         trace.round_number += 1
-        trace.emit('agent_route_offer', visible=sorted(t['function']['name'] for t in tools))
+        trace.emit('agent_route_offer', visible=sorted(t['function']['name'] for t in tools),
+                   visible_count=len(tools), kits=sorted(offer.kits) if offer else [],
+                   groups=sorted(offer.groups) if offer else [], reasons=sorted(reasons))
+
+
+def context(request, tools):
+    """Count the scrubbed logical request before provider-specific name conversion."""
+    if not (trace := _current.get()):
+        return
+    from .llm import _json
+    counts = dict.fromkeys(('core', 'rules', 'examples', 'facts', 'history', 'input',
+                            'feedback', 'tool_calls', 'tool_results'), 0)
+    try:
+        for part, message in zip(request.categories, request.messages):
+            if calls := message.get('tool_calls'):
+                counts['tool_calls'] += len(_json(calls))
+            key = 'tool_results' if message['role'] == 'tool' else part
+            counts[key] += len(message.get('content') or '')
+        counts['tool_definitions'] = len(_json(tools))
+        trace.emit('agent_route_context', unit='unicode_chars', blocks=list(request.blocks),
+                   sizes=counts, visible_count=len(tools))
+    except (TypeError, ValueError, OverflowError):
+        # Never include the offending content or make tracing a model prerequisite.
+        return
+
+
+def discovery(outcome, *, kit=None, group=None):
+    if trace := _current.get():
+        from .tool_policy import EXPERIMENT_GROUPS, KIT_NAMES
+        trace.emit('agent_route_discovery', outcome=outcome,
+                   kit=kit if kit in KIT_NAMES else None, group=group if group in EXPERIMENT_GROUPS else None)
 
 
 def selected(reply, tools):

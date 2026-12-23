@@ -27,6 +27,15 @@ _SAMPLE_STATUS = {'need_annotation': '待保存标注', 'need_preprocess': '已�
 
 def _workbench_summary(tool, result):
     """Project both live and legacy receipts without rewriting the local approval evidence."""
+    if tool == 'annotations.observe' or result.get('query_binding') or 'local_answer' in result:
+        from .execution import public_summary
+        result = public_summary(result)
+    if tool == 'experiments.session_summary':
+        return {key: value for key, value in result.items() if key != 'latest_study_id'}
+    if tool == 'experiments.workspace_split_preview':
+        return {k: v for k, v in result.items()
+                if k not in {'split_preview_id', 'split_binding', 'split_details_json', 'expires_at'}
+                and not (k == 'issue' and v == result.get('problem_1'))}
     if tool == 'preprocess.recipes':
         summary = {}
         for key, value in result.items():
@@ -50,7 +59,7 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
-    if 'partial_confirmation_token' in raw:
+    if 'partial_confirmation_token' in raw or 'query_binding' in raw or 'local_answer' in raw:
         from .execution import public_summary
         raw = _json(public_summary(json.loads(raw)))
     if tool == 'experiments.workspace_split' and 'spatial_id' in raw:
@@ -58,7 +67,8 @@ def model_tool_content(tool, raw):
     if tool == 'experiments.study_prepare':
         return _json({key:value for key,value in json.loads(raw).items()
                       if key in ('training_revision','task_type','study_overview','study_fold_note','error')})
-    if tool not in {'workspace.current', 'datasets.list', 'preprocess.recipes'}:
+    if tool not in {'workspace.current', 'datasets.list', 'preprocess.recipes', 'experiments.workspace_split_preview',
+                    'experiments.session_summary'}:
         return raw
     return _json(_workbench_summary(tool, json.loads(raw)))
 

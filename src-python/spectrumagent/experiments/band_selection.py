@@ -3,12 +3,14 @@ import numpy as np
 
 from spectrumagent.data import DataError
 
+DEFAULT_TOLERANCE_NM = 1.0
 
-def _explicit(X, step, wavelengths_nm):
+
+def explicit_indices(width, step, wavelengths_nm):
     axis = np.asarray(wavelengths_nm, dtype=np.float64)
-    if axis.shape != (X.shape[1],) or not axis.size or not np.isfinite(axis).all():
+    if axis.shape != (width,) or not axis.size or not np.isfinite(axis).all():
         raise DataError("EXPERIMENT_DEGENERATE", "固定波段选择需要物理波长轴，不能放在 PCA 之后")
-    tol = 1.0 if step.tolerance_nm is None else float(step.tolerance_nm)
+    tol = DEFAULT_TOLERANCE_NM if step.tolerance_nm is None else float(step.tolerance_nm)
     indices = set()
     for w in step.wavelengths_nm:
         idx = int(np.argmin(np.abs(axis - w)))
@@ -23,7 +25,7 @@ def _explicit(X, step, wavelengths_nm):
 
 def select_bands(X, step, y, default_components, *, wavelengths_nm=None):
     if step.method == "explicit":
-        return _explicit(X, step, wavelengths_nm)
+        return explicit_indices(X.shape[1], step, wavelengths_nm)
     if step.top_k is not None and step.top_k > X.shape[1]:
         raise DataError("EXPERIMENT_DEGENERATE", "波段选择 top_k 超过当前输入波段数")
     if step.method == "spa":

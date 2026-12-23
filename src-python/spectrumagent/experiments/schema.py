@@ -483,6 +483,7 @@ class ExperimentConfig(InputModel):
     training_sampling: TrainingSampling | None = None
     sample_evaluation: SampleDefinition | None = None
     study_selection: StudySelection | None = None
+    workspace_evidence: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("classes", "class_colors", mode="before")
     @classmethod

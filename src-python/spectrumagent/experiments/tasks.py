@@ -177,6 +177,14 @@ class ExperimentTasks:
                 record, target, receipt = review(db, submission)
                 if receipt:
                     return {**self.view(owner, receipt), 'existing_task': True}
+            if record['document'].get('workspace_selection'):
+                from .workspace_evidence import check_files, recheck
+                from copy import deepcopy
+                check_files(record)
+                with connect_database(self.dialogue.database) as db:
+                    report = recheck(db, deepcopy(record['document']))
+                if report != json.loads(record['review_sources_json']).get('workspace_review'):
+                    raise DataError('EXPERIMENT_INPUT_CHANGED', '审计依据变化，请重新审阅。')
             task_id = str(uuid4())
             row = dict(task_id=task_id, session_id=owner, revision=record['revision'],
                        status='queued', phase=None, completed_phases=[], started_at=time(), finished_at=None,

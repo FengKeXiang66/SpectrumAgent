@@ -556,3 +556,24 @@
 .spatial-image img,.spatial-image canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .spatial-image span { position:absolute; background:white; box-shadow:0 0 2px 1px #000; pointer-events:none; }
 .spatial-split select { max-width:100%; }
+.image-split { overflow-wrap:anywhere; }
+.image-split .plan-diff { width:100%; table-layout:fixed; border-collapse:collapse; font-size:13px; }
+.image-split .plan-diff :is(th,td) { text-align:left; padding:6px 5px; vertical-align:top; border-bottom:1px solid #dae5ea; }
+.image-split .plan-diff th:first-child { width:40%; }
+.image-split .plan-diff small { display:block; font-weight:400; color:#566575; }
+.image-split .plan-diff td:last-child { color:#075771; background:#eef8fa; font-weight:600; }
+.image-split details { margin-block:8px; }
+.split-editor fieldset { border:0; padding:0; display:grid; gap:8px; min-width:0; }
+.split-editor label { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+.split-editor input:not([type=checkbox]), .split-editor select, .split-editor textarea {
+  flex:1 1 140px; min-width:0; max-width:100%; box-sizing:border-box; padding:5px;
+  background:white; color:inherit; border:1px solid #b9dbe6; border-radius:5px;
+}
+.split-editor textarea { resize:vertical; width:100%; }
+.image-split-counts { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.image-split-counts > div { display:grid; flex:1 1 108px; gap:3px; padding:9px 12px; border:1px solid #dae5ea; border-radius:8px; }
+.image-split-counts > div + div { background:#eef8fa; border-color:#b9dbe6; color:#0a5670; }
+.image-split summary { cursor:pointer; color:#0a5670; }
+.image-split-members { max-height:240px; overflow:auto; }
+.image-split .image-split-warning { color:#91460a; }
+.image-split .work-actions { margin-top:12px; }

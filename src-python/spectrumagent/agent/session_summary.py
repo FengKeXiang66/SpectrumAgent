@@ -1,4 +1,5 @@
 """Pure display projections. Only explicit, non-secret fields reach the model."""
+import json
 import re
 
 from backend.database import connect_database
@@ -51,6 +52,27 @@ def _label(item, awaiting_edit=False):
     return label
 
 
+def _suggestions(rows):
+    """Use only fixed labels and rule explanations. Public card labels may contain IDs."""
+    from .workflow_display import subject_label
+    for row in rows:
+        state, kind = row['status'], row['kind']
+        if kind in ('entry', 'archive') or state in ('closed', 'imported', 'succeeded', 'completed'):
+            continue
+        actions = {a['action']: a for a in row['actions']}
+        label = subject_label(row['domain'], kind)
+        note = row['note']
+        if kind == 'draft' and actions.get('edit', {}).get('phase') in ('available', 'domain_check'):
+            label += '（可编辑）'
+        blocked = next((a for a in row['actions'] if a['action'] in ('confirm', 'review', 'next')
+                        and a['phase'] == 'blocked'), None)
+        if blocked:
+            note = '受阻，' + blocked['note']
+        elif state in _ACTIONS:
+            label += ' · ' + _ACTIONS[state]
+        yield label + ' · ' + note
+
+
 def summary_from_facts(facts):
     state = project_workflow(facts.workflow)
     pending, running = work_items(facts)
@@ -58,8 +80,13 @@ def summary_from_facts(facts):
     # Only the explicit session-summary tool requests the pending list. Include
     # restrictions for these same cards without exposing their private bindings.
     from .workflow_display import project_actions
+    rows = project_actions(facts)['objects']
+    summary['suggestions_json'] = _json(list(_suggestions(rows)))
+    summary['confirmation_count'] = sum(
+        action['action'] == 'confirm' and action['phase'] == 'awaiting_confirmation'
+        for row in rows for action in row['actions'])
     restrictions = [row['label'].split(' · ')[0] + ' · ' + row['note']
-                    for row in project_actions(facts)['objects'] if row['kind'] in ('draft', 'approval')
+                    for row in rows if row['kind'] in ('draft', 'approval')
                     and any(a['action'] == 'confirm' and a['phase'] == 'blocked' for a in row['actions'])]
     if restrictions:
         summary['blocked_json'] = _json(restrictions)
@@ -86,6 +113,23 @@ def summary_from_facts(facts):
         summary['annotation_task_status'] = facts.annotation['status']
     return {**summary, 'pending_count': len(pending), 'pending_json': _json([_label(i, awaiting_edit) for i in pending]),
             'running_json': _json([_label(i) for i in running])}
+
+
+def next_steps(summary):
+    lines = json.loads(summary['suggestions_json'])
+    closed = []
+    if summary['training_draft_state'] == 'closed':
+        closed.append('训练草稿')
+    if summary['inference_state'] == 'closed':
+        closed.append('推理草稿')
+    if not lines:
+        note = '、'.join(closed) + '已关闭。' if closed else ''
+        return (note + '当前会话没有待办或运行中的任务。可查看项目数据，选择图片、项目 CSV 或光谱文件建立方案，'
+                '也可用已归档模型准备推理。')
+    header = f"当前有 {summary['confirmation_count']} 项待单独确认。" if summary['confirmation_count'] else '当前没有可直接确认的任务。'
+    if len(lines) == 1:
+        return header + '\n' + lines[0]
+    return header + '\n' + '\n'.join(f'{index}. {line}' for index, line in enumerate(lines, 1)) + '\n你想先核对哪一项？'
 
 
 def session_summary(dialogue, owner, *, registry=None):

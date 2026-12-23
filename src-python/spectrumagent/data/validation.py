@@ -48,6 +48,9 @@ _RULES = {
     'json_invalid': ('JSON', '请提供合法 JSON'),
 }
 _MESSAGES = {
+    '筛选条件只适用于参考区域': ('constraint', 'references', '仅参考区域查询可传 show、category 和 grouping'),
+    '进度和结果摘要没有页码': ('constraint', 'paged topic', '进度和结果摘要请省略 page'),
+    '类别只接受名称': ('constraint', 'category name', '请指定类别名称，省略路径和内部引用'),
     'window 必须为奇数': ('odd_window', 'odd integer', 'window 必须为奇数；请选择正奇数窗口'),
     'polyorder 必须严格小于 window': ('polynomial_window', 'polyorder < window', '请使 polyorder 严格小于 window'),
     'interp 窗口不得超过输入 bands': ('input_bands', 'window <= input bands', 'interp 窗口不得超过该步骤输入的有效波段数；请缩小 window'),
@@ -55,6 +58,8 @@ _MESSAGES = {
 }
 _SEGMENTS = frozenset('''
     pipeline steps params op version window polyorder mode order zero_std method code name description note
+    query topic target field page show category plan_ref based_on changes preprocessing_edits clear_preprocessing restore
+    extraction region_method erosion_radius non_overlapping tolerance_nm explicit
     recipe recipe_id recipe_version_id source_recipe_version_id cube_id annotation_version_id annotation_version_no
     retry_of_submission run_id items members source_ref draft_id expected_revision revision action snv sg_smooth
     sg_derivative standardize body response
@@ -111,6 +116,21 @@ def validation_error(code, error, allowed_fields=()):
 def safe_error(error):
     """Only curated diagnostics cross the tool boundary, as bounded scalars."""
     result = {'error': error.code}
+    recovery = {
+        'WORKSPACE_PLAN_REFERENCE_REQUIRED': ('check_plan', '请先核对当前候选的短引用，未改用正式草稿。'),
+        'WORKSPACE_PLAN_EXPIRED': ('preview_again', '候选已过期或与当前会话、来源或版本不符，请重新预览。'),
+        'EXPERIMENT_STEP_NOT_FOUND': ('check_step', '请按方案中从 1 开始的步骤序号核对算子。'),
+        'EXPERIMENT_INPUT_CHANGED': ('check_sources', '来源或标注已变化或缺少版本信息，请重新核对工作台来源。'),
+        'EXPERIMENT_DRAFT_CONFLICT': ('read_revision', '修订或绑定已变化，请先核对最新草稿。'),
+        'SESSION_SCOPE_MISMATCH': ('check_scope', '当前会话没有此操作权限，请核对项目和会话。'),
+        'EXPERIMENT_BUSY': ('wait', '训练或寻优正在运行，请等待任务结束。'),
+        'EXPERIMENT_DRAFT_REQUIRED': ('check_draft', '请先核对当前会话的活动训练草稿。'),
+    }
+    if error.code in recovery:
+        action, detail = recovery[error.code]
+        result.update(outcome='blocked', next_action=action, retryable=False, detail=detail)
+    elif error.code == 'TOOL_ARGS_INVALID':
+        result.update(outcome='rejected', next_action='check_arguments', retryable=False)
     if error.payload.context.get('workspace_sample_error') is True:
         return {**result, 'detail': error.payload.detail, 'workspace_sample_error': True}
     if error.code in {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}:

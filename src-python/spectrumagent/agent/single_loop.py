@@ -1,11 +1,10 @@
 """Experiment adapter for one conversational request. No registration or execution."""
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import parameter_answer
-from .experiment_arguments import RESULT_TOPIC_HINT, validate_arguments
-from .experiment_context import ExperimentContext
+from .experiment_arguments import IMAGE_READS, RESULT_TOPIC_HINT, validate_arguments
+from .experiment_context import TRAINING_INPUT_TOOLS, ExperimentContext, input_references
 from .experiment_receipts import ExperimentReceipts
-from .tool_catalog import ANALYSIS_KITS
-from .tool_policy import ENABLE_KIT, V2_POLICIES
+from .tool_policy import V2_POLICIES
 
 
 def experiment_tool(name):
@@ -19,37 +18,43 @@ def _draft_write(name):
 
 
 class SingleLoop:
-    def __init__(self, machine, tools, content=None):
-        self.context = ExperimentContext(machine, tools, content)
+    def __init__(self, machine, tools, content, workflow, *, observation=False):
+        self.context = ExperimentContext(machine, tools, content, workflow, observation=observation)
         self.receipts = ExperimentReceipts(self.context)
 
-    def enable_missing(self, kit, content, enabled):
-        if kit not in ANALYSIS_KITS:
-            return False
-        enabled.add(kit)
-        self.context.bind(content, enabled)
-        return True
-
-    def prepare(self, name, arguments, content, unavailable):
-        if name == 'preprocess.operators' and not arguments.get('adapter') and 'experiment' not in unavailable:
+    def prepare(self, name, arguments, content, offer):
+        if self.context.image_read_only and name not in IMAGE_READS:
+            raise DataError('TOOL_ARGS_INVALID', '本轮只允许查询草稿或预检工作台训练方案。')
+        if name == 'preprocess.operators' and not arguments.get('adapter') and 'experiment' in offer.allowed:
             arguments['adapter'] = 'experiments.pipeline'
-        if name == ENABLE_KIT and arguments['kit'] in unavailable:
-            raise DataError('SESSION_SCOPE_MISMATCH', '当前工作会话不提供该套件，请进入全局会话。')
         if experiment_tool(name):
             validate_arguments(self.context, name, arguments, content)
+            if name in {'experiments.inference_update', 'experiments.inference_inspect'}:
+                refs = self.context.sources['inference']
+                if name == 'experiments.inference_inspect':
+                    from spectrumagent.experiments.inference_dialogue import UUID
+                    if UUID.fullmatch(arguments['source_ref']):
+                        return
+            elif name in TRAINING_INPUT_TOOLS:
+                refs = self.context.sources['experiment']
+            else:
+                return
+            if any(ref not in refs for ref in input_references(arguments)):
+                raise DataError('TOOL_ARGS_INVALID', '输入引用不属于当前来源，请核对本轮输入编号。')
 
     @staticmethod
     def correction_error(rejected):
         if any(experiment_tool(name) and error.code=='TOOL_NOT_FOUND' for name, _, error, _ in rejected):
             raise DataError('EXPERIMENT_TOOL_PROTOCOL', '该实验工具不可用，请使用已展开的工具。')
         return next((error for name, _, error, _ in rejected
-                     if error.code in ('TOOL_ARGS_INVALID', 'TOOL_KIT_NOT_ENABLED')
+                     if error.code == 'TOOL_ARGS_INVALID'
                      or error.code == 'STUDY_PREPARE_INVALID' and _draft_write(name)), None)
 
     @staticmethod
     def correction_hint(error):
         detail = parameter_answer(error)
-        if error.payload.detail == RESULT_TOPIC_HINT or error.payload.detail.startswith('请勿将 experiment_task_id 当作实验编号。'):
+        if (error.payload.detail == RESULT_TOPIC_HINT or
+                error.payload.detail.startswith(('请勿将 experiment_task_id 当作实验编号。', '输入引用不属于当前来源'))):
             detail = error.payload.detail
         return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail
 

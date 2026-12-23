@@ -69,6 +69,20 @@ pub enum UiAction {
         preview_id: Option<String>,
     },
     ExperimentExplain { experiment_id: String },
+    WorkspaceRepreview {
+        preview_id: String,
+        mode: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        csv_text: Option<String>,
+        #[serde(default)]
+        replace: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        test_numbers: Option<Vec<u64>>,
+    },
+    WorkspaceSplitApply { preview_id: String },
+    WorkspaceSplitDiscard { preview_id: String },
     SpatialApply { preview_id: String },
     SpatialMove {
         preview_id: String,
@@ -359,7 +373,21 @@ impl UiAction {
     pub(super) fn validate(&self) -> Result<(), ForwardError> {
         let rev = |n| boundary(n <= MAX_SAFE_INTEGER);
         match self {
-            Self::SpatialApply { preview_id } => canonical_id(preview_id),
+            Self::WorkspaceRepreview { preview_id, mode, csv_text, replace, goal, test_numbers } => {
+                canonical_id(preview_id)?;
+                boundary(matches!(goal.as_deref(), None | Some("object" | "batch"))
+                    && match mode.as_str() {
+                        "mapping" => goal.is_none() && test_numbers.is_none()
+                            && csv_text.as_ref().is_some_and(|s| s.chars().count() <= 200000),
+                        "group" => !*replace && csv_text.is_none() && test_numbers.is_none(),
+                        "images" => !*replace && csv_text.is_none() && test_numbers.as_ref().is_some_and(|v|
+                            !v.is_empty() && v.len() <= 4096 && v.iter().all(|n| (1..=MAX_SAFE_INTEGER).contains(n))),
+                        _ => false,
+                    })
+            }
+            Self::WorkspaceSplitApply { preview_id }
+            | Self::WorkspaceSplitDiscard { preview_id }
+            | Self::SpatialApply { preview_id } => canonical_id(preview_id),
             Self::SpatialMove { preview_id, position, image_number } => {
                 canonical_id(preview_id)?;
                 boundary(*position > 0.0 && *position < 1.0 && *image_number != Some(0))

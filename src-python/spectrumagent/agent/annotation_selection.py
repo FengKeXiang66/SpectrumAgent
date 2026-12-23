@@ -94,6 +94,15 @@ class SelectionStore:
         sid = item.origin.session
         return item.ref==self._chosen.get(sid) or item.ref in self._protected.get(sid,{}).values()
 
+    def peek(self, ref, session, project):
+        """Observation must not prune, pin or invalidate even an expired choice."""
+        with self._lock:
+            item = self._entries.get(ref)
+            if (not item or item.expires <= self.clock() or item.boot_id != self.boot_id
+                    or item.origin.project != project or item.origin.session != session):
+                raise invalid()
+            return item
+
     def get(self, ref, session, project):
         with self._lock:
             self._prune(self.clock())

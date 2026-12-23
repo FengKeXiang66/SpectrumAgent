@@ -25,6 +25,15 @@ BASELINE_COMMAND = '用已保存划分新建基线训练方案'
 BASELINE = re.compile(rf'{BASELINE_COMMAND}(?:[：:\s]+(.+))?')
 
 
+def source_aliases(existing, paths, prefix):
+    """Allocate the same request-local references for projection and capture."""
+    sources = dict(existing)
+    for value in paths:
+        if value not in sources.values():
+            sources[prefix + str(len(sources) + 1)] = value
+    return sources
+
+
 def pairing_requested(content, path_pattern):
     text = path_pattern.sub(' ', content)
     return bool(content.strip(' 。！!') == PREPARE_REPLAY or REPLAY.match(content) or PAIRING_PAGE.fullmatch(text.strip()) or '配对预览' in text or

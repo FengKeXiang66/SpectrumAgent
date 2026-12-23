@@ -59,7 +59,7 @@ class ScopedToolRegistry:
         self.call_round = None
 
     def begin_call(self, round_, call):
-        self.call_identity = round_['id'] + ':' + call['id']
+        self.call_identity = round_['id'] + ':' + (call['id'] or 'local')
         self.call_round = round_
 
     def bind_annotation_turn(self, row, *, resume=False):
@@ -182,11 +182,14 @@ class ScopedToolRegistry:
     def allowed(self, name):
         if local_hint(name) or name not in POLICIES:
             return False
+        if name == 'annotations.observe' and not (
+                getattr(self.service, 'preparation', None) and getattr(self.service, 'automatic', None)):
+            return False
         # A non-canvas handoff cannot turn into a default D1 open or a legacy
         # superpixel/write operation, including after enabling another kit.
         if self.annotation_delegate in ('status','other') and (
                 name=='workspace.save_annotation' or name.startswith('annotations.') and
-                name not in {'annotations.status_batch','annotations.context','annotations.draft_get'}):
+                name not in {'annotations.observe','annotations.status_batch','annotations.context','annotations.draft_get'}):
             return False
         return not self.work or POLICIES[name] != 'global'
 
@@ -302,6 +305,9 @@ class ScopedToolRegistry:
 
     def _check_in(self, db, name, args):
         from .step_plan import validate_tool_in
+        from .observations import is_read
+        if is_read(name, args) and self.service._scope_in(db, self.session_id) != self.binding:
+            raise DataError('SESSION_SCOPE_MISMATCH', '会话范围已变化，请重新核对。')
         from spectrumagent.projects import check_document, require
         if regression.numerical_flow(name, args):
             self._regression_in(db, name, args)
@@ -594,7 +600,7 @@ class ScopedToolRegistry:
         state=dict(state)
         review = state.get('annotation_review') or {}
         live = self.service.annotation_dialogue.get(self.session_id)
-        pending = live.current() if live else None
+        pending = live.peek() if live else None
         if review.get('review_ref') and (not pending or pending.ref!=review['review_ref']):
             state.pop('annotation_review',None)
         from spectrumagent import projects
@@ -602,7 +608,7 @@ class ScopedToolRegistry:
             for key in ('annotation_selection','annotation_chosen'):
                 if key in state:
                     try:
-                        self.service.selections.get(state[key]['selection_ref'], self.session_id, projects.current(db))
+                        self.service.selections.peek(state[key]['selection_ref'], self.session_id, projects.current(db))
                     except (DataError, KeyError, TypeError):
                         state.pop(key, None)
                         if key=='annotation_chosen' or not state.get('annotation_chosen'):
@@ -651,17 +657,30 @@ class ScopedToolRegistry:
             self.member(selected)
         return state
 
-    def check_workspace(self, workspace):
+    def defer_context(self, content):
+        """Discovery can still end in a pure read. Preserve explicit grants and refusals."""
+        from .authorization import annotation_intent
+        from .preprocess_authorization import requested
+        return bool(content and self.workflow_bound
+                    and not any(annotation_intent(content)) and not requested(content))
+
+    def check_workspace(self, workspace, *, bind=True):
         if workspace and workspace.get('cube_id'):
             if self.service.registry:
                 self.service.registry.get(workspace['cube_id'])
-                self.service.remember_canvas(self.session_id, workspace['cube_id'])
+                if bind:
+                    self.service.remember_canvas(self.session_id, workspace['cube_id'])
             if self.work:self.member(workspace['cube_id'])
             if workspace.get('candidate_ref'):
                 sam = getattr(self.annotations, 'sam_engine', None)
                 if sam is None:
                     raise _failure('SESSION_REFERENCE_INVALID','SAM 候选服务不可用',409)
-                sam.bind(workspace['cube_id'], workspace['candidate_ref'], self.session_id)
+                if bind:
+                    sam.bind(workspace['cube_id'], workspace['candidate_ref'], self.session_id)
+                else:
+                    candidate = sam.candidate(workspace['cube_id'], workspace['candidate_ref'])
+                    if candidate[3] != 'pending' or candidate[4] not in (None, self.session_id):
+                        raise _failure('SESSION_SCOPE_MISMATCH', '该候选不属于当前对话或已失效', 409)
             if workspace.get('gesture_ref'):
                 state=self.annotations._states.get(workspace['cube_id']) if self.annotations else None
                 if not state or workspace['gesture_ref'] not in state.gestures:
@@ -808,7 +827,7 @@ class ScopedToolRegistry:
                 m=matches[0]
                 return {'status':'resolved','cube_id':m['cube_id'],'display_name':m['display_name'],'dataset_ref':m['ref'],'available':m['available']}
             return {'status':'ambiguous' if matches else 'not_found','match_count':len(matches)}
-        from .tool_context import owner_session, owner_turn, request_control, selection_store, preprocess_review
+        from .tool_context import experiment_inputs, owner_session, owner_turn, request_control, selection_store, preprocess_review
         review = None
         if name == 'workspace.preprocess' and (self.call_round or {}).get('status') in {'plan_check', 'human_check'}:
             review = (self.session_id, self.call_identity)
@@ -842,7 +861,26 @@ class ScopedToolRegistry:
                                                                         self.request_id or turn)
                 submission = submissions.Submission(reference, str(slot), self.session_id, source)
             with submissions.execution_context(submission):
-                result=self.base.invoke(name,args)
+                inputs = experiment_inputs.get()
+                if inputs is not None and inputs.owner == self.session_id and self.base.resolve(name).policy.experiment:
+                    if restart := inputs.bind(name, args):
+                        return restart
+                from .tool_context import observation_request
+                request = observation_request.get()
+                if request and request[1]:
+                    from . import observations
+                    machine, inquiry = request
+                    if machine.tools is not self:
+                        observations.deny('scope')
+                    inquiry.validate(name, args, self.annotation_original or '')
+                    if inquiry.topic != 'session':
+                        observations.verify(machine, inquiry)
+                result = self.base.invoke(name, args)
+                if request and request[1] and inquiry.topic != 'session':
+                    if name == observations.ANNOTATION:
+                        observations.verify(machine, inquiry)
+                    else:
+                        result = observations.task_receipt(machine, inquiry, result)
         finally:
             preprocess_review.reset(review_token)
             selection_store.reset(selection_token)

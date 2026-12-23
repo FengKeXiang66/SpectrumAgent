@@ -13,7 +13,7 @@ from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error, validation_error, PARAMETER_ERRORS
 from spectrumagent.preprocess.submissions import RESERVED_INPUT_FIELDS
 from ..local_admin import require_agent_access
-from ..tool_policy import ENABLE_KIT, HIDDEN_NAMES, V2_POLICIES, Kit, ToolPolicy, is_retired
+from ..tool_policy import ENABLE_KIT, HIDDEN_NAMES, V2_POLICIES, ExperimentGroup, Kit, ToolPolicy, is_retired
 from .annotations import draft_get, add_region, select_candidates
 
 
@@ -40,6 +40,13 @@ class NoArguments(ToolInput):
 
 class EnableKitArguments(ToolInput):
     kit: Kit
+    group: ExperimentGroup | None = None
+
+    @model_validator(mode="after")
+    def experiment_only(self):
+        if self.group is not None and self.kit != "experiment":
+            raise ValueError("只有 experiment 可以选择工具组")
+        return self
 
 
 class DescribeArguments(ToolInput):
@@ -430,8 +437,13 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
                       (lambda arguments: export(sessions, arguments)) if sessions is not None else None, estimate_ms=650)
     registry.register("settings.llm_get", NoArguments, "LLM 设置（无 key）", settings if database is not None else None)
     if catalogue_version == 2:
-        registry.register(ENABLE_KIT, EnableKitArguments, "展开一个套件供本轮后续调用，现有权限与确认要求照常生效",
-                          lambda arguments: {"kit": arguments.kit, "enabled": True})
+        registry.register(ENABLE_KIT, EnableKitArguments, "按当前目录展开 kit，experiment 可选 group。下一次请求再调用新工具，不执行或授权业务。",
+                          lambda arguments: {"kit": arguments.kit, "enabled": True,
+                                             **({"group": arguments.group} if arguments.group else {})})
+        from .annotation_observe import AnnotationObserve, observe
+        registry.register('annotations.observe', AnnotationObserve,
+                          '只读核对自动标注进度、结果、失败、未检出或参考区域和轮次。仅 references 可筛选。不会打开卡片。',
+                          observe if sessions is not None else None)
         from .workflows import register_workflows
         register_workflows(registry, datasets=datasets, runner=runner, comparison=comparison,
                            sessions=sessions, diffusion=diffusion, batch_prepare=batch_prepare)

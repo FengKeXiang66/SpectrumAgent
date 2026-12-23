@@ -370,6 +370,10 @@ def html_report(result, figures=()):
         if config['model']['kind']=='svr' and config['model']['kernel']=='rbf':
             body.append('<p>RBF SVR 无直接线性波段权重。</p>')
     body.append('<p style="white-space:pre-line">' + escape(split_check_text(result.get('split_checks'))) + '</p>')
+    if saved := config.get('workspace_evidence'):
+        audit = saved['audit']
+        body.append(f"<p>工作台审计 · 映射版本 {audit['mapping_version']} · {len(audit['groups'])} 组<br>"
+                    + escape(audit['summary']) + '</p>')
     body.append(split_warning_banner(config['test_usage'], result.get('split_checks')))
     if config.get('notes'):
         body.append('<p style="white-space:pre-line">'+escape(config['notes'])+'</p>')

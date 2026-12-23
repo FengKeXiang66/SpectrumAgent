@@ -11857,6 +11857,66 @@
           }
         },
         "x-agent-tools": {
+          "annotations.observe": {
+            "additionalProperties": false,
+            "properties": {
+              "topic": {
+                "enum": [
+                  "progress",
+                  "results",
+                  "errors",
+                  "empty",
+                  "references",
+                  "rounds"
+                ],
+                "title": "Topic",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "description": "仅明细及目录，从 1 开始",
+                "maximum": 100000,
+                "minimum": 1,
+                "title": "Page",
+                "type": "integer"
+              },
+              "show": {
+                "default": "all",
+                "enum": [
+                  "all",
+                  "authorized",
+                  "unauthorized",
+                  "missing",
+                  "test",
+                  "excluded",
+                  "eligible"
+                ],
+                "title": "Show",
+                "type": "string"
+              },
+              "grouping": {
+                "default": "object",
+                "enum": [
+                  "object",
+                  "batch"
+                ],
+                "title": "Grouping",
+                "type": "string"
+              },
+              "category": {
+                "default": "",
+                "maxLength": 100,
+                "pattern": "^[\\w +·（）().-]*$",
+                "title": "Category",
+                "type": "string"
+              }
+            },
+            "required": [
+              "topic"
+            ],
+            "title": "AnnotationObserve",
+            "type": "object"
+          },
           "experiments.csv_probe": {
             "additionalProperties": false,
             "properties": {
@@ -12355,6 +12415,1352 @@
             "title": "CsvImportDraft",
             "type": "object"
           },
+          "experiments.draft_get": {
+            "$defs": {
+              "ParameterQuery": {
+                "additionalProperties": false,
+                "properties": {
+                  "topic": {
+                    "enum": [
+                      "model",
+                      "preprocessing",
+                      "extraction"
+                    ],
+                    "title": "Topic",
+                    "type": "string"
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "rf",
+                          "svm",
+                          "plsda",
+                          "cnn1d"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Model"
+                  },
+                  "step": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "当前方案步骤，从1起。",
+                    "title": "Step"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "savgol",
+                          "pca",
+                          "band_select",
+                          "band_aggregate"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Op"
+                  },
+                  "field": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[A-Za-z][A-Za-z_0-9]{0,39}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Field"
+                  },
+                  "target": {
+                    "default": "draft",
+                    "enum": [
+                      "draft",
+                      "candidate"
+                    ],
+                    "title": "Target",
+                    "type": "string"
+                  },
+                  "plan_ref": {
+                    "anyOf": [
+                      {
+                        "pattern": "^P[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Plan Ref"
+                  },
+                  "expected_revision": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Expected Revision"
+                  }
+                },
+                "required": [
+                  "topic"
+                ],
+                "title": "ParameterQuery",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "query": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ParameterQuery"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "工作台参数只读查询。省略时沿用草稿摘要。"
+              }
+            },
+            "title": "DraftGet",
+            "type": "object"
+          },
+          "experiments.inference_get": {
+            "additionalProperties": false,
+            "properties": {
+              "query": {
+                "default": "draft",
+                "enum": [
+                  "draft",
+                  "current",
+                  "latest"
+                ],
+                "title": "Query",
+                "type": "string"
+              }
+            },
+            "title": "InferenceGet",
+            "type": "object"
+          },
+          "experiments.workspace_split_preview": {
+            "$defs": {
+              "Absorbance": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "absorbance",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "epsilon": {
+                    "default": 1e-06,
+                    "exclusiveMinimum": 0,
+                    "title": "Epsilon",
+                    "type": "number"
+                  },
+                  "clip": {
+                    "default": true,
+                    "title": "Clip",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "Absorbance",
+                "type": "object"
+              },
+              "BandAggregateDraft": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "band_aggregate",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "count",
+                          "width_nm",
+                          "intervals"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Mode"
+                  },
+                  "reducer": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "mean",
+                          "median"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Reducer"
+                  },
+                  "target_bands": {
+                    "anyOf": [
+                      {
+                        "minimum": 2,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Target Bands"
+                  },
+                  "width_nm": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Width Nm"
+                  },
+                  "start_nm": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Start Nm"
+                  },
+                  "stop_nm": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Stop Nm"
+                  },
+                  "intervals": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "maxItems": 2,
+                          "minItems": 2,
+                          "prefixItems": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ],
+                          "type": "array"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Intervals"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "BandAggregateDraft",
+                "type": "object"
+              },
+              "Center": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "center",
+                    "title": "Op",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "Center",
+                "type": "object"
+              },
+              "Continuum": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "continuum",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "method": {
+                    "default": "convex_hull",
+                    "enum": [
+                      "convex_hull",
+                      "endpoints"
+                    ],
+                    "title": "Method",
+                    "type": "string"
+                  },
+                  "epsilon": {
+                    "default": 1e-12,
+                    "exclusiveMinimum": 0,
+                    "title": "Epsilon",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "Continuum",
+                "type": "object"
+              },
+              "L2": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "l2",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "epsilon": {
+                    "default": 1e-12,
+                    "exclusiveMinimum": 0,
+                    "title": "Epsilon",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "L2",
+                "type": "object"
+              },
+              "MSC": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "msc",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "epsilon": {
+                    "default": 1e-12,
+                    "exclusiveMinimum": 0,
+                    "title": "Epsilon",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "MSC",
+                "type": "object"
+              },
+              "PCADraft": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "pca",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "n_components": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "N Components"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "PCADraft",
+                "type": "object"
+              },
+              "PreviewBands": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "band_select",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "method": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "vip",
+                          "spa",
+                          "explicit"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Method"
+                  },
+                  "wavelengths_nm": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Wavelengths Nm"
+                  },
+                  "tolerance_nm": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Tolerance Nm"
+                  },
+                  "top_k": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Top K"
+                  },
+                  "threshold": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Threshold"
+                  },
+                  "n_components": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "N Components"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "PreviewBands",
+                "type": "object"
+              },
+              "PreviewEdit": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "update",
+                      "insert",
+                      "remove",
+                      "append"
+                    ],
+                    "title": "Action",
+                    "type": "string"
+                  },
+                  "index": {
+                    "anyOf": [
+                      {
+                        "description": "从 1 开始的步骤序号；append 时可省略",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Index"
+                  },
+                  "step": {
+                    "anyOf": [
+                      {
+                        "discriminator": {
+                          "mapping": {
+                            "absorbance": "#/$defs/Absorbance",
+                            "band_aggregate": "#/$defs/BandAggregateDraft",
+                            "band_select": "#/$defs/PreviewBands",
+                            "center": "#/$defs/Center",
+                            "continuum": "#/$defs/Continuum",
+                            "l2": "#/$defs/L2",
+                            "msc": "#/$defs/MSC",
+                            "pca": "#/$defs/PCADraft",
+                            "savgol": "#/$defs/SGDraft",
+                            "snv": "#/$defs/SNV",
+                            "standard_scale": "#/$defs/Standard"
+                          },
+                          "propertyName": "op"
+                        },
+                        "oneOf": [
+                          {
+                            "$ref": "#/$defs/SGDraft"
+                          },
+                          {
+                            "$ref": "#/$defs/L2"
+                          },
+                          {
+                            "$ref": "#/$defs/Center"
+                          },
+                          {
+                            "$ref": "#/$defs/Standard"
+                          },
+                          {
+                            "$ref": "#/$defs/SNV"
+                          },
+                          {
+                            "$ref": "#/$defs/PCADraft"
+                          },
+                          {
+                            "$ref": "#/$defs/Absorbance"
+                          },
+                          {
+                            "$ref": "#/$defs/MSC"
+                          },
+                          {
+                            "$ref": "#/$defs/Continuum"
+                          },
+                          {
+                            "$ref": "#/$defs/PreviewBands"
+                          },
+                          {
+                            "$ref": "#/$defs/BandAggregateDraft"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Step"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "title": "PreviewEdit",
+                "type": "object"
+              },
+              "PreviewModel": {
+                "additionalProperties": false,
+                "properties": {
+                  "epsilon": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Epsilon"
+                  },
+                  "kind": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "plsda",
+                          "svm",
+                          "rf",
+                          "cnn1d",
+                          "plsr",
+                          "svr",
+                          "rfr"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Kind"
+                  },
+                  "n_components": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "N Components"
+                  },
+                  "scale": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Scale"
+                  },
+                  "max_iter": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "PLS-DA 的正整数迭代上限，或 SVM 的迭代上限（100–1000000，默认 20000）。",
+                    "title": "Max Iter"
+                  },
+                  "tol": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Tol"
+                  },
+                  "kernel": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "linear",
+                          "rbf"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Kernel"
+                  },
+                  "C": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "C"
+                  },
+                  "gamma": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "scale",
+                          "auto"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Gamma"
+                  },
+                  "class_weight": {
+                    "anyOf": [
+                      {
+                        "const": "balanced",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Class Weight"
+                  },
+                  "n_estimators": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "N Estimators"
+                  },
+                  "max_depth": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Max Depth"
+                  },
+                  "min_samples_leaf": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Min Samples Leaf"
+                  },
+                  "random_state": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Random State"
+                  },
+                  "epochs": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Epochs"
+                  },
+                  "conv_channels": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Conv Channels"
+                  },
+                  "kernel_sizes": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Kernel Sizes"
+                  },
+                  "dropout": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Dropout"
+                  },
+                  "batch_size": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Batch Size"
+                  },
+                  "learning_rate": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Learning Rate"
+                  },
+                  "weight_decay": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Weight Decay"
+                  },
+                  "device": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "auto",
+                          "cpu",
+                          "cuda"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Device"
+                  }
+                },
+                "title": "PreviewModel",
+                "type": "object"
+              },
+              "SGDraft": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "savgol",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "window": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Window"
+                  },
+                  "polyorder": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Polyorder"
+                  },
+                  "derivative": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Derivative"
+                  },
+                  "delta_nm": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Delta Nm"
+                  },
+                  "mode": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "interp",
+                          "mirror",
+                          "constant",
+                          "nearest",
+                          "wrap"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Mode"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "SGDraft",
+                "type": "object"
+              },
+              "SNV": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "snv",
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "ddof": {
+                    "default": 1,
+                    "enum": [
+                      0,
+                      1
+                    ],
+                    "title": "Ddof",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "SNV",
+                "type": "object"
+              },
+              "Standard": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "standard_scale",
+                    "title": "Op",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "Standard",
+                "type": "object"
+              },
+              "WorkspaceChanges": {
+                "additionalProperties": false,
+                "properties": {
+                  "extraction": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/WorkspaceExtraction"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "preprocessing_edits": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "$ref": "#/$defs/PreviewEdit"
+                        },
+                        "maxItems": 64,
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Preprocessing Edits"
+                  },
+                  "clear_preprocessing": {
+                    "default": false,
+                    "title": "Clear Preprocessing",
+                    "type": "boolean"
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/PreviewModel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "restore": {
+                    "description": "仅续改。将指定部分恢复为正式草稿值，再应用本轮增量。",
+                    "items": {
+                      "enum": [
+                        "preprocessing",
+                        "model",
+                        "extraction"
+                      ],
+                      "type": "string"
+                    },
+                    "title": "Restore",
+                    "type": "array"
+                  }
+                },
+                "title": "WorkspaceChanges",
+                "type": "object"
+              },
+              "WorkspaceExtraction": {
+                "additionalProperties": false,
+                "description": "Shared image settings only. Members and source metadata stay server-owned.",
+                "properties": {
+                  "region_method": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "region_mean",
+                          "region_median",
+                          "eroded_mean"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Region Method"
+                  },
+                  "erosion_radius": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Erosion Radius"
+                  },
+                  "neighborhood": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Neighborhood"
+                  },
+                  "sampling_stride": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Sampling Stride"
+                  },
+                  "non_overlapping": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Non Overlapping"
+                  },
+                  "max_per_class": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Max Per Class"
+                  },
+                  "sampling_seed": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Sampling Seed"
+                  }
+                },
+                "title": "WorkspaceExtraction",
+                "type": "object"
+              },
+              "WorkspaceIdentity": {
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "description": "当前草稿图片编号",
+                    "minimum": 1,
+                    "title": "Number",
+                    "type": "integer"
+                  },
+                  "region_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 160,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "有效标注区域原始 ID，省略表示整图",
+                    "title": "Region Id"
+                  },
+                  "object_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 160,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "用户明确指定的实物编号，同物多图重复使用同一值",
+                    "title": "Object Id"
+                  },
+                  "batch": {
+                    "anyOf": [
+                      {
+                        "maxLength": 160,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "用户指定的采集批次",
+                    "title": "Batch"
+                  }
+                },
+                "required": [
+                  "number"
+                ],
+                "title": "WorkspaceIdentity",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "changes": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkspaceChanges"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "组合修改只传本轮变化，步骤按候选从1编号。"
+              },
+              "based_on": {
+                "anyOf": [
+                  {
+                    "pattern": "^P[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "续改或放弃使用 pending_image_preview.plan_ref，省略划分时继承该候选。",
+                "title": "Based On"
+              },
+              "expected_revision": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Expected Revision"
+              },
+              "test_numbers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "固定整图留出，完整测试编号数组，其余训练，绝不自动挪动。",
+                "title": "Test Numbers"
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "images",
+                      "audit",
+                      "mapping",
+                      "group",
+                      "keep",
+                      "discard"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "audit 审计现状和缺号；mapping 录入预览；group 按不可拆分组试算；images 固定编号；keep 保持正式划分；discard 仅放弃候选。",
+                "title": "Mode"
+              },
+              "goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "object",
+                      "batch"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "object 实物隔离，batch 同时隔离批次。默认沿用草稿。",
+                "title": "Goal"
+              },
+              "declaration": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "single",
+                      "distinct"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅映射。single 每张图仅一个实物但跨图身份未知；distinct 用户明确声明每图对应不同实物。",
+                "title": "Declaration"
+              },
+              "same_numbers": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "maxItems": 4096,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅用户明确这些整图是同一件实物时传入。复用唯一已有编号，否则预览新编号。",
+                "title": "Same Numbers"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/$defs/WorkspaceIdentity"
+                },
+                "maxItems": 4096,
+                "title": "Rows",
+                "type": "array"
+              },
+              "fraction": {
+                "default": 0.2,
+                "description": "group 模式目标测试组比例，优先保留训练类别。",
+                "exclusiveMaximum": 1,
+                "exclusiveMinimum": 0,
+                "title": "Fraction",
+                "type": "number"
+              },
+              "seed": {
+                "default": 42,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "title": "Seed",
+                "type": "integer"
+              }
+            },
+            "title": "WorkspaceSplitPreview",
+            "type": "object"
+          },
           "experiments.workspace_split": {
             "$defs": {
               "SpatialPreview": {
@@ -12450,6 +13856,22 @@
             },
             "additionalProperties": false,
             "properties": {
+              "goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "object",
+                      "batch"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅固定图片可指定，默认沿用草稿隔离目标。",
+                "title": "Goal"
+              },
               "spatial": {
                 "anyOf": [
                   {
@@ -13460,6 +14882,12 @@
                 "$ref": "#/components/schemas/PairingAction"
               },
               {
+                "$ref": "#/components/schemas/WorkspaceRepreview"
+              },
+              {
+                "$ref": "#/components/schemas/ImageSplitAction"
+              },
+              {
                 "$ref": "#/components/schemas/SpatialAction"
               },
               {
@@ -13564,7 +14992,10 @@
                 "study_confirm": "#/components/schemas/StudyConfirm",
                 "study_from_archive": "#/components/schemas/ArchiveAction",
                 "study_switch_target": "#/components/schemas/StudySwitchTarget",
-                "wavelength_adopt": "#/components/schemas/WavelengthAdopt"
+                "wavelength_adopt": "#/components/schemas/WavelengthAdopt",
+                "workspace_repreview": "#/components/schemas/WorkspaceRepreview",
+                "workspace_split_apply": "#/components/schemas/ImageSplitAction",
+                "workspace_split_discard": "#/components/schemas/ImageSplitAction"
               }
             }
           }
@@ -18712,6 +20143,18 @@
                 "type": "null"
               }
             ]
+          },
+          "workspace_evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Evidence"
           }
         },
         "additionalProperties": false,
@@ -19359,6 +20802,30 @@
           "sample_id"
         ],
         "title": "ImageMember"
+      },
+      "ImageSplitAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "workspace_split_apply",
+              "workspace_split_discard"
+            ],
+            "title": "Kind"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "preview_id"
+        ],
+        "title": "ImageSplitAction"
       },
       "ImpactInput": {
         "properties": {
@@ -28022,6 +29489,87 @@
           "cube_id"
         ],
         "title": "Workspace"
+      },
+      "WorkspaceRepreview": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "workspace_repreview",
+            "title": "Kind"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "mapping",
+              "group",
+              "images"
+            ],
+            "title": "Mode"
+          },
+          "csv_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Csv Text"
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace",
+            "default": false
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "object",
+                  "batch"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "test_numbers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "maximum": 9007199254740991.0,
+                  "minimum": 1.0
+                },
+                "type": "array",
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Numbers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "preview_id",
+          "mode"
+        ],
+        "title": "WorkspaceRepreview"
       },
       "spectrumagent__api__annotations__make_router___locals___ExportRequest": {
         "properties": {

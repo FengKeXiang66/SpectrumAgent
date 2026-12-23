@@ -150,6 +150,11 @@ def _managed(version):
             and version['examples_json'] == json.dumps(WORKFLOW_EXAMPLES, ensure_ascii=False, separators=(',', ':')))
 
 
+def is_managed(version):
+    """Use the same positive identification for publication and request projection."""
+    return all(key in version for key in ('name', 'version_no', 'note', 'examples_json', 'system_prompt')) and _managed(version)
+
+
 def ensure_workflow_skill(db, registry):
     """Publish an append-only built-in version; startup migrates managed sessions.
 

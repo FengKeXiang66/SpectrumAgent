@@ -18,6 +18,25 @@ class Reply:
     clarify: bool
 
 
+def observation_reply(name, result):
+    """Terminal read receipts carry only facts, never invoke a card presenter."""
+    from .observations import ANNOTATION, SUMMARY, INFERENCE
+    if name == ANNOTATION or name == SUMMARY and result.get('topic') == 'task':
+        conclusion = result.get('conclusion', 'needs_input')
+        outcome = 'needs_input' if conclusion in ('needs_input', 'absent', 'ambiguous', 'changed', 'result_invalid') else 'succeeded'
+        return result['local_answer'], outcome, conclusion
+    if name == SUMMARY:
+        from .session_summary import next_steps
+        conclusion = 'pending' if result['pending_count'] else 'working' if result['running_json'] != '[]' else 'idle'
+        return next_steps(result), 'succeeded', conclusion
+    if name != INFERENCE or result.get('query') not in ('current', 'latest'):
+        return '未取得目标查询回执，请重新指定对象。', 'needs_input', 'unverified'
+    from .inference_flow import observation_answer
+    text, outcome = observation_answer(result)
+    conclusion = 'result_invalid' if result.get('result_verified') is False else result.get('status', result['target'])
+    return text, outcome, conclusion
+
+
 class ExperimentReceipts:
     def __init__(self, context):
         self.context = context
@@ -37,9 +56,50 @@ class ExperimentReceipts:
 
     def after_tool(self, call, result, error, *, last, turn, note, check) -> Iterator[DisplayStep | Reply]:
         name = call['name']
+        if name == 'experiments.inference_inspect' and result.get('restart_requested'):
+            yield from self.restart(turn, check)
+            return
+        if name == 'experiments.workspace_split_preview':
+            if error:
+                yield Reply(result.get('detail') or '无法核对图片清单，请重新查看当前训练草稿。', True)
+                return
+            if result.get('discarded'):
+                yield Reply('已放弃本次预览，训练草稿和原确认均未修改。', False)
+                return
+            issue = result.get('issue')
+            if issue:
+                valid = result.get('valid_numbers')
+                answer = issue + (f' 有效图片编号为 {valid}。' if valid and not result.get('combined') else '')
+                if result.get('issue_count'):
+                    problems = [result[f'problem_{i}'] for i in range(1, 5)
+                                if f'problem_{i}' in result and result[f'problem_{i}'] != issue]
+                    if problems:
+                        answer += '\n' + '\n'.join(problems)
+                    if result['issue_count'] > 4:
+                        answer += f"\n共 {result['issue_count']} 项问题，完整清单见卡片。"
+                    retained = []
+                    if result.get('requested_test'):
+                        retained.append('测试图片 ' + result['requested_test'])
+                    if 'candidate_trees' in result:
+                        retained.append(f"随机森林 {result['candidate_trees']} 棵")
+                    if retained:
+                        answer += '\n候选仍保留' + '、'.join(retained) + '。'
+                    answer += '请指定修正值后重新预检。'
+            elif result.get('combined'):
+                answer = (f"共 {result['change_count']} 项变化，参数预检通过。" + result['independence']
+                          + '仅检查配置，未拟合模型。可继续调整，或点击「应用到训练草稿」。')
+            elif result.get('preview_mode') == 'audit':
+                answer = result['independence'] + '可展开查看缺号、关联组与类别，或预览分组。'
+            elif result.get('preview_mode') == 'mapping':
+                answer = f"匹配 {result['matched']} 张，实物编号覆盖率 {result['coverage']}%。请核对后点击确认映射。"
+            else:
+                answer = (f"拟将 {result['proposed_test']} 张图片用于测试，其余 {result['proposed_train']} 张训练。"
+                          + result['independence'] + "可继续调整，或点击「应用此划分」。")
+            yield Reply(self.context.redact('仅预览，训练草稿尚未修改。' + answer), True)
+            return
         if error:
             if name == 'experiments.workspace_split' and error.code in {
-                    'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
+                    'INVALID_SPLIT', 'EXPERIMENT_INPUT_CHANGED', 'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
                 yield Reply(result['detail'], True)
             elif error.code == 'STUDY_PREPARE_INVALID':
                 detail = '\n\n'.join(dict.fromkeys(filter(None,

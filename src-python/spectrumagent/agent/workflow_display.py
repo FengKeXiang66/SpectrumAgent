@@ -53,6 +53,10 @@ _SOURCES = dict(workspace='工作台', archive='归档', csv='项目表', extern
 _UUID = re.compile(r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}')
 
 
+def subject_label(domain, kind):
+    return _DOMAINS[domain] + _KINDS[kind]
+
+
 def _public_target(t):
     # A Study preview ID doubles as its review credential. Only the existing
     # dedicated card carries it. No session IDs, paths or arbitrary references.
@@ -66,7 +70,7 @@ def _public_target(t):
     elif domain == 'csv' and re.fullmatch(r'[SI][1-9][0-9]{0,8}', str(t.reference)):
         ref = t.reference
     rev = t.revision if type(t.revision) is int else None
-    label = _DOMAINS[domain] + _KINDS[kind]
+    label = subject_label(domain, kind)
     if ref:
         label += ' · ' + (_SOURCES[ref] if kind == 'entry' else ref[:8])
     if rev is not None:
@@ -165,12 +169,20 @@ _INTENTS = dict(study=r'寻优|Study|交叉验证', inference=r'推理|预测', 
                 plan=r'逐步计划|下一步')
 
 
-def guidance(facts, content, *, local=False):
+def guidance(facts, content, *, local=False, projected=()):
     """Only fixed labels and explanations may enter model context."""
     domains = {k for k, pattern in _INTENTS.items() if re.search(pattern, content, re.I)}
+    covered = set()
+    if projected:
+        if set(projected) & {'draft', 'workspace', 'study', 'inputs'}:
+            covered.add('training')
+        covered.update(set(projected) & {'study', 'sampling', 'inference', 'regression'})
+        if 'inputs' in projected:
+            covered.add('csv')
+        domains.update(covered)
     if not local and not domains:
         return []
-    if 'regression' in domains:
+    if 'regression' in domains and 'training' not in covered:
         domains.discard('training')
     rows = project_actions(facts)['objects']
     relevant = [r for r in rows if local or r['domain'] in domains]
@@ -188,8 +200,11 @@ def guidance(facts, content, *, local=False):
         current = [r for r in relevant if r['kind'] == 'entry']
     lines = []
     for r in current:
-        label = r['label'] if local or r['kind']=='entry' else _DOMAINS[r['domain']] + _KINDS[r['kind']]
-        if not local and r['revision'] is not None and r['kind']=='draft':
+        label = r['label'] if local or r['kind']=='entry' else subject_label(r['domain'], r['kind'])
+        if not local and r['domain'] not in covered and r['revision'] is not None and r['kind']=='draft':
             label += f" · 修订 {r['revision']}"
         lines.append(label + ' · ' + r['note'])
-    return lines if local else lines[:5]
+    if local:
+        return lines
+    lines = list(dict.fromkeys(lines))
+    return lines if len(lines) <= 5 else lines[:5] + [f'仅列前 5 项，共 {len(lines)} 项。其余见会话工作流。']

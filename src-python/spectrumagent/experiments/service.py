@@ -269,7 +269,41 @@ class ExperimentService:
                 return load_input(spec, config.wavelengths_nm, config.classes, progress=input_progress)
             return load_input(spec, config.wavelengths_nm, config.classes)
 
-        train, test = prepare('train'), prepare('test')
+        def fit_training(train):
+            if config.classes and set(train.y.tolist()) != set(config.classes):
+                raise DataError("EXPERIMENT_CLASSES_MISSING", "训练数据必须覆盖所有声明类别")
+            model = ExperimentModel(config)
+            if progress:
+                progress('training')
+            features = (model.fit(train.X, train.y, check=on_detail) if config.model.kind == "cnn1d"
+                        else model.fit(train.X, train.y))
+            return model, features
+
+        managed = (self.paths.exports / 'workspace-training').resolve()
+        workspace = any(Path(m.roi_path).resolve().parent.parent == managed
+                        for spec in (config.train, config.test) for m in getattr(spec, 'members', []))
+        if (workspace or config.workspace_evidence) and not (workspace and config.workspace_evidence and source_claim):
+            raise DataError('INVALID_SPLIT', '工作台标注训练须通过已审阅的工作台草稿提交。')
+        accesses = []
+        if workspace:
+            from .workspace_evidence import record_access, validate_config
+            hashes, checks = split_preflight(config)
+            validate_config(config, hashes=hashes)
+            enforce_split(config.test_usage, checks)
+            if expected_sources != hashes:
+                raise DataError('EXPERIMENT_INPUT_CHANGED', '输入版本已变化，请重新审阅。')
+            accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, 'fit'))
+        train = prepare('train')
+        if train.sampling:
+            config = config.model_copy(update={'training_sampling':TrainingSampling.model_validate(train.sampling)})
+            write_json(folder / 'config.json', config.model_dump(mode='json'))
+        if workspace:
+            # Freeze all learned transforms, selected bands and model parameters before loading the holdout.
+            model, train_features = fit_training(train)
+            accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, config.test_usage))
+            if progress:
+                progress('testing')
+        test = prepare('test')
         if config.split_manifest:
             for title, data in (('训练',train),('测试',test)):
                 for row in sides[title]:
@@ -312,9 +346,6 @@ class ExperimentService:
             storage.for_database(self.paths.database).add_sources(external_sources)
         if config.classes and set(train.y.tolist()) != set(config.classes):
             raise DataError("EXPERIMENT_CLASSES_MISSING", "训练数据必须覆盖所有声明类别")
-        if train.sampling:
-            config = config.model_copy(update={'training_sampling':TrainingSampling.model_validate(train.sampling)})
-            write_json(folder / 'config.json', config.model_dump(mode='json'))
         if split_source:
             with storage.atomic_output(folder / 'split_plan.json', kind='EXPERIMENT_SPLIT') as stream:
                 stream.write(split_bytes)
@@ -324,13 +355,12 @@ class ExperimentService:
         members += inputs(self.paths, config.test, test.sources, config.test_usage, test.member_data)
         members += inputs(self.paths, None, split_source, 'split_manifest')
         training(self.paths.database, identifier, config, members, source_claim)
-        model = ExperimentModel(config)
-        if progress:
-            progress('training')
-        train_features = (model.fit(train.X, train.y, check=on_detail) if config.model.kind == "cnn1d"
-                          else model.fit(train.X, train.y))
-        if progress:
-            progress('testing')
+        if not workspace:
+            model, train_features = fit_training(train)
+            if progress:
+                progress('testing')
+        else:
+            split_checks.update(workspace_audit=config.workspace_evidence['audit'], accesses=accesses)
         test_features = model.pipeline.transform(test.X)
         predictions, scores, summaries, curves = {}, {}, {}, {}
         for role, data, features in (("train", train, train_features), ("test", test, test_features)):

@@ -75,13 +75,8 @@ TASK = {'查看当前任务':'progress','查看任务进度':'progress','现在�
         '重新处理未检出图片':'retry_empty','重新处理没有检测到目标的图片':'retry_empty','继续未尝试图片':'resume'}
 DEFAULTS = dict(operation='start',source='auto',method='sam',use_reference=False,
                 single=False,radius=1,density=8,minimum=16)
-PROMPT = """自动标注用 automatic.plan 预览，automatic.task 查询结果或重试预览。任务和计划均不能直接执行。
-只改用户明确提到的字段。scope 默认为 keep；所有匹配用 matches，当前页 page，已选 chosen，当前批次 intake。
-部分图片必须列举 images 的原文名称或 D 编号，指定目录使用 directory，临时排除使用 exclude；类别完整列在 categories。
-每图一个类别，允许多个物体。categories 仅筛选范围。用户明确指定整批图片的同一类别才可将其原名填入 image_class。
-只复用轮廓用 verify，明确重新分割用 resegment。参考仅用于轮廓提纯，用户独立性声明永远不能代填。单物体 single=true，边缘内缩 radius 0..10。
-任务重试必须区分失败、未检出、未尝试，指定成员用 retry_members。停止只能提示用户明确说停止当前自动标注。
-仅输入中明确提出的目标或变更可用于预览。有歧义用 clarify。"""
+PLAN_PROMPT = """只改明确字段。范围默认 keep，全部匹配 matches，当前页 page，已选 chosen，当前批次 intake。部分图片列举 images 原名或 D 编号，目录用 directory，临时排除用 exclude，类别完整列在 categories。每图一个类别，可有多个物体。categories 仅筛范围，明确整批同类才填 image_class。仅明确要求必须有预期类别才用 source=expected。复用轮廓用 verify，重新分割用 resegment，单物体 single=true，边缘内缩 radius 0..10。"""
+TASK_PROMPT = """任务重试区分失败、未检出和未尝试，指定成员用 retry_members。重试仅预览。停止须用户明确说停止当前自动标注，收到任务回执后才能称已停止。"""
 
 
 TASK_CONTROL = re.compile(r'(重试失败项|重新处理未检出图片|继续未尝试图片|重新核验本次自动标注结果) #([a-f0-9]{32})')
@@ -93,7 +88,7 @@ def offline_choice(turn):
         text = control[1]
     if match := re.fullmatch(r'(?:自动标注[，, ]*)?(?:整图|全部图片|整批)(?:类别为|标为|设为|指定为)\s*([^、，,。]+)',text):
         return 'automatic.plan',dict(source='manual',image_class=match[1].strip())
-    if text in TASK:
+    if text in TASK and TASK[text] not in ('progress','results','errors','empty'):
         return 'automatic.task',dict(action=TASK[text])
     if text in SHORT:
         return 'automatic.plan',SHORT[text]

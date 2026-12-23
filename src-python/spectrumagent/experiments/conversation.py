@@ -21,7 +21,7 @@ from .inputs import archive_files, enforce_split, sha256, split_check_text, spli
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
 
 
-from .language import PATHS
+from .language import PATHS, source_aliases
 CONFIRM = confirmation_command(r'(?:确认(?:方案)?(?:并)?(?:开始)?(?:执行|训练|运行)|按(?:此|这个|上述)方案(?:执行|训练)|开始训练)')
 START = re.compile(r'PLS[-_ ]?DA|训练.*测试|train.*test|训练(?:数据|集)|测试(?:数据|集)|独立测试|数值实验', re.I)
 CANCEL = re.compile(r'(?:取消|退出|停止)(?:本次|当前)?(?:数值)?实验[。！!\s]*')
@@ -72,7 +72,7 @@ def sync_default_model_name(document):
         document['name'] = f'{match[1]}{model_name}{match[2]}'
 
 
-def edit_preprocessing(document, edits):
+def edit_preprocessing(document, edits, *, clear_nulls=False):
     steps = deepcopy(document.get('preprocessing', []))
     for edit in edits:
         action = edit['action']
@@ -93,8 +93,94 @@ def edit_preprocessing(document, edits):
                 previous = {}
             elif step['op'] == 'band_aggregate' and previous.get('mode') and step.get('mode') not in (None, previous['mode']):
                 previous = {key: previous[key] for key in ('reducer',) if key in previous}
-            steps[index] = merge(previous, {key:value for key,value in step.items() if value is not None})
+            steps[index] = merge(previous, step if clear_nulls else {key:value for key,value in step.items() if value is not None})
     return steps
+
+
+def apply_draft_patch(base, patch, edits, *, strict=False):
+    """Compute a draft from immutable inputs. No I/O, review or persistence."""
+    patch = deepcopy(patch)
+    for role in ('train', 'test'):
+        spec = patch.get(role)
+        if not spec or spec.get('kind') != 'roi_images':
+            continue
+        neighborhood = spec.get('neighborhood')
+        if strict and spec.get('non_overlapping') and neighborhood == 1:
+            raise DataError('EXPERIMENT_SAMPLING_INVALID', '无重叠邻域要求 neighborhood 为大于 1 的奇数。')
+        if spec.get('region_method'):
+            if (neighborhood not in (None, 1) or spec.get('sampling_stride', 1) != 1 or spec.get('max_per_class')
+                    or spec.get('non_overlapping') or spec.get('evaluation_unit') == 'center_pixel'):
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。')
+            spec.update(neighborhood=1, sampling_stride=1, non_overlapping=False, evaluation_unit='region')
+        elif neighborhood is not None or 'region_method' in spec:
+            spec.update(region_method=None, evaluation_unit='center_pixel')
+        if neighborhood == 1:
+            spec['non_overlapping'] = False
+        elif neighborhood is not None and neighborhood > 1 and 'sampling_stride' not in spec:
+            spec.setdefault('non_overlapping', True)
+            spec['sampling_stride'] = 1
+        elif (spec.get('sampling_stride') or 1) > 1:
+            spec.setdefault('non_overlapping', False)
+    if base.get('split_id') or base.get('workspace_selection'):
+        extraction = {}
+        sampling = {}
+        for role in ('train', 'test'):
+            if role not in patch:
+                continue
+            spec = patch[role]
+            if not spec or spec.get('kind') != 'roi_images' or 'members' in spec:
+                raise DataError('SPLIT_MEMBERS_FIXED', '已保存划分决定训练和测试的图像，可修改共用取谱参数')
+            for field in ('max_per_class', 'sampling_seed'):
+                if field in spec:
+                    if role != 'train':
+                        raise DataError('EXPERIMENT_SAMPLING_INVALID', '类别抽样只用于训练侧')
+                    sampling[field] = spec.pop(field)
+            if set(spec) == {'kind'}:
+                continue
+            extraction[role] = spec
+        if len(extraction) == 2:
+            merged = [merge({key:value for key,value in base[role].items()
+                             if key not in ('members', 'max_per_class', 'sampling_seed')}, spec)
+                      for role, spec in extraction.items()]
+            if merged[0] != merged[1]:
+                raise DataError('SPLIT_EXTRACTION_CONFLICT', '训练和测试须共用同一套取谱与采样规则')
+        elif extraction:
+            shared = next(iter(extraction.values()))
+            patch.update({role: deepcopy(shared) for role in ('train', 'test') if base.get(role)})
+        if sampling:
+            patch['train'] = {**patch.get('train',{}), **sampling}
+    if edits:
+        patch['preprocessing'] = edit_preprocessing(base, edits, clear_nulls=strict)
+    document = merge(base, patch)
+    for role in ('train', 'test'):
+        spec = document.get(role) or {}
+        if spec.get('kind') != 'roi_images':
+            continue
+        if spec.get('region_method') != 'eroded_mean':
+            if (patch.get(role) or {}).get('erosion_radius') is not None:
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '仅腐蚀后均值可设置腐蚀半径。')
+            spec.pop('erosion_radius', None)
+        if spec.get('region_method'):
+            if strict and (patch.get(role) or {}).get('sampling_seed') is not None:
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能同时指定像元抽样种子。')
+            if ((strict and spec.get('max_per_class') is not None) or any(m.get('centers_ref') for m in spec.get('members', [])) or
+                    (patch.get(role) or {}).get('max_per_class') or spec.get('sampling_stride', 1) != 1):
+                raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能叠加像元上限、稀疏步长或中心坐标清单。')
+            spec.pop('max_per_class', None)
+    regression = document.get('task_type', 'classification') == 'regression'
+    kind = (document.get('model') or {}).get('kind')
+    if document.get('csv_selection') and document.get('task_type', 'classification') != base.get('task_type', 'classification'):
+        raise DataError('EXPERIMENT_CONFIG_INVALID', '项目 CSV 的任务类型由导入时确认的目标列决定')
+    if regression and any((document.get(role) or {}).get('kind') == 'roi_images' for role in ('train', 'test')):
+        raise DataError('EXPERIMENT_CONFIG_INVALID', '回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
+    if kind and regression != (kind in ('plsr', 'svr', 'rfr')):
+        raise DataError('EXPERIMENT_CONFIG_INVALID', '分类与回归模型不可混用')
+    if document.get('split_preview') and not document.get('csv_selection'):
+        if any(document.get(key) != base.get(key) for key in ('train', 'test', 'classes')):
+            document.pop('split_preview')
+    if 'name' not in patch:
+        sync_default_model_name(document)
+    return document
 
 
 def saved_native_wavelengths_nm(document):
@@ -383,7 +469,12 @@ def describe(document, *, wavelengths_nm=None):
     lines.append('额外指标：' + '、'.join(document.get('additional_metrics', [])))
     if any(m.get('region_split') for m in (document.get('train') or {}).get('members', [])):
         lines.append('同图按完整标注区域留出，测试仅用于探索性验证。')
-    lines.append('测试用途：' + {'independent_test': '新的独立测试', 'development_regression': '既有数据开发复现核验'}.get(document.get('test_usage'), '待补充'))
+    if document.get('workspace_selection'):
+        lines.append('工作台审计：' + document.get('workspace_audit', {}).get('summary', '数据独立性未验证。'))
+        lines.append('测试用途：' + ('独立留出评价' if document.get('test_usage') == 'independent_test'
+                     and document.get('workspace_audit', {}).get('eligible') else '开发验证'))
+    else:
+        lines.append('测试用途：' + {'independent_test': '新的独立测试', 'development_regression': '既有数据开发复现核验'}.get(document.get('test_usage'), '待补充'))
     return '\n'.join(lines)
 
 
@@ -422,6 +513,8 @@ class ExperimentDialogue:
         self.service, self.database = service, service.paths.database
         with connect_database(self.database) as db:
             initialize(db)
+            from .workspace_evidence import initialize as initialize_usage
+            initialize_usage(db)
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_group_split (
                 session_id TEXT PRIMARY KEY REFERENCES agent_session(id), document TEXT NOT NULL)''')
             db.execute('''CREATE TABLE IF NOT EXISTS experiment_pairing_intake (
@@ -649,15 +742,15 @@ class ExperimentDialogue:
             return not re.search(r'标注|超像素|分割|删除数据|查看数据列表|模型设置', content)
         return bool(START.search(content) and (PATHS.search(content) or '数值实验' in content))
 
-    def capture(self, session_id, content, *, pairing=False):
+    def capture(self, session_id, content, *, pairing=False, expected_sources=None):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id,active) VALUES (?,?)', (session_id,int(not pairing)))
             record = self._read(session_id, db)
-            for match in PATHS.finditer(content):
-                value = match['quoted'] or match['bare']
-                if value not in record['sources'].values():
-                    record['sources']['S' + str(len(record['sources']) + 1)] = value
+            paths = (match['quoted'] or match['bare'] for match in PATHS.finditer(content))
+            record['sources'] = source_aliases(record['sources'], paths, 'S')
+            if expected_sources is not None and record['sources'] != expected_sources:
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '本轮输入引用已变化，请重新核对来源。')
             # Source capture and history replay cannot reopen an existing plan.
             active = record['active'] or (not record['document'] and not pairing and
                                          bool(START.search(content) or re.search(r'继续(?:数值)?实验', content)))
@@ -807,9 +900,24 @@ class ExperimentDialogue:
             by_region = region_holdout(document)
         except DataError as error:
             raise DraftIssue(error.payload.detail) from None
+        if document.get('workspace_selection'):
+            from . import workspace_evidence
+            document = workspace_evidence.legacy_sources(document, record['sources'])
+            try:
+                workspace_evidence.check_stamps(record)
+                with connect_database(self.database) as db:
+                    workspace_evidence.recheck(db, document)
+            except DataError as error:
+                raise DraftIssue(error.payload.detail) from None
+            document['workspace_evidence'] = workspace_evidence.evidence(document)
+            for key in ('workspace_audit', 'mapping_version', 'mapping_receipt', 'isolation_goal',
+                        'split_seed', 'development_only'):
+                document.pop(key, None)
         selection = document.pop('workspace_selection', None)
         roles = ('train',) if training_only else ('train', 'test')
         if selection:
+            from .workspace_audit import identities
+            by_ref = {r['roi_ref']: identities(r) for r in selection}
             used = {member['roi_ref'] for role in roles for member in document.get(role, {}).get('members', [])}
             for item in selection:
                 if item['roi_ref'] in used and sha256(self._source(record, item['roi_ref'])) != item['roi_sha256']:
@@ -875,7 +983,12 @@ class ExperimentDialogue:
             elif spec.get('kind') == 'roi_images':
                 for member in spec.get('members', []):
                     if selection:
-                        member['sample_id'] = str(self._source(record, member['header_ref']))
+                        values = by_ref[member['roi_ref']]
+                        obj = values['object_id']
+                        member['sample_id'] = (next(iter(obj)) if len(obj) == 1 and not values['object_id_missing']
+                                               else str(self._source(record, member['header_ref'])))
+                        member['batch'] = (next(iter(values['batch'])) if len(values['batch']) == 1
+                                           and not values['batch_missing'] else None)
                     for key in ('header', 'roi', 'data', 'centers'):
                         ref = member.pop(key + '_ref', None)
                         if ref is not None:
@@ -926,6 +1039,18 @@ class ExperimentDialogue:
             document['test'] = deepcopy(document['train'])
             document['test'].pop('max_per_class', None)
         from .evaluation_definition import normalize_config
+        if selection:
+            from .sample_evaluation import source_ref
+            images = [m for role in roles for m in (document.get(role) or {}).get('members', [])]
+            definition = document.get('sample_evaluation') or {}
+            if definition.get('mode') != 'MIXED' and not by_region and images and all(m['sample_id'] != m['header_path'] for m in images):
+                mapping = {source_ref(m['header_path']): m['sample_id'] for m in images}
+                if any(mapping[source_ref(m['header_path'])] != m['sample_id'] for m in images):
+                    raise DraftIssue('同一来源有不同的实物声明，请先修正映射。')
+                document['sample_evaluation'] = dict(mode='MAPPED', minimum_valid=definition.get('minimum_valid', 100),
+                    mapping=[dict(source_ref=k, sample_id=v) for k, v in mapping.items()])
+            elif definition.get('mode') in ('MAPPED', 'IMAGE'):
+                document.pop('sample_evaluation')
         config=ExperimentConfig.model_validate(document)
         return normalize_config(config, training_only=training_only) if normalize_evaluation else config
 
@@ -1035,7 +1160,7 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_ARTIFACT_CHANGED','归档配置已变化，请重新选择')
         document.pop('training_sampling',None)
         declared = self.service.sample_evaluations.declared(model_id)
-        if declared is not None:
+        if declared is not None and not document.get('workspace_evidence'):
             document['sample_evaluation'] = declared
         stored_split = document.pop('split_manifest', None)
         waves = document.pop('wavelengths_nm')
@@ -1066,6 +1191,19 @@ class ExperimentDialogue:
                         value = member.pop(field+'_path', None)
                         if value:
                             member[field+'_ref'] = reference(value)
+        if document.get('workspace_evidence'):
+            from . import workspace_evidence, workspace_audit
+            workspace_evidence.restore(document, {ref: path for path, ref in sources.items()})
+            with connect_database(self.database) as db:
+                workspace_audit.refresh(document, exposed=workspace_evidence.history(db, document))
+        elif not stored_split and document['train']['kind'] == 'roi_images' and document['test']['kind'] == 'roi_images':
+            from .workspace_training import restore_selection
+            from .workspace_audit import refresh
+            legacy = restore_selection(self, dict(document=document, base_experiment_id=model_id,
+                                       sources={ref: path for path, ref in sources.items()}), training_only=study_only)
+            if legacy:
+                document['workspace_selection'] = legacy
+                refresh(document)
         revision = (record['revision'] if record else 0) + 1
         if study_only:
             # Loading an archive solely for a search does not count as editing it.
@@ -1177,6 +1315,11 @@ class ExperimentDialogue:
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
         shown = deepcopy(record['document'])
+        if shown.get('workspace_selection'):
+            from .workspace_audit import refresh
+            from .workspace_evidence import history
+            with connect_database(self.database) as db:
+                refresh(shown, exposed=history(db, shown))
         if config is not None:
             shown['preprocessing'] = [step.model_dump() for step in config.preprocessing]
             shown['model'] = config.model.model_dump()
@@ -1205,7 +1348,7 @@ class ExperimentDialogue:
         if issues:
             question = '请补充或修正：\n' + '\n'.join('• ' + item for item in issues[:16])
             if can_study and shown.get('workspace_selection') and not shown.get('test'):
-                question = ('尚未指定测试集，不能执行正式训练测试。可以先发起“训练集内自动寻优”；'
+                question = ('尚未指定测试集。建议先留出测试组，参与寻优的数据以后只能作开发验证。'
                             '正式训练前可按下方编号指定，例如“将第2、4张设为测试，其余用于训练”。')
             if can_study and shown.get('csv_selection') and not shown.get('test'):
                 question = ('尚未划分测试集。建议先按比例、编号或另一张项目 CSV 留出测试集。也可先发起 Study，'
@@ -1261,7 +1404,7 @@ class ExperimentDialogue:
             record = self._read(session_id)
             if not record or record['document'] != document:
                 raise DraftIssue('当前工作台训练来源已更新，请重新查看方案。')
-            return sides(document, record['sources'])
+            return {'训练': sides(document, record['sources'])['训练']}
         from .group_split import load_saved_plan, manifest_path
         path = manifest_path(self.service.paths.exports, document['split_id'])
         return load_saved_plan(path, document['split_sha256'])
@@ -1337,6 +1480,12 @@ class ExperimentDialogue:
             from .split_detail import describe_split, image_split
             if workspace:
                 detail = image_split(document)
+                test_refs = {m['roi_ref'] for m in document['test']['members']}
+                covered = {name for item in document['workspace_selection'] if item['roi_ref'] in test_refs
+                           for name, count in item['counts'].items() if count > 0}
+                missing = sorted({item['name'] for item in document['classes']} - covered)
+                if missing:
+                    summary.append('测试集缺少' + '、'.join(missing) + '，无法评价这些类别的召回率。')
             elif counts:
                 from hashlib import sha256 as digest
                 from .group_split import manifest_path
@@ -1351,7 +1500,9 @@ class ExperimentDialogue:
                 split_line, pictures = describe_split(detail, images=bool(counts or workspace), workspace=workspace)
                 summary.append(split_line)
         usage = document.get('test_usage')
-        if usage and not partitions:
+        if workspace:
+            summary.extend(line for line in view['plan'].splitlines() if line.startswith(('工作台审计：', '测试用途：')))
+        elif usage and not partitions:
             summary.append('测试用途：开发复现核验' if usage == 'development_regression' else '测试用途：独立测试')
         if train.get('region_method'):
             workspace_notes = '按最终有效标注区域取谱，区域不自动视为独立实物。' if workspace else ''
@@ -1411,7 +1562,7 @@ class ExperimentDialogue:
                 if 'problem' in proposal:
                     todo = proposal['problem']
                 else:
-                    todo = '建议先把原图统一到等间距的共同波段。'
+                    todo = ('建议使用训练侧波长网格，测试侧仅核验兼容性。' if workspace else '建议先把原图统一到等间距的共同波段。')
                     if proposal['bands'] >= 4:
                         step = proposal['step']
                         low, high = proposal['start']+step, proposal['stop']-step
@@ -1435,7 +1586,7 @@ class ExperimentDialogue:
                 kind = group_kind(config, {'grouping':'auto'})
                 support = roi_group_support(config, rows, kind)
                 if support and (folds := min(3, min(support.values()))) >= 2:
-                    grouping = {'region':'按训练区域分组', 'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
+                    grouping = {'region':'按训练区域分组（同图探索）', 'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
                     sg = '' if grid_hint(config.wavelengths_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
                     result.update(study_folds=folds, study_label=f'{folds} 折 · {grouping}{sg}')
                     todo = ('波长已对齐。可先在训练集内比较预处理和潜变量，或直接确认当前训练方案。'
@@ -1598,85 +1749,21 @@ class ExperimentDialogue:
                 (record['document'].get('csv_selection') or {}).get('holdout_study_overlap')):
             from .csv_training import STUDY_OVERLAP
             raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
-        for role in ('train', 'test'):
-            spec = patch.get(role)
-            if not spec or spec.get('kind') != 'roi_images':
-                continue
-            neighborhood = spec.get('neighborhood')
-            if spec.get('region_method'):
-                if (neighborhood not in (None, 1) or spec.get('sampling_stride', 1) != 1 or spec.get('max_per_class')
-                        or spec.get('non_overlapping') or spec.get('evaluation_unit') == 'center_pixel'):
-                    raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。')
-                spec.update(neighborhood=1, sampling_stride=1, non_overlapping=False, evaluation_unit='region')
-            elif neighborhood is not None or 'region_method' in spec:
-                spec.update(region_method=None, evaluation_unit='center_pixel')
-            if neighborhood == 1:
-                spec['non_overlapping'] = False
-            elif neighborhood is not None and neighborhood > 1 and 'sampling_stride' not in spec:
-                spec.setdefault('non_overlapping', True)
-                spec['sampling_stride'] = 1
-            elif spec.get('sampling_stride', 1) > 1:
-                spec.setdefault('non_overlapping', False)
-        if (record['document'].get('split_id') or record['document'].get('workspace_selection')) and not reset:
-            extraction = {}
-            sampling = {}
-            for role in ('train', 'test'):
-                if role not in patch:
-                    continue
-                spec = patch[role]
-                if not spec or spec.get('kind') != 'roi_images' or 'members' in spec:
-                    raise DataError('SPLIT_MEMBERS_FIXED', '已保存划分决定训练和测试的图像，可修改共用取谱参数')
-                for field in ('max_per_class', 'sampling_seed'):
-                    if field in spec:
-                        if role != 'train':
-                            raise DataError('EXPERIMENT_SAMPLING_INVALID', '类别抽样只用于训练侧')
-                        sampling[field] = spec.pop(field)
-                if set(spec) == {'kind'}:
-                    continue
-                extraction[role] = spec
-            if len(extraction) == 2:
-                merged = [merge({key:value for key,value in record['document'][role].items()
-                                 if key not in ('members', 'max_per_class', 'sampling_seed')}, spec)
-                          for role, spec in extraction.items()]
-                if merged[0] != merged[1]:
-                    raise DataError('SPLIT_EXTRACTION_CONFLICT', '训练和测试须共用同一套取谱与采样规则')
-            elif extraction:
-                shared = next(iter(extraction.values()))
-                patch.update({role: deepcopy(shared) for role in ('train', 'test') if record['document'].get(role)})
-            if sampling:
-                patch['train'] = {**patch.get('train',{}), **sampling}
-        if edits:
-            patch['preprocessing'] = edit_preprocessing(record['document'], edits)
         base = deepcopy({} if reset else record['document'])
+        if base.get('workspace_selection'):
+            from .workspace_audit import refresh
+            from .workspace_evidence import history
+            if 'sample_evaluation' in patch and (patch.get('sample_evaluation') or {}).get('mode') in ('IMAGE', 'MAPPED'):
+                raise DataError('INVALID_SPLIT', '工作台实物定义须先在分组映射卡预览并确认。')
+            if 'test_usage' in patch:
+                base['development_only'] = patch['test_usage'] == 'development_regression'
+            with connect_database(self.database) as db:
+                report = refresh(base, exposed=history(db, base))
+            if patch.get('test_usage') == 'independent_test' and not report['eligible']:
+                raise DataError('INVALID_SPLIT', report['summary'])
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
-        document = merge(base, patch)
-        for role in ('train', 'test'):
-            spec = document.get(role) or {}
-            if spec.get('kind') != 'roi_images':
-                continue
-            if spec.get('region_method') != 'eroded_mean':
-                if (patch.get(role) or {}).get('erosion_radius') is not None:
-                    raise DataError('EXPERIMENT_SAMPLING_INVALID', '仅腐蚀后均值可设置腐蚀半径。')
-                spec.pop('erosion_radius', None)
-            if spec.get('region_method'):
-                if (any(m.get('centers_ref') for m in spec.get('members', [])) or
-                        (patch.get(role) or {}).get('max_per_class') or spec.get('sampling_stride', 1) != 1):
-                    raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能叠加像元上限、稀疏步长或中心坐标清单。')
-                spec.pop('max_per_class', None)
-        regression = document.get('task_type', 'classification') == 'regression'
-        kind = (document.get('model') or {}).get('kind')
-        if document.get('csv_selection') and document.get('task_type', 'classification') != base.get('task_type', 'classification'):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '项目 CSV 的任务类型由导入时确认的目标列决定')
-        if regression and any((document.get(role) or {}).get('kind') == 'roi_images' for role in ('train', 'test')):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
-        if kind and regression != (kind in ('plsr', 'svr', 'rfr')):
-            raise DataError('EXPERIMENT_CONFIG_INVALID', '分类与回归模型不可混用')
-        if document.get('split_preview') and not document.get('csv_selection'):
-            if any(document.get(key) != base.get(key) for key in ('train', 'test', 'classes')):
-                document.pop('split_preview')
-        if 'name' not in patch:
-            sync_default_model_name(document)
+        document = apply_draft_patch(base, patch, edits)
         proposal = json.loads(saved[0]) if saved else None
         sources = record['sources']
         if crop:
@@ -1700,7 +1787,7 @@ class ExperimentDialogue:
                 unapplied.append(dict(topic='wavelength_grid', requested=f'重采样 {start:g}–{stop:g} nm，步长 {step:g} nm',
                                       reason=reason))
         axis = document.get('axis') or {}
-        if 'preprocessing' in patch and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
+        if (edits or 'preprocessing' in patch) and axis.get('kind') == 'saved_native' and grid_hint(axis['wavelengths']):
             steps = document.get('preprocessing') or []
             first_aggregate = next((i for i, step in enumerate(steps) if step['op'] == 'band_aggregate'), len(steps))
             before = [step for step in steps[:first_aggregate] if step['op'] != 'savgol']
@@ -1708,7 +1795,7 @@ class ExperimentDialogue:
                 document['preprocessing'] = before + steps[first_aggregate:]
                 unapplied.append(dict(topic='savgol', requested='应用 SG 步骤',
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
-        auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch or csv_grid else None
+        auto_delta = self._fill_sg_delta(document, record) if edits or 'preprocessing' in patch or csv_grid else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
                                for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
@@ -1774,6 +1861,10 @@ class ExperimentDialogue:
                 sources, checks = self.review_sources(config, check=check)
                 view.update(split_checks=checks, plan=view['plan']+'\n'+self.redact(session_id, split_check_text(checks)))
                 enforce_split(config.test_usage, checks)
+                if config.workspace_evidence:
+                    from .workspace_evidence import validate_config
+                    validate_config(config, hashes=sources)
+                    sources['workspace_review'] = config.workspace_evidence['audit']
             except (DataError, OSError, ValueError) as error:
                 detail = ('请修正训练／测试划分，或改作开发复现核验。' if isinstance(error, DataError)
                           and error.code == 'EXPERIMENT_SPLIT_OVERLAP' else '无法读取方案中的文件，请核对文件清单。')
@@ -1862,6 +1953,9 @@ class ExperimentDialogue:
         # File and manifest validation can be slow on network storage.
         try:
             config = self._config(record)
+            reviewed = json.loads(record['review_sources_json'])
+            if config.workspace_evidence and reviewed.pop('workspace_review', None) != config.workspace_evidence['audit']:
+                raise DraftIssue('分组或测试使用记录有变化，请重新审阅。')
         except DraftIssue as error:
             raise DataError('EXPERIMENT_INPUT_CHANGED', str(error)) from error
         with connect_database(self.database) as db:
@@ -1877,7 +1971,7 @@ class ExperimentDialogue:
                 AND status IN ('queued','running')""", (session_id, record['revision'])).fetchone() if claim is None else None
             db.execute('DELETE FROM experiment_selection WHERE session_id=?', (session_id,))
         try:
-            options = {'expected_sources': json.loads(record['review_sources_json']),
+            options = {'expected_sources': reviewed,
                        'source_claim': (session_id, record['revision'], task[0] if task else None)}
             if progress is not None:
                 options['progress'] = progress

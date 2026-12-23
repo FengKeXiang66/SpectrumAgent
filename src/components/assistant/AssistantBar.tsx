@@ -31,6 +31,7 @@ import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
 import SpatialSplitCard from './SpatialSplitCard';
 import StudyPreview from './StudyPreview';
+import ImageSplitCard from './ImageSplitCard';
 import DataProfileCard from './DataProfileCard';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
@@ -400,10 +401,19 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const retainedStudyId = logs.find(entry=>entry.event==='step'&&entry.data.status==='ok'&&
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       let latestSpatial = -1;
+      let latestImageSplit = -1;
       const latestCsvBySource = new Map<Scalars[string], number>();
       state.entries.forEach((entry, index) => {
         if (entry.event === 'step' && entry.data.status === 'ok') {
           if (entry.data.tool === 'experiments.workspace_split' && entry.data.result_summary.spatial_id) latestSpatial = index;
+          if (entry.data.tool === 'experiments.workspace_split_preview') latestImageSplit = index;
+          if (entry.data.tool === 'experiments.workspace_split_closed' || entry.data.tool === 'experiments.draft_cancelled')
+            latestImageSplit = -1;
+          if (entry.data.tool === 'experiments.draft_presentation' && latestImageSplit >= 0) {
+            const previous = state.entries[latestImageSplit];
+            if (previous.event === 'step' && entry.data.result_summary.draft_revision !== previous.data.result_summary.split_revision)
+              latestImageSplit = -1;
+          }
           if (entry.data.tool === 'experiments.draft_presentation' && latestSpatial >= 0) {
             const previous = state.entries[latestSpatial];
             if (previous.event === 'step' && entry.data.result_summary.draft_revision !== previous.data.result_summary.spatial_revision) latestSpatial = -1;
@@ -571,6 +581,14 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
             </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
             <li key={`result:${index}`} className="agent-msg agent-msg-ai" data-event="local-result"><ResultCard summary={entry.data.result_summary}/></li>,
+            entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.workspace_split_preview'&&
+            typeof entry.data.result_summary.split_details_json==='string'&&session.active&&
+            <li key={String(entry.data.result_summary.split_preview_id)} className="agent-msg agent-msg-ai">
+              <ImageSplitCard card={entry.data.result_summary} send={sendAction}
+                current={index===latestImageSplit && (!workflow || (!!workflow.training_draft?.active &&
+                  workflow.training_draft.revision===entry.data.result_summary.split_revision))}
+                disabled={!draftEnabled||!actionsEnabled||!!workflow?.stage.endsWith('_running')}/>
+            </li>,
             index===latestSpatial&&entry.event==='step'&&session.active&&enabled&&
             <li key={String(entry.data.result_summary.spatial_id)} className="agent-msg agent-msg-ai">
               <SpatialSplitCard sessionId={session.active.id} card={entry.data.result_summary}

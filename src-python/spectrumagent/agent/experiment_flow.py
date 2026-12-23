@@ -10,7 +10,6 @@ from spectrumagent.experiments.conversation import CONFIRM, PARAMETER_EDIT, PATH
 from spectrumagent.experiments.inputs import split_check_text
 
 
-from .experiment_prompts import EXPERIMENT_PROMPT
 
 
 def number(value):
@@ -44,6 +43,8 @@ def archive_summary(result):
             lines.append('主要误判（真值 → 预测）为' + '、'.join(
                 f'{actual} → {predicted}（{count} 个）' for count, actual, predicted in errors[:2]) + '。')
     checks = result.get('split_checks') or {}
+    if saved := result['config'].get('workspace_evidence'):
+        lines.append(saved['audit']['summary'])
     if score['purpose'] == 'development_regression':
         lines.append('本次仅用于开发复现，不能据此评估独立泛化能力。')
     elif checks.get('physical_sample_independence', 'unknown') == 'unknown':
@@ -252,6 +253,40 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
     try:
         from spectrumagent.experiments.pairing import TRAIN_COMMAND
         from spectrumagent.experiments.wavelength_proposal import ADOPT as ADOPT_GRID, CROP
+        if kind == 'workspace_repreview':
+            from spectrumagent.experiments import image_preview
+            row = store.new_round(session, content, [], 'running')
+            args = {k: v for k, v in ui_action.items() if k not in ('kind', 'preview_id')}
+            card = image_preview.preview(dialogue, session, parent=ui_action['preview_id'], check=check, **args)
+            if 'split_details_json' in card:
+                yield machine._step_event(store.add_step(row, image_preview.TOOL, {}, 'ok', card, 0))
+            yield from finish(card.get('issue') or '仅预览，尚未修改草稿。' + card['independence'], clarify=True)
+            return
+        if kind in ('workspace_split_apply', 'workspace_split_discard'):
+            from backend.database import connect_database
+            from spectrumagent.experiments import image_preview
+            row = store.new_round(session, content, [], 'running')
+            preview_id = ui_action['preview_id']
+            if kind == 'workspace_split_discard':
+                with connect_database(dialogue.database) as db:
+                    image_preview.latest(db, session, preview_id)
+                updated = None
+            else:
+                updated = image_preview.apply(dialogue, session, preview_id, check)
+            yield machine._step_event(store.add_step(row, image_preview.CLOSED, {}, 'ok',
+                {'split_applied': bool(updated)}, 0))
+            if updated:
+                try:
+                    yield from present(updated)
+                except (DataError, OSError, ValueError, KeyError):
+                    # The transaction committed. Read the business state, never replay the command.
+                    saved = dialogue._read(session)
+                    if not saved or saved['revision'] != updated['revision']:
+                        raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已保存，当前版本又有变化，请查看最新方案。')
+                    yield from finish(f"草稿已保存为修订 {saved['revision']}，审阅卡读取失败。请重新查看训练方案，无需重复应用。", clarify=True)
+            else:
+                yield from finish('已放弃工作台预览，训练草稿未修改。', outcome='succeeded')
+            return
         if kind in ('spatial_apply', 'spatial_move'):
             from spectrumagent.experiments import spatial_split, workspace_training
             row = store.new_round(session, content, [], 'running')

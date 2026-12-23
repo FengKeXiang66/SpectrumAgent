@@ -283,6 +283,21 @@ class SampleEvaluations:
             mapping = [dict(source_ref=row['source_ref'], sample_id=row['sample_id'].strip()) for row in mapping]
         elif mapping:
             raise ValueError('仅多图一物模式使用分组表')
+        if (saved := config.get('workspace_evidence')) and mode != 'MIXED':
+            from .workspace_audit import identities
+            declared = config.get('sample_evaluation') or {}
+            if any(len(identities(row)['object_id']) > 1 for row in saved['selection']):
+                raise ValueError('已确认多实物图片，不能将整图观测合并为一个实物。')
+            if saved['audit']['mapping_version']:
+                known = {row['roi_ref']: identities(row)['object_id'] for row in saved['selection']}
+                supplied = {r['source_ref']: r['sample_id'] for r in mapping}
+                for role in ('train', 'test'):
+                    for ref, member in zip(saved['sides'][role], config[role]['members'], strict=True):
+                        obj = known[ref]
+                        if obj and (mode != 'MAPPED' or supplied[source_ref(member['header_path'])] not in obj):
+                            raise ValueError('定义与归档的工作台实物映射冲突，请在新草稿中明确修正。')
+            if config['test_usage'] == 'independent_test' and minimum != declared.get('minimum_valid'):
+                raise ValueError('独立测试已评价，不能用其结果重新选择有效观测阈值。')
         definition = voting_definition(dict(mode=mode, minimum_valid=minimum, mapping=mapping), config.get('study_selection'))
         digest = self._digest(record, verify=True)
         classes = {int(k): v for k, v in config['classes'].items()}

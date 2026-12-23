@@ -882,6 +882,17 @@ def dialogue_mapping(db, data, check=lambda: None, *, targets=None):
     return items
 
 
+def catalog_eligibility(db, project, rows, *, scoped=True):
+    """Share the same exclusions for the interactive catalog and pure statistics."""
+    excluded = skipped_members(db, project, {r['cube_id'] for r in rows})
+    for r in rows:
+        if scoped:
+            r['mapping_excluded'] = r['cube_id'] in excluded
+        r['reference_eligible'] = (r['cube_id'] not in excluded and not r['reserved']
+                                   and not r['reason'] and r['allowed']
+                                   and r['purpose'] == 'reference' and independent_sample(r))
+
+
 def request(service, cube, req, *, guard=None, check=lambda: None):
     with ExitStack() as stack:
         # Browsing takes per-snapshot locks in capture/check, leaving the
@@ -1033,13 +1044,7 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
             if rescans:
                 result['rescans'] = rescans
             if req.action == 'catalog':
-                excluded = skipped_members(db, project, {r['cube_id'] for r in rows})
-                for r in rows:
-                    if guard:
-                        r['mapping_excluded'] = r['cube_id'] in excluded
-                    r['reference_eligible'] = (r['cube_id'] not in excluded and not r['reserved']
-                                              and not r['reason'] and r['allowed']
-                                              and r['purpose']=='reference' and independent_sample(r))
+                catalog_eligibility(db, project, rows, scoped=bool(guard))
                 from .folders import quick_scope, has_expectations
                 result['expected_only'] = has_expectations(db, project, status)
                 if result['expected_only']:

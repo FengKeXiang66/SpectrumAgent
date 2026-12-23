@@ -560,6 +560,12 @@ def split_preflight(config, fingerprints=None, *, check=None):
         independence = 'declared_one_image_one_sample'
     else:
         independence = 'known_ids_disjoint' if train_known and test_known else 'unknown'
+    if saved := config.workspace_evidence:
+        report = saved['audit']
+        if report['blocked'] or config.test_usage == 'independent_test' and not report['eligible']:
+            raise DataError('INVALID_SPLIT', report['summary'])
+        if report['eligible'] and not conflicts:
+            independence = 'known_ids_disjoint'
     by_region = (config.train.kind == 'roi_images' and config.test_usage == 'development_regression'
                  and all(m.region_split for m in config.train.members))
     return paths, {'status':'preflight', 'conflicts':conflicts, **({'region_holdout': True} if by_region else {}), 'duplicate_test_spectra':None,
