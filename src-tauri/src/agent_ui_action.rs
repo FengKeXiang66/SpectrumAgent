@@ -7,14 +7,14 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiAction {
-    AnnotationCatalog { operation: String },
+    AnnotationCatalog { operation: AnnotationCatalogOperation },
     AnnotationCard {
-        operation: String, card_ref: String,
+        operation: AnnotationCardOperation, card_ref: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         declare: Option<bool>,
     },
-    AnnotationTask { operation: String, control_ref: String },
-    AnnotationRound { operation: String, card_ref: String, code: String },
+    AnnotationTask { operation: AnnotationTaskOperation, control_ref: String },
+    AnnotationRound { operation: AnnotationRoundOperation, card_ref: String, code: String },
     AnnotationRegions {
         card_ref: String, samples: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,7 +22,7 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         batch: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        purpose: Option<String>,
+        purpose: Option<ReferencePurpose>,
     },
     AnnotationComplete { cube_ids: Vec<String> },
     IntakeCheckSameDir { intake_id: String },
@@ -71,13 +71,13 @@ pub enum UiAction {
     ExperimentExplain { experiment_id: String },
     WorkspaceRepreview {
         preview_id: String,
-        mode: String,
+        mode: WorkspaceRepreviewMode,
         #[serde(skip_serializing_if = "Option::is_none")]
         csv_text: Option<String>,
         #[serde(default)]
         replace: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        goal: Option<String>,
+        goal: Option<WorkspaceRepreviewGoal>,
         #[serde(skip_serializing_if = "Option::is_none")]
         test_numbers: Option<Vec<u64>>,
     },
@@ -191,6 +191,83 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         model_id: Option<String>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationCatalogOperation {
+    Catalog,
+    Rounds,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationCardOperation {
+    Labels,
+    Permission,
+    Freeze,
+    Reuse,
+    Cancel,
+    CancelAuto,
+    Start,
+    Verify,
+    Resegment,
+    Retry,
+    Single,
+    Multiple,
+    Interior,
+    Samples,
+    Expected,
+    Defaults,
+    Previous,
+    Next,
+    UseAll,
+    Replace,
+    Close,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationTaskOperation {
+    Progress,
+    Stop,
+    Errors,
+    Results,
+    RetryFailed,
+    Resume,
+    RetryEmpty,
+    VerifyTask,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationRoundOperation {
+    Use,
+    Renew,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencePurpose {
+    Reference,
+    Exclude,
+    Test,
+    Revoke,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRepreviewMode {
+    Mapping,
+    Group,
+    Images,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRepreviewGoal {
+    Object,
+    Batch,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -375,15 +452,13 @@ impl UiAction {
         match self {
             Self::WorkspaceRepreview { preview_id, mode, csv_text, replace, goal, test_numbers } => {
                 canonical_id(preview_id)?;
-                boundary(matches!(goal.as_deref(), None | Some("object" | "batch"))
-                    && match mode.as_str() {
-                        "mapping" => goal.is_none() && test_numbers.is_none()
-                            && csv_text.as_ref().is_some_and(|s| s.chars().count() <= 200000),
-                        "group" => !*replace && csv_text.is_none() && test_numbers.is_none(),
-                        "images" => !*replace && csv_text.is_none() && test_numbers.as_ref().is_some_and(|v|
-                            !v.is_empty() && v.len() <= 4096 && v.iter().all(|n| (1..=MAX_SAFE_INTEGER).contains(n))),
-                        _ => false,
-                    })
+                boundary(match mode {
+                    WorkspaceRepreviewMode::Mapping => goal.is_none() && test_numbers.is_none()
+                        && csv_text.as_ref().is_some_and(|s| s.chars().count() <= 200000),
+                    WorkspaceRepreviewMode::Group => !*replace && csv_text.is_none() && test_numbers.is_none(),
+                    WorkspaceRepreviewMode::Images => !*replace && csv_text.is_none() && test_numbers.as_ref().is_some_and(|v|
+                        !v.is_empty() && v.len() <= 4096 && v.iter().all(|n| (1..=MAX_SAFE_INTEGER).contains(n))),
+                })
             }
             Self::WorkspaceSplitApply { preview_id }
             | Self::WorkspaceSplitDiscard { preview_id }
@@ -399,27 +474,26 @@ impl UiAction {
                     w.is_finite() && *w > 0.0 && wavelengths_nm[..i].iter().all(|v| (v - w).abs() > 1e-9)
                 }))
             }
-            Self::AnnotationCatalog { operation } => boundary(matches!(operation.as_str(), "catalog" | "rounds")),
+            Self::AnnotationCatalog { .. } => Ok(()),
             Self::AnnotationCard { operation, card_ref, declare } => {
-                let execute = matches!(operation.as_str(), "start" | "verify" | "resegment" | "retry");
-                boundary(lower_hex(card_ref, 32) && (execute || (!declare.unwrap_or(false)
-                    && matches!(operation.as_str(), "labels" | "permission" | "freeze" | "reuse" | "cancel"
-                        | "cancel_auto" | "single" | "multiple" | "interior" | "samples" | "expected"
-                        | "defaults" | "previous" | "next" | "use_all" | "replace" | "close"))))
+                let execute = matches!(
+                    operation,
+                    AnnotationCardOperation::Start
+                        | AnnotationCardOperation::Verify
+                        | AnnotationCardOperation::Resegment
+                        | AnnotationCardOperation::Retry
+                );
+                boundary(lower_hex(card_ref, 32) && (execute || !declare.unwrap_or(false)))
             }
-            Self::AnnotationTask { operation, control_ref } => boundary(lower_hex(control_ref, 32)
-                && matches!(operation.as_str(), "progress" | "stop" | "errors" | "results"
-                    | "retry_failed" | "resume" | "retry_empty" | "verify_task")),
-            Self::AnnotationRound { operation, card_ref, code } => boundary(lower_hex(card_ref, 32)
-                && matches!(operation.as_str(), "use" | "renew")
+            Self::AnnotationTask { control_ref, .. } => boundary(lower_hex(control_ref, 32)),
+            Self::AnnotationRound { card_ref, code, .. } => boundary(lower_hex(card_ref, 32)
                 && code.strip_prefix('B').is_some_and(|id| lower_hex(id, 10))),
-            Self::AnnotationRegions { card_ref, samples, object_id, batch, purpose } => {
+            Self::AnnotationRegions { card_ref, samples, object_id, batch, .. } => {
                 boundary(lower_hex(card_ref, 32) && (1..=256).contains(&samples.len())
                     && samples.iter().all(|s| s.strip_prefix('R').is_some_and(|id| lower_hex(id, 10)))
                     && samples.iter().collect::<std::collections::HashSet<_>>().len() == samples.len()
                     && [object_id, batch].into_iter().flatten().all(|s| !s.trim().is_empty()
-                        && s.chars().count() <= 80 && !s.chars().any(|c| c.is_control() || matches!(c, '“' | '”' | '"')))
-                    && matches!(purpose.as_deref(), None | Some("reference" | "exclude" | "test" | "revoke")))
+                        && s.chars().count() <= 80 && !s.chars().any(|c| c.is_control() || matches!(c, '“' | '”' | '"'))))
             }
             Self::AnnotationComplete { cube_ids } => {
                 boundary((1..=1000).contains(&cube_ids.len()))?;

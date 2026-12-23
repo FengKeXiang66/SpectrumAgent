@@ -39,8 +39,8 @@ def tool(name, arguments):
         id=str(uuid4()), name=name, arguments_json=json.dumps(arguments, ensure_ascii=False))])
 
 
-def enable_kit(kit):
-    return tool('tools.enable_kit', {'kit': kit})
+def enable_kit(kit, group=None):
+    return tool('tools.enable_kit', {'kit': kit, **({'group': group} if group else {})})
 
 
 def patch_for(tmp_path):

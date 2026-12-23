@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_experiment_conversation import application, machine_for, patch_for, ScriptedModel, tool, workspace
+from test_experiment_conversation import application, enable_kit, machine_for, patch_for, ScriptedModel, tool, workspace
 
 from backend.database import connect_database
 from spectrumagent.agent.state import AgentStore
@@ -48,7 +48,7 @@ def test_online_multimodel_preview_edits_spec_without_reading_holdout(applicatio
         return original_load(path, *args, **kwargs)
 
     monkeypatch.setattr(study.np, 'load', train_only)
-    model = ScriptedModel(tool('experiments.study_prepare', MULTIMODEL))
+    model = ScriptedModel(enable_kit('experiment', 'study'), tool('experiments.study_prepare', MULTIMODEL))
     text = ('发起寻优，折数 3，预处理候选原谱、吸光度、MSC，模型候选 PLS-DA、SVM、RF，'
             'SVM 核函数用 linear，C 取 10 和 100，步长保持不变')
     first = preview(list(machine_for(application, owner, model).message(content=text)))

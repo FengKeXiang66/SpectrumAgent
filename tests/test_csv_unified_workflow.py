@@ -15,7 +15,7 @@ from spectrumagent.data import DataError
 from spectrumagent.experiments.csv_training import prepare_from_csv, split_csv
 from spectrumagent.experiments.inference import InferenceConfig
 from spectrumagent.experiments.schema import ExperimentConfig
-from test_experiment_conversation import ChatResult, ScriptedModel, machine_for, tool, wait_task
+from test_experiment_conversation import ChatResult, ScriptedModel, enable_kit, machine_for, tool, wait_task
 from test_experiment_inference import wait
 from test_experiment_study import until
 from test_experiments import config_for
@@ -220,7 +220,8 @@ def test_reopened_csv_crop_and_resplit(csv_env, tmp_path, change):
     with pytest.raises(DataError, match='测试集未变化'):
         split_csv(base, worker.paths, owner, test_numbers=[5,6])
     if change == 'study':
-        events = list(machine_for(app,owner,ScriptedModel(tool('experiments.study_prepare',{'folds':2}))).message(
+        events = list(machine_for(app,owner,ScriptedModel(
+            enable_kit('experiment','study'), tool('experiments.study_prepare',{'folds':2}))).message(
             content='基于当前方案重新发起两折寻优'))
         assert step(events,'experiments.study_preview')['study_preview_id']
         assert base._read(owner)['document']['csv_selection'] == before['document']['csv_selection']
@@ -459,7 +460,7 @@ def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tm
         assert row['wavelength_range_nm'] == [1200, 1685] and row['n_samples'] == 48
         assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
         return tool('experiments.csv_training_prepare', {'table_id':row['table_id']})
-    model = ScriptedModel(tool('experiments.tables_list', {}), prepare)
+    model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}), prepare)
     events = list(machine_for(app, owner, model).message(content='用项目光谱表建立训练方案'))
     assert step(events,'experiments.draft_presentation')['csv_selection']
     assert base._read(owner)['document']['csv_selection']['table_id'] == table
@@ -467,7 +468,8 @@ def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tm
     projects = Projects(base.database)
     projects.select(projects.create('another')['id'])
     other = AgentStore(base.database).create_session()['id']
-    model = ScriptedModel(tool('experiments.tables_list', {}), ChatResult(content='没有表。',finish_reason='stop'))
+    model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}),
+                          ChatResult(content='没有表。',finish_reason='stop'))
     events = list(machine_for(app,other,model).message(content='查看项目光谱表'))
     assert json.loads(step(events,'experiments.tables_list')['tables_json']) == []
 
@@ -486,5 +488,5 @@ def test_inference_tool_rejects_complete_but_uncovered_wavelengths(csv_env, tmp_
     read = step(events,'experiments.inference_get')
     assert read['fields_complete'] and not read['ready'] and not read['can_run']
     assert '尚未通过' in read['question'] and '单独回复' not in read['question']
-    assert '尚未通过' in str(model.requests[0][0])
+    assert '尚未通过' in str(model.requests[1][0])
     assert not base.confirmation(owner, 'inference')
