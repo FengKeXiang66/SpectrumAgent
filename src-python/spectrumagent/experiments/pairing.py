@@ -8,6 +8,7 @@ import re
 
 from spectrumagent.data import DataError
 from spectrumagent.data.readers import open_envi
+from spectrumagent.data.readers.header import DATA_EXTENSIONS
 from .inputs import roi_maps, sha256
 
 ROLES = ('训练', '测试')
@@ -105,8 +106,8 @@ def resolve_annotation_header(doc, annotation, annotation_roots, image_roots, he
     if not isinstance(image_path,str) or not image_path.strip():
         raise ValueError('来源缺失：请提供可匹配的 source_hdr，或用 LabelMe 的 imagePath 回退配对')
     image = PureWindowsPath(image_path)
-    if image.suffix.lower() not in {'.png','.jpg','.jpeg','.tif','.tiff','.hdr'}:
-        raise ValueError('imagePath 须指向 PNG、JPEG、TIFF 或 HDR 文件')
+    if image.suffix.lower() not in ({'.png','.jpg','.jpeg','.tif','.tiff','.hdr'} | set(DATA_EXTENSIONS)):
+        raise ValueError('imagePath 须指向 PNG、JPEG、TIFF、HDR 或配套高光谱数据文件')
     reference = image.with_suffix('.hdr')
 
     def choose(matches):
@@ -203,13 +204,13 @@ def inventory(fields, roles=ROLES, exclusions=None):
             key = role, hdr, annotation
             if manifest is not None and key not in manifest:
                 raise ValueError('用途、原图或标注与来源清单不一致')
-            img = hdr.with_suffix('.img').resolve()
+            dataset = open_envi(hdr, raw=True)
+            img = Path(dataset.data_path).resolve()
             if img.parent != hdr.parent or not img.is_file():
-                raise ValueError('缺少同目录的配套 IMG')
+                raise ValueError('缺少同目录的配套数据文件')
             with img.open('rb') as stream:
                 if not stream.read(1):
-                    raise ValueError('IMG 大小为零')
-            dataset = open_envi(hdr, img, raw=True)
+                    raise ValueError('数据文件大小为零')
             sig = doc.get('source_signature', {})
             if not isinstance(sig,dict):
                 raise ValueError('source_signature 须为对象')

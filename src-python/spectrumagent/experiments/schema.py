@@ -25,6 +25,10 @@ DraftAdvice = Annotated[str, Field(min_length=1, max_length=600,
 
 
 class StudySpec(InputModel):
+    reuse_study_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+        description='复用本会话已结束任务的寻优配置，以当前训练数据重新预览，不续跑旧任务。')] | None = None
+    sampling: Literal['inherit', 'pixel', 'block_3x3', 'block_5x5', 'region_mean', 'region_median', 'eroded_mean'] | None = Field(
+        default=None, description='本次寻优单独取谱，inherit 恢复继承。采纳候选后同步训练与测试。')
     task_type: Literal['classification','regression'] | None = None
     advice: DraftAdvice | None = None
     archive_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None

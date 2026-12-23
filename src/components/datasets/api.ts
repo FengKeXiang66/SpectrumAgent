@@ -64,7 +64,7 @@ export function datasetClient(chooseDirectories: DatasetTransport['chooseDirecto
 }
 
 async function chooseDataPaths(directory: boolean) {
-  const result = await open({ directory, multiple: true, filters: [{ name: '光谱图像', extensions: ['hdr', 'img', 'raw', 'bin', 'json', 'txt'] }] });
+  const result = await open({ directory, multiple: true, filters: [{ name: '光谱图像', extensions: ['hdr', 'img', 'spe', 'raw', 'bin', 'dat', 'bil', 'bsq', 'bip', 'json', 'txt'] }] });
   return result === null ? null : Array.isArray(result) ? result : [result];
 }
 

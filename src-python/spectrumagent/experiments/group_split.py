@@ -12,6 +12,7 @@ import numpy as np
 
 from backend.database import connect_database
 from spectrumagent.data.readers import open_envi
+from spectrumagent.data.readers.header import is_data_companion
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS, sha256
 from .exclusions import ExclusionRules, read_exclusions
@@ -298,7 +299,7 @@ def load_saved_plan(path, digest, *, verify_test=True, metadata=None):
             continue
         hdr, img, roi = (Path(row[key]) for key in ('hdr', 'img', 'annotation'))
         if (any(not file.is_absolute() for file in (hdr, img, roi)) or
-                hdr.resolve() in images or roi.resolve() in annotations or img.resolve() != hdr.with_suffix('.img').resolve()):
+                hdr.resolve() in images or roi.resolve() in annotations or not is_data_companion(hdr, img)):
             raise ValueError('划分清单含重复或不合法的图像、标注来源')
         images.add(hdr.resolve())
         annotations.add(roi.resolve())

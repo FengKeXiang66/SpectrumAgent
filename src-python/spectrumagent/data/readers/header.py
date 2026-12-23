@@ -1,5 +1,6 @@
 """One ENVI vocabulary, normalizer, classic brace parser and exact size gate."""
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
 import re
@@ -13,7 +14,8 @@ log = structlog.get_logger("datasets.header")
 CODES = {1: "u1", 2: "i2", 3: "i4", 4: "f4", 5: "f8", 6: "c8", 9: "c16", 12: "u2", 13: "u4", 14: "i8", 15: "u8"}
 ALIASES = {"datatype": "data_type", "byteorder": "byte_order", "headeroffset": "header_offset", "wavelength": "wavelengths", "wavelengths": "wavelengths", "reflectancescalefactor": "scale_factor", "scalefactor": "scale_factor", "datafile": "data_file"}
 KNOWN = {"samples", "lines", "bands", "data_type", "interleave", "byte_order", "header_offset", "wavelengths", "fwhm", "scale_factor", "data_file"}
-EXTENSIONS = (".bin", ".raw", ".dat", ".img", ".bsq", ".bil", ".bip", "")
+EXTENSIONS = (".bin", ".raw", ".dat", ".img", ".spe", ".bsq", ".bil", ".bip", "")
+DATA_EXTENSIONS = tuple(ext for ext in EXTENSIONS if ext)
 
 
 def key_name(key):
@@ -41,7 +43,19 @@ def read_text(path):
         raise DataError("HEADER_INVALID", "头文件不可读或文本编码不受支持", path=str(path)) from exc
 
 
-def classic(text: str, *, magic=True) -> dict:
+def _vendor_brace_value(value: str):
+    def nonfinite(_token):
+        raise ValueError("nonfinite JSON constant")
+    try:
+        parsed = json.loads(value, parse_constant=nonfinite)
+        if isinstance(parsed, (dict, list)):
+            return parsed
+    except (ValueError, TypeError):
+        pass
+    return value
+
+
+def classic(text: str, *, magic=True, allow_colon=False) -> dict:
     lines = text.splitlines()
     if magic:
         if not lines or lines.pop(0).strip().upper() != "ENVI":
@@ -57,17 +71,38 @@ def classic(text: str, *, magic=True) -> dict:
         # per line and join only when the complete field has been received.
         pending.append(line)
         depth += line.count("{") - line.count("}")
+        if depth < 0:
+            raise DataError("HEADER_INVALID", "头字段必须为key=value，花括号必须配对")
         if depth > 0:
             continue
         field = "\n".join(pending)
         pending.clear()
-        if "=" not in field or depth != 0:
+        head = field.split("{", 1)[0]
+        has_eq = "=" in head
+        has_colon = ":" in head
+        use_colon = False
+        if has_eq and (not allow_colon or not has_colon or head.index("=") < head.index(":")):
+            name, _, value = field.partition("=")
+        elif has_colon and allow_colon:
+            name, _, value = field.partition(":")
+            use_colon = True
+        elif has_colon:
+            raise DataError("ENVI_NOT_STANDARD", "头字段包含冒号分隔的厂商元数据，需兼容解析")
+        else:
             raise DataError("HEADER_INVALID", "头字段必须为key=value，花括号必须配对")
-        name, _, value = field.partition("=")
         name, value = name.strip(), value.strip()
         if not name or not value or name in result:
             raise DataError("HEADER_INVALID", "空字段或重复头字段")
-        result[name] = [v.strip() for v in value[1:-1].split(",")] if value.startswith("{") and value.endswith("}") else value.strip('"')
+        if value.startswith("{") and value.endswith("}"):
+            if use_colon:
+                result[name] = _vendor_brace_value(value)
+            else:
+                inner = value[1:-1].strip()
+                if inner.endswith(","):
+                    inner = inner[:-1].strip()
+                result[name] = [v.strip() for v in inner.split(",")] if inner else [""]
+        else:
+            result[name] = value.strip('"')
     if pending:
         raise DataError("HEADER_INVALID", "跨行花括号未闭合")
     return result
@@ -173,9 +208,38 @@ def resolve_data(header_path: Path, header: Header, explicit=None) -> Path:
     else:
         stem = header_path.with_suffix("")
         candidate = next((Path(str(stem) + ext) for ext in EXTENSIONS if Path(str(stem) + ext).is_file()), None)
+        if candidate is None and header_path.parent.is_dir():
+            siblings = {entry.name.casefold(): entry for entry in header_path.parent.iterdir() if entry.is_file()}
+            candidate = next((siblings[(stem.name + ext).casefold()] for ext in EXTENSIONS if (stem.name + ext).casefold() in siblings), None)
     if candidate is None or not candidate.is_file():
         raise DataError("FILE_NOT_FOUND", "无法关联数据文件", path=str(candidate or header_path))
     return candidate.resolve()
+
+
+def find_header(path: Path) -> Path | None:
+    """Find the accompanying .hdr file for a raster data file (.spe, .img, etc.)."""
+    for candidate in (path.with_suffix(".hdr"), Path(str(path) + ".hdr")):
+        if candidate.is_file():
+            return candidate.resolve()
+    parent = path.parent
+    if parent.is_dir():
+        targets = (path.with_suffix(".hdr").name.casefold(), (path.name + ".hdr").casefold())
+        siblings = {entry.name.casefold(): entry for entry in parent.iterdir() if entry.is_file()}
+        for target in targets:
+            if target in siblings:
+                return siblings[target].resolve()
+    return None
+
+
+def is_data_companion(header_path: Path, data_path: Path) -> bool:
+    """Return True when data_path is a same-directory ENVI binary companion of header_path."""
+    hdr = Path(header_path).resolve()
+    data = Path(data_path).resolve()
+    if data.parent != hdr.parent or data == hdr:
+        return False
+    stem = hdr.with_suffix("")
+    allowed_names = {(stem.name + ext).casefold() for ext in EXTENSIONS}
+    return data.name.casefold() in allowed_names
 
 
 def validate_size(path: Path, header: Header):

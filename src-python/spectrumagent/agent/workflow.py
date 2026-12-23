@@ -205,7 +205,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     def parameter_reply(error):
         # End this request immediately. A later user correction is a new request;
         # no model retry can repeat an invalid call or run dependent writes.
-        answer = parameter_answer(error) + '。此前完成项已保留。'
+        if error.payload.detail == '续改请引用当前候选。':
+            answer = '未能关联当前预检卡。请重新预检，或先放弃旧预览。训练草稿未因此修改。'
+        else:
+            answer = parameter_answer(error) + '。此前完成项已保留。'
         if observing:
             route_trace.observation('finished', reason='arguments', conclusion='needs_input')
         store.save_answer(row['id'], answer)
@@ -579,7 +582,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 correction = None
                 require_agent_access(call.name for call in reply.tool_calls)
                 selected = {c.name for c in reply.tool_calls}
-                if not observing and any(observations.is_read(c.name, c.arguments_json) for c in reply.tool_calls):
+                # A model-initiated summary can inform the next step. Explicit inquiries
+                # still use the terminal receipt and cannot acquire write access.
+                summary_only = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == observations.SUMMARY
+                if not observing and not (summary_only and not continuation and not write_attempted) and any(
+                        observations.is_read(c.name, c.arguments_json) for c in reply.tool_calls):
                     if continuation or not context_pending or write_attempted:
                         observations.deny('prior_operation')
                     observing = True
@@ -751,7 +758,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
                     # Never retry a typed preview with different user-supplied values.
                     if (observing and not observations.can_correct(inquiry, rejected)
-                            or IMAGE_PREVIEW in names or single and single.context.parameter_read_only and
+                            or IMAGE_PREVIEW in names and not (
+                                len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。')
+                            or single and single.context.parameter_read_only and
                             (len(names) > 1 or any(item.get('rule') in {
                                 'literal_error', 'string_pattern_mismatch', 'constraint'
                             } for item in retryable_parameter.payload.context.get('fields', [])))):

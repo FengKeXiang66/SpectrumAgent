@@ -43,7 +43,7 @@ def safe_name(value):
     """A display label may contain a relative filename; never expose directories."""
     value = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
     value = re.sub(r"[\x00-\x1f\x7f:]", " ", value).strip()
-    value = re.sub(r"\.(?:hdr|img|mat)\b", "", value, flags=re.I)
+    value = re.sub(r"\.(?:hdr|img|spe|mat)\b", "", value, flags=re.I)
     return value[:160] or "未命名数据集"
 
 
@@ -98,9 +98,9 @@ def candidates(root: Path):
         if root.suffix.lower() in (".hdr", ".json", ".txt"):
             return [root]
         for ext in (".hdr", ".json", ".txt"):
-            sibling = root.with_suffix(ext)
-            if sibling.is_file():
-                return [sibling]
+            for sibling in (root.with_suffix(ext), Path(str(root) + ext)):
+                if sibling.is_file():
+                    return [sibling]
         raise DataError("FILE_NOT_FOUND", "数据文件没有伴随头", path=str(root))
     if not root.is_dir():
         raise DataError("FILE_NOT_FOUND", "文件或目录不存在", path=str(root))

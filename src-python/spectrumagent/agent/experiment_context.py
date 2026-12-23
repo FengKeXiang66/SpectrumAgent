@@ -318,7 +318,7 @@ class ExperimentContext:
         # A reference's purpose is not an image split. Preserve explicit split and parameter gates.
         self.image_read_only |= self.parameter_read_only or image_read_only(
             self.raw.replace('独立测试', '') if self.observation and '区域' in self.raw else self.raw,
-            workspace=workspace, pending=pending)
+            workspace=workspace, pending=pending, study=bool(facts.preview))
         if self.image_read_only:
             self.kits.add('experiment')
             self.groups.add('workspace')
@@ -336,7 +336,8 @@ class ExperimentContext:
                 select('workspace', 'workspace')
             if train.input_kind == 'csv':
                 select('inputs', 'csv_draft')
-        if facts.preview or facts.latest_study and facts.latest_study.status in ('queued', 'running'):
+        if facts.preview or facts.latest_study and (train and train.active or
+                                                  facts.latest_study.status in ('queued', 'running')):
             select('study', 'study')
         if facts.sampling == 'review' or facts.pairing_pending or facts.split_pending:
             select('sampling', 'sampling' if facts.sampling == 'review' else 'external')

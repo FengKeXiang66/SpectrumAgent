@@ -28,6 +28,7 @@ from spectrumagent import projects
 from spectrumagent.annotation.labels import LABEL_COLORS
 from spectrumagent.annotation.palette import model_colors
 from spectrumagent.data.readers import open_envi
+from spectrumagent.data.readers.header import DATA_EXTENSIONS, find_header
 from spectrumagent.storage import guard as storage
 from . import inference_report
 from .admission import InferenceClaim
@@ -336,6 +337,11 @@ def file_entries(spec, check=None):
                 if entry.is_file():
                     found.append(entry)
             files.extend((entry,path) for entry in sorted(found))
+        elif spec.kind == 'envi' and path.suffix.lower() in DATA_EXTENSIONS:
+            header = find_header(path)
+            if header is None:
+                raise DataError('INFERENCE_INPUT_INVALID', '高光谱数据文件缺少同目录伴随 .hdr 头文件')
+            files.append((header, None))
         else:
             files.append((path, None))
     resolved = [path.resolve() for path,_ in files]

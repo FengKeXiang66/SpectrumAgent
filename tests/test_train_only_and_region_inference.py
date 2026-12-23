@@ -118,6 +118,75 @@ def _run_official_envi_inference(dialogue, owner, model_id, header, *, region=No
     return view, review_turn
 
 
+def test_parallel_study_and_workspace_preview_routing():
+    from spectrumagent.agent.experiment_arguments import image_read_only
+    pending = dict(combined=True, plan_ref='P123456789abc')
+    for text in ('怎么回事', '重试', '不要测试集，仅训练，验证集就足够'):
+        assert not image_read_only(text, workspace=True, pending=pending)
+    for text in ('SG窗口改为5、7、9，归一化去掉无，模型加上SVM线性核', '按区域平均取谱'):
+        assert not image_read_only(text, workspace=True, pending=pending, study=True)
+        assert image_read_only(text, workspace=True, pending=pending)
+    assert image_read_only('先预览SG和模型组合', workspace=True, pending=pending, study=True)
+
+
+def test_study_sampling_override_and_reuse(application, tmp_path):
+    from spectrumagent.experiments.service import write_json
+    owner, _, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=False)
+    application.state.agent_sessions.activate(owner)
+    before = dialogue._read(owner)
+    manager = dialogue.study
+    manager.prepare_structured(owner, str(uuid4()), dict(folds=2, profiles=['raw'],
+        normalizations=['l2'], components_min=1, components_max=1))
+    for mode, size in [('block_5x5', 5), ('block_3x3', 3), ('inherit', 1)]:
+        manager.prepare_structured(owner, str(uuid4()), dict(edit=True, sampling=mode))
+        with connect_database(dialogue.database) as db:
+            train = manager._active_preview(owner, db)['config']['train']
+        assert train['neighborhood'] == size and train['non_overlapping'] == (size > 1)
+    events = chat(application, owner, '按标注区域平均取一条谱',
+                  tool('experiments.study_prepare', dict(edit=True, sampling='region_mean')))
+    assert any(k == 'step' and p['tool'] == 'experiments.study_preview' for k,p in events), events
+    assert dialogue._read(owner) == before
+    chat(application, owner, '确认探索性寻优')
+    study_id = manager.latest(owner)['study_id']
+    state = until_study(manager, owner, study_id)
+    assert state['status'] == 'succeeded', state
+    assert dialogue._read(owner)['document'] == before['document']
+    manager.adopt(owner, study_id, None)
+    assert dialogue._read(owner)['document']['train']['region_method'] == 'region_mean'
+    # Simulate a terminal cancelled task with an intact, integrity-checked plan.
+    folder = manager.folder(study_id)
+    write_json(folder / 'status.json', dict(manager.status(owner, study_id), status='cancelled'))
+    events = chat(application, owner, '沿用上次取消的候选配置重新寻优',
+                  tool('experiments.session_summary', {}),
+                  tool('experiments.study_prepare', dict(reuse_study_id=study_id)))
+    with connect_database(dialogue.database) as db:
+        draft = manager._active_preview(owner, db)
+    assert draft and draft['id'] != study_id, events
+    assert draft['spec']['sampling'] == 'region_mean' and draft['options']['folds'] == 2
+    assert manager.status(owner, study_id)['status'] == 'cancelled'
+    (folder / 'plan.json').write_bytes(b'{}')
+    with pytest.raises(DataError, match='核验'):
+        manager.prepare_structured(owner, str(uuid4()), dict(reuse_study_id=study_id))
+
+
+def test_train_only_parameter_preview(application, tmp_path):
+    from spectrumagent.experiments import image_preview
+    owner, _, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=False)
+    application.state.agent_sessions.activate(owner)
+    changes = dict(extraction=dict(region_method='region_mean', neighborhood=None, sampling_stride=None))
+    assert not image_preview.preview(dialogue, owner, mode='keep', changes=changes)['can_apply']
+    dialogue.update(owner, DraftUpdate(expected_revision=dialogue._read(owner)['revision'], test_usage='none'))
+    events = chat(application, owner, '预检区域取谱',
+                  tool('experiments.workspace_split_preview', dict(mode='keep', changes=changes)))
+    with connect_database(dialogue.database) as db:
+        card = image_preview.latest(db, owner)
+    assert card.get('can_apply'), (card.get('issue'), events)
+    image_preview.apply(dialogue, owner, card['split_preview_id'])
+    doc = dialogue._read(owner)['document']
+    assert doc['test_usage'] == 'none' and not doc.get('test')
+    assert doc['train']['region_method'] == 'region_mean' and doc['train']['neighborhood'] == 1
+
+
 def test_single_image_train_only_study_finalize_and_subregion_inference(application, tmp_path):
     owner, header, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=False)
     application.state.agent_sessions.activate(owner)
@@ -317,6 +386,22 @@ def test_single_image_spatial_split_model_holdout_inference_and_boundary_isolati
     list(machine_for(application, owner, model).message(content='按原图右半边留出'))
     card = spatial_split.latest(dialogue, owner, dialogue._read(owner)['revision'])
     action(client, owner, 'spatial_apply', preview_id=card['spatial_id'])
+
+    # Study overrides operate on the existing training regions, never on the holdout.
+    original = dialogue._read(owner)
+    dialogue.study.prepare_structured(owner, str(uuid4()), dict(
+        folds=2, profiles=['raw'], components_min=1, components_max=1,
+        sampling='region_median' if drop_test_eval else 'eroded_mean'))
+    with connect_database(dialogue.database) as db:
+        draft = dialogue.study._active_preview(owner, db)
+    assert draft['grouping'] == 'region' and 'test' not in draft['config']
+    assert draft['config']['train']['evaluation_unit'] == 'region'
+    from spectrumagent.experiments.schema import RegionSplit
+    assert [m['region_split'] for m in draft['config']['train']['members']] == [
+        RegionSplit.model_validate(m['region_split']).model_dump(mode='json')
+        for m in original['document']['train']['members']]
+    assert dialogue._read(owner)['document'] == original['document']
+    dialogue.study.cancel_preview(owner)
 
     # Use 3x3 neighborhood to verify strict sub-window boundary isolation (no cross-border reads).
     rev = dialogue._read(owner)['revision']

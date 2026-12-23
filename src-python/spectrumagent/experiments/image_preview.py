@@ -187,7 +187,7 @@ def _calculate(dialogue, record, request, token, files):
         candidate = deepcopy(doc)
         details['requested'] = details['current']['test']
         used = evidence.history_for_goal(database, doc, goal)
-        if not details['requested']:
+        if not details['requested'] and doc.get('test_usage') != 'none':
             issue = '尚未划分测试集，请先指定测试图片或按组划分。'
     elif mode in ('audit', 'mapping') or issue:
         _, details, _ = image_plan(doc, [])
@@ -395,7 +395,7 @@ def apply(dialogue, owner, preview_id, check=None):
     if request['mode'] == 'mapping':
         return dict(revision=saved['revision'], draft_changed=True, study_preview_invalidated=bool(identity[-1]),
                     draft_notice='已确认实物与批次映射，未移动图片。' + report['summary'])
-    refs = {m['roi_ref'] for m in saved['document']['test']['members']}
+    refs = {m['roi_ref'] for m in (saved['document'].get('test') or {}).get('members', [])}
     numbers = [r['number'] for r in saved['document']['workspace_selection'] if r['roi_ref'] in refs]
     if 'params' in request:
         notice = ('已一次更新训练草稿，保留原划分。' if request['mode'] == 'keep' else

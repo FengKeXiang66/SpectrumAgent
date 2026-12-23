@@ -16,7 +16,7 @@ test('extensions format an empty draft while nonempty text only gets quoted path
   const csv = 'D:\\中文 目录\\光谱.CSV', csv2 = 'D:\\B.csv';
   const npz = 'D:\\A.NpZ', npz2 = 'D:\\B.npz';
   const mat = 'D:\\样品.MAT';
-  const hdr = 'D:\\A.HDR', dir = 'D:\\项目.v2\\批次 1', json = 'D:\\A.json';
+  const hdr = 'D:\\A.HDR', spe = 'D:\\黄芪.SPE', dir = 'D:\\项目.v2\\批次 1', json = 'D:\\A.json';
   for (const [input, paths, output] of [
     ['', [csv], '导入并检查 CSV "' + csv + '"'],
     ['  ', [csv, csv2], '导入并检查 CSV "' + csv + '" "' + csv2 + '"'],
@@ -25,6 +25,7 @@ test('extensions format an empty draft while nonempty text only gets quoted path
     ['', [mat], '检查光谱文件 "' + mat + '"'],
     ['', [npz, mat], '检查光谱文件 "' + npz + '" "' + mat + '"'],
     ['', [hdr], '导入路径 "' + hdr + '" 下的数据'],
+    ['', [spe], '导入路径 "' + spe + '" 下的数据'],
     ['', [dir], '导入路径 "' + dir + '" 下的数据'],
     ['', [json], '"' + json + '"'],
     ['', [csv, npz], '"' + csv + '" "' + npz + '"'],
@@ -67,8 +68,8 @@ test('multiple attachment sources share limits, deletion and quoted display',()=
   const remaining=more.attachments.filter(a=>a.kind!=='csv');
   assert.equal(remaining.length,19);
   assert.match(composeOutgoingMessage('',remaining),/^检查光谱文件 /);
-  const items=mergeAttachments([],['D:/A.hdr','\\\\server\\share\\数据.npz','D:/dir','D:/a.json']).attachments;
-  assert.deepEqual(items.map(i=>i.kind),['envi','npz','dir','file']);
+  const items=mergeAttachments([],['D:/A.hdr','D:/B.spe','\\\\server\\share\\数据.npz','D:/dir','D:/a.json']).attachments;
+  assert.deepEqual(items.map(i=>i.kind),['envi','envi','npz','dir','file']);
   assert.deepEqual(extractDisplayAttachments(composeOutgoingMessage('使用 "PE"',items)),{text:'使用 "PE"',attachments:items});
   assert.equal(composeOutgoingMessage('',mergeAttachments([],['D:/v.2'],true).attachments),'导入路径 "D:/v.2" 下的数据');
 });

@@ -45,7 +45,7 @@ def route(dialogue, owner, content):
             return 'inspect' if check_requested else 'collect'
     loose_directories = ('标注' in text and ('训练' in text or '测试' in text)
                          and re.search(r'对应标注|原图目录|ENVI.{0,4}目录',text,re.I))
-    individual_files = any(Path(match['quoted'] or match['bare']).suffix.lower() in ('.hdr','.img','.npz')
+    individual_files = any(Path(match['quoted'] or match['bare']).suffix.lower() in ('.hdr','.img','.spe','.npz')
                            for match in PATHS.finditer(content))
     natural = not individual_files and (loose_directories or pairing.external_annotations(text))
     if natural and (has_paths or not pairing.requested(content, PATHS)):

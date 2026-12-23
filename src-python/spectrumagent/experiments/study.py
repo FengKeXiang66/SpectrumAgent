@@ -59,6 +59,28 @@ def check_extraction_request(text):
                          '修改后可发“调整寻优，折数 2”或重新发起寻优。')
 
 
+def study_input(record, sampling):
+    """Apply a single extraction policy to a private copy, also used when adopting."""
+    if not sampling or sampling == 'inherit':
+        return record
+    from .conversation import apply_draft_patch
+    doc = record['document']
+    if (doc.get('train') or {}).get('kind') != 'roi_images':
+        raise ValueError('仅原图与标注区域支持重新取谱，光谱表和矩阵只能沿用输入。')
+    if any(m.get('centers_ref') for side in ('train', 'test')
+           for m in (doc.get(side) or {}).get('members', [])):
+        raise ValueError('已指定中心清单，不能覆盖取谱方式。')
+    size = {'pixel': 1, 'block_3x3': 3, 'block_5x5': 5}.get(sampling)
+    shared = dict(kind='roi_images', region_method=None if size else sampling,
+                  neighborhood=size or 1, non_overlapping=bool(size and size > 1), sampling_stride=1)
+    patch = {side: shared.copy() for side in ('train', 'test') if doc.get(side)}
+    if not size:
+        patch['train'].update(max_per_class=None, sampling_seed=None)
+    updated = apply_draft_patch(doc, patch, [], strict=True)
+    updated.pop('study_selection', None)
+    return dict(record, document=updated)
+
+
 def sampling_text(spec):
     if getattr(spec, 'csv_group_kind', None):
         return '沿用项目 CSV 光谱（已冻结快照）'
@@ -895,7 +917,25 @@ class StudyService:
                     or expected_revision is not None and (not original or original['revision'] != expected_revision)):
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿或寻优预览已变化，请核对原卡。')
         changing = spec.edit
-        patch = spec.model_dump(mode='json', exclude={'edit', 'advice'}, exclude_none=True)
+        patch = spec.model_dump(mode='json', exclude={'edit', 'advice', 'reuse_study_id'}, exclude_none=True)
+        if spec.reuse_study_id:
+            if changing or spec.archive_id:
+                raise ValueError('复用历史寻优请单独指定任务，不同时编辑预览或切换归档。')
+            source = spec.reuse_study_id
+            state = self.status(owner, source)
+            path = self.folder(source) / 'plan.json'
+            if (state['status'] not in TERMINAL or not state.get('plan_sha256')
+                    or not path.is_file() or sha256(path) != state['plan_sha256']):
+                raise DataError('STUDY_RESULT_CHANGED', '该任务未结束或原寻优方案无法核验。')
+            saved = read_json(path)
+            if saved['id'] != source:
+                raise DataError('STUDY_RESULT_CHANGED', '寻优任务编号与原方案不一致。')
+            inherited_spec = StudySpec.model_validate(self._draft_spec(saved)).model_dump(
+                exclude_none=True, exclude={'edit', 'archive_id', 'advice', 'reuse_study_id'})
+            inherited_spec.setdefault('folds', saved['options']['folds'])
+            inherited_spec.setdefault('model_kinds', saved['options']['model_kinds'])
+            inherited_spec.setdefault('evaluation_target', saved['options']['evaluation_target'])
+            patch = {**inherited_spec, **patch}
         archive_id = patch.get('archive_id')
         if changing:
             if not previous:
@@ -917,7 +957,8 @@ class StudyService:
         else:
             record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
         rows = []
-        config = self.dialogue._config(record, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
+        sampled = study_input(record, patch.get('sampling'))
+        config = self.dialogue._config(sampled, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
         explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
                            'rf_n_estimators', 'rf_max_depths', 'cnn_epochs', 'cnn_learning_rates'}
         model = record['document'].get('model') or {}
@@ -975,6 +1016,9 @@ class StudyService:
             settings = structured_options(patch, config.wavelengths_nm, record['document'].get('preprocessing', []),
                                config.study_selection.evaluation_target if config.study_selection else 'pixel',
                                current_model=model)
+            if spec.reuse_study_id and spec.model_fields_set <= {'reuse_study_id', 'edit', 'advice', 'sampling'}:
+                if settings != saved['options']:
+                    raise ValueError('当前输入或模型默认值会改变原候选配置，请核对后另建寻优。')
             grouping = group_kind(config, settings)
             support = study_group_support(config, rows, grouping)
             if settings['evaluation_target']=='pixel' and 'folds' not in patch and support and min(support.values()) == 2:
@@ -988,6 +1032,7 @@ class StudyService:
                 notes.append('缺少完整实物编号，按原图探索性分组，同图不跨折，实物独立性未知。')
             raise ValueError('\n'.join([str(error),*notes])) from error
         if (changing and previous['revision']==record['revision'] and previous['options']==settings
+                and self._draft_spec(previous).get('sampling', 'inherit') == patch.get('sampling', 'inherit')
                 and previous['grouping']==grouping and previous['config'].get('sample_evaluation')==(
                     config.sample_evaluation.model_dump(mode='json') if config.sample_evaluation else None)):
             raise ValueError('没有识别到有效变化，未重发寻优方案。可用“调整寻优”或“修改寻优”，'
@@ -1048,6 +1093,10 @@ class StudyService:
                 priority += '、1D-CNN'
             notice += f' 跨模型同分按 {priority} 顺序；各模型内部按参数复杂度升序。'
         sampling = sampling_text(config.train)
+        if sampled is not record:
+            sampling += '（本次寻优单独设置，采纳后同步到训练方案）'
+        if spec.reuse_study_id:
+            sampling += f' · 复用寻优 {spec.reuse_study_id[:8]} 的候选配置，按当前训练数据重新预览'
         axis_notice = hint+'\n' if hint else ''
         models = model_candidates(config, settings)
         if not config.classes:
@@ -1357,6 +1406,7 @@ class StudyService:
                 raise DataError('STUDY_SOURCE_CHANGED', '工作台映射、划分或取谱设置已变化，请重新寻优。')
         from .evaluation_definition import normalize_config
         from .schema import SampleDefinition
+        snapshot = study_input(snapshot, plan.get('spec', {}).get('sampling'))
         current_config=self.dialogue._config(snapshot,training_only=True,normalize_evaluation=False)
         if plan['config'].get('sample_evaluation'):
             current_config=current_config.model_copy(update={'sample_evaluation':SampleDefinition.model_validate(plan['config']['sample_evaluation'])})

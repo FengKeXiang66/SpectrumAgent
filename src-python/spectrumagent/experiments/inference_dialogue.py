@@ -287,8 +287,17 @@ class InferenceDialogue:
             raise ValueError('unavailable source')
         from .mat_io import archive_files, inspect_archive
 
+        from spectrumagent.data.readers.header import DATA_EXTENSIONS, find_header
         archives = archive_files(path)
-        headers = sorted(path.rglob('*.hdr')) if path.is_dir() else ([path] if path.suffix.lower()=='.hdr' else [])
+        if path.is_dir():
+            headers = sorted(path.rglob('*.hdr'))
+        elif path.suffix.lower() == '.hdr':
+            headers = [path]
+        elif path.suffix.lower() in DATA_EXTENSIONS:
+            found_hdr = find_header(path)
+            headers = [found_hdr] if found_hdr else []
+        else:
+            headers = []
         result = {'source_ref':ref, 'npz_files':sum(file.suffix.lower()=='.npz' for file in archives),
                   'mat_files':sum(file.suffix.lower()=='.mat' for file in archives),'envi_files':len(headers)}
         csvs = sorted(path.rglob('*.csv')) if path.is_dir() else ([path] if path.suffix.lower()=='.csv' else [])

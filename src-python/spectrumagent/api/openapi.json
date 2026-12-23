@@ -13980,6 +13980,40 @@
           "experiments.study_prepare": {
             "additionalProperties": false,
             "properties": {
+              "reuse_study_id": {
+                "anyOf": [
+                  {
+                    "description": "复用本会话已结束任务的寻优配置，以当前训练数据重新预览，不续跑旧任务。",
+                    "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Reuse Study Id"
+              },
+              "sampling": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "inherit",
+                      "pixel",
+                      "block_3x3",
+                      "block_5x5",
+                      "region_mean",
+                      "region_median",
+                      "eroded_mean"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "本次寻优单独取谱，inherit 恢复继承。采纳候选后同步训练与测试。",
+                "title": "Sampling"
+              },
               "task_type": {
                 "anyOf": [
                   {

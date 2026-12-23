@@ -297,7 +297,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     const ticket = session.currentEpoch();
     try{
       const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ / MAT）':'选择数据文件',directory,multiple:false,
-        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','csv','npz','mat']}]}:{})});
+        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','spe','csv','npz','mat']}]}:{})});
       if (!session.isCurrentEpoch(ticket)) return;
       if(typeof selected==='string')attach([selected],directory);
     }catch{if (session.isCurrentEpoch(ticket)) setPickerError('无法打开文件选择器，请重试。');}

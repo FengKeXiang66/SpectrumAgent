@@ -108,6 +108,8 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
         if strict and spec.get('non_overlapping') and neighborhood == 1:
             raise DataError('EXPERIMENT_SAMPLING_INVALID', '无重叠邻域要求 neighborhood 为大于 1 的奇数。')
         if spec.get('region_method'):
+            if spec.get('sampling_stride') is None:
+                spec['sampling_stride'] = 1
             if (neighborhood not in (None, 1) or spec.get('sampling_stride', 1) != 1 or spec.get('max_per_class')
                     or spec.get('non_overlapping') or spec.get('evaluation_unit') == 'center_pixel'):
                 raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。')
