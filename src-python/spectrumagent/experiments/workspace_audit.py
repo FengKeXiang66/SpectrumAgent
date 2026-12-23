@@ -118,8 +118,9 @@ def audit(document, *, exposed=()):
         advice.append('补录图片或各有效标注区域的实物编号。')
     if goal == 'batch' and no_batch:
         reasons.append('缺少完整采集批次编号，请先补齐。')
+    no_test = not test and document.get('test_usage') == 'none'
     if not test:
-        reasons.append('尚未留出测试集。')
+        reasons.append('未设留出测试集（仅训练拟合定型，无留出泛化评价）。' if no_test else '尚未留出测试集。')
     if missing['train']:
         reasons.append('训练缺类，请把对应类别留在训练侧。')
     if test and missing['test']:
@@ -128,7 +129,7 @@ def audit(document, *, exposed=()):
     reused = sorted(n for group in groups if used.intersection(group) for n in group if n in test)
     if reused:
         reasons.append('留出组已用于体检、训练、寻优或测试评价，仅可作开发验证。请另留未使用的测试组。')
-    blocked = bool(missing['train'] or (not shared and (crossed or (goal == 'batch' and no_batch))))
+    blocked = bool(missing['train'] or (not shared and not no_test and (crossed or (goal == 'batch' and no_batch))))
     legacy = any(not r.get('annotation_version') or not r.get('source_hash') for r in rows)
     if legacy:
         reasons.append('旧清单缺少来源或标注版本，请从已保存标注重新建立方案后确认映射。')
@@ -147,7 +148,10 @@ def audit(document, *, exposed=()):
 def refresh(document, *, exposed=()):
     result = audit(document, exposed=exposed)
     document['workspace_audit'] = result
-    document['test_usage'] = 'independent_test' if result['eligible'] and not document.get('development_only') else 'development_regression'
+    if document.get('test_usage') == 'none' and not document.get('test'):
+        document['test_usage'] = 'none'
+    else:
+        document['test_usage'] = 'independent_test' if result['eligible'] and not document.get('development_only') else 'development_regression'
     return result
 
 

@@ -25,7 +25,7 @@ INFERENCE_PROMPT = """推理只用归档模型完整 UUID，按用户指定或�
 
 INFERENCE_EDIT = """用 experiments.inference_update 增量保存已知项，expected_revision 用最新 revision。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。仅新数据或明确新建才 reset=true，重置输入和任务，默认保留模型，换模型传真实 model_id。提交须用户独立确认推理。
 NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
-ENVI 用 HDR 或目录，无需 ROI。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
+ENVI 用 HDR 或目录，无需 ROI。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。子区域推理传 region：继承模型空间分界线测试侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
 
 RESULTS_PROMPT = """用 experiments.explain_result 核对事实。topic=result 解释成绩、过拟合或训练测试差异，不必先打开报告。可省略当前 experiment_id，不能用 experiment_task_id 替代。按指标原名和数值回答，Macro-F1 不等于准确率，分类混淆行是真值，counts 按 labels 顺序。回归比较 R²、RMSE、MAE、Bias、RPD，残差为预测减实测，正 Bias 表示平均高估。分数不能单独证明原因。
 topic=coefficients 查 PLS 系数/VIP、随机森林重要性或线性 SVM 权重，RBF SVR 与 1D-CNN 无直接线性波段权重。topic=inference 追溯上次推理时省略 experiment_id，依该次 model_id、training_method 和核实候选解释，勿用最新实验或草稿替代。效果看覆盖率、类别分布和排除原因，无真值不报准确率，不用训练分数替代。"""
@@ -165,7 +165,7 @@ def rules(request, context, facts):
     if names & {'experiments.draft_update', 'experiments.study_prepare', 'experiments.inference_update'}:
         add('edit', '每次最多一个草稿写操作且放最后。同轮改方案并提问时在 advice 简答，写入会直接返回卡片。建议与确认值分开。')
     if groups & {'draft', 'workspace', 'study', 'inputs'}:
-        add('isolation', 'test_usage 要区分 independent_test 和 development_regression。参与选参或已使用的数据不能冒充新独立测试。')
+        add('isolation', 'test_usage 要区分 independent_test 和 development_regression；仅当用户明确不设测试集、只训练拟合导出模型时才设 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
     if 'inputs' in groups:
         _inputs(request, context)
     if 'workspace' in groups:

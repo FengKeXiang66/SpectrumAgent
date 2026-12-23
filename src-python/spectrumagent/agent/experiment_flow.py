@@ -23,9 +23,11 @@ def archive_summary(result):
     if result['status'] != 'succeeded':
         label = {'interrupted': '已中断', 'cancelled': '已取消', 'failed': '失败', 'running': '执行中'}.get(result['status'], '未完成')
         return '实验 ' + result['experiment_id'] + '：' + label + '。已完成产物保留，不自动续训或宣称完整结果。'
-    score = result['metrics']['test']
+    has_test = 'test' in result['metrics']
+    score = result['metrics']['test'] if has_test else result['metrics']['train']
     unit = {'region':'标注区域','center_pixel': '中心像元', 'spectrum': '光谱样本'}.get(score['evaluation_unit'], '观测')
-    purpose = {'independent_test': '独立测试', 'development_regression': '开发复现核验'}.get(score['purpose'], '测试')
+    purpose = ({'independent_test': '独立测试', 'development_regression': '开发复现核验'}.get(score['purpose'], '测试')
+               if has_test else '训练集拟合（无留出测试集）')
     lines = [f"实验 {result['experiment_id'][:8]} 已持久归档。{training_method(result['config'])}"]
     if 'rmse' in score:
         values = '，'.join(f'{label} {number(score[key])}' for key, label in
@@ -45,7 +47,9 @@ def archive_summary(result):
     checks = result.get('split_checks') or {}
     if saved := result['config'].get('workspace_evidence'):
         lines.append(saved['audit']['summary'])
-    if score['purpose'] == 'development_regression':
+    if not has_test:
+        lines.append('本次仅训练拟合定型，无留出测试集成绩；归档模型可直接用于推理。')
+    elif score['purpose'] == 'development_regression':
         lines.append('本次仅用于开发复现，不能据此评估独立泛化能力。')
     elif checks.get('physical_sample_independence', 'unknown') == 'unknown':
         lines.append('实物独立性未知。')
@@ -55,14 +59,17 @@ def archive_summary(result):
 
 
 def regression_answer(result):
-    lines = ['训练与测试已完成。实验编号：' + result['experiment_id']]
+    has_test = 'test' in result['metrics']
+    lines = [('训练与测试已完成。' if has_test else '仅训练拟合已完成（无留出测试集）。') + '实验编号：' + result['experiment_id']]
     for role, name in (('train', '训练集拟合'), ('test', '测试集')):
+        if role not in result['metrics']:
+            continue
         metrics = result['metrics'][role]
         lines.append(name+' · '+ '，'.join(k+' '+number(metrics[k]) for k in ('r2','rmse','mae','bias','rpd')))
-    test = result['metrics']['test']
+    score = result['metrics']['test'] if has_test else result['metrics']['train']
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
-    lines.append('评价单位：' + test['evaluation_unit'] + '；测试用途：' + test['purpose'] + '。')
-    if test['purpose'] == 'development_regression':
+    lines.append('评价单位：' + score['evaluation_unit'] + '；测试用途：' + (score['purpose'] if has_test else 'none（无留出测试集）') + '。')
+    if has_test and score['purpose'] == 'development_regression':
         lines.append('本次测试用于既有数据的开发复现核验，不能当作新的独立泛化成绩。')
     lines.append('已保存回归模型、散点图、残差图、整体均值曲线和 HTML 报告。')
     lines.append('实验与模型已持久归档，重启后可查询；模型编号：' + result.get('model_id', result['experiment_id']) + '（实验阶段）。')
@@ -76,8 +83,13 @@ def comparison_answer(summary):
         if prefix+'_test_rmse' in summary:
             lines.append(summary[prefix]+f" 测试 R² {summary[prefix+'_test_r2']}，RMSE {summary[prefix+'_test_rmse']}")
             continue
-        lines.append(summary[prefix] + f"：训练准确率 {summary[prefix+'_train_accuracy']:.2%}，测试准确率 {summary[prefix+'_test_accuracy']:.2%}，测试宏平均F1 {summary[prefix+'_test_macro_f1']:.6f}；"
-                     + summary[prefix+'_test_evaluation_unit'] + '，' + summary[prefix+'_test_purpose'])
+        if prefix+'_test_accuracy' in summary:
+            lines.append(summary[prefix] + f"：训练准确率 {summary[prefix+'_train_accuracy']:.2%}，测试准确率 {summary[prefix+'_test_accuracy']:.2%}，测试宏平均F1 {summary[prefix+'_test_macro_f1']:.6f}；"
+                         + summary[prefix+'_test_evaluation_unit'] + '，' + summary[prefix+'_test_purpose'])
+        elif prefix+'_train_rmse' in summary:
+            lines.append(summary[prefix]+f" 训练拟合 R² {summary[prefix+'_train_r2']}，RMSE {summary[prefix+'_train_rmse']}（无留出测试集）")
+        else:
+            lines.append(summary[prefix] + f"：训练拟合准确率 {summary[prefix+'_train_accuracy']:.2%}，宏平均F1 {summary[prefix+'_train_macro_f1']:.6f}（无留出测试集）")
     lines.append('输入与评价口径一致。' if summary['comparable'] else '输入或评价口径不同，仅并列展示，不能据此直接判断优劣。')
     lines.append(summary['note'])
     return '\n'.join(lines)
@@ -127,13 +139,15 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
     result = dialogue.service.get(focus[1]) if focus else dialogue.result(session)
     if not result or result['status'] != 'succeeded':
         return '请先选择一项已完成的训练测试实验，或查询已完成的推理结果。'
-    score = result['metrics']['test']
+    has_test = 'test' in result['metrics']
+    score = result['metrics']['test'] if has_test else result['metrics']['train']
     if 'rmse' in score:
         return regression_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
     labels, matrix = score['confusion_labels'], score['confusion']
     names = {item['label']:item['name'] for item in score['per_class']}
     unit = {'region':'标注区域','center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])
-    lines = [f"已归档测试结果 {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"]
+    title = '已归档测试结果' if has_test else '已归档训练拟合结果（无留出测试集）'
+    lines = [f"{title} {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"]
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
     requested = [] if experiment_id else [i for i,label in enumerate(labels) if re.search(
         (r'(?<![A-Za-z0-9])' + re.escape(names[label]) + r'(?![A-Za-z0-9])')

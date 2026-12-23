@@ -418,6 +418,7 @@ def _training_in(db, facts, tables, include_document):
             json_extract(document_json,'$.train.kind'),json_type(document_json,'$.csv_selection'),
             json_extract(document_json,'$.task_type'),json_type(document_json,'$.model'),
             json_extract(document_json,'$.resume_pending_revision'),
+            json_extract(document_json,'$.test_usage'),
             CASE WHEN ? THEN document_json END, CASE WHEN ? THEN sources_json END, document_json='{}'
             FROM experiment_dialogue WHERE session_id=?""", (include_document, include_document, sid)).fetchone()
         if row:
@@ -441,18 +442,19 @@ def _training_in(db, facts, tables, include_document):
                 facts.training_task = task
     if not row:
         return
-    rev, active, status, experiment, processing, test, kind, csv, task_type, model, resume = row[:11]
+    rev, active, status, experiment, processing, test, kind, csv, task_type, model, resume, test_usage = row[:12]
     if facts.training_task:
         status = facts.training_task.status
     if status != 'succeeded' or not projects.owned(db, 'experiment', experiment):
         experiment = None
     confirmation = (training_confirmation(db, sid)
                     if {'experiment_task', 'experiment_confirmation'} <= tables else None)
-    facts.training_missing = training_missing(train=bool(kind), test=test == 'object', model=model == 'object',
+    has_test_or_none = test == 'object' or test_usage == 'none'
+    facts.training_missing = training_missing(train=bool(kind), test=has_test_or_none, model=model == 'object',
         awaiting_edit=resume == rev, claimed=bool(facts.training_task and status not in LIVE))
     facts.training = TrainingDraft(task_type=task_type or 'classification', active=bool(active),
         revision=rev, ready=bool(confirmation), awaiting_edit=resume == rev, has_preprocessing=bool(processing),
-        needs_test=test != 'object', input_kind='csv' if csv else kind, run_status=status,
+        needs_test=not has_test_or_none, input_kind='csv' if csv else kind, run_status=status,
         experiment_id=experiment, task_id=facts.training_task.reference if facts.training_task else None,
         review_token=confirmation[2] if confirmation else None)
 

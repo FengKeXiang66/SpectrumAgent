@@ -519,7 +519,8 @@ def sample_label(value):
 def split_preflight(config, fingerprints=None, *, check=None):
     """Read file identities and hash bytes without extracting ROI spectra."""
     paths, sides = {}, []
-    for spec in (config.train, config.test):
+    specs = (config.train, config.test) if config.test is not None else (config.train,)
+    for spec in specs:
         files, originals, content_files = set(), set(), set()
         if spec.kind == 'npz':
             files.update(source_path(file) for value in spec.paths for file in archive_files(Path(value)))
@@ -543,6 +544,13 @@ def split_preflight(config, fingerprints=None, *, check=None):
                 from .archive_split import verify_snapshot
                 verify_snapshot(file, paths[key], spec.archive_split_manifest_sha256)
         sides.append((files, originals, content_files, *sample_ids(spec)))
+    if config.test is None:
+        if saved := config.workspace_evidence:
+            report = saved['audit']
+            if report['blocked']:
+                raise DataError('INVALID_SPLIT', report['summary'])
+        return paths, {'status': 'no_test', 'conflicts': [], 'duplicate_test_spectra': None,
+                       'physical_sample_independence': 'not_applicable'}
     (train, train_images, train_content, train_ids, train_known), (test, test_images, test_content, test_ids, test_known) = sides
     test_by_digest = {}
     for file in sorted(test_content - train):
@@ -581,6 +589,8 @@ def enforce_split(test_usage, checks):
 def split_check_text(checks, *, show_conflicts=True):
     if not checks or checks.get('status') in {'skipped','unavailable'}:
         return '划分核验：历史结果未记录重叠核验，重复光谱数量和实物独立性未知。'
+    if checks.get('status') == 'no_test':
+        return '划分核验：未设留出测试集（仅训练拟合定型，导出模型可供推理，不含留出测试成绩）。'
     phase = '已核对文件、原图和已知实物编号' if checks['status'] == 'preflight' else '已完成文件、原图、实物编号和光谱核验'
     duplicate = checks['duplicate_test_spectra']
     spectra = ('精确重复光谱将在准备数据后统计' if duplicate is None else

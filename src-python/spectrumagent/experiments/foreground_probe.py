@@ -7,16 +7,21 @@ import numpy as np
 from PIL import Image
 
 from spectrumagent.data import DataError
-from .inference import BrightnessEdges, envi_mapping, filtered_files
+from .inference import BrightnessEdges, envi_mapping, filtered_files, resolve_envi_region
 
 
-def suggest(spec, wavelengths, sample=None):
+def suggest(spec, wavelengths, sample=None, *, model_record=None, model_sources=None):
     files, excluded = filtered_files(spec)
     path = sample.resolve() if sample else files[0]
     if path not in files:
         raise DataError('INFERENCE_PROBE_SOURCE','样本图必须在本次待推理原图清单内')
     dataset, _ = envi_mapping(path,spec,wavelengths)
-    height,width,_ = dataset.shape
+    region_info = resolve_envi_region(path, dataset, spec, model_record, model_sources)
+    if region_info:
+        r0, r1, c0, c1 = region_info['row_start'], region_info['row_end'], region_info['col_start'], region_info['col_end']
+    else:
+        r0, r1, c0, c1 = 0, dataset.shape[0], 0, dataset.shape[1]
+    height, width = r1 - r0, c1 - c0
     source = np.asarray(dataset.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
     target = np.asarray(wavelengths)
     if len(target) > 2:
@@ -30,8 +35,8 @@ def suggest(spec, wavelengths, sample=None):
         positions = np.arange(len(target))
     indices = np.unique(np.abs(source[:,None]-target[positions]).argmin(axis=0))
     probe_waves = source[indices]
-    rows = np.unique(np.linspace(0,height-1,min(128,height)).round().astype(int))
-    samples = np.stack([dataset.read_region(int(row),int(row)+1,0,width)[0][:,indices]
+    rows = np.unique(np.linspace(r0,r1-1,min(128,height)).round().astype(int))
+    samples = np.stack([dataset.read_region(int(row),int(row)+1,c0,c1)[0][:,indices]
                         for row in rows]).astype(float) / float(dataset.metadata['scale_factor'])
     levels = np.median(samples,axis=2)
     search = int(min(128,width//5))

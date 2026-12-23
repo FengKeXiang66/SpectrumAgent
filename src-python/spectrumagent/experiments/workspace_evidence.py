@@ -203,7 +203,7 @@ def validate_config(config, *, training_only=False, hashes=None):
     if not saved:
         return
     by_ref = {row['roi_ref']: row for row in saved['selection']}
-    for role in (('train',) if training_only else ('train', 'test')):
+    for role in (('train',) if training_only or config.test is None else ('train', 'test')):
         spec = getattr(config, role)
         for ref, member in zip(saved['sides'][role], spec.members, strict=True):
             row = by_ref[ref]

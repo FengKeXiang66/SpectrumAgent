@@ -279,9 +279,11 @@ class ExperimentService:
                         else model.fit(train.X, train.y))
             return model, features
 
+        has_test = config.test is not None
         managed = (self.paths.exports / 'workspace-training').resolve()
+        specs = (config.train, config.test) if has_test else (config.train,)
         workspace = any(Path(m.roi_path).resolve().parent.parent == managed
-                        for spec in (config.train, config.test) for m in getattr(spec, 'members', []))
+                        for spec in specs for m in getattr(spec, 'members', []))
         if (workspace or config.workspace_evidence) and not (workspace and config.workspace_evidence and source_claim):
             raise DataError('INVALID_SPLIT', '工作台标注训练须通过已审阅的工作台草稿提交。')
         accesses = []
@@ -300,21 +302,23 @@ class ExperimentService:
         if workspace:
             # Freeze all learned transforms, selected bands and model parameters before loading the holdout.
             model, train_features = fit_training(train)
-            accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, config.test_usage))
-            if progress:
-                progress('testing')
-        test = prepare('test')
-        if config.split_manifest:
+            if has_test:
+                accesses.append(record_access(self.paths.database, config.workspace_evidence, identifier, config.test_usage))
+                if progress:
+                    progress('testing')
+        test = prepare('test') if has_test else None
+        if config.split_manifest and test is not None:
             for title, data in (('训练',train),('测试',test)):
                 for row in sides[title]:
                     if row.get('img_sha256') and data.sources[row['img']]['sha256'] != row['img_sha256']:
                         raise DataError('EXPERIMENT_INPUT_CHANGED', 'IMG 内容与配对清单不一致，请重新配对。')
-        source_manifest = {**train.sources, **test.sources, **split_source}
+        source_manifest = {**train.sources, **(test.sources if test is not None else {}), **split_source}
         if expected_sources is not None and {key: item['sha256'] for key, item in source_manifest.items()} != expected_sources:
             raise DataError('EXPERIMENT_INPUT_CHANGED', '实验输入自方案核验后发生变化，请重新检查并展示方案')
         _, split_checks = split_preflight(config, source_manifest)
-        split_checks = check_split(split_checks, train, test)
-        enforce_split(config.test_usage, split_checks)
+        if test is not None:
+            split_checks = check_split(split_checks, train, test)
+            enforce_split(config.test_usage, split_checks)
         external_sources = []
         for item in source_manifest.values():
             if item['path'] in split_source:
@@ -334,7 +338,7 @@ class ExperimentService:
                 item['csv_snapshot_id'] = verified_output(path, item['sha256'], self.paths.database)
             elif path.parent.parent == (self.paths.exports/'archive-splits').resolve():
                 from .archive_split import verify_snapshot
-                digests = {spec.archive_split_manifest_sha256 for spec in (config.train, config.test)
+                digests = {spec.archive_split_manifest_sha256 for spec in specs
                            if spec.kind == 'npz' and spec.archive_split_manifest_sha256 and
                            any(Path(value).resolve() == path for value in spec.paths)}
                 item['archive_split_id'] = verify_snapshot(path, item['sha256'],
@@ -352,18 +356,22 @@ class ExperimentService:
         write_json(folder / "sources.json", source_manifest)
         from .sources import training, inputs
         members = inputs(self.paths, config.train, train.sources, 'train', train.member_data)
-        members += inputs(self.paths, config.test, test.sources, config.test_usage, test.member_data)
+        if test is not None:
+            members += inputs(self.paths, config.test, test.sources, config.test_usage, test.member_data)
         members += inputs(self.paths, None, split_source, 'split_manifest')
         training(self.paths.database, identifier, config, members, source_claim)
         if not workspace:
             model, train_features = fit_training(train)
-            if progress:
+            if has_test and progress:
                 progress('testing')
         else:
             split_checks.update(workspace_audit=config.workspace_evidence['audit'], accesses=accesses)
-        test_features = model.pipeline.transform(test.X)
+        role_sets = [("train", train, train_features)]
+        if test is not None:
+            test_features = model.pipeline.transform(test.X)
+            role_sets.append(("test", test, test_features))
         predictions, scores, summaries, curves = {}, {}, {}, {}
-        for role, data, features in (("train", train, train_features), ("test", test, test_features)):
+        for role, data, features in role_sets:
             responses = np.concatenate([model.decision_function(data.X[start:start+8192], config.wavelengths_nm)
                                         for start in range(0, len(data.X), 8192)])
             prediction = model.classes_[responses.argmax(axis=1)] if config.classes else responses[:,0]
@@ -383,7 +391,7 @@ class ExperimentService:
             progress('reporting')
         processed_wavelengths = model.pipeline.output_wavelengths(config.wavelengths_nm)
         axis = processed_wavelengths if processed_wavelengths is not None else list(range(1, train_features.shape[1]+1))
-        for role, data, features in (("train", train, train_features), ("test", test, test_features)):
+        for role, data, features in role_sets:
             for stage, matrix, x_axis in (("input", data.X, config.wavelengths_nm), ("processed", features, axis)):
                 name = role + "_" + stage
                 curves[name] = representative_curves(matrix, data.y, config.classes, x_axis)
@@ -391,7 +399,7 @@ class ExperimentService:
                     curve_plot(curves[name], stream, name)
         if config.task_type=='regression':
             from .report import regression_plots
-            regression_plots(folder,train.y,test.y,predictions)
+            regression_plots(folder,train.y,test.y if test is not None else None,predictions)
         import joblib
         import scipy
         import sklearn
@@ -401,7 +409,7 @@ class ExperimentService:
             joblib.dump(model, stream)
         # Exercise the exact saved artifact before declaring this run complete.
         reloaded = joblib.load(storage.io_path(model_path))
-        for role, data in (("train", train), ("test", test)):
+        for role, data, _ in role_sets:
             actual = np.concatenate([reloaded.predict(data.X[start:start+8192], config.wavelengths_nm)
                                      for start in range(0, len(data.X), 8192)])
             if not np.array_equal(actual, predictions[role]):

@@ -35,11 +35,12 @@ function Plot({sessionId,taskId,experimentId,name,enabled,projectId}:ResultProps
 }
 
 export function RegressionScores({metrics}:{metrics:ExperimentResult['metrics']}) {
+  const roles = (['train','test'] as const).filter(role => !!metrics[role]);
   return <div className="experiment-table"><table><caption>回归指标 · 残差为预测减实测</caption>
     <thead><tr>{['数据','观测数','R² ↑','RMSE ↓','MAE ↓','RPD ↑','Bias（越近 0 越好）'].map(label=><th key={label}>{label}</th>)}</tr></thead>
-    <tbody>{(['train','test'] as const).map(role=><tr key={role}><th>{role==='train'?'训练':'测试'}</th>
-      <td>{metrics[role].n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
-        <td key={k}>{metrics[role][k]?.toFixed(4)??'—'}</td>)}</tr>)}</tbody></table></div>;
+    <tbody>{roles.map(role=>{const row=metrics[role]!;return <tr key={role}><th>{role==='train'?'训练':'测试'}</th>
+      <td>{row.n}</td>{(['r2','rmse','mae','rpd','bias'] as const).map(k=>
+        <td key={k}>{row[k]?.toFixed(4)??'—'}</td>)}</tr>;})}</tbody></table></div>;
 }
 
 export function WavelengthImportance({result,bandsDisabled,onAction,...reference}:ResultProps & {result:ExperimentResult}) {
@@ -134,12 +135,19 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   if(!result)return <p role="status">正在读取本地实验结果…</p>;
   const reference=experimentId!==undefined?{experimentId,projectId}:{taskId};
   const regression=result.task_type==='regression';
-  const score=regression?result.metrics[role]:displayScore(result.metrics[role],result.classes);
+  const hasTest=!!result.metrics.test;
+  const activeRole:'train'|'test'=hasTest?role:'train';
+  const rawScore=result.metrics[activeRole]!;
+  const score=regression?rawScore:displayScore(rawScore,result.classes);
   const max=regression?1:Math.max(1,...score.confusion.flat());
+  const regressionPlots = hasTest
+    ? ['regression_scatter','regression_residuals','train_input','test_input','train_processed','test_processed']
+    : ['regression_scatter','regression_residuals','train_input','train_processed'];
   return <section className="experiment-results" aria-label="实验结果">
-    <h4>{result.name} · 训练与测试结果</h4>
+    <h4>{result.name} · {hasTest?'训练与测试结果':'仅训练拟合定型结果'}</h4>
     <p>实验 {result.experiment_id.slice(0,8)}。下列数值直接读取已保存产物，不重新训练。</p>
     <p>实验与对应模型已自动归档，退出再打开后可从“历史实验与归档模型”找回。</p>
+    {!hasTest&&<p className="experiment-note">本次实验未设留出测试集，仅展示训练集拟合指标与归档模型；模型可直接用于推理。</p>}
     <p className="experiment-note" style={{whiteSpace:'pre-line'}}>{result.split_check_text}</p>
     {result.split_warning&&<p className="agent-error" role="alert" style={{border:'2px solid',padding:'0.6rem',fontWeight:'bold'}}>{result.split_warning}</p>}
     {result.training_sampling&&<p>训练抽样 · 每类上限 {result.training_sampling.max_per_class} · 种子 {result.training_sampling.sampling_seed}
@@ -152,15 +160,15 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     </details>
     {!projectId&&<InferenceHistory sessionId={sessionId} modelId={result.model.model_id} enabled={enabled} onView={onInferenceView}/>}
     {regression?<><RegressionScores metrics={result.metrics}/>
-      {['regression_scatter','regression_residuals','train_input','test_input','train_processed','test_processed'].map(name=>
+      {regressionPlots.map(name=>
         <details key={name} open={name.startsWith('regression')}><summary>{name==='regression_scatter'?'实测与预测':name==='regression_residuals'?'残差':
           (name.startsWith('train')?'训练':'测试')+(name.endsWith('input')?'输入':'处理后')+'整体均值 ± 标准差'}</summary>
         <Plot {...reference} sessionId={sessionId} enabled={enabled} name={name+'.png'}/></details>)}
       {result.model.parameters.kernel==='rbf'&&<p>RBF SVR 无直接线性波段权重。</p>}
     </>:<>
     <div role="group" aria-label="评价数据选择">
-      <button aria-pressed={role==='train'} onClick={()=>setRole('train')}>训练集拟合</button>
-      <button aria-pressed={role==='test'} onClick={()=>setRole('test')}>测试数据</button>
+      <button aria-pressed={activeRole==='train'} onClick={()=>setRole('train')}>训练集拟合</button>
+      {hasTest&&<button aria-pressed={activeRole==='test'} onClick={()=>setRole('test')}>测试数据</button>}
     </div>
     <p>评价单位：{units[score.evaluation_unit]??score.evaluation_unit}；用途：{score.purpose==='training_fit'?'训练拟合':score.purpose==='development_regression'?'开发复现核验':'独立测试'}。</p>
     {score.purpose==='development_regression'&&<p className="experiment-note">该数据用于既有方案的开发复现，不能作为新的独立泛化成绩。</p>}
@@ -183,7 +191,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <p>横轴：{stage==='processed'&&result.processed_axis==='component'?'PCA主成分序号':'波长（nm）'}。按每个观测等权求均值，阴影为总体标准差（ddof=0）。</p>
     {stage==='processed'&&result.wavelength_importance?.selected_wavelengths_nm&&result.processed_wavelengths_nm&&
       <p>处理后使用冻结入选的 {result.processed_wavelengths_nm.length} 个物理波段。</p>}
-    <Plot sessionId={sessionId} {...reference} name={`${role}_${stage}.png`} enabled={enabled}/>
+    <Plot sessionId={sessionId} {...reference} name={`${activeRole}_${stage}.png`} enabled={enabled}/>
     <p>图例编号：{Object.entries(result.classes).sort((a,b)=>compareClasses(a[1],b[1])).map(([id,name])=>`${id}=${name}`).join('，')}</p>
     </>}
     <WavelengthImportance onAction={onAction} bandsDisabled={bandsDisabled} sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
@@ -191,7 +199,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <button disabled={!enabled||saving} onClick={()=>void save('bundle')}>导出报告与指标包</button>
     <p>导出包包含报告、指标、曲线、配置与来源记录；不含模型、逐样本预测和原始数据。</p></>}
     <div role="group" aria-label="后续操作">
-      {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':'解释测试混淆情况'}</button>
+      {onAction&&<><button disabled={!enabled} onClick={()=>onAction({kind:'experiment_explain',experiment_id:result.experiment_id})}>{regression?'解读回归指标与残差':hasTest?'解释测试混淆情况':'解释训练拟合情况'}</button>
         <button disabled={!enabled} onClick={()=>onAction({kind:'study_from_archive',experiment_id:result.experiment_id})}>基于此数据寻优</button></>}
       {onInfer&&<button disabled={!enabled} onClick={()=>onInfer(result.model.model_id)}>使用此模型推理</button>}
     </div>

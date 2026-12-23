@@ -41,7 +41,8 @@ def regression_plots(folder,train,test,predictions):
     for residual in (False,True):
         fig=Figure(figsize=(7,5), constrained_layout=True)
         ax=fig.subplots()
-        for role,y in [('train',train),('test',test)]:
+        sides = [('train', train)] + ([('test', test)] if test is not None else [])
+        for role, y in sides:
             pred=predictions[role]
             ax.scatter(pred if residual else y,pred-y if residual else pred,label=labels[role],s=12,alpha=.6)
         if residual:
@@ -49,7 +50,7 @@ def regression_plots(folder,train,test,predictions):
             ax.set_xlabel('预测值', fontproperties=font)
             ax.set_ylabel('残差（预测 − 实测）', fontproperties=font)
         else:
-            axis=[min(train.min(),test.min()),max(train.max(),test.max())]
+            axis=[min(y.min() for _, y in sides), max(y.max() for _, y in sides)]
             ax.plot(axis,axis,'k--')
             ax.set_xlabel('实测值', fontproperties=font)
             ax.set_ylabel('预测值', fontproperties=font)
@@ -369,9 +370,14 @@ def spatial_html(figures):
 def html_report(result, figures=()):
     from .inputs import split_check_text
     config = result["config"]
+    has_test = config.get("test") is not None
+    unit_value = (config.get("test") or config["train"])["evaluation_unit"]
+    protocol_line = ('<p>协议：仅训练拟合定型（无留出测试集）。训练指标仅为拟合成绩，导出归档模型可用于推理。</p>'
+                     if not has_test else
+                     '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>')
     body = [f'<h1>{escape(config["name"])}</h1>',
-            '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>',
-            '<p>评价单位：' + escape('标注区域' if config['test']['evaluation_unit']=='region' else config['test']['evaluation_unit']) +
+            protocol_line,
+            '<p>评价单位：' + escape('标注区域' if unit_value=='region' else unit_value) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
             '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in sorted(config['classes'].items(), key=lambda pair: class_key(pair[1])))) + '</p>']
@@ -391,20 +397,23 @@ def html_report(result, figures=()):
     if config.get('split_manifest'):
         body.append('<p>数据划分：' + escape(config['split_manifest']['split_id']) +
                     '。保存副本为 split_plan.json。</p>')
-    if config['train'].get('kind') == 'roi_images' and config['test'].get('kind') == 'roi_images':
-        for role, title in (('train', '训练'), ('test', '测试')):
-            spec = config[role]
-            neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
-            sampling = (f'{neighborhood}×{neighborhood} 邻域，各标注区域内互不重叠'
-                        if spec.get('non_overlapping') else '单像元取谱' if neighborhood == stride == 1
-                        else f'{neighborhood}×{neighborhood} 邻域，采样步长 {stride} 像元')
-            if spec.get('region_method'):
-                from .schema import region_description
-                sampling = region_description(spec['region_method'], spec.get('erosion_radius', 1))
-            body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
+    for role, title in (('train', '训练'), ('test', '测试')):
+        spec = config.get(role)
+        if not spec or spec.get('kind') != 'roi_images':
+            continue
+        neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
+        sampling = (f'{neighborhood}×{neighborhood} 邻域，各标注区域内互不重叠'
+                    if spec.get('non_overlapping') else '单像元取谱' if neighborhood == stride == 1
+                    else f'{neighborhood}×{neighborhood} 邻域，采样步长 {stride} 像元')
+        if spec.get('region_method'):
+            from .schema import region_description
+            sampling = region_description(spec['region_method'], spec.get('erosion_radius', 1))
+        body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
     body.append(configuration_html(config))
     body.append(spatial_html(figures))
     for role in ("train", "test"):
+        if role not in result["metrics"]:
+            continue
         score = result["metrics"][role]
         sampling = result.get('datasets', {}).get(role, {}).get('sampling')
         if sampling:

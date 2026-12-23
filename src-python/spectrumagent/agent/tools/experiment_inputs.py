@@ -52,6 +52,8 @@ def archived_result_facts(result):
     from spectrumagent.experiments.inputs import split_check_text
     metrics = {}
     for role in ('train', 'test'):
+        if role not in result['metrics']:
+            continue
         score = result['metrics'][role]
         if 'rmse' in score:
             metrics[role] = {k:score[k] for k in ('n','r2','rmse','mae','bias','rpd','purpose') if k in score}

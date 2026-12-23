@@ -418,6 +418,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     X, y = _replay_spectra(data.X, operations), _encode(data, classes)
     manifest = {**identity, 'group_kind': kind}
     document['notes'] = GROUP_NAMES[kind]+'。'
+    if document.get('test_usage') == 'none':
+        document['test_usage'] = 'independent_test'
     if test_table_id:
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)

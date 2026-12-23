@@ -68,7 +68,7 @@ class ExperimentArchive:
                 'test_r2':scores.get('test',{}).get('r2'), 'test_rmse':scores.get('test',{}).get('rmse'),
                 'train_accuracy': scores.get('train', {}).get('accuracy'),
                 'test_accuracy': scores.get('test', {}).get('accuracy'),
-                'evaluation_unit': config['test']['evaluation_unit'], 'test_usage': config['test_usage'],
+                'evaluation_unit': (config.get('test') or config['train'])['evaluation_unit'], 'test_usage': config['test_usage'],
                 'phase': record.get('phase'), 'error': record.get('error', {}).get('error')}
 
     def list(self, *, offset=0, limit=20):
@@ -134,7 +134,7 @@ class ExperimentArchive:
                 document.setdefault('target_unit',None)
                 document['model'] = {'kind': 'plsda', **document['model']}
                 for role in ('train', 'test'):
-                    if document[role]['kind'] == 'roi_images':
+                    if document.get(role) and document[role]['kind'] == 'roi_images':
                         document[role].setdefault('non_overlapping', False)
             if saved_config != config:
                 raise ValueError('model/config mismatch')
@@ -154,13 +154,14 @@ class ExperimentArchive:
             raise DataError('EXPERIMENT_COMPARISON_INVALID','分类与回归不能混比')
         scores = [read_json(self.service.artifact(identifier, 'metrics.json'))
                   for identifier in (first, second)]
-        checks = {'evaluation_unit': scores[0]['test']['evaluation_unit'] == scores[1]['test']['evaluation_unit'],
-                  'test_usage': scores[0]['test']['purpose'] == scores[1]['test']['purpose'],
+        s0, s1 = (scores[0].get('test') or scores[0]['train']), (scores[1].get('test') or scores[1]['train'])
+        checks = {'evaluation_unit': s0['evaluation_unit'] == s1['evaluation_unit'],
+                  'test_usage': a['config']['test_usage'] == b['config']['test_usage'] and ('test' in scores[0]) == ('test' in scores[1]),
                   'classes': a['config']['classes'] == b['config']['classes'],
-                  'input_declarations': all(a['config'][role] == b['config'][role] for role in ('train', 'test')),
+                  'input_declarations': all(a['config'].get(role) == b['config'].get(role) for role in ('train', 'test')),
                   'source_fingerprints': a['artifacts']['sources.json']['sha256'] == b['artifacts']['sources.json']['sha256'],
                   'wavelength_axis': a['config']['wavelengths_nm'] == b['config']['wavelengths_nm'],
-                  'metric_definition': scores[0]['test']['definition'] == scores[1]['test']['definition']}
+                  'metric_definition': s0['definition'] == s1['definition']}
         if any(r['config'].get('workspace_evidence') for r in (a,b)):
             checks['workspace_evidence'] = a['config'].get('workspace_evidence') == b['config'].get('workspace_evidence')
         if a['config'].get('task_type') == 'regression':

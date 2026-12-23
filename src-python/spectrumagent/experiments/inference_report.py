@@ -241,8 +241,15 @@ def render_report(result, config, companions):
             index = row['file_index']
             images = companions.get(index,[])
             vote_name = classes[winner] if winner else '无已分类像元'
+            region = row.get('region')
+            region_text = (f" · 子区域 行 {region['row_start']}–{region['row_end']}，列 {region['col_start']}–{region['col_end']}"
+                           f"（原图 {region['full_shape'][0]}×{region['full_shape'][1]}）"
+                           + (f" · 与训练标注区重叠 {region['training_overlap_pixels']} 像元"
+                              if region.get('training_overlap_pixels') else
+                              ' · 与训练标注区无重叠' if region.get('training_overlap_pixels') == 0 else '')
+                           if region else '')
             content.append(f'<article data-path="{escape(path)}" data-vote="{winner or "none"}" data-class="{escape(vote_name)}">'
-                           f'<h3>{escape(row["name"])}</h3><p>{escape(path)} · 多数票 {escape(vote_name)} · '
+                           f'<h3>{escape(row["name"])}</h3><p>{escape(path)}{escape(region_text)} · 多数票 {escape(vote_name)} · '
                            f'已分类 {row["classified"]} · 未分类 {row["excluded"]}</p><div class="images"><section><h4>输入图</h4>')
             if f'{index}_input.png' in result['artifacts']:
                 content.append(preview(f'{index}_input.png','输入伪彩'))

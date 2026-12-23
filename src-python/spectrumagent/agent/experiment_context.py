@@ -587,7 +587,7 @@ class ExperimentContext:
             view['input'] = _pick(spec, 'kind', 'source_refs', 'path_refs', 'table_ids', 'spectra_key',
                                   'wavelengths_key', 'wavelength_unit', 'input_stage', 'neighborhood',
                                   'evaluation_unit', 'mapping_window_nm', 'nearest_tolerance_nm', 'quality',
-                                  'foreground', 'exclusions_ref', 'exclusions', 'encoding')
+                                  'foreground', 'exclusions_ref', 'exclusions', 'encoding', 'region')
             if spec.get('kind') == 'envi':
                 if model:
                     view['training_defaults'] = _pick(model['train'], 'wavelength_unit', 'mapping_window_nm',

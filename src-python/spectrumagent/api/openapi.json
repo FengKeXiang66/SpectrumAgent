@@ -19916,22 +19916,29 @@
             }
           },
           "test": {
-            "oneOf": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/ArchiveInput"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ArchiveInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ImageInput"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "npz": "#/components/schemas/ArchiveInput",
+                    "roi_images": "#/components/schemas/ImageInput"
+                  }
+                }
               },
               {
-                "$ref": "#/components/schemas/ImageInput"
+                "type": "null"
               }
             ],
-            "title": "Test",
-            "discriminator": {
-              "propertyName": "kind",
-              "mapping": {
-                "npz": "#/components/schemas/ArchiveInput",
-                "roi_images": "#/components/schemas/ImageInput"
-              }
-            }
+            "title": "Test"
           },
           "wavelengths_nm": {
             "items": {
@@ -20098,7 +20105,8 @@
             "type": "string",
             "enum": [
               "independent_test",
-              "development_regression"
+              "development_regression",
+              "none"
             ],
             "title": "Test Usage"
           },
@@ -20165,7 +20173,6 @@
         "required": [
           "name",
           "train",
-          "test",
           "wavelengths_nm",
           "preprocessing",
           "model",

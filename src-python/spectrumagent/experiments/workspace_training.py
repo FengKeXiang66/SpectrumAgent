@@ -304,6 +304,11 @@ def region_holdout(document):
     train, test = ((document.get(role) or {}).get('members', []) for role in ('train', 'test'))
     if not any(m.get('region_split') for m in train + test):
         return False
+    if document.get('test_usage') == 'none' and not test:
+        if (not train or len({m['header_ref'] for m in train}) != len(train)
+                or any(not m.get('region_split') or m['region_split']['role'] != 'train' for m in train)):
+            raise DataError('INVALID_SPLIT', '图内留出训练侧清单无效，请重新划分。')
+        return True
     if (not train or len(train) != len(test) or len({m['header_ref'] for m in train}) != len(train)
             or document.get('test_usage') != 'development_regression'
             or any(not m.get('region_split') or m['region_split']['role'] != 'train'
@@ -326,7 +331,7 @@ def image_plan(document, test_numbers, *, goal=None, exposed=()):
         raise DataError('INVALID_SPLIT', '草稿中有清单外的图片，请重新接入已保存标注。') from None
     members = current['train'] + current['test']
     if (len(numbers) != len(rows) or len(refs) != len(rows) or set(members) != numbers
-            or len(members) != len(rows) * (2 if shared else 1)):
+            or len(members) != len(rows) * (2 if shared and current['test'] else 1)):
         raise DataError('INVALID_SPLIT', '图片清单与训练来源不一致，请重新接入已保存标注。')
     selected = set(test_numbers)
     classes = {c['name'] for c in document['classes']}

@@ -393,6 +393,16 @@ def group_kind(config, settings):
         if report['counts']['train']['unknown']:
             if settings['grouping'] == 'sample':
                 raise ValueError('实物编号不完整，请补录或使用自动探索分组。')
+            if (settings['grouping'] == 'auto' and settings.get('evaluation_target') != 'sample'
+                    and spec.kind == 'roi_images' and config.classes):
+                by_image = roi_group_support(config, None, 'image')
+                if by_image and min(by_image.values()) < 2:
+                    if all(m.roi_path.lower().endswith('.npz') for m in spec.members):
+                        def has_regions(member):
+                            with np.load(member.roi_path, allow_pickle=False) as archive:
+                                return 'annotation_regions' in archive
+                        if all(has_regions(m) for m in spec.members):
+                            return 'region'
             return 'image'
         return 'sample'
     if settings.get('evaluation_target') == 'sample':
@@ -435,7 +445,8 @@ def roi_group_support(config, rows, kind):
         if kind == 'region':
             with np.load(member.roi_path, allow_pickle=False) as archive:
                 regions = archive['annotation_regions']
-                mask = (regions > 0) & ~np.isin(regions, member.region_split.test_ids)
+                held = member.region_split.test_ids if member.region_split else ()
+                mask = (regions > 0) & ~np.isin(regions, held)
                 labels = archive['label_map']
                 for label in np.unique(labels[mask]):
                     ids = np.unique(regions[mask & (labels == label)])
