@@ -11,12 +11,13 @@ import numpy as np
 
 from backend.database import connect_database
 from spectrumagent.annotation import image_class
-from spectrumagent.agent.workflow_rules import check_inputs
+from spectrumagent.agent.workflow_rules import check_inputs, training_editable
 from spectrumagent.data import DataError
 from spectrumagent.api.registry import safe_name
 from spectrumagent.projects import current as current_project
 from spectrumagent.storage import guard
 from .inputs import WAVELENGTH_UNITS
+from .class_order import class_key
 from .service import save_arrays, sha256, write_json
 
 OPEN = '使用当前已标注数据新建训练方案'
@@ -162,10 +163,11 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                               annotation_identity(raster, mapping), file_key(dataset.header_path), file_key(dataset.data_path))
             del raster, dataset
     used = {key for key, (_, background, _) in catalog.items() if not background}
-    names = [catalog[key][0] for key in sorted(used)]
+    ordered = sorted(used, key=lambda key: class_key(catalog[key][0]))
+    names = [catalog[key][0] for key in ordered]
     if len(names) < 2 or len(set(names)) != len(names):
         raise DataError('INSUFFICIENT_CLASSES', '训练至少需要两个名称互异且有已保存前景像素的类别；仅创建标签不算标注。')
-    class_numbers = {key: i for i, key in enumerate(sorted(used), 1)}
+    class_numbers = {key: i for i, key in enumerate(ordered, 1)}
     from scipy.ndimage import label as components
 
     sources, source_refs, members, summaries = {}, {}, [], []
@@ -300,7 +302,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，暂不能修改划分。')
     if record is not original:
         record['document']['workspace_selection'] = restore_selection(dialogue, record)
-    if not record or not record['document'].get('workspace_selection'):
+    if not training_editable(record) or not record['document'].get('workspace_selection'):
         raise DataError('INVALID_SPLIT', '当前草稿没有工作台图片清单，请先接入已保存标注。')
     selected = set(test_numbers or [])
     document = deepcopy(record['document'])
@@ -331,7 +333,7 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     if not plans and region_holdout(record['document']):
         document['test_usage'] = 'independent_test'
     for role, is_test in (('train', False), ('test', True)):
-        spec = deepcopy(document['train'])
+        spec = deepcopy(record['document'].get(role) or record['document']['train'])
         spec['members'] = []
         for item in rows:
             ref = item['roi_ref']
@@ -345,18 +347,25 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         if is_test:
             spec.pop('max_per_class', None)
         document[role] = spec
+    if document == record['document'] and document.get('resume_pending_revision') == record['revision']:
+        raise DataError('INVALID_SPLIT', '划分未变化，原方案已保留。请调整分界线或测试集。')
+    document.pop('resume_pending_revision', None)
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
+        dialogue._check_training_change(db, owner)
+        if dialogue._read(owner, db) != original:
+            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请重新预览。')
         if record is not original:
             dialogue._save_resumed_training(db, owner, original, record)
         updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
-            "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1 "
-            "WHERE session_id=? AND revision=? AND run_status='idle'",
+            "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1,run_status='idle',experiment_id=NULL "
+            "WHERE session_id=? AND revision=?",
             (json.dumps(document, ensure_ascii=False), json.dumps(record['document'], ensure_ascii=False),
              owner, record['revision']))
         if not updated.rowcount:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
+        dialogue.study.discard_preview(db, owner)
     if plans:
         return dict(training_count=len(rows), test_count=len(rows),
                     test_regions=sum(len(p['test_ids']) for p in plans.values()),

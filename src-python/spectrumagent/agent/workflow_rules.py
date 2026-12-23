@@ -141,6 +141,14 @@ def training_inspectable(*, active, status):
     return bool(active and status in ('idle', 'succeeded', 'failed', 'cancelled', 'interrupted'))
 
 
+def training_editable(record):
+    """A completed run is writable only after explicitly reopening its revision."""
+    return bool(record and record['active'] and (
+        record['run_status'] == 'idle' or
+        (record['run_status'] == 'succeeded' and
+         record['document'].get('resume_pending_revision') == record['revision'])))
+
+
 def training_reviewable(*, active, status, claimed, preview, awaiting_edit):
     return bool(active and status == 'idle' and not claimed and not preview and not awaiting_edit)
 

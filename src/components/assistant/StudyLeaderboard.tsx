@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { StudyCandidate, StudyResult } from './api';
 import { candidatePage, candidatePageSize, compatibleCandidates, filterCandidates, modelLabel, hasPrecisionRecall, sortCandidates, type CandidateSortKey } from './study-ranking';
 import { sampleReasons } from './sample-evaluation-form';
+import { accuracyGap } from './study-ranking';
 export { candidateCommand, topCandidates } from './study-ranking';
 export const pct = (value?:number|null) => value==null?'—':(value*100).toFixed(2)+'%';
 
@@ -10,12 +11,20 @@ export function StudyProtocol({result}:{result:StudyResult}) {
   const sample=result.evaluation_target==='sample';
   const fixed=result.scoring==='pooled_oof_sample_macro_f1_fixed_cohort_v2';
   const total=result.candidates.find(row=>row.sample_oof)?.sample_oof?.total;
+  if(!sample)return <div className="study-protocol" aria-label="Study评价口径">
+    <p><strong>交叉验证（CV）</strong>只使用训练集，每折用未参与本折拟合的数据验证。这里不包含留出测试集成绩。</p>
+    <details><summary>怎么看排名、波动和泛化差距？</summary>
+      <p>默认按各验证折的 Macro-F1 均值排名。± 表示折间样本标准差，反映不同折之间的波动。</p>
+      <p>泛化差距 = 训练折平均准确率 − 验证折平均准确率，单位为百分点。差距达到 10 个百分点时突出显示，仅供排查，不参与排名，也不能单独判定过拟合。</p>
+      <p>按观测评分，不能换算为实物级排名。缺少评价单位的历史记录按观测展示。</p>
+      <small>evaluation_target: pixel · {result.scoring??'fold_mean_macro_f1'}</small>
+    </details>
+  </div>;
   return <div aria-label="Study评价口径"><p><strong>evaluation_target: {sample?'sample · 实物':'pixel · 观测'}</strong> · {result.scoring??'fold_mean_macro_f1'}</p>
-    {sample?<><p><strong>本次训练实物 n={total??result.group_count}</strong>；{fixed?'所有候选使用相同评价总体，平票保留并计识别失败。':'每个候选另列实际纳入数。'}实物 pooled OOF Macro-F1 为主排序，观测 pooled OOF 排名只作对照；不混排两种评价单位。</p>
+    <p><strong>本次训练实物 n={total??result.group_count}</strong>；{fixed?'所有候选使用相同评价总体，平票保留并计识别失败。':'每个候选另列实际纳入数。'}实物 pooled OOF Macro-F1 为主排序，观测 pooled OOF 排名只作对照；不混排两种评价单位。</p>
       <p>实物定义 {result.sample_evaluation?.mode??'未记录'}；有效观测阈值 N={result.sample_evaluation?.minimum_valid??'未记录'}，作用于质量筛选／抽样后保存的观测，不等于全部前景像元。真值须唯一；合并所有视图保存的观测后投票，{fixed?'平票不猜类别，计入真值类别的漏判。':'平票排除。'}</p>
       <p>折间均值与标准差仅作辅助，不是 pooled OOF 的误差条。小样本下名次差异不代表显著优劣。{fixed?'真值冲突和观测不足统一排除；平票不会缩小评价总体。':'真值冲突、平票、观测不足的排除可能使候选覆盖率不同，请一起核对纳入数。'}</p>
-      <p>任一验证折排除后缺某类实物：sample_metric_undefined，候选不进入实物排名，不降级为观测评分。{result.ranking_status==='sample_metric_undefined'?'本次没有可采用的实物候选。':''}</p></>
-      :<p>主排序为观测级 CV 折均值，折间标准差仅作波动参考；不能换算为实物级排名。缺少目标字段的历史记录按 pixel 展示。</p>}
+      <p>任一验证折排除后缺某类实物：sample_metric_undefined，候选不进入实物排名，不降级为观测评分。{result.ranking_status==='sample_metric_undefined'?'本次没有可采用的实物候选。':''}</p>
   </div>;
 }
 
@@ -51,6 +60,10 @@ export function CandidateSort({value,onChange,rows}:{value:CandidateSortKey;onCh
   </div>;
 }
 
+function validationCell(mean?:number,sd?:number) {
+  return <td>{pct(mean)}{mean!=null&&sd!=null&&<small>± {pct(sd)}</small>}</td>;
+}
+
 export function CandidateTable({rows,result,title,enabled,adopt,sortKey}:{sortKey:CandidateSortKey;rows:StudyCandidate[];result:StudyResult;
   title:string;enabled:boolean;adopt:(row:StudyCandidate)=>void}) {
   const arrow=(key:CandidateSortKey)=>key===sortKey?' ↓':'';
@@ -61,16 +74,26 @@ export function CandidateTable({rows,result,title,enabled,adopt,sortKey}:{sortKe
         <td>{row.sample_oof?`${row.sample_oof.included} / ${row.sample_oof.total}`:'—'}</td><td>{pct(row.pixel_oof_f1)}</td><td>{row.pixel_rank??'—'}／{row.sample_rank??'无效'}</td><td>{pct(row.fold_f1_mean)} ± {pct(row.fold_f1_sd)}</td>
         <td>{row.error?<span role="status">{row.error}</span>:<button disabled={!enabled||row.cv_f1===undefined} onClick={()=>adopt(row)}>采用</button>}</td></tr>)}
     </tbody></table></div>{rows.map(row=><StudyCandidateDetails key={row.id} row={row} classes={result.classes}/>)}</>;
-  return <div className="experiment-table"><table><caption>{title} · CV 折间均值 ± 标准差</caption>
-    <thead><tr><th>候选</th><th>预处理</th><th>模型 / 参数</th><th>CV Macro-F1{arrow('balanced')}</th><th>CV 精确率{arrow('precision')}</th><th>CV 召回率{arrow('recall')}</th><th>CV 准确率</th><th>训练 Macro-F1</th><th>训练准确率</th><th>操作</th></tr></thead>
+  return <div className="experiment-table study-comparison"><table><caption>{title} · 折间均值 ± 标准差</caption>
+    <thead><tr><th rowSpan={2}>候选</th><th rowSpan={2}>预处理</th><th rowSpan={2}>模型 / 参数</th>
+      <th colSpan={4} scope="colgroup">交叉验证表现（主要参考）</th>
+      <th colSpan={3} scope="colgroup">训练拟合表现（辅助参考）</th><th rowSpan={2}>操作</th></tr>
+      <tr><th>CV Macro-F1{arrow('balanced')}</th><th>CV 精确率{arrow('precision')}</th><th>CV 召回率{arrow('recall')}</th><th>CV 准确率</th><th>训练 Macro-F1</th><th>训练准确率</th><th>泛化差距<small>百分点</small></th></tr></thead>
     <tbody>{rows.map(row=><tr key={row.id} className={row.id===result.best?'study-recommendation':undefined}>
       <th>{row.id}{row.id===result.best&&<small>最高分</small>}</th>
-      <td>{row.name}</td><td>{modelLabel(row)}</td>{row.error?<td colSpan={7}>{row.error}</td>:<>
-        <td>{pct(row.cv_f1)} ± {pct(row.cv_f1_sd)}</td><td>{pct(row.cv_precision)} ± {pct(row.cv_precision_sd)}</td><td>{pct(row.cv_recall)} ± {pct(row.cv_recall_sd)}</td><td>{pct(row.cv_accuracy)} ± {pct(row.cv_accuracy_sd)}</td>
+      <td>{row.name}</td><td>{modelLabel(row)}</td>{row.error?<td colSpan={8}>{row.error}</td>:<>
+        {validationCell(row.cv_f1,row.cv_f1_sd)}{validationCell(row.cv_precision,row.cv_precision_sd)}
+        {validationCell(row.cv_recall,row.cv_recall_sd)}{validationCell(row.cv_accuracy,row.cv_accuracy_sd)}
         <td>{pct(row.train_f1)}</td><td>{pct(row.train_accuracy)}</td>
+        <GapCell row={row}/>
         <td><button disabled={!enabled} onClick={()=>adopt(row)}>采用</button></td></>}
     </tr>)}</tbody>
   </table></div>;
+}
+
+function GapCell({row}:{row:StudyCandidate}) {
+  const gap=accuracyGap(row);
+  return <td className={gap?.highlight?'study-gap-alert':''} title="训练准确率减去交叉验证准确率（百分点）">{gap?.text??'—'}</td>;
 }
 
 export function RegressionRanking({result,enabled,send,limit}:{result:StudyResult;enabled:boolean;send:SendAction;limit?:number}) {

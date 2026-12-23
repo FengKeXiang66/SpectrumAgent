@@ -140,6 +140,56 @@ def image(dialogue, owner, preview_id, number):
     return partition(record, rows[number-1], json.loads(card['spatial_json']), render=True)
 
 
+def report_maps(config, sources, exports):
+    """Render the saved assignment, never recalculate membership from a live draft."""
+    from PIL import Image, ImageDraw
+    from .workspace_training import verified_output
+
+    root = (exports / 'workspace-training').resolve()
+    for number, member in enumerate(config['train'].get('members', []), 1):
+        plan = member.get('region_split') or {}
+        line = plan.get('spatial')
+        if not line:
+            continue
+        try:
+            path = Path(member['roi_path']).resolve(strict=True)
+            if path.parent.parent != root:
+                raise ValueError
+            digest = sources[str(path)]['sha256']
+            verified_output(path, digest)
+            regions = read_snapshot(path, digest)
+            ids = np.unique(regions)
+            ids = ids[ids > 0]
+            held = plan['test_ids']
+            if len(ids) != plan['total'] or not np.isin(held, ids).all():
+                raise ValueError
+        except (DataError, OSError, ValueError, KeyError):
+            yield None, None, f'第 {number} 张标注快照缺失或无法核验，未生成划分图。'
+            continue
+        horizontal = line['axis'] == 'horizontal'
+        length = regions.shape[0 if horizontal else 1]
+        low, high = 0, length
+        if line['basis'] == 'annotations':
+            indices = np.flatnonzero(np.any(regions > 0, axis=1 if horizontal else 0))
+            low, high = indices[0], indices[-1]+1
+        fraction = plan['fraction']
+        position = (low + fraction*(high-low))/length
+        mask = (regions > 0).astype(np.uint8) + np.isin(regions, held).astype(np.uint8)
+        image = Image.fromarray(mask)
+        image.thumbnail((720, 720), Image.Resampling.NEAREST)
+        image.putpalette([19,34,46, 28,146,255, 255,108,20, 255,240,90])
+        w, h = image.size
+        index = min((h if horizontal else w)-1, int(position*(h if horizontal else w)))
+        ImageDraw.Draw(image).line((0,index,w,index) if horizontal else (index,0,index,h), fill=3, width=1)
+        buffer = BytesIO()
+        image.save(buffer, 'PNG')
+        basis = '标注外接框' if line['basis']=='annotations' else '整幅图'
+        side = ('上','下') if horizontal else ('左','右')
+        caption = (f'第 {number} 张 · 训练 {len(ids)-len(held)} 区域 · 测试 {len(held)} 区域 · '
+                   f'{basis}自{side[0]} {fraction:.2%} · {side[int(line["test_side"]=="after")]}侧测试')
+        yield f'spatial_split_{number:03d}.png', buffer.getvalue(), caption
+
+
 def answer(card):
     return (f"空间划分预览 · 训练 {card['training_regions']} 个区域，测试 {card['test_regions']} 个区域。"
             f"跨线 {card['crossing']} 个，按区域重心整体归组。"

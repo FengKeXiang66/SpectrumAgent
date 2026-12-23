@@ -9,9 +9,10 @@ import numpy as np
 from pydantic import ValidationError
 
 from backend.database import connect_database
-from spectrumagent.agent.workflow_rules import training_reviewable
+from spectrumagent.agent.workflow_rules import training_editable, training_reviewable
 from spectrumagent.data import DataError
 from .confirmation import command as confirmation_command
+from .class_order import class_key
 from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
 from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
@@ -303,7 +304,9 @@ def describe(document, *, wavelengths_nm=None):
         lines.append('  ' + spatial + '；评价单位：' + unit_names.get(spec.get('evaluation_unit'), '待补充'))
     classes = document.get('classes', [])
     if document.get('task_type')=='regression':lines.append('回归目标：'+(document.get('target_name') or 'y'))
-    else:lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in classes) or '待补充'))
+    else:
+        ordered = sorted(classes, key=lambda item: class_key(item['name']))
+        lines.append('类别编号与名称：' + ('、'.join(str(item['label']) + '=' + item['name'] for item in ordered) or '待补充'))
     operations = {'savgol': 'SG', 'l2': 'L2归一化', 'center': '训练集均值中心化', 'standard_scale': '训练集标准化', 'snv': 'SNV', 'pca': 'PCA',
                   'absorbance': '吸光度变换', 'msc': '训练集参考MSC', 'continuum': '连续统去除',
                   'band_select': '训练集特征波段选择'}
@@ -1170,7 +1173,7 @@ class ExperimentDialogue:
         train_config = None
         try:
             train_config = self._config(record, training_only=True)
-            can_study = editable
+            can_study = editable or (awaiting_edit and training_editable(record))
         except (ValidationError, DraftIssue, ValueError, OSError, KeyError, TypeError):
             pass
         shown = deepcopy(record['document'])
@@ -1188,7 +1191,7 @@ class ExperimentDialogue:
             plan = '基于归档实验 ' + record['base_experiment_id'] + ' 修改。\n' + plan
         previous = record['previous_document_json']
         changes = draft_changes(json.loads(previous) if previous else None, record['document'])
-        if include_changes and changes:
+        if include_changes and changes and not awaiting_edit:
             plan += '\n本轮变更\n' + '\n'.join('• '+change for change in changes)
         if config is not None:
             waves = config.wavelengths_nm
@@ -1214,8 +1217,10 @@ class ExperimentDialogue:
         if not record['active'] and record['run_status'] == 'idle' and not claimed:
             question = RESUME_TRAINING
         elif awaiting_edit:
-            question = ('已切回训练方案编辑（原归档结果保留）。请在右侧或对话中修改预处理、模型或划分参数，'
-                        '更新后即可重新确认训练。')
+            source = record['base_experiment_id']
+            question = ('已切回训练方案编辑（原归档结果保留）。'
+                        + (f'原实验 {source[:8]} 已完成。' if source else '')
+                        + '恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。')
         elif record['run_status'] != 'idle':
             question = {'succeeded': '本方案已经完成，可查询实验结果；如需重新实验，请明确新建实验。',
                         'running': '本方案已提交，尚无已核验终态；不会自动重复训练。',
@@ -1372,13 +1377,16 @@ class ExperimentDialogue:
             if len(lines)>3:
                 todo += '\n其余待补项见完整配置。'
         previous = record['previous_document_json']
-        changes = draft_changes(json.loads(previous) if previous else None, document)
+        awaiting_edit = document.get('resume_pending_revision') == record['revision']
+        changes = [] if awaiting_edit else draft_changes(json.loads(previous) if previous else None, document)
         if (delta := view.get('auto_delta_nm')) is not None:
             changes.append(f'按当前等间隔波长轴自动填入波长步长 {delta:g} nm')
         result = dict(task_type=document.get('task_type','classification'), draft_revision=view['revision'], draft_summary='\n'.join(summary),
                       draft_active=bool(record['active']), draft_ready=ready,
                       draft_images='\n'.join(pictures), draft_workspace_notes=workspace_notes, has_preprocessing=bool(document.get('preprocessing')),
                       draft_changes='\n'.join(self.redact(session_id,change) for change in changes))
+        if awaiting_edit and record['active']:
+            result['draft_awaiting_edit'] = True
         if preview:
             result['study_preview_retained'] = True
         if detail and document.get('test'):
@@ -1388,15 +1396,16 @@ class ExperimentDialogue:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
         if ready:
             result['draft_review_token'] = confirmed[2]
-        if (stale or not training_reviewable(active=record['active'], status=record['run_status'],
-                claimed=claimed, preview=preview, awaiting_edit=document.get('resume_pending_revision') == record['revision'])
+        allow_inspection = awaiting_edit and training_editable(record) and not preview and view.get('can_study')
+        if (stale or not (allow_inspection or training_reviewable(active=record['active'], status=record['run_status'],
+                claimed=claimed, preview=preview, awaiting_edit=awaiting_edit))
                 or not counts and not document.get('workspace_selection')):
             return dict(result, draft_todo=todo)
 
         unit = document.get('train', {}).get('wavelength_unit')
         needs_grid = not axis or (axis.get('kind') == 'saved_native' and (
             axis.get('train_only') or grid_hint(axis['wavelengths'])))
-        if needs_grid and unit:
+        if needs_grid and unit and not awaiting_edit:
             try:
                 proposal = wavelength.recommend(self._saved_sides(document, session_id), unit, check)
                 if 'problem' in proposal:
@@ -1418,14 +1427,15 @@ class ExperimentDialogue:
                         result['wavelength_details'] = payload
             except (OSError, ValueError, DataError):
                 todo = '原图波长核验未完成，请检查草稿里的 HDR 和波长单位。'
-        elif (view['can_run'] or view.get('can_study')) and not document.get('preprocessing') and document.get('model', {}).get('n_components') == 1:
+        elif awaiting_edit or ((view['can_run'] or view.get('can_study')) and not document.get('preprocessing')
+                               and document.get('model', {}).get('n_components') == 1):
             try:
                 rows = []
                 config = self._config(record, training_only=True, train_manifest_rows=rows)
                 kind = group_kind(config, {'grouping':'auto'})
                 support = roi_group_support(config, rows, kind)
                 if support and (folds := min(3, min(support.values()))) >= 2:
-                    grouping = {'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
+                    grouping = {'region':'按训练区域分组', 'image':'按原图分组', 'sample':'按实物分组', 'batch':'按批次分组'}[kind]
                     sg = '' if grid_hint(config.wavelengths_nm) or len(config.wavelengths_nm)<3 else ' · 含 SG1/SG2'
                     result.update(study_folds=folds, study_label=f'{folds} 折 · {grouping}{sg}')
                     todo = ('波长已对齐。可先在训练集内比较预处理和潜变量，或直接确认当前训练方案。'
@@ -1434,13 +1444,13 @@ class ExperimentDialogue:
                     todo = '波长已对齐。至少一个类别的训练分组不足两组。可调整方案，或先运行当前基线。'
             except (OSError, ValueError, KeyError, DataError):
                 pass
-        return dict(result, draft_todo=todo)
+        return dict(result, draft_todo=view['question'] if awaiting_edit else todo)
 
     def can_crop_wavelength(self, session_id):
         record = self._read(session_id)
-        if record and record['run_status'] == 'idle' and record['document'].get('csv_selection'):
+        if training_editable(record) and record['document'].get('csv_selection'):
             return True
-        if not record or record['run_status'] != 'idle' or not (record['document'].get('split_id') or record['document'].get('workspace_selection')):
+        if not training_editable(record) or not (record['document'].get('split_id') or record['document'].get('workspace_selection')):
             return False
         if (record['document'].get('axis') or {}).get('kind') == 'grid':
             return True
@@ -1451,7 +1461,7 @@ class ExperimentDialogue:
     def apply_wavelength(self, session_id, revision=None, bounds=None, *, check=None):
         from spectrumagent.agent.tools.experiments import DraftUpdate
         record = self._read(session_id)
-        if (not record or record['run_status'] != 'idle'
+        if (not training_editable(record)
                 or revision is not None and revision != record['revision']):
             raise DraftIssue('这份波长建议已过期，请先查看当前实验方案。')
         if bounds:
@@ -1703,6 +1713,8 @@ class ExperimentDialogue:
                                for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
         changed = bool(document != record['document'] or reset)
+        if changed:
+            document.pop('resume_pending_revision', None)
         invalidated_study = False
         if check:
             check()

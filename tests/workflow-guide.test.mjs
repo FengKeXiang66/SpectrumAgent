@@ -231,6 +231,13 @@ test('Study owns confirmation, running progress and candidate selection until th
   assert.equal(get([...entries,study,query],{},done).stage,'study_preview');
 });
 
+test('reopened trained revision offers the original result without asking for missing inputs', () => {
+  const training_draft={active:true,run_status:'idle',experiment_id:'abc'};
+  const reopened=get([],{active:{workflow_state:{stage:'training_draft_incomplete',training_draft}}});
+  assert.equal(reopened.actions[0].label,'查看原实验结果');
+  assert.doesNotMatch(JSON.stringify(reopened),/待补充|补齐训练方案/);
+});
+
 test('session snapshot wins over stale receipts even outside the last 50 messages', () => {
   const entries = [ready, ...Array.from({length:55},()=>({event:'done', data:{content:'你好'}}))];
   function from(stage, extra={}) {

@@ -39,12 +39,13 @@ _STATUSES = {'absent','closed','editing','awaiting_confirmation','queued','runni
              'succeeded','cancelled','interrupted','failed'}
 
 
-def _label(item):
+def _label(item, awaiting_edit=False):
     label = _LABELS[item.domain]
     if item.revision is not None and item.status in _ACTIONS and type(item.revision) is int:
         label += f' · 修订 {item.revision}'
     if item.status in _ACTIONS:
-        label += ' · ' + _ACTIONS[item.status]
+        label += ' · ' + ('已训练，等待修改' if awaiting_edit and item.domain == 'training' and item.status == 'input'
+                          else _ACTIONS[item.status])
     elif item.cancel_requested:
         label += ' · 已请求取消'
     return label
@@ -68,6 +69,9 @@ def summary_from_facts(facts):
         summary[key + '_state'] = status if status in _STATUSES else 'unknown'
         if draft:
             summary[key + '_revision'] = draft.revision
+    awaiting_edit = 'draft_edit' in facts.workflow.training_missing
+    if awaiting_edit and state.training_draft.active:
+        summary['training_note'] = '原实验已完成，恢复后尚未修改。无需补参数，原修订不可重复提交。'
     latest = facts.workflow.latest_study
     if latest and re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', latest.study_id):
         summary.update(latest_study_id=latest.study_id,
@@ -80,7 +84,7 @@ def summary_from_facts(facts):
     if facts.annotation and facts.annotation['status'] in (*LIVE, 'canceling', 'canceled', 'failed',
                                                           'interrupted', 'completed'):
         summary['annotation_task_status'] = facts.annotation['status']
-    return {**summary, 'pending_count': len(pending), 'pending_json': _json([_label(i) for i in pending]),
+    return {**summary, 'pending_count': len(pending), 'pending_json': _json([_label(i, awaiting_edit) for i in pending]),
             'running_json': _json([_label(i) for i in running])}
 
 

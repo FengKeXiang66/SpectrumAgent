@@ -1,12 +1,12 @@
 """Numerical summaries and directly viewable reports for completed experiments."""
 from html import escape
-import json
 import os
 from pathlib import Path
 
 import numpy as np
 
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
+from .class_order import class_key
 
 
 IMPORTANCE_LABELS = {
@@ -231,7 +231,7 @@ def importance_plot(importance, path, title):
                           arrowprops={"arrowstyle": "-", "color": "#b45309", "linewidth": .7})
     if has_vip:
         coef_axis = axes[1]
-        for row in importance["coefficients_by_class"]:
+        for row in sorted(importance["coefficients_by_class"], key=lambda row: class_key(row["name"])):
             coef_axis.plot(wavelengths, row["coefficients"], label=row["name"])
         coef_axis.plot(wavelengths, importance["mean_absolute_coefficient"], color="#313943", linestyle="--",
                        label="Mean |coefficient|")
@@ -250,7 +250,7 @@ def curve_plot(curves, path, title):
     figure = Figure(figsize=(10, 5), constrained_layout=True)
     FigureCanvasAgg(figure)
     ax = figure.subplots()
-    for row in curves["classes"]:
+    for row in sorted(curves["classes"], key=lambda row: class_key(row["name"])):
         if row["mean"] is None:
             continue
         mean, std = np.asarray(row["mean"]), np.asarray(row["std"])
@@ -269,7 +269,93 @@ def split_warning_banner(test_usage, checks):
             'background:#fff2ef;color:#721b15;font-weight:bold">'+escape(warning)+'</p>') if warning else ''
 
 
-def html_report(result):
+def configuration_html(config):
+    names = {'plsda':'PLS-DA', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
+             'savgol':'SG 平滑与导数', 'standard_scale':'训练集标准化', 'center':'训练集中心化',
+             'snv':'SNV 标准正态变量变换', 'l2':'L2 归一化', 'msc':'多元散射校正',
+             'continuum':'连续统去除', 'absorbance':'吸光度变换', 'pca':'PCA 降维',
+             'band_select':'波段选择', 'band_aggregate':'波段聚合'}
+    params = {'kernel':'核函数', 'max_iter':'迭代上限', 'scale':'内部缩放', 'tol':'收敛容差',
+              'class_weight':'类别权重', 'window':'窗口', 'polyorder':'多项式阶数', 'derivative':'导数阶数',
+              'delta_nm':'间隔（nm）', 'mode':'模式', 'method':'方法', 'n_estimators':'树数量',
+              'max_depth':'最大深度', 'min_samples_leaf':'叶节点最少样本数', 'random_state':'随机种子'}
+
+    def describe(item, key):
+        kind = item.get(key, 'plsda')
+        parts = []
+        for k, v in item.items():
+            if k == key or (k == 'gamma' and item.get('kernel') == 'linear'):
+                continue
+            if v is None and k not in ('class_weight', 'max_depth'):
+                continue
+            label = params.get(k, k)
+            if k == 'n_components':
+                label = '潜变量数' if kind != 'pca' else '主成分数'
+            value = '无' if v is None else ('开启' if v else '关闭') if isinstance(v, bool) else str(v)
+            parts.append(f'{label} {value}')
+        return escape(' · '.join([names.get(kind, kind.upper()), *parts]))
+
+    steps = ''.join('<li>'+describe(step, 'op')+'</li>' for step in config['preprocessing'])
+    waves = config['wavelengths_nm']
+    return ('<section data-experiment-config="1" style="overflow-wrap:anywhere"><h2>模型与预处理</h2>'
+            '<p><b>模型</b>　'+describe(config['model'], 'kind')+'</p>'
+            f'<p>输入波长 {waves[0]:g}–{waves[-1]:g} nm，共 {len(waves)} 个波段</p>'
+            '<b>预处理（按执行顺序）</b>'+('<ol>'+steps+'</ol>' if steps else '<p>无附加步骤</p>')+'</section>')
+
+
+def confusion_table(score, classes, role):
+    labels = score['confusion_labels']
+    names = [str(classes.get(str(k), classes.get(k, k))) for k in labels]
+    order = sorted(range(len(labels)), key=lambda i: class_key(names[i]))
+    matrix = score['confusion']
+    peak = max(1, max(map(max, matrix)))
+    title = '训练集拟合' if role == 'train' else '测试集'
+    body = ['<div style="overflow-x:auto"><table data-confusion="' + role + '" style="white-space:nowrap;text-align:center">',
+            f'<caption>{title}混淆矩阵（计数）</caption><thead><tr><th>真值 ↓ ／预测 →</th>',
+            *(f'<th scope="col">{escape(names[i])}</th>' for i in order)]
+    missed = score.get('confusion_unclassified')
+    if missed is not None:
+        body.append('<th scope="col">未分类（计失败）</th>')
+    body.append('</tr></thead><tbody>')
+    for i in order:
+        body.append(f'<tr><th scope="row">{escape(names[i])}</th>')
+        for j in order:
+            value = matrix[i][j]
+            shade = round(110 * value / peak)
+            body.append(f'<td style="background:rgb({255-shade},{255-shade//2},255);color:#10243a">{value}</td>')
+        if missed is not None:
+            body.append(f'<td>{missed[i]}</td>')
+        body.append('</tr>')
+    indicators = [('macro_precision','宏平均精确率'), ('macro_recall','宏平均召回率'),
+                  ('macro_f1','宏平均 F1'), ('kappa','Kappa'), ('balanced_accuracy','均衡准确率'),
+                  ('weighted_f1','加权 F1')]
+    summary = ' · '.join(f'{title} {score[key]:.6f}' for key, title in indicators if score.get(key) is not None)
+    return '<p>'+summary+'</p>'+''.join(body) + '</tbody></table></div>'
+
+
+def class_metrics_table(score):
+    rows = ['<table><tr><th>类别</th><th>真值数</th><th>精确率</th><th>召回率</th><th>F1</th></tr>']
+    for row in sorted(score["per_class"], key=lambda row: class_key(row["name"])):
+        values = [escape(row['name']), str(row['support'])]
+        values.extend('未定义' if row[k] is None else f'{row[k]:.6f}' for k in ('precision','recall','f1'))
+        rows.append('<tr>' + ''.join('<td>'+v+'</td>' for v in values)+'</tr>')
+    return ''.join(rows)+'</table>'
+
+
+def spatial_html(figures):
+    if not figures:
+        return ''
+    body = ['<section data-spatial-split="1"><h2>图内空间划分</h2>',
+            '<p>蓝色为训练区域，橙色为测试区域，黄色为分界线。跨线区域按重心整体归组。'
+            '图示为标注掩膜，计数为划分时的区域数。同图探索性验证，不能视为独立测试。</p>',
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:18px">']
+    for name, caption in figures:
+        image = f'<img src="{name}" alt="空间划分图">' if name else ''
+        body.append(f'<figure style="margin:0;break-inside:avoid">{image}<figcaption>{escape(caption)}</figcaption></figure>')
+    return ''.join(body) + '</div></section>'
+
+
+def html_report(result, figures=()):
     from .inputs import split_check_text
     config = result["config"]
     body = [f'<h1>{escape(config["name"])}</h1>',
@@ -277,7 +363,7 @@ def html_report(result):
             '<p>评价单位：' + escape('标注区域' if config['test']['evaluation_unit']=='region' else config['test']['evaluation_unit']) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
-            '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in config['classes'].items())) + '</p>']
+            '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in sorted(config['classes'].items(), key=lambda pair: class_key(pair[1])))) + '</p>']
     if config.get('task_type')=='regression':
         body[-1]='<p>回归目标 '+escape((config.get('target_name') or 'y')+' '+(config.get('target_unit') or ''))+'</p>'
         body.append('<img src="regression_scatter.png"><img src="regression_residuals.png">')
@@ -290,7 +376,7 @@ def html_report(result):
     if config.get('split_manifest'):
         body.append('<p>数据划分：' + escape(config['split_manifest']['split_id']) +
                     '。保存副本为 split_plan.json。</p>')
-    if config.get('split_manifest') or config['train'].get('region_method'):
+    if config['train'].get('kind') == 'roi_images' and config['test'].get('kind') == 'roi_images':
         for role, title in (('train', '训练'), ('test', '测试')):
             spec = config[role]
             neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
@@ -301,6 +387,8 @@ def html_report(result):
                 from .schema import region_description
                 sampling = region_description(spec['region_method'], spec.get('erosion_radius', 1))
             body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
+    body.append(configuration_html(config))
+    body.append(spatial_html(figures))
     for role in ("train", "test"):
         score = result["metrics"][role]
         sampling = result.get('datasets', {}).get(role, {}).get('sampling')
@@ -313,12 +401,10 @@ def html_report(result):
             body.append(f'<h2>{role}</h2><p>'+ ' · '.join(f'{k.upper()} {score[k]}' for k in ('n','r2','rmse','mae','rpd','bias','y_min','y_max','y_std'))+'</p>')
             body.append(f'<img src="{role}_input.png"><img src="{role}_processed.png">')
             continue
-        body.append(f'<h2>{role}</h2><p>{score["correct"]}/{score["n"]}，准确率 {score["accuracy"]:.4%}，'
-                    f'Macro-F1 {score["macro_f1"]:.6f}</p>')
-        body.append('<table><tr><th>类别</th><th>真值数</th><th>精确率</th><th>召回率</th><th>F1</th></tr>')
-        for row in score["per_class"]:
-            body.append('<tr>' + ''.join('<td>'+escape(str(row[k]))+'</td>' for k in ("name", "support", "precision", "recall", "f1"))+'</tr>')
-        body.append('</table><details><summary>完整指标与混淆矩阵</summary><pre>'+escape(json.dumps(score, ensure_ascii=False, indent=2))+'</pre></details>')
+        title = '训练集拟合' if role == 'train' else '测试集评价'
+        body.append(f'<h2>{title}</h2><p>{score["correct"]}/{score["n"]}，准确率 {score["accuracy"]:.4%}</p>')
+        body.append(class_metrics_table(score))
+        body.append(confusion_table(score, config['classes'], role))
         for stage in ("input", "processed"):
             body.append(f'<img src="{role}_{stage}.png" alt="{role} {stage} class means">')
     importance = result.get("wavelength_importance")

@@ -8,7 +8,18 @@ from spectrumagent.experiments.language import PATHS
 from .llm import _json
 
 
+RESULT_TOPIC_HINT = ('训练归档的成绩、过拟合或可靠性请用 topic="result" 并保留 experiment_id。'
+                     '查询会话推理请用 topic="inference" 并省略 experiment_id。')
+
+
+def validate_result_topic(topic, experiment_id):
+    if topic == 'inference' and experiment_id:
+        raise DataError('TOOL_ARGS_INVALID', RESULT_TOPIC_HINT)
+
+
 def validate_arguments(context, name, arguments, raw):
+    if name == 'experiments.explain_result':
+        validate_result_topic(arguments.get('topic'), arguments.get('experiment_id'))
     if name in {'experiments.draft_resume', 'experiments.study_adopt'}:
         from .authorization import unquoted
         text = unquoted(PATHS.sub(' ', raw))

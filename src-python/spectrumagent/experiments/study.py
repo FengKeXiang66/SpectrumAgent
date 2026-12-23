@@ -13,7 +13,7 @@ from threadpoolctl import threadpool_limits
 
 from backend.database import connect_database
 from spectrumagent import projects
-from spectrumagent.agent.workflow_rules import review_issue, study_exploratory, valid_study_candidate
+from spectrumagent.agent.workflow_rules import review_issue, study_exploratory, training_editable, valid_study_candidate
 from spectrumagent.projects import worker as project_worker
 from spectrumagent.data import DataError
 from spectrumagent.storage import guard
@@ -183,6 +183,48 @@ def model_candidates(config, options):
         base = PLSDAConfig.model_validate({'scale':False,'max_iter':1000,**params,'n_components':1}).model_dump()
         models.extend({**base,'n_components':count} for count in options['components'])
     return models + options.get('other_models', [])
+
+
+def preview_grid(settings, models):
+    """Summarise the actual search grid, keeping any extra current pipeline separate."""
+    preparations = settings['preparations']
+    standard = [p for p in preparations if p['name'] != '当前预处理']
+    transforms, norms, windows, degrees = [], [], [], []
+    for item in standard:
+        steps = {s['op']:s for s in item['steps']}
+        transform = next((PROFILES[k] for k in ('absorbance','continuum') if k in steps), PROFILES['raw'])
+        sg = steps.get('savgol')
+        if sg:
+            transform = f'SG {sg["derivative"]} 阶导'
+            windows.append(str(sg['window']))
+            degrees.append(f'{sg["polyorder"]} 阶多项式')
+        transforms.append(transform)
+        norms.append(next((v for k,v in NORMALIZATIONS.items() if k in steps), NORMALIZATIONS['none']))
+    rows = []
+    if standard:
+        rows.append(['光谱变换', list(dict.fromkeys(transforms))])
+        if windows:
+            rows.append(['SG 参数', ['窗口 ' + '、'.join(dict.fromkeys(windows)), *dict.fromkeys(degrees)]])
+        rows.append(['归一化', list(dict.fromkeys(norms))])
+        if any(step['op']=='center' for step in standard[0]['steps']):
+            rows.append(['统一处理', ['训练折均值中心化']])
+    if len(standard) != len(preparations):
+        rows.append(['另行比较', ['当前预处理方案']])
+    grid = []
+    for kind in dict.fromkeys(m['kind'] for m in models):
+        group = [m for m in models if m['kind']==kind]
+        name = MODEL_NAMES[kind]
+        if kind in ('plsda','plsr'):
+            counts = [m['n_components'] for m in group]
+            grid.append([name, ['潜变量 '+(str(counts[0]) if len(counts)==1 else f'{counts[0]}–{counts[-1]}')]])
+        elif kind in ('svm','svr'):
+            for kernel in dict.fromkeys(m['kernel'] for m in group):
+                costs = [f'C = {m["C"]:g}' for m in group if m['kernel']==kernel]
+                grid.append([name + (' 线性核' if kernel=='linear' else ' RBF 核'), costs])
+        else:
+            grid.append([name, [model_description(m)[0].split(' · ', 1)[1] for m in group]])
+    return dict(preparations=rows, models=grid, prepCount=len(preparations), modelCount=len(models),
+                folds=settings['folds'], seed=settings['seed'])
 
 
 def model_description(params):
@@ -797,7 +839,14 @@ class StudyService:
             patch = {**self._draft_spec(previous), **patch}
 
         resumed = bool(archive_id or not original or not original['document'] or original['run_status'] != 'idle')
-        record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
+        if resumed and not archive_id and training_editable(original):
+            # Keep the reopened draft's exact workspace/CSV selection, even after viewing another archive.
+            revision = original['revision'] + 1
+            record = dict(original, revision=revision, run_status='idle', experiment_id=None,
+                          reviewed_revision=None, review_turn=None, review_sources_json=None,
+                          previous_document_json=None, document=dict(original['document'], resume_pending_revision=revision))
+        else:
+            record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
         rows = []
         config = self.dialogue._config(record, training_only=True, train_manifest_rows=rows, normalize_evaluation=False)
         explicit_models = {'model_kinds', 'components_min', 'components_max', 'svm_kernels', 'svm_c',
@@ -939,8 +988,15 @@ class StudyService:
                 f'模型候选 {"、".join(model_notes)}。\n{sampling}。\n{axis_notice}{notice}\n'
                 f'可说“调整寻优，折数 3，潜变量 2-8”，也可以直接说明要比较哪些预处理或模型。{instruction}')
 
+        if not structured:
+            return reply
+        grid = preview_grid(settings, models)
+        grid.update(grouping=grouping_text, scoring='RMSE' if not config.classes else
+                    '实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值',
+                    notice=notice, hint=hint, source=(record['base_experiment_id'] or '')[:8])
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
-                         'training_revision':record['revision'], 'study_sampling':sampling, 'task_type':config.task_type}) if structured else reply
+                         'study_grid_json':json.dumps(grid, ensure_ascii=False, separators=(',', ':')),
+                         'training_revision':record['revision'], 'study_sampling':sampling, 'task_type':config.task_type})
 
     def submit(self, owner, turn, content, *, confirmation=UNBOUND):
         from .conversation import CONFIRM as train_confirm

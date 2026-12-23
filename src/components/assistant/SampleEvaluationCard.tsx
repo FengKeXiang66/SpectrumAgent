@@ -1,6 +1,7 @@
 import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent } from './api';
+import {displayScore} from './class-order';
 import { sampleEvaluationAction, sampleReasons, type SampleMode, type SampleView } from './sample-evaluation-form';
 
 const percent=(n:number|undefined)=>n==null?'未定义':`${(100*n).toFixed(2)}%`;
@@ -14,7 +15,8 @@ export function SampleReport({view,classes}:{view:SampleView;classes:Record<stri
     <p><strong>全实验实物数 n={report.total_objects}</strong>，不是像元数。协议 {report.protocol} · 修订 {view.revision}。</p>
     <p>声明 {view.definition?.mode}；有效观测阈值 N={view.definition?.minimum_valid}；同实物全部图像的保存观测合并投票。{view.definition?.tie==='count_as_error'?'平票保留并计识别失败，不猜类别；真值冲突、跨训练测试及观测不足排除。':'平票、真值冲突、跨训练测试及观测不足均排除。'}</p>
     {(['train','test'] as const).map(role=>{
-      const result=report.roles[role],pixel=report.pixel_metrics[role],score=result.metrics;
+      const result=report.roles[role],pixel=report.pixel_metrics[role];
+      const score=result.metrics&&displayScore(result.metrics,classes);
       return <section key={role}>
         <h5>{role==='train'?'训练拟合':'测试'}：实物 {result.total}，纳入 {result.included}，排除 {result.excluded}</h5>
         <p>用途：{pixel.purpose==='training_fit'?'训练拟合':pixel.purpose==='development_regression'?'开发复现核验，不能作为独立泛化成绩':'独立测试'}。</p>

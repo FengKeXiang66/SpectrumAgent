@@ -15,6 +15,21 @@ from spectrumagent.experiments.results import ExperimentResults, FILES, OPTIONAL
 from spectrumagent.experiments.service import ExperimentModel, write_json
 
 
+def test_report_labels_follow_matrix_order_and_parameters_are_visible():
+    from spectrumagent.experiments.report import confusion_table, configuration_html
+    matrix = confusion_table(dict(confusion_labels=[1,2], confusion=[[51,0],[6,45]]),
+                             {'1':'6','2':'4 & <A>'}, 'test')
+    assert '<th scope="col">4 &amp; &lt;A&gt;</th><th scope="col">6</th>' in matrix
+    assert matrix.index('>45</td>') < matrix.index('>6</td>') < matrix.index('>51</td>')
+    from spectrumagent.experiments.class_order import class_key
+    assert sorted(['样品10','样品2','PP','PET','PE','10','2'], key=class_key) == ['2','10','PE','PET','PP','样品2','样品10']
+    summary = configuration_html(dict(model=dict(kind='svm',kernel='linear',C=.1), wavelengths_nm=[900,902],
+                                 preprocessing=[dict(op='savgol',window=17,polyorder=3,derivative=1),
+                                                dict(op='standard_scale')]))
+    assert 'SVM · 核函数 linear · C 0.1' in summary
+    assert summary.index('窗口 17 · 多项式阶数 3 · 导数阶数 1') < summary.index('训练集标准化')
+
+
 @pytest.mark.parametrize("has_importance", [True, False], ids=["new-vip", "legacy"])
 def test_result_plots_and_offline_exports_match_saved_artifacts(application, tmp_path, monkeypatch, has_importance):
     if not has_importance:

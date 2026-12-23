@@ -2,7 +2,7 @@ import type { SendAction } from './ui-actions';
 import { useEffect, useRef, useState } from 'react';
 import { agent, type StudyCandidate, type StudyResult, type StudyStatus } from './api';
 import { RegressionRanking, CandidateSort, CandidateTable, pct, topCandidates, StudyProtocol } from './StudyLeaderboard';
-import { compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
+import { accuracyGap, compatibleCandidates, hasPrecisionRecall, modelLabel, sortCandidates, type CandidateSortKey } from './study-ranking';
 
 const labels={queued:'排队中',running:'运行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const grouping:Record<string,string>={region:'图内按区域探索性分组（同图非独立）',image:'按原图探索性分组（实物独立性未知）',sample:'实物分组',batch:'批次分组',npz_group:'NPZ 分组字段',exploratory:'探索性分层，实物分组未知'};
@@ -50,6 +50,23 @@ function Curve({rows}:{rows:PlsCandidate[]}) {
   </figure>;
 }
 
+function ValidationSummary({best}:{best:StudyCandidate}) {
+  const gap=accuracyGap(best);
+  return <>
+    <dl className="study-scores">
+      <div><dt>交叉验证准确率</dt><dd>{pct(best.cv_accuracy)}</dd>
+        {best.cv_accuracy_sd!=null&&<small>± {pct(best.cv_accuracy_sd)}</small>}</div>
+      <div><dt>交叉验证 Macro-F1</dt><dd>{pct(best.cv_f1)}</dd>
+        {best.cv_f1_sd!=null&&<small>± {pct(best.cv_f1_sd)}</small>}</div>
+      <div><dt>训练准确率</dt><dd>{pct(best.train_accuracy)}</dd><small>训练折拟合</small></div>
+      <div className={gap?.highlight?'study-gap-alert':''}><dt>泛化差距</dt><dd>{gap?.text??'—'}</dd>
+        <small>{gap?'个百分点':'缺少可比数据'}</small></div>
+    </dl>
+    {gap?.highlight&&<p className="study-gap-note">训练准确率高出验证准确率 {gap.text.slice(1)} 个百分点。请关注过拟合风险，并检查各折的样本分布。</p>}
+    <p>交叉验证精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)}</p>
+  </>;
+}
+
 export function StudyHighlights({result,enabled,send}:{result:StudyResult;enabled:boolean;send:SendAction}) {
   const candidates=compatibleCandidates(result);
   const best = candidates.find(row=>row.id===result.best);
@@ -57,7 +74,8 @@ export function StudyHighlights({result,enabled,send}:{result:StudyResult;enable
   if(!best)return <p>没有有效候选，不能采用；请查看各折缺失类别与排除明细。</p>;
   return <section className="study-highlights"><h4>{sample?'实物 pooled OOF ':''}最高分候选 {best.id}</h4>
     <p>{best.name} · {modelLabel(best)}</p>
-    <p>{sample?'实物 OOF':'CV'} Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
+    {sample?<p>实物 OOF Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
+      :<ValidationSummary best={best}/>}
     {sample&&<p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>}
     <button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用最高分候选并审阅训练方案</button>
   </section>;

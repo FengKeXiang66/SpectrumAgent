@@ -4,7 +4,7 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from .execution import RequestCancelled
-from .workflow_rules import receipt_outcome, task_phase
+from .workflow_rules import receipt_outcome, task_phase, training_editable
 from .llm import _json
 from spectrumagent.experiments.conversation import CONFIRM, PARAMETER_EDIT, PATHS
 from spectrumagent.experiments.inputs import split_check_text
@@ -369,7 +369,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 elif ui_action:
                     if kind == 'study_auto_start':
                         record = dialogue._read(session)
-                        if not record or record['revision'] != ui_action['revision'] or record['run_status'] != 'idle':
+                        if not training_editable(record) or record['revision'] != ui_action['revision']:
                             yield from study_clarification('草稿已更新，请查看当前实验方案再发起寻优。')
                             return
                         spec = {'folds': ui_action['folds']}

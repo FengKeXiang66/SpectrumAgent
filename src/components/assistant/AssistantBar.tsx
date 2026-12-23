@@ -30,6 +30,7 @@ import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
 import SpatialSplitCard from './SpatialSplitCard';
+import StudyPreview from './StudyPreview';
 import DataProfileCard from './DataProfileCard';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
@@ -470,6 +471,9 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const access=draftAccess(workflow,{train:card,infer:inference,study},view);
             const row=objectFor(view,study?'study':inference?'inference':'training','draft',
               study?workflow?.training_draft?.revision:inference?.revision??Number(card?.draft_revision));
+            const awaitingEdit = !inference && (card?.draft_awaiting_edit===true ||
+              row?.actions.some(a=>a.missing.includes('draft_edit')) ||
+              (workflow?.training_draft?.active && workflow.training_draft.experiment_id && workflow.training_draft.revision===revision));
             const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft)
               && ((inference && !inference.editable && workflow?.inference?.revision===inference.revision) || access.current);
             const studyActive = studyIndex===latestStudyPreview && access.current && (!!workflow||current||retained);
@@ -494,8 +498,9 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const draftContent = inference
               ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&draftEnabled}
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
-              : card ? <><DraftCard card={card} details={readableText(actualText, choices, records)} active={currentDraft}
-                    canConfirm={access.confirm} note={row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
+              : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={readableText(actualText, choices, records)} active={currentDraft}
+                    canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
+                      : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
                     canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
                     onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
                   {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard key={editorKey} session={session}
@@ -514,19 +519,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             className={`agent-msg ${entry.event === 'user' ? 'agent-msg-user' : 'agent-msg-ai'}`}>
             <div className="agent-bubble" aria-label={entry.event === 'user' ? '我' : '智能助手'}>
               {entry.event !== 'user' && (!draftContent||currentDraft) && <div className="agent-name">{draftContent
-                ? draftTitle+(inference && inference.editable !== true ? ' · 只读记录' : access.confirm?' · 待确认':' · 待核对')
+                ? draftTitle+(awaitingEdit ? ' · 已训练，等待修改' : inference && inference.editable !== true ? ' · 只读记录' : access.confirm?' · 待确认':' · 待核对')
                 :study?(studyActive?(access.confirm?'寻优方案 · 待确认':'寻优方案 · 待核对'):'寻优方案 · 历史记录'):agentName(entry.event,outcome.label)}</div>}
               <div className="agent-text">
                 {entry.event === 'plan' && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== entry.data.plan_id)
                   ? <PlanCard plan={entry.data} decision={entry.decision} readOnly /> : entry.event === 'user' ? <UserText value={entryText(entry)}/>
                     : study ? <section className="draft-review">
-                      <p className="draft-todo">{String(study.study_overview)}</p>
-                      {study.study_fold_note&&<p>{String(study.study_fold_note)}</p>}
-                      {study.study_sampling&&<p>{String(study.study_sampling)}</p>}
-                      {[study.study_advice,study.study_notes].filter((note): note is string=>typeof note==='string'&&!!note).map((note,index)=>
-                        <p key={index} className="draft-advice">{note}</p>)}
-                      <details className="draft-details"><summary>查看寻优配置与评价口径</summary>
-                        <p>{readableText(actualText,choices,records)}</p></details>
+                      <StudyPreview study={study} original={readableText(actualText,choices,records)}/>
 
                       {studyActive&&row&&<p>{row.note}</p>}
                       {studyActive&&<div className="work-actions">
@@ -683,7 +682,8 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             <span className="agent-tool-name">{entry.data.tool}</span>
             <span className="agent-tool-detail">{tool==='workspace.current' && typeof summary.sample_count==='number'
               ? `图片 ${summary.sample_count} 张${summary.truncated?'（分页）':''}`
-              : scalarText(summary) || '—'}</span>
+              : typeof summary.study_grid_json==='string'&&typeof summary.study_overview==='string'
+                ? summary.study_overview : scalarText(summary) || '—'}</span>
             <span className={`agent-tool-status ${(!inspection && (entry.data.tool === 'annotations.prepare_batch'
               ? entry.data.status === 'ok' && parseBatchSummary(entry.data.result_summary)?.status === 'ready'
               : entry.data.status === 'ok' && (!['preprocess.run_batch','preprocess.draft_execute'].includes(entry.data.tool) || preprocessingBusiness(entry.data.result_summary).complete))) ? 'is-ok' : 'is-other'}`}>

@@ -28,6 +28,8 @@ def draft_metadata(dialogue, owner, *, facts=None):
                'state': draft_status(train),
                'plan': dialogue.describe_plan(document),
                **{key: document[key] for key in ('task_type', 'preprocessing', 'model', 'classes', 'test_usage') if key in document}}
+    if summary['active'] and 'draft_edit' in facts.training_missing:
+        summary['next_step'] = '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案生成新修订后再确认训练。'
     if summary['state'] == 'closed':
         summary['next_step'] = dialogue.resume_hint
     if csv:
