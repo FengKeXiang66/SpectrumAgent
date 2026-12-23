@@ -90,7 +90,11 @@ class ExperimentArchive:
         config = read_json(self.service.artifact(identifier, 'config.json',check=check))
         kind = config['model'].get('kind', 'plsda')
         from .classifiers import SCORE_DEFINITIONS
+        from .schema import region_description
+        train = config['train']
         return {'model_id': record.get('model_id', identifier), 'experiment_id': identifier,
+                **({'region_sampling':region_description(train['region_method'], train.get('erosion_radius', 1))}
+                   if train.get('region_method') else {}),
                 'name': config['name'], 'stage': 'experiment', 'task_type':config.get('task_type','classification'), 'target_name':config.get('target_name'),'target_unit':config.get('target_unit'), 'format': f'explicit_{kind}_joblib_v1',
                 'score_definition': record.get('score_definition', SCORE_DEFINITIONS[kind]),
                 'sha256': record['model_sha256'], 'classes': config['classes'],

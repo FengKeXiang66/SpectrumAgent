@@ -25,7 +25,7 @@ def archive_summary(result):
         label = {'interrupted': '已中断', 'cancelled': '已取消', 'failed': '失败', 'running': '执行中'}.get(result['status'], '未完成')
         return '实验 ' + result['experiment_id'] + '：' + label + '。已完成产物保留，不自动续训或宣称完整结果。'
     score = result['metrics']['test']
-    unit = {'center_pixel': '中心像元', 'spectrum': '光谱样本'}.get(score['evaluation_unit'], '观测')
+    unit = {'region':'标注区域','center_pixel': '中心像元', 'spectrum': '光谱样本'}.get(score['evaluation_unit'], '观测')
     purpose = {'independent_test': '独立测试', 'development_regression': '开发复现核验'}.get(score['purpose'], '测试')
     lines = [f"实验 {result['experiment_id'][:8]} 已持久归档。{training_method(result['config'])}"]
     if 'rmse' in score:
@@ -131,7 +131,7 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         return regression_answer(result)+' 残差为预测减实测，正偏差表示整体高估。'
     labels, matrix = score['confusion_labels'], score['confusion']
     names = {item['label']:item['name'] for item in score['per_class']}
-    unit = {'center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])
+    unit = {'region':'标注区域','center_pixel':'中心像元', 'spectrum':'光谱样本'}.get(score['evaluation_unit'], score['evaluation_unit'])
     lines = [f"已归档测试结果 {result['experiment_id'][:8]}。按{unit}计，共 {score['n']}，预测正确 {score['correct']}。"]
     lines.append(split_check_text(result.get('split_checks'), show_conflicts=False))
     requested = [] if experiment_id else [i for i,label in enumerate(labels) if re.search(

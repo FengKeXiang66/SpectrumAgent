@@ -77,7 +77,7 @@ def display_groups(document, model, waiting=False):
         field('模型与输入','输入源',spec,'table_ids',lambda ids:'、'.join(f'项目 CSV {identifier[:8]}' for identifier in ids))
     else:
         field('模型与输入','输入源',spec,'source_refs' if 'source_refs' in spec else 'path_refs','、'.join)
-    unit = {'center_pixel':'中心像元','spectrum':'光谱样本'}
+    unit = {'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
     common = {**model, **spec}
     field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
     field('模型与输入','评价单位',common,'evaluation_unit',lambda value:unit.get(value,value))

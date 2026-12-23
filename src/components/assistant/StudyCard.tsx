@@ -119,7 +119,7 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
     {error&&<button disabled={!enabled} onClick={()=>setRevision(v=>v+1)}>重新读取</button>}
     {result&&<>
       <StudyProtocol result={result}/>
-      <p>{result.folds} 折 · {result.sample_evaluation&&result.sample_evaluation.mode!=='MIXED'&&['image','sample'].includes(result.grouping)?`实物定义 ${result.sample_evaluation.mode}`:grouping[result.grouping]}{result.group_count!==null&&`（${result.group_count} 组）`} · {result.samples} {result.evaluation_unit==='center_pixel'?'中心像元':'条光谱'}。</p>
+      <p>{result.folds} 折 · {result.sample_evaluation&&result.sample_evaluation.mode!=='MIXED'&&['image','sample'].includes(result.grouping)?`实物定义 ${result.sample_evaluation.mode}`:grouping[result.grouping]}{result.group_count!==null&&`（${result.group_count} 组）`} · {result.samples} {result.evaluation_unit==='region'?'个标注区域':result.evaluation_unit==='center_pixel'?'中心像元':'条光谱'}。</p>
       <StudyHighlights result={result} enabled={enabled&&canAdopt} send={send}/>
       {result.component_upper_reached&&<p role="status">最高分潜变量已触及本次上界，可扩宽潜变量范围继续寻优。</p>}
       {result.evaluation_target!=='sample'&&ranked.length>0&&<><label>PLS-DA 曲线方案 <select value={choice} onChange={event=>setChoice(event.target.value)}>

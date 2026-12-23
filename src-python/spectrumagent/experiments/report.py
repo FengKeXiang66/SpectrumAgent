@@ -274,7 +274,7 @@ def html_report(result):
     config = result["config"]
     body = [f'<h1>{escape(config["name"])}</h1>',
             '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>',
-            '<p>评价单位：' + escape(config["test"]["evaluation_unit"]) +
+            '<p>评价单位：' + escape('标注区域' if config['test']['evaluation_unit']=='region' else config['test']['evaluation_unit']) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
             '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in config['classes'].items())) + '</p>']
@@ -290,12 +290,16 @@ def html_report(result):
     if config.get('split_manifest'):
         body.append('<p>数据划分：' + escape(config['split_manifest']['split_id']) +
                     '。保存副本为 split_plan.json。</p>')
+    if config.get('split_manifest') or config['train'].get('region_method'):
         for role, title in (('train', '训练'), ('test', '测试')):
             spec = config[role]
             neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
             sampling = (f'{neighborhood}×{neighborhood} 邻域，各标注区域内互不重叠'
                         if spec.get('non_overlapping') else '单像元取谱' if neighborhood == stride == 1
                         else f'{neighborhood}×{neighborhood} 邻域，采样步长 {stride} 像元')
+            if spec.get('region_method'):
+                from .schema import region_description
+                sampling = region_description(spec['region_method'], spec.get('erosion_radius', 1))
             body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
     for role in ("train", "test"):
         score = result["metrics"][role]

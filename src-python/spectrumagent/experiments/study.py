@@ -64,6 +64,9 @@ def sampling_text(spec):
         return '沿用项目 CSV 光谱（已冻结快照）'
     if spec.kind == 'npz':
         return '采样步长沿用已取谱 NPZ · 每类上限不限（沿用输入）'
+    if spec.region_method:
+        from .schema import region_description
+        return region_description(spec.region_method, spec.erosion_radius)
     limit = spec.max_per_class
     if spec.non_overlapping:
         geometry = f'空间邻域：{spec.neighborhood}×{spec.neighborhood}（各标注区域内互不重叠，能取尽取）'

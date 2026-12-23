@@ -7,7 +7,7 @@ import type { OpenInferenceView } from './InferenceResultsView';
 const statusNames:Record<string,string>={succeeded:'已完成',failed:'失败',running:'执行中',cancelled:'已取消',interrupted:'已中断',unreadable:'不可读'};
 const phaseNames:Record<string,string>={checking:'检查输入',preparing:'准备数据',training:'预处理与训练',testing:'测试评价',reporting:'生成报告'};
 const percent=(value:number|null|undefined)=>value==null?'—':(value*100).toFixed(2)+'%';
-const unit=(value:string|undefined)=>value==='center_pixel'?'中心像元':value==='spectrum'?'光谱样本':value??'—';
+const unit=(value:string|undefined)=>value==='region'?'标注区域':value==='center_pixel'?'中心像元':value==='spectrum'?'光谱样本':value??'—';
 const purpose=(value:string|undefined)=>value==='development_regression'?'开发复现核验':value==='independent_test'?'独立测试':value??'—';
 const checks:Record<string,string>={evaluation_unit:'评价单位',test_usage:'测试用途',classes:'类别映射',input_declarations:'输入与划分声明',source_fingerprints:'来源指纹',wavelength_axis:'波长轴',metric_definition:'指标口径'};
 

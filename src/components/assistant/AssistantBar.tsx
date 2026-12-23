@@ -380,10 +380,13 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           onClick={()=>void sendAction({kind:'intake_enter_annotation',intake_id:intake.id})}>
           {facts?.selected?'打开本批人工标注':'进入人工标注'}</button>
       </>;
-      const liveIntake=intake && owner && intake.stage!=='cancelled' && <DataIntakeCard
-        key={[owner.id,intake.id,review?.review_ref,owner.mapping_paused].join('-')}
-        card={facts?.stage==='imported' && intake.stage==='imported' && facts.imported===intake.imported_count
-          ? {...intake,ready_count:facts.saved} : intake}
+      const intakeCard=facts?.stage==='imported' && intake?.stage==='imported' && facts.imported===intake.imported_count
+        ? {...intake,ready_count:facts.saved} : intake;
+      const intakeComplete=intakeCard?.stage==='imported' && intakeCard.imported_count>0 &&
+        intakeCard.ready_count===intakeCard.imported_count && !intakeCard.annotation_retry && !intakeCard.label_form_open;
+      const liveIntake=intakeCard && owner && intakeCard.stage!=='cancelled' && <DataIntakeCard
+        key={[owner.id,intakeCard.id,review?.review_ref,owner.mapping_paused].join('-')}
+        card={intakeCard}
         sessionId={owner.id} active enabled={session.canSend && !state.pending}
         records={session.catalogPhase==='ready'?records:undefined}
         projectId={session.projectId} projectName={currentProjectName(session)} send={sendAction}
@@ -656,7 +659,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           </li>),index===pendingAnchor&&pendingMessage,index===samplingAnchor&&samplingItem];})}
           {pendingAnchor<0&&pendingMessage}
           {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
-          {!review && latestIntake<0 && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
+          {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
           {owner?.automatic_task && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             <AutomaticTaskCard key={[owner.id,owner.boot_id,owner.automatic_task.job_ref,owner.automatic_task.control_ref].join('-')}

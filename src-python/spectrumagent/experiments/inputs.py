@@ -146,11 +146,11 @@ def quality_mask(mapped, used, quality):
     return valid
 
 
-def roi_maps(path, shape, classes, header_hash=None, region_split=None):
+def roi_maps(path, shape, classes, header_hash=None, region_split=None, *, by_region=False):
     """Separate region identities prevent mixing adjacent ROIs of the same class."""
     if path.suffix.lower() == ".npz":
         with np.load(path, allow_pickle=False) as archive:
-            key = 'annotation_regions' if region_split else 'region_map'
+            key = 'annotation_regions' if region_split or (by_region and 'annotation_regions' in archive) else 'region_map'
             regions, labels = archive[key].copy(), archive["label_map"].copy()
             if region_split:
                 ids = np.unique(regions[regions > 0])
@@ -322,6 +322,58 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
     return Samples(X, y[selected], origins, manifest, spec.evaluation_unit, excluded, sampling)
 
 
+def _region_rows(dataset, weights, regions, truth, spec, report):
+    # Apply the frozen split before reading spectra. Only selected ROI spans reach the reader.
+    from scipy.ndimage import find_objects
+    from spectrumagent.extraction import kernel
+
+    ids, inverse = np.unique(regions, return_inverse=True)
+    dense = inverse.reshape(regions.shape) + int(ids[0] != 0)
+    ids = ids[ids > 0]
+    raster = kernel.Raster('', dataset, None, {}, {})
+    used = weights.sum(axis=1) > 0
+    scale = float(dataset.metadata['scale_factor'])
+    for i, (region, bounds) in enumerate(zip(ids, find_objects(dense)), 1):
+        report(i-1, len(ids))
+        mask = regions[bounds] == region
+        if spec.region_method == 'eroded_mean':
+            mask = (kernel.erode_region(mask, spec.erosion_radius)
+                    if min(mask.shape) > 2*spec.erosion_radius else np.zeros_like(mask))
+        points = np.argwhere(mask) + [span.start for span in bounds]
+        if not len(points):
+            raise DataError('EXPERIMENT_ROI_INVALID', f'标注区域 {region} 腐蚀后为空，请减小半径或选区域均值。')
+        label = int(truth[tuple(points[0])])
+        group = kernel.Selection(raster, str(region), label, len(points), points.tolist(), True)
+        def chunks():
+            for _, raw in kernel.blocks(group):
+                if np.iscomplexobj(raw):
+                    raise DataError('EXPERIMENT_INPUT_INVALID', '不支持复数光谱')
+                mapped = (raw.astype(np.float64) / scale) @ weights
+                yield mapped[quality_mask(mapped, raw[:, used], spec.quality)]
+
+        n = 0
+        if spec.region_method == 'region_median':
+            with kernel.median_workspace((len(points), weights.shape[1]), np.float64,
+                                         memory_bytes=kernel.MEDIAN_MEMORY_BYTES, temporary_root=None) as matrix:
+                for values in chunks():
+                    matrix[n:n+len(values)] = values
+                    n += len(values)
+                if n:
+                    spectrum = [kernel.exact_median(matrix[:n, j:j+1])[0] for j in range(weights.shape[1])]
+        else:
+            acc = np.zeros(weights.shape[1], np.float64)
+            for values in chunks():
+                for value in values:
+                    kernel.add_spectrum(acc, value)
+                n += len(values)
+            if n:
+                spectrum = acc / n
+        if not n:
+            raise DataError('EXPERIMENT_INPUT_INVALID', f'标注区域 {region} 无通过质量检查的像元，请核对筛选条件。')
+        yield int(region), label, np.asarray(spectrum, dtype=np.float64), n
+    report(len(ids), len(ids))
+
+
 def image_samples(spec, target, classes, progress=None):
     from scipy.ndimage import find_objects, minimum_filter, maximum_filter
 
@@ -347,9 +399,17 @@ def image_samples(spec, target, classes, progress=None):
         if unit and unit not in WAVELENGTH_UNITS[spec.wavelength_unit]:
             raise DataError("EXPERIMENT_AXIS_INVALID", "声明单位与HDR波长单位冲突")
         weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
-        regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"], member.region_split)
+        regions, truth = roi_maps(roi, dataset.shape[:2], classes, manifest[str(header)]["sha256"], member.region_split,
+                                  by_region=bool(spec.region_method))
         if len(np.unique(truth[regions > 0])) > 1:
             raise DataError('ANNOTATION_NOT_TRAINABLE', '同一图片的所有 ROI 必须使用同一类别。')
+        if spec.region_method:
+            for region, label, spectrum, n in _region_rows(dataset, weights, regions, truth, spec, report):
+                arrays.append(spectrum[None, :])
+                labels.append(np.asarray([label], np.int64))
+                origins.append(dict(source=str(header), sample_id=member.sample_id, region=region,
+                                    pixel_count=n, **({'batch':member.batch} if member.batch else {})))
+            continue
         center_mask = regions > 0
         radius = spec.neighborhood // 2
         order = None

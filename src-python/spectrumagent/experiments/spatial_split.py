@@ -10,6 +10,7 @@ import numpy as np
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.agent.workflow_rules import training_inspectable
 from spectrumagent.data import DataError
 from .workspace_training import read_snapshot, snapshot_regions
 
@@ -31,7 +32,7 @@ def latest(dialogue, owner, revision, preview_id=None):
 
 def current(dialogue, owner):
     record = dialogue._read(owner)
-    if not (record and record['active'] and record['run_status'] == 'idle'
+    if not (record and training_inspectable(active=record['active'], status=record['run_status'])
             and record['document'].get('workspace_selection')):
         raise DataError('SPATIAL_DRAFT_REQUIRED', '请先从已保存标注建立可编辑的工作台训练方案。')
     return record

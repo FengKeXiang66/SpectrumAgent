@@ -14,7 +14,7 @@ from spectrumagent.data import DataError
 from .confirmation import command as confirmation_command
 from .session_state import inference_confirmation, training_confirmation
 from .classifiers import MODEL_NAMES, SCORE_DEFINITIONS, SCORE_NOTES
-from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint
+from .schema import BandAggregate, ExperimentConfig, aggregate_bins, grid_hint, region_description
 from .inference_presentation import band_aggregate_text, explicit_text
 from .inputs import archive_files, enforce_split, sha256, split_check_text, split_preflight
 from .mat_io import inspect_archive, is_archive_path, load_archive_arrays, wavelengths_nm
@@ -260,7 +260,7 @@ def describe(document, *, wavelengths_nm=None):
         uncovered = document.get('split_test_uncovered', [])
         if uncovered:
             lines.append('划分清单的测试侧未覆盖：' + '、'.join(uncovered) + '。')
-    unit_names = {'spectrum': '光谱样本', 'center_pixel': '中心像元'}
+    unit_names = {'spectrum': '光谱样本', 'center_pixel': '中心像元', 'region':'标注区域'}
     for role, title in (('train', '训练数据'), ('test', '测试数据')):
         spec = document.get(role)
         if not spec:
@@ -294,7 +294,9 @@ def describe(document, *, wavelengths_nm=None):
         neighborhood = spec.get('neighborhood')
         spatial = '空间邻域：' + str(neighborhood if neighborhood is not None else '待补充')
         if spec.get('kind') == 'roi_images':
-            if neighborhood == 1 and spec.get('sampling_stride', 1) == 1:
+            if spec.get('region_method'):
+                spatial = region_description(spec['region_method'], spec.get('erosion_radius', 1))
+            elif neighborhood == 1 and spec.get('sampling_stride', 1) == 1:
                 spatial = '单像元取谱'
             elif neighborhood and neighborhood > 1 and spec.get('non_overlapping'):
                 spatial = f'空间邻域：{neighborhood}×{neighborhood}（各标注区域内互不重叠，能取尽取）'
@@ -1276,6 +1278,8 @@ class ExperimentDialogue:
         document = record['document']
         axis = document.get('axis') or {}
         counts = document.get('split_counts')
+        train = document.get('train') or {}
+        unit = '标注区域' if train.get('region_method') else '中心像元'
         summary = []
         pictures = []
         workspace_notes = ''
@@ -1294,7 +1298,7 @@ class ExperimentDialogue:
             pictures = [f"第 {item['number']} 张 · {item['name']} · " + '、'.join(
                 f'{name} {count} 像元' for name, count in item['counts'].items()) for item in document['workspace_selection']]
         if counts:
-            summary.append(f"训练 {counts['训练']} 幅 · 测试 {counts['测试']} 幅 · {len(document.get('classes', []))} 类 · 按中心像元评价")
+            summary.append(f"训练 {counts['训练']} 幅 · 测试 {counts['测试']} 幅 · {len(document.get('classes', []))} 类 · 按{unit}评价")
         elif not csv:
             sizes = []
             for key, title in (('train','训练'), ('test','测试')):
@@ -1318,10 +1322,10 @@ class ExperimentDialogue:
         if partitions:
             held = sum(len(p['test_ids']) for p in partitions)
             total = sum(p['total'] for p in partitions)
+            policy = ('空间分界线 · 按区域重心整体归组' if partitions[0].get('spatial') else
+                      f"每图留出约 {partitions[0]['fraction']:.1%} · 种子 {partitions[0].get('seed')}")
             summary = [f"图内按完整标注区域固定划分 · 训练 {total-held} 区域 · 测试 {held} 区域",
-                       f"每图留出约 {partitions[0]['fraction']:.1%} · 种子 {partitions[0].get('seed')} · 同图探索性验证，非独立测试，按中心像元评价"]
-            if partitions[0].get('spatial'):
-                summary[1] = '空间分界线 · 按区域重心整体归组 · 同图探索性验证，非独立测试，按中心像元评价'
+                       f"{policy} · 同图探索性验证，非独立测试，按{unit}评价"]
             pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 测试 {len(p['test_ids'])} 区域"
                         for i, p in enumerate(partitions, 1)]
         elif document.get('test') and (counts or workspace or detail):
@@ -1344,6 +1348,9 @@ class ExperimentDialogue:
         usage = document.get('test_usage')
         if usage and not partitions:
             summary.append('测试用途：开发复现核验' if usage == 'development_regression' else '测试用途：独立测试')
+        if train.get('region_method'):
+            workspace_notes = '按最终有效标注区域取谱，区域不自动视为独立实物。' if workspace else ''
+            summary.append('取谱：' + region_description(train['region_method'], train.get('erosion_radius', 1)))
         plan_lines = view['plan'].splitlines()
         preprocessing = [line for line in plan_lines if line.startswith(('预处理第', '预处理：'))]
         if preprocessing:
@@ -1586,6 +1593,13 @@ class ExperimentDialogue:
             if not spec or spec.get('kind') != 'roi_images':
                 continue
             neighborhood = spec.get('neighborhood')
+            if spec.get('region_method'):
+                if (neighborhood not in (None, 1) or spec.get('sampling_stride', 1) != 1 or spec.get('max_per_class')
+                        or spec.get('non_overlapping') or spec.get('evaluation_unit') == 'center_pixel'):
+                    raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。')
+                spec.update(neighborhood=1, sampling_stride=1, non_overlapping=False, evaluation_unit='region')
+            elif neighborhood is not None or 'region_method' in spec:
+                spec.update(region_method=None, evaluation_unit='center_pixel')
             if neighborhood == 1:
                 spec['non_overlapping'] = False
             elif neighborhood is not None and neighborhood > 1 and 'sampling_stride' not in spec:
@@ -1627,6 +1641,19 @@ class ExperimentDialogue:
         if 'sample_evaluation' in patch:
             base.pop('sample_evaluation', None)
         document = merge(base, patch)
+        for role in ('train', 'test'):
+            spec = document.get(role) or {}
+            if spec.get('kind') != 'roi_images':
+                continue
+            if spec.get('region_method') != 'eroded_mean':
+                if (patch.get(role) or {}).get('erosion_radius') is not None:
+                    raise DataError('EXPERIMENT_SAMPLING_INVALID', '仅腐蚀后均值可设置腐蚀半径。')
+                spec.pop('erosion_radius', None)
+            if spec.get('region_method'):
+                if (any(m.get('centers_ref') for m in spec.get('members', [])) or
+                        (patch.get(role) or {}).get('max_per_class') or spec.get('sampling_stride', 1) != 1):
+                    raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱不能叠加像元上限、稀疏步长或中心坐标清单。')
+                spec.pop('max_per_class', None)
         regression = document.get('task_type', 'classification') == 'regression'
         kind = (document.get('model') or {}).get('kind')
         if document.get('csv_selection') and document.get('task_type', 'classification') != base.get('task_type', 'classification'):
@@ -1673,7 +1700,7 @@ class ExperimentDialogue:
                                       reason='当前原生波长轴非等距，已保留本轮其余合法预处理步骤，SG 步骤未应用。'))
         auto_delta = self._fill_sg_delta(document, record) if 'preprocessing' in patch or csv_grid else None
         sampling_changed = any((record['document'].get('train') or {}).get(key) != (document.get('train') or {}).get(key)
-                               for key in ('sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
+                               for key in ('region_method', 'erosion_radius', 'sampling_stride', 'non_overlapping', 'max_per_class', 'sampling_seed', 'neighborhood', 'quality',
                                            'mapping_window_nm', 'nearest_tolerance_nm', 'wavelength_unit'))
         changed = bool(document != record['document'] or reset)
         invalidated_study = False

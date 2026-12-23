@@ -44,7 +44,7 @@ export type ExperimentResult = {task_type?:'classification'|'regression';experim
   split_check_text:string;split_warning?:string|null;
   metrics:Record<'train'|'test',ExperimentScore>;score_definition:string;
   model:{model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
-    parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string}};
+    parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string;region_sampling?:string}};
 export type ArchivedExperiment = {test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
   train_accuracy?:number|null;test_accuracy?:number|null;evaluation_unit?:string;test_usage?:string;phase?:string|null;error?:string|null};
 export type PairingSection = 'pairs' | 'unused' | 'issues';

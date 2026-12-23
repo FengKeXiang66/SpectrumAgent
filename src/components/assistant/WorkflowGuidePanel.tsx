@@ -76,7 +76,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  const regression=train?.task_type==='regression';
  const groups=(regression?regressionGroups:operatorGroups).map(({title,actions:items})=><section className="guide-group" key={title}>
   <h4>{title}</h4><GuideActions items={items.filter(item=>item.label==='重采样为等距波长'
-    ? projectCsv : !table||!['空间邻域','划分测试集'].includes(item.label))}
+    ? projectCsv : !table||!['单像元','空间邻域','区域均值','区域中位数','腐蚀后均值','划分测试集'].includes(item.label))}
     disabled={disabled||!hasInput} fill={fill}/>
  </section>);
  const shortcuts=(!!actions.length||sampling)&&<GuideActions items={actions} disabled={disabled} fill={fill} onSampling={session.state.pending?undefined:sampling}/>;

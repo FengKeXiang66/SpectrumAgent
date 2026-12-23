@@ -15,6 +15,7 @@ import numpy as np
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.actions.evidence import output_root
+from spectrumagent.agent.workflow_rules import training_inspectable
 from spectrumagent.data import DataError
 from spectrumagent.exports.common import safe_path
 from spectrumagent.storage import guard
@@ -376,8 +377,6 @@ class DataProfiles:
     def _draft(self, record, check):
         from .inputs import load_input
 
-        if not (record and record['active'] and record['run_status'] == 'idle' and record['document'].get('train')):
-            raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先准备当前训练草稿的训练侧数据。')
         config = self.dialogue._config(record, training_only=True)
         check()
         samples = load_input(config.train, config.wavelengths_nm, config.classes, lambda **_: check())
@@ -444,7 +443,11 @@ class DataProfiles:
             raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
         kind = 'project_csv' if table_id else source_kind
         record = self.dialogue._read(owner)
-        if kind is None and record and record['active'] and record['run_status'] == 'idle' and record['document'].get('train'):
+        has_train = (record and training_inspectable(active=record['active'], status=record['run_status'])
+                     and record['document'].get('train'))
+        if kind == 'active_draft' and not has_train:
+            raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先准备当前训练草稿的训练侧数据。')
+        if kind is None and has_train:
             kind = 'active_draft'
         if kind in (None, 'project_csv') and table_id is None:
             options = self.table_options(project)

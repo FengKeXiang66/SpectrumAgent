@@ -264,3 +264,17 @@ test('independent training and inference cards survive unrelated actions',()=>{
     assert.deepEqual([left.latestTrainingDraft,left.latestInferenceDraft],[-1,1]);
   }
 });
+
+
+test('image training offers pixel, neighborhood and whole-region sampling only for images', async t => {
+  const server = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  t.after(()=>server.close());
+  const {default:Panel} = await server.ssrLoadModule('/src/components/assistant/WorkflowGuidePanel.tsx');
+  const render = fields => renderToStaticMarkup(createElement(Panel,{session:{
+    ...initial,canSend:true,content:'',state:{entries:[step('draft_presentation',{draft_ready:true,...fields})]}
+  },onFill(){}}));
+  assert.match(render({input_kind:'roi_images'}), /单像元.*空间邻域.*区域均值.*区域中位数.*腐蚀后均值/s);
+  for(const table of [{csv_selection:true},{input_kind:'npz'}]){
+    assert.doesNotMatch(render(table), /区域均值|区域中位数|腐蚀后均值/);
+  }
+});

@@ -13,7 +13,7 @@ EXPERIMENT_PROMPT = """连续目标用 task_type=regression，target_name/target
 训练与测试角色、类别编号对应的材质名称、已完成的处理阶段、空间邻域、评价单位、波长单位都要明确；不能猜物理含义。
 可提供 NPZ/MAT 文件或同格式目录。原图用roi_images，逐项明确header_ref、roi_ref、sample_id，可选data_ref、centers_ref；不自动匹配同名文件、不猜ROI材质。
 用户指定 NPZ 分组字段才填 groups_key；原图批次可通过 batch 记录。每类抽样上限 max_per_class 和 sampling_seed 只写训练侧，用户未要求时保留原值。
-若草稿是从已保存划分生成的基线，训练和测试成员由清单固定，无需用户重复指定。取谱参数两侧共用，通过任意一侧roi_images更新即可。原图空间邻域改为 3×3 或 5×5 等大于 1 的尺寸时，默认在各标注区域独立取互不重叠的合格块。单像元取谱不切块。只有用户明确要求兼容旧采样时才传 sampling_stride；数据量控制可用训练侧 max_per_class。
+若草稿是从已保存划分生成的基线，训练和测试成员由清单固定，无需用户重复指定。取谱参数两侧共用，通过任意一侧roi_images更新即可。训练、测试或寻优要求每个标注区域一条光谱时，直接 experiments.draft_update 更新 roi_images 的 region_method（region_mean 区域均值、region_median 区域中位数、eroded_mean 腐蚀后均值，erosion_radius 默认1像元），保留已有划分，不打开采样表单。区域模式取消像元上限、步长与邻域，按标注区域评价。恢复单像元传 neighborhood=1，邻域均值传 neighborhood=3或5。寻优继承训练取谱，先更新草稿再重新准备寻优。原图空间邻域改为 3×3 或 5×5 等大于 1 的尺寸时，默认在各标注区域独立取互不重叠的合格块。单像元取谱不切块。只有用户明确要求兼容旧采样时才传 sampling_stride；数据量控制可用训练侧 max_per_class。
 先读experiments.draft_get获得真实revision。experiments.draft_update只传新给出或明确修正的字段。局部调整一步用 preprocessing_edit，update / insert / remove 的 index 从 1 开始，step 指定 op 与本次变更参数。修改 SG 窗口只传 action=update、index 和 step={op:savgol,window:指定值}。连着添加或修改多步时，用 preprocessing_edits 按用户表述顺序一次提交全部操作。末尾追加用 action='append'，只传 step 和 action，不传 index。只有用户明确要替换整组时才传 preprocessing 或 classes。
 preprocessing的顺序就是执行顺序；只说“归一化”须区分L2、SNV或标准化。SG窗口、多项式阶数、导数阶数不全时保留已知值并追问。已确定严格等间隔波长轴时可省略 delta_nm，由本机回填；无法确定时询问目标波长网格。显式给出的 delta_nm 必须匹配。
 预处理还支持吸光度变换（absorbance）、MSC散射校正（msc）和连续统去除（continuum）。只说“散射校正”时，先向用户确认采用SNV还是MSC。

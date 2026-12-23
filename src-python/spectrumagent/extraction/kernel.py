@@ -75,6 +75,11 @@ class Selection:
     zero_removed:int=0
 
 
+def erode_region(mask, radius):
+    from scipy.ndimage import minimum_filter
+    return minimum_filter(mask, size=2*radius+1, mode='constant', cval=0) > 0
+
+
 def selections(rasters, extraction):
     """Select exact final-region support without reading source spectral values."""
     method=extraction.method;params=extraction.params;groups=[];lookup={}
@@ -109,9 +114,7 @@ def selections(rasters, extraction):
                 if min(h,w)<2*params.radius+1:fail('腐蚀结构元大于来源，不能回退均值','EXTRACTION_INSUFFICIENT')
                 if params.quality_filter.mode=='enabled':
                     if any(r.kind=='band_range' and r.band_index>=b for r in params.quality_filter.rules):fail('质量过滤波段越界')
-                from scipy.ndimage import minimum_filter
-                mask=(valid&(owner==i)).astype(np.uint8)
-                selected=np.argwhere(minimum_filter(mask,size=2*params.radius+1,mode='constant',cval=0)>0).tolist()
+                selected=np.argwhere(erode_region(valid & (owner==i), params.radius)).tolist()
                 if len(selected)<params.minimum_retained_pixels:fail('腐蚀后保留像元不足，不能回退均值','EXTRACTION_INSUFFICIENT')
             selection=Selection(source,item['region_id'],region['class_index'],len(pixels),selected,
                 extraction.row_semantics=='region_aggregate')
@@ -246,6 +249,11 @@ def sampled_groups(groups, extraction, block_bytes):
     return result
 
 
+def add_spectrum(acc, value):
+    with np.errstate(invalid='ignore',over='ignore'):
+        np.add(acc,value,out=acc,casting='unsafe')
+
+
 def compute(groups, extraction, *, expanded=None,block_bytes=BLOCK_BYTES,median_memory_bytes=MEDIAN_MEMORY_BYTES,temporary_root=None):
     groups=sampled_groups(groups,extraction,block_bytes)
     if expanded is not None:expanded.extend(groups)
@@ -276,7 +284,7 @@ def compute(groups, extraction, *, expanded=None,block_bytes=BLOCK_BYTES,median_
                 selected.append(point);n+=1
                 if not group.aggregate:matrix.append(value.tolist())
                 else:
-                    with np.errstate(invalid='ignore',over='ignore'):np.add(acc,value,out=acc,casting='unsafe')
+                    add_spectrum(acc, value)
         if extraction.method=='eroded_mean' and n<extraction.params.minimum_retained_pixels:
             fail('实际质量过滤后像元不足，不能回退均值','EXTRACTION_INSUFFICIENT')
         if not n:fail('没有有效参与像元','EXTRACTION_EMPTY')
