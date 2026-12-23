@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.database import connect_database
 from spectrumagent import projects
-from spectrumagent.agent.workflow_rules import inference_missing, study_exploratory, training_missing
+from spectrumagent.agent.workflow_rules import inference_missing, study_exploratory, training_inspectable, training_missing
 
 
 class Confirmation(BaseModel):
@@ -618,7 +618,7 @@ def project_workflow(facts):
     """Choose one navigation focus without dropping coexisting drafts or task evidence."""
     train, infer, study = facts.training, facts.inference, facts.latest_study
     interrupted = bool(train and train.run_status in ('cancelled', 'failed', 'interrupted'))
-    if train and train.active and train.run_status not in LIVE:
+    if train and training_inspectable(active=train.active, status=train.run_status):
         train = train.model_copy(update={'run_status': 'idle'})
     current_study = bool(train and facts.study_revision == train.revision)
     if study and study.status not in LIVE and train and facts.study_revision not in (None, train.revision):

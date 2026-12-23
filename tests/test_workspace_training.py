@@ -491,9 +491,14 @@ def test_spatial_region_methods_keep_partition_and_use_only_selected_pixels(appl
 
 def test_spatial_study_adoption_preserves_region_method_and_exact_masks(application, tmp_path):
     from fastapi.testclient import TestClient
+    from spectrumagent.api.project_paths import set_project_paths
     from test_ui_actions import action
     from spectrumagent.experiments.spatial_split import latest
 
+    paths = application.state.experiments.paths
+    with connect_database(paths.database) as db:
+        project = projects.current(db)
+    set_project_paths(paths, project, '', str(tmp_path/'output'))
     sid, dialogue, _ = imported(application, tmp_path, count=6)
     application.state.agent_sessions.activate(sid)
     client = TestClient(application, headers={'Authorization':'Bearer '+application.state.testing_identity.token})
@@ -527,3 +532,18 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
         assert trained['metrics'][side]['n']==6
         assert trained['metrics'][side]['evaluation_unit']=='region'
     assert '区域均值' in dialogue.service.archive.model_metadata(state['experiment_id'])['region_sampling']
+
+    # Reopening an archive allows inspection before the first edit, never resubmission.
+    dialogue.resume_training(sid, require_edit=True)
+    before = dialogue._read(sid)
+    assert before['active'] and before['run_status'] == 'succeeded'
+    profile = dialogue.data_profiles.run(sid, 'active_draft')
+    assert profile['total_count'] == 6  # no held-out regions
+    model = ScriptedModel(tool('experiments.workspace_split', {'spatial': {}}))
+    list(machine_for(application, sid, model).message(content='查看当前分界线'))
+    preview = latest(dialogue, sid, before['revision'])
+    assert json.loads(preview['spatial_json']) == json.loads(card['spatial_json'])
+    url = f"/api/v1/agent/sessions/{sid}/spatial-preview/{preview['spatial_id']}/1"
+    assert client.get(url).json()['mask']
+    assert dialogue._read(sid) == before
+    assert not dialogue.view(sid)['can_run'] and not dialogue.confirmation(sid)

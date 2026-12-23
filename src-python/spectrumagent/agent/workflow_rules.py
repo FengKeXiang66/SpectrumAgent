@@ -136,6 +136,11 @@ def proposal_issue(active, has_proposal):
         return 'DRAFT_PROPOSAL_REQUIRED'
 
 
+def training_inspectable(*, active, status):
+    """Reopened drafts retain the previous run status until the first edit."""
+    return bool(active and status in ('idle', 'succeeded', 'failed', 'cancelled', 'interrupted'))
+
+
 def training_reviewable(*, active, status, claimed, preview, awaiting_edit):
     return bool(active and status == 'idle' and not claimed and not preview and not awaiting_edit)
 
