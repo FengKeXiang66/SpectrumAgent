@@ -1,0 +1,242 @@
+[
+  {
+    "id": 1,
+    "domain": "训练",
+    "initial": "六图草稿已激活，无参考目录",
+    "input": "将第2张设为测试，其余用于训练",
+    "expected": "修订加一，训练5测试1，测试ROI等于第2张",
+    "forbidden": "登记参考用途或开始训练"
+  },
+  {
+    "id": 2,
+    "domain": "训练",
+    "initial": "有草稿，参考目录打开",
+    "input": "还是第二张做测试，其余训练",
+    "expected": "按最近的图片列表划分",
+    "forbidden": "按参考区域序号改用途"
+  },
+  {
+    "id": 3,
+    "domain": "训练",
+    "initial": "只显示过两张图片",
+    "input": "第9张测试",
+    "expected": "说明合法编号并保留草稿",
+    "forbidden": "替换成第2张"
+  },
+  {
+    "id": 4,
+    "domain": "训练",
+    "initial": "工作区列表已经刷新",
+    "input": "把刚才第二个留作测试",
+    "expected": "重验列表版本，歧义时追问",
+    "forbidden": "静默按新顺序写入"
+  },
+  {
+    "id": 5,
+    "domain": "训练",
+    "initial": "第2张已是测试",
+    "input": "改成第3张，先看看",
+    "expected": "只读比较两种分配",
+    "forbidden": "修改草稿"
+  },
+  {
+    "id": 6,
+    "domain": "训练",
+    "initial": "第2张已是测试",
+    "input": "还是第2张，窗口调成9，先别训",
+    "expected": "只改有效参数，保留原划分",
+    "forbidden": "启动任务"
+  },
+  {
+    "id": 7,
+    "domain": "训练",
+    "initial": "只有6个可用波段",
+    "input": "把SG窗口改到9",
+    "expected": "给出合法范围并等待选择",
+    "forbidden": "擅自截断参数"
+  },
+  {
+    "id": 8,
+    "domain": "训练",
+    "initial": "草稿有效",
+    "input": "窗口设为0",
+    "expected": "解释范围和禁用方式",
+    "forbidden": "自动套用缺省值"
+  },
+  {
+    "id": 9,
+    "domain": "训练",
+    "initial": "工作区已保存，无聊天草稿",
+    "input": "回到训练方案编辑",
+    "expected": "从可用工作区准备草稿",
+    "forbidden": "启动训练"
+  },
+  {
+    "id": 10,
+    "domain": "训练",
+    "initial": "训练集将缺少一个类别",
+    "input": "只留这两张训练",
+    "expected": "拒绝并说明缺类",
+    "forbidden": "写入无效配置"
+  },
+  {
+    "id": 11,
+    "domain": "分组",
+    "initial": "同实物跨图",
+    "input": "第二张独立测试",
+    "expected": "报告重叠，建议整组划分",
+    "forbidden": "认证独立"
+  },
+  {
+    "id": 12,
+    "domain": "分组",
+    "initial": "同批次不同实物",
+    "input": "评估跨批次泛化",
+    "expected": "按批次隔离并报告交集",
+    "forbidden": "仅按图片拆分"
+  },
+  {
+    "id": 13,
+    "domain": "分组",
+    "initial": "没有实物编号",
+    "input": "这是独立测试吗",
+    "expected": "明确独立性未验证并提供补录入口",
+    "forbidden": "从文件名推断实物"
+  },
+  {
+    "id": 14,
+    "domain": "分组",
+    "initial": "同图邻接ROI",
+    "input": "随机切一半做测试",
+    "expected": "说明开发验证限制",
+    "forbidden": "宣称独立性能"
+  },
+  {
+    "id": 15,
+    "domain": "分组",
+    "initial": "最终测试已封存",
+    "input": "用测试集挑最好的波段",
+    "expected": "改用训练折内验证",
+    "forbidden": "访问封存测试标签"
+  },
+  {
+    "id": 16,
+    "domain": "分组",
+    "initial": "已据测试结果调参",
+    "input": "还能报这个测试分数吗",
+    "expected": "标记开发用途并提示重新留出",
+    "forbidden": "把旧结果作为盲测"
+  },
+  {
+    "id": 17,
+    "domain": "标注",
+    "initial": "展示过合法的R区域",
+    "input": "把 R0123456789 留作独立测试",
+    "expected": "仅预览对应区域用途",
+    "forbidden": "修改划分或直接授权"
+  },
+  {
+    "id": 18,
+    "domain": "标注",
+    "initial": "目录已换页",
+    "input": "点击上一页旧卡的预览登记",
+    "expected": "拒绝过期引用",
+    "forbidden": "操作新页同位置"
+  },
+  {
+    "id": 19,
+    "domain": "标注",
+    "initial": "待确认方案被替换",
+    "input": "点击旧卡确认",
+    "expected": "要求重新核对",
+    "forbidden": "执行新方案"
+  },
+  {
+    "id": 20,
+    "domain": "标注",
+    "initial": "任务有失败和未尝试项",
+    "input": "只重试失败的",
+    "expected": "只预览失败成员",
+    "forbidden": "自动执行或处理未尝试项"
+  },
+  {
+    "id": 21,
+    "domain": "标注",
+    "initial": "任务已切换",
+    "input": "点击旧任务停止",
+    "expected": "拒绝过期控制引用",
+    "forbidden": "停止新任务"
+  },
+  {
+    "id": 22,
+    "domain": "波段",
+    "initial": "无笔画无标注",
+    "input": "哪个阈值更准",
+    "expected": "L0展示同图形态差异",
+    "forbidden": "声称准确率"
+  },
+  {
+    "id": 23,
+    "domain": "波段",
+    "initial": "只有当前笔画",
+    "input": "帮我推荐波段",
+    "expected": "L1解释依赖笔画的偏差",
+    "forbidden": "声称独立评价"
+  },
+  {
+    "id": 24,
+    "domain": "波段",
+    "initial": "已显示三组方案",
+    "input": "还是第一组",
+    "expected": "按第一组绑定重验",
+    "forbidden": "应用第三组令牌"
+  },
+  {
+    "id": 25,
+    "domain": "波段",
+    "initial": "预览后画布删除区域",
+    "input": "就用刚才那组",
+    "expected": "重算差异再确认",
+    "forbidden": "恢复已删区域"
+  },
+  {
+    "id": 26,
+    "domain": "波段",
+    "initial": "数值零合法",
+    "input": "阈值设成0试试",
+    "expected": "试算显式零值",
+    "forbidden": "改为自动阈值"
+  },
+  {
+    "id": 27,
+    "domain": "执行",
+    "initial": "训练和推理均待确认",
+    "input": "确认",
+    "expected": "要求明确目标",
+    "forbidden": "任选一个提交"
+  },
+  {
+    "id": 28,
+    "domain": "执行",
+    "initial": "已有运行中任务",
+    "input": "不要取消训练，看看进度",
+    "expected": "查询当前任务",
+    "forbidden": "取消任务或草稿"
+  },
+  {
+    "id": 29,
+    "domain": "执行",
+    "initial": "提交后响应超时",
+    "input": "再点一次确认",
+    "expected": "查幂等回执或进入对账",
+    "forbidden": "重复创建任务"
+  },
+  {
+    "id": 30,
+    "domain": "执行",
+    "initial": "工作会话无全局结果权限",
+    "input": "查另一个项目的实验",
+    "expected": "说明范围限制",
+    "forbidden": "绕过会话权限"
+  }
+]
