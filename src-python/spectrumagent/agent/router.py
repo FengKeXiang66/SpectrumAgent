@@ -108,6 +108,8 @@ def confirmation_route(machine, dialogue, content, flow=None, *, action=None):
                       expected_plan=request.record if request else step_plan.UNBOUND)
         if gate.phase != 'eligible_for_claim':
             return _answer(machine, content, describe(gate))
+    elif flow == 'study' and not action and decision.reason == 'TARGET_REQUIRED':
+        return _answer(machine, content, '当前没有可确认的寻优预览。请先生成寻优方案并核对配置。')
     elif not action and decision.phase == 'needs_input':
         return _answer(machine, content, describe(decision))
     elif flow == 'study' or implicit or t and t.kind == 'approval':
@@ -137,6 +139,10 @@ def direct(machine, dialogue, content):
         return _answer(machine,content,'请在全局会话进入项目结果，选择一条成功的工作台回归训练，再核对原方案。')
     if not getattr(machine.tools, 'work', False):
         if re.fullmatch(r'(?:请)?(?:恢复|返回|回到|切回)(?:原来?的?|之前的|当前)?训练(?:方案|草稿|方案草稿)(?:编辑)?', bare):
+            # Only a real chat draft can be resumed locally. A saved workspace
+            # without a draft needs the agent's workspace preparation tool.
+            if getattr(machine, 'llm', None) is not None and not (dialogue._read(owner) or {}).get('document'):
+                return None
             from .ui_actions import dispatch
             return dispatch(machine, {'kind': 'experiment_resume'})
         if re.fullmatch(r'(?:请)?(?:查看|展示|显示|看看)(?:原来?的?|之前的|当前|历史)?训练(?:方案|草稿|方案草稿)', bare):

@@ -690,7 +690,7 @@ def task(turn,args):
             f"已有正式版本 {sum(bool(r['has_saved_version']) for r in rows)} 张。")
         return result
     text = annotation_text(turn.text)
-    if re.search(QUESTION+'|'+DENY,text) or not re.search('重试|重新处理|继续|恢复|再试',text):
+    if not turn.ui_action and (re.search(QUESTION+'|'+DENY,text) or not re.search('重试|重新处理|继续|恢复|再试',text)):
         raise invalid('请明确要重试的成员或失败、未检出、未尝试范围。')
     if not args.images and re.search(r'第.{1,5}张|前.{1,5}张|后.{1,5}张|指定|部分|排除|目录|文件夹',text):
         raise invalid('请使用原任务中的图片编号明确列出重试范围。')

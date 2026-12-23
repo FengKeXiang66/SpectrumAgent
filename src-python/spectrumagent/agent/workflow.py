@@ -6,7 +6,7 @@ from time import perf_counter_ns
 
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import PARAMETER_ERRORS, INPUT_ERRORS, parameter_answer, safe_error
-from . import context as memory
+from . import context as memory, route_trace
 from .llm import validate_tool_response
 from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
@@ -346,11 +346,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     preview_names = {tool['function']['name'] for tool in previews}
                     offered_tools = [*offered_tools, *previews]
                     messages.insert(1, annotation_planner.preview_messages(turn))
+                route_trace.offered(offered_tools)
                 reply = machine._chat(messages, offered_tools, available_names=available_names)
+                route_trace.selected(reply, offered_tools)
                 correction = None
                 validate_tool_response(reply)
                 require_agent_access(call.name for call in reply.tool_calls)
                 if any(call.name in preview_names for call in reply.tool_calls):
+                    route_trace.mark("annotation_preview")
                     yield from annotation_planner.execute_preview(turn, before, reply.tool_calls)
                     return
                 model_note = (reply.content or '').strip()

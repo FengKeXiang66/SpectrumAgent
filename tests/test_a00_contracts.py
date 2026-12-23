@@ -232,3 +232,48 @@ def test_cancel_chat_then_replay_unfinished_business_receipt(application):
             ("registered",)]
         assert db.execute("SELECT count(*) FROM agent_session_event WHERE session_id=? "
                           "AND origin='business_receipt'", (sid,)).fetchone()[0] == 1
+
+
+def test_annotation_buttons_bind_live_request_and_card(application, monkeypatch):
+    client, sid = client_session(application)
+    service = application.state.agent_sessions
+    service.activate(sid)
+    application.state.agent_llm_factory = lambda owner: None
+
+    def post(request=None, **body):
+        response = client.post(f"/api/v1/agent/sessions/{sid}/messages",
+                               json=dict(request_id=request or str(uuid4()), **body))
+        assert response.status_code == 200, response.text
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    def card():
+        return annotation_dialogue.session_state(service, sid).card
+
+    def labels():
+        with connect_database(service.database) as db:
+            return db.execute("SELECT name FROM label ORDER BY name").fetchall()
+
+    post(content="创建标签：PE、PET")
+    action = dict(kind="annotation_card", operation="labels", card_ref=card()["review_ref"])
+    monkeypatch.setattr(annotation_dialogue.Turn, "local_choice", lambda self: pytest.fail("parsed UI text"))
+    stale = post(ui_action=dict(action, card_ref="f"*32))
+    assert any(r.get("status") == "error" for r in stale) and not labels()
+    # Replacing an admitted action with another one of the same display name must fail.
+    from spectrumagent.agent import ui_actions
+    with monkeypatch.context() as patch:
+        dispatch = ui_actions.dispatch
+        patch.setattr(ui_actions, "dispatch", lambda machine, _: dispatch(machine, action))
+        forged = post(ui_action=dict(action, card_ref="e"*32))
+        assert any(r.get("status") == "error" for r in forged) and not labels()
+    request = str(uuid4())
+    post(request, ui_action=action)
+    assert labels() == [("PE",), ("PET",)]
+    post(request, ui_action=action)
+    assert labels() == [("PE",), ("PET",)]
+    post(ui_action=dict(kind="annotation_catalog", operation="catalog"))
+    close = dict(kind="annotation_card", operation="close", card_ref=card()["view_ref"])
+    post(ui_action=dict(kind="annotation_catalog", operation="rounds"))
+    post(ui_action=close)
+    assert card()["kind"] == "rounds"
+    post(ui_action=dict(close, card_ref=card()["view_ref"]))
+    assert not card()

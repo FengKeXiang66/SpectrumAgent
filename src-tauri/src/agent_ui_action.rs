@@ -7,6 +7,23 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiAction {
+    AnnotationCatalog { operation: String },
+    AnnotationCard {
+        operation: String, card_ref: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        declare: Option<bool>,
+    },
+    AnnotationTask { operation: String, control_ref: String },
+    AnnotationRound { operation: String, card_ref: String, code: String },
+    AnnotationRegions {
+        card_ref: String, samples: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        object_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        batch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        purpose: Option<String>,
+    },
     AnnotationComplete { cube_ids: Vec<String> },
     IntakeCheckSameDir { intake_id: String },
     IntakeUsePaired { intake_id: String },
@@ -317,6 +334,10 @@ fn numbered_ref(value: &str, prefix: char) -> bool {
     })
 }
 
+fn lower_hex(value: &str, size: usize) -> bool {
+    value.len() == size && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 fn canonical_id(value: &str) -> Result<(), ForwardError> {
     uuid(value)?;
     boundary(!value.bytes().any(|byte| byte.is_ascii_uppercase()))
@@ -349,6 +370,28 @@ impl UiAction {
                 boundary((2..=256).contains(&wavelengths_nm.len()) && wavelengths_nm.iter().enumerate().all(|(i, w)| {
                     w.is_finite() && *w > 0.0 && wavelengths_nm[..i].iter().all(|v| (v - w).abs() > 1e-9)
                 }))
+            }
+            Self::AnnotationCatalog { operation } => boundary(matches!(operation.as_str(), "catalog" | "rounds")),
+            Self::AnnotationCard { operation, card_ref, declare } => {
+                let execute = matches!(operation.as_str(), "start" | "verify" | "resegment" | "retry");
+                boundary(lower_hex(card_ref, 32) && (execute || (!declare.unwrap_or(false)
+                    && matches!(operation.as_str(), "labels" | "permission" | "freeze" | "reuse" | "cancel"
+                        | "cancel_auto" | "single" | "multiple" | "interior" | "samples" | "expected"
+                        | "defaults" | "previous" | "next" | "use_all" | "replace" | "close"))))
+            }
+            Self::AnnotationTask { operation, control_ref } => boundary(lower_hex(control_ref, 32)
+                && matches!(operation.as_str(), "progress" | "stop" | "errors" | "results"
+                    | "retry_failed" | "resume" | "retry_empty" | "verify_task")),
+            Self::AnnotationRound { operation, card_ref, code } => boundary(lower_hex(card_ref, 32)
+                && matches!(operation.as_str(), "use" | "renew")
+                && code.strip_prefix('B').is_some_and(|id| lower_hex(id, 10))),
+            Self::AnnotationRegions { card_ref, samples, object_id, batch, purpose } => {
+                boundary(lower_hex(card_ref, 32) && (1..=256).contains(&samples.len())
+                    && samples.iter().all(|s| s.strip_prefix('R').is_some_and(|id| lower_hex(id, 10)))
+                    && samples.iter().collect::<std::collections::HashSet<_>>().len() == samples.len()
+                    && [object_id, batch].into_iter().flatten().all(|s| !s.trim().is_empty()
+                        && s.chars().count() <= 80 && !s.chars().any(|c| c.is_control() || matches!(c, '“' | '”' | '"')))
+                    && matches!(purpose.as_deref(), None | Some("reference" | "exclude" | "test" | "revoke")))
             }
             Self::AnnotationComplete { cube_ids } => {
                 boundary((1..=1000).contains(&cube_ids.len()))?;
@@ -453,6 +496,26 @@ impl UiAction {
                 optional_id(model_id.as_deref())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod annotation_tests {
+    use super::UiAction;
+
+    #[test]
+    fn annotation_actions_are_closed_and_bound() {
+        use serde_json::json;
+        let valid = |body| serde_json::from_value::<UiAction>(body).is_ok_and(|a| a.validate().is_ok());
+        let id = "a".repeat(32);
+        assert!(valid(json!({"kind":"annotation_card","operation":"start","card_ref":id,"declare":true})));
+        assert!(valid(json!({"kind":"annotation_task","operation":"retry_empty","control_ref":id})));
+        assert!(valid(json!({"kind":"annotation_regions","card_ref":id,"samples":["R0123456789"],"purpose":"test"})));
+        assert!(valid(json!({"kind":"annotation_round","card_ref":id,"operation":"renew","code":"B0123456789"})));
+        assert!(!valid(json!({"kind":"annotation_regions","card_ref":id,"samples":["第2张"]})));
+        assert!(!valid(json!({"kind":"annotation_card","operation":"cancel","card_ref":id,"declare":true})));
+        assert!(!valid(json!({"kind":"annotation_task","operation":"start","control_ref":id})));
+        assert!(!valid(json!({"kind":"annotation_catalog","operation":"rounds","content":"确认"})));
     }
 }
 

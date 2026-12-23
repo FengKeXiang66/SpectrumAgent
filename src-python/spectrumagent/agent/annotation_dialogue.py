@@ -350,7 +350,7 @@ def registry_for(session):
     registry.register('labels.plan',LabelIntent,'不提供名称则查询，否则预览新增和复用。',lambda a:labels_plan(session,a))
     registry.register('references.catalog',ReferenceIntent,'按类别、用途、页码查询样本或轮次。',
                       lambda a:reference_dialogue.catalog(session,a))
-    registry.register('references.plan',PermissionIntent,'仅预览本条用户指定区域的实物、批次和用途变更。',
+    registry.register('references.plan',PermissionIntent,'仅凭本条用户提供的 R 区域引用预览参考用途、实物或批次变更。不能划分训练测试图片。',
                       lambda a:reference_dialogue.configure(session,a))
     registry.register('references.round',RoundIntent,'按已选目标预览冻结、复用或更换轮次。',
                       lambda a:reference_dialogue.round_plan(session,a))
@@ -359,6 +359,7 @@ def registry_for(session):
 class Turn:
     def __init__(self,machine,text):
         self.machine,self.text = machine,text
+        self.ui_action = None
         self.service,self.sid = machine.tools.service,machine.session_id
         self.epoch = machine.tools.annotation_epoch
         self.check()
@@ -386,12 +387,15 @@ class Turn:
         self.check()
         request = getattr(self.machine,'request_id',None)
         with connect_database(self.service.database) as db:
-            event = db.execute("""SELECT e.payload_json FROM agent_session_request r
+            event = db.execute("""SELECT e.payload_json,r.input_kind,r.payload_hash FROM agent_session_request r
                 JOIN agent_session_event e USING(session_id,request_id)
-                WHERE r.session_id=? AND r.request_id=? AND r.input_kind='content' AND r.status='running'
+                WHERE r.session_id=? AND r.request_id=? AND r.status='running'
                 AND r.boot_id=? AND e.kind='user' AND e.origin='live' AND e.source_key=?""",
                 (self.sid,request,self.service.boot_id,f'{request}:input')).fetchone()
-        if not event or json.loads(event[0]).get('content','').strip()!=self.text:
+        from .sessions import digest
+        if (not event or json.loads(event[0]).get('content','').strip()!=self.text
+                or event[1] != ('ui_action' if self.ui_action else 'content')
+                or self.ui_action and event[2] != digest({'ui_action':self.ui_action})):
             raise invalid('需要本轮用户直接确认。')
 
     def decide(self,command,ref):
@@ -399,7 +403,7 @@ class Turn:
         self.require_user()
         state = self.state
         pending = state.current()
-        kind = CONFIRM.get(command)
+        kind = (command if command != 'cancel' else None) if self.ui_action else CONFIRM.get(command)
         if not pending:
             if kind and state.receipt and state.receipt[1]==kind and (not ref or ref==state.receipt[0]):
                 if kind=='mapping':
@@ -500,7 +504,8 @@ class Turn:
                 return 'annotation.review',confirm(self,*decision[1:])
             with LOCK:
                 return 'annotation.review',self.decide(*decision)
-        if self.text.strip(' 。！!')=='关闭参考目录':
+        if (self.ui_action and self.ui_action.get('operation')=='close' or
+                not self.ui_action and self.text.strip(' 。！!')=='关闭参考目录'):
             with LOCK:
                 self.check()
                 if (self.state.card or {}).get('kind') not in ('catalog','rounds'):
@@ -546,7 +551,7 @@ class Turn:
             return name,registry.resolve(name).handler(validated)
         if name in ('automatic.plan','automatic.task'):
             from . import automatic_dialogue as auto
-            control = auto.TASK_CONTROL.fullmatch(self.text.strip(' 。！!'))
+            control = None if self.ui_action else auto.TASK_CONTROL.fullmatch(self.text.strip(' 。！!'))
             if control and (auto.progress(self.service,self.sid) or {}).get('control_ref')!=control[2]:
                 raise invalid('自动标注任务已经变化，请重新查看任务。')
             with LOCK:
@@ -581,7 +586,8 @@ class Turn:
                 raise invalid('未修改方案。请明确指定需要预览的操作。')
             # Local controller owns the reply. Preserve the actual reason for
             # a denied preview without exposing domain records to the model.
-            if name=='references.catalog' and self.text.strip(' 。！!')=='更换参考样本':
+            if name=='references.catalog' and (self.ui_action and self.ui_action.get('operation')=='replace'
+                    or not self.ui_action and self.text.strip(' 。！!')=='更换参考样本'):
                 if before and before.kind in ('permission','freeze','reuse','automatic'):
                     self.state.pending = self.state.card = None
                 self.state.chosen_round = self.state.receipt = None
@@ -592,7 +598,7 @@ class Turn:
             return name,result
 
 
-def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned=None,expected_intake=None):
+def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned=None,expected_intake=None,ui_action=None):
     sid,store = machine.session_id,machine.store
     row = store.new_round(sid,text,[],'running')
     try:
@@ -600,6 +606,11 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
         if expected_intake is not None and (expected_intake != turn.intake.get('id')
                                              or turn.intake.get('stage') == 'cancelled'):
             raise invalid('导入卡片已失效，请重新查看项目标签。')
+        if ui_action:
+            from .annotation_actions import resolve
+            turn.ui_action = ui_action
+            turn.require_user()
+            decision,planned = resolve(turn,ui_action)
         name,result = turn.execute(decision,explicit_labels,planned)
         answer = result['message']
         result = {k:v for k,v in result.items() if k!='message'}

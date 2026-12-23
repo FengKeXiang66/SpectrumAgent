@@ -13412,6 +13412,21 @@
           "ui_action": {
             "oneOf": [
               {
+                "$ref": "#/components/schemas/AnnotationCardAction"
+              },
+              {
+                "$ref": "#/components/schemas/AnnotationCatalog"
+              },
+              {
+                "$ref": "#/components/schemas/AnnotationRegions"
+              },
+              {
+                "$ref": "#/components/schemas/AnnotationRound"
+              },
+              {
+                "$ref": "#/components/schemas/AnnotationTask"
+              },
+              {
                 "$ref": "#/components/schemas/ExperimentCancel"
               },
               {
@@ -13506,7 +13521,12 @@
             "discriminator": {
               "propertyName": "kind",
               "mapping": {
+                "annotation_card": "#/components/schemas/AnnotationCardAction",
+                "annotation_catalog": "#/components/schemas/AnnotationCatalog",
                 "annotation_complete": "#/components/schemas/AnnotationComplete",
+                "annotation_regions": "#/components/schemas/AnnotationRegions",
+                "annotation_round": "#/components/schemas/AnnotationRound",
+                "annotation_task": "#/components/schemas/AnnotationTask",
                 "apply_explicit_bands": "#/components/schemas/ApplyExplicitBandsAction",
                 "center_action": "#/components/schemas/CenterAction",
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
@@ -13871,6 +13891,84 @@
         ],
         "title": "AddToPlan"
       },
+      "AnnotationCardAction": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "annotation_card",
+            "title": "Kind"
+          },
+          "card_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Card Ref"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "labels",
+              "permission",
+              "freeze",
+              "reuse",
+              "cancel",
+              "cancel_auto",
+              "start",
+              "verify",
+              "resegment",
+              "retry",
+              "single",
+              "multiple",
+              "interior",
+              "samples",
+              "expected",
+              "defaults",
+              "previous",
+              "next",
+              "use_all",
+              "replace",
+              "close"
+            ],
+            "title": "Operation"
+          },
+          "declare": {
+            "type": "boolean",
+            "title": "Declare",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "card_ref",
+          "operation"
+        ],
+        "title": "AnnotationCardAction"
+      },
+      "AnnotationCatalog": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "annotation_catalog",
+            "title": "Kind"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "catalog",
+              "rounds"
+            ],
+            "title": "Operation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "operation"
+        ],
+        "title": "AnnotationCatalog"
+      },
       "AnnotationComplete": {
         "properties": {
           "kind": {
@@ -13975,6 +14073,155 @@
           "action"
         ],
         "title": "AnnotationRegionRequest"
+      },
+      "AnnotationRegions": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "annotation_regions",
+            "title": "Kind"
+          },
+          "card_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Card Ref"
+          },
+          "samples": {
+            "items": {
+              "type": "string",
+              "pattern": "^R[a-f0-9]{10}$"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Samples"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reference",
+                  "exclude",
+                  "test",
+                  "revoke"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "object_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f“”\"]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
+          },
+          "batch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f“”\"]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "card_ref",
+          "samples"
+        ],
+        "title": "AnnotationRegions"
+      },
+      "AnnotationRound": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "annotation_round",
+            "title": "Kind"
+          },
+          "card_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Card Ref"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "use",
+              "renew"
+            ],
+            "title": "Operation"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^B[a-f0-9]{10}$",
+            "title": "Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "card_ref",
+          "operation",
+          "code"
+        ],
+        "title": "AnnotationRound"
+      },
+      "AnnotationTask": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "annotation_task",
+            "title": "Kind"
+          },
+          "control_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Control Ref"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "progress",
+              "stop",
+              "errors",
+              "results",
+              "retry_failed",
+              "resume",
+              "retry_empty",
+              "verify_task"
+            ],
+            "title": "Operation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "control_ref",
+          "operation"
+        ],
+        "title": "AnnotationTask"
       },
       "AppliedTree": {
         "properties": {

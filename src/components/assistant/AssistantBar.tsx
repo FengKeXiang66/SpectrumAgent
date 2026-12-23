@@ -664,7 +664,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           </div></li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {review.kind==='mapping' ? liveIntake :
-              <AnnotationReviewCard key={JSON.stringify([owner?.id,review.review_ref,review.kind,review.page,review.samples])}
+              <AnnotationReviewCard key={JSON.stringify([owner?.id,review.review_ref,review.view_ref,review.kind,review.page,review.samples])}
                 session={session} card={review}/>}
           </div></li>}
         </ol>

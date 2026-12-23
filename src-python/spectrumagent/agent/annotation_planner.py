@@ -228,8 +228,14 @@ def plan_or_delegate(machine,content,delegate):
 
 
 def preview_tools(turn):
+    from .reference_dialogue import region_codes
     schemas = dialogue.registry_for(turn).snapshot()
-    return [tool for tool in schemas if (tool['function']['name'] != 'annotation.guide' or
+    # configure() requires explicit R handles in this turn. An image number in a
+    # training list is never a reference region, even with a catalog open.
+    has_regions = bool(region_codes(turn.text))
+    return [tool for tool in schemas
+            if (tool['function']['name'] != 'references.plan' or has_regions)
+            and (tool['function']['name'] != 'annotation.guide' or
                  re.search('标注|标签|映射|轮廓|分割', turn.text))]
 
 

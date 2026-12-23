@@ -3,6 +3,7 @@ from collections import Counter
 import re
 import json
 from time import monotonic
+from uuid import uuid4
 
 from backend.database import connect_database
 from spectrumagent import projects
@@ -137,7 +138,7 @@ def catalog(turn,args):
                          else '已选范围没有可打开的图片，请检查来源或等待处理结束。')
         except DataError as error:
             note += ' '+error.payload.detail
-    card = dict(kind='catalog',title='绑定版本参考区域' if turn.machine.tools.work else '项目参考区域',
+    card = dict(kind='catalog',view_ref=uuid4().hex,title='绑定版本参考区域' if turn.machine.tools.work else '项目参考区域',
                 total=len(filtered),page=args.page,more=start+len(page)<len(filtered),
                 note=note,lines=[describe(r) for r in page],issues=issues,
                 classes=[f'{n} {v} 个' for n,v in counts.most_common(12)],
@@ -149,11 +150,16 @@ def catalog(turn,args):
     if issues:
         message += '\n'+'。'.join(issues[:4])
     return dict(stage='catalog',kind='catalog',total=total,manual=manual,images=images,objects=objects,authorized=permitted,
-                tests=tests,missing_ids=missing_ids,candidates=candidates,message=message)
+                tests=tests,missing_ids=missing_ids,candidates=usable,message=message)
+
+
+def region_codes(text):
+    """Region handles are explicit user input, never inferred from image numbers."""
+    return [m.upper()[:1]+m[1:].lower() for m in re.findall(r'(?<![a-z0-9])R[a-f0-9]{10}(?![a-z0-9])',text,re.I)]
 
 
 def selected(turn,rows):
-    codes = [m.upper()[:1]+m[1:].lower() for m in re.findall(r'(?<![a-z0-9])R[a-f0-9]{10}(?![a-z0-9])',turn.text,re.I)]
+    codes = (turn.ui_action.get('samples',[]) if turn.ui_action else region_codes(turn.text))
     if not codes:
         return []
     if len(codes)>256 or len(set(codes))!=len(codes):
@@ -190,17 +196,17 @@ def configure(turn,args):
             continue
         prefix = name+r'\s*(?:编号|ID|号)?\s*(?:改为|改成|设为|填为|为|是|[:：])?\s*'
         if (not value.strip() or value.strip().casefold() in {'编号','id','同一实物','同一个','未知','未登记'}
-                or not re.search(prefix+r'[“"]?'+re.escape(value)+r'(?![A-Za-z0-9_-])',text,re.I)
+                or not turn.ui_action and not re.search(prefix+r'[“"]?'+re.escape(value)+r'(?![A-Za-z0-9_-])',text,re.I)
                 or re.fullmatch(r'样本-[0-9a-f]{10}',value,re.I) or re.search(r'[\x00-\x1f“”"]',value)):
             raise invalid(f'请直接提供真实{name}编号，不根据区域、图片或文件名推测。')
         if len(re.findall(name+r'\s*(?:编号|ID|号)?\s*(?:改为|改成|设为|填为|为|是|[:：])',text,re.I))>1 or (
                 len(rows)>1 and re.search('分别|不同实物|各自|依次',text)):
             raise invalid('一次只登记一个实物和批次。请分别选择同一实物的区域再登记。')
-    if args.purpose=='reference' and (not re.search('授权|允许|用作参考|作为参考|设为参考',text)
+    if not turn.ui_action and args.purpose=='reference' and (not re.search('授权|允许|用作参考|作为参考|设为参考',text)
             or re.search('测试|排除|撤销|取消|不授权|不允许|禁止',text)):
         raise invalid('请明确指定要授权的参考区域。')
-    if args.purpose=='test' and '测试' not in text or args.purpose in ('exclude','revoke') and not re.search(
-            '排除|撤销|取消|停用|禁用|不再',text):
+    if not turn.ui_action and (args.purpose=='test' and '测试' not in text or args.purpose in ('exclude','revoke')
+            and not re.search('排除|撤销|取消|停用|禁用|不再',text)):
         raise invalid('请明确指定区域用途。')
     changes,lines = [],[]
     for r in rows:
@@ -326,7 +332,7 @@ def list_rounds(turn,args):
     current = turn.state.chosen_round
     if current:
         note += ' 上次选择 '+round_number(current['token'])+'，使用前必须重新验证。'
-    turn.state.card = dict(kind='rounds',title='参考轮次',note=note,lines=lines,rounds=valid,renew=renew,
+    turn.state.card = dict(kind='rounds',view_ref=uuid4().hex,title='参考轮次',note=note,lines=lines,rounds=valid,renew=renew,
                            total=count,page=args.page,more=count>start+page_size)
     turn.state.view = dict(tool='references.catalog',args=args.model_dump())
     return dict(stage='catalog',kind='rounds',total=count,usable=len(valid),message=note)
@@ -353,6 +359,8 @@ def round_plan(turn,args):
         data = dict(project=project,selection=ref,targets=targets,mapping=mapping_stamp(db,targets),
                     intake=turn.intake.get('id'))
         code = re.findall(r'(?<![a-z0-9])B([0-9a-f]{10})(?![a-z0-9])',turn.text,re.I)
+        if turn.ui_action:
+            code = [turn.ui_action['code'][1:]] if turn.ui_action.get('code') else []
         if not code and turn.text.strip(' 。！!')=='重新冻结参考轮次' and turn.state.chosen_round:
             code = [turn.state.chosen_round['token'][:10]]
         if code:
@@ -366,7 +374,7 @@ def round_plan(turn,args):
                 raise projects.denied()
             if 'external' in prior:
                 raise invalid('外部标准库请在原参考管理界面核对。')
-            if args.operation!='reuse' and (turn.text.startswith('重新预览参考轮次') or
+            if args.operation!='reuse' and ((turn.ui_action or {}).get('operation')=='renew' or turn.text.startswith('重新预览参考轮次') or
                                             turn.text.strip(' 。！!')=='重新冻结参考轮次'):
                 args = args.model_copy(update=dict(grouping=prior['params']['grouping'],
                     edge_mode='purify' if prior.get('refinement')==refs.PURIFICATION else 'sam',
@@ -387,7 +395,8 @@ def round_plan(turn,args):
             samples = [r for r in rows if r['key'] in keys]
             if len(samples)!=len(keys):
                 raise invalid('原轮次部分参考区域已失效，请重新选择。')
-        if not samples and re.fullmatch(r'(?:使用|用)之前的参考样本|使用已授权参考样本',turn.text.strip(' 。！!')):
+        if not samples and ((turn.ui_action or {}).get('operation')=='use_all' or
+                            re.fullmatch(r'(?:使用|用)之前的参考样本|使用已授权参考样本',turn.text.strip(' 。！!'))):
             samples = [r for r in rows if eligible(r)]
         if not samples:
             raise invalid('请在参考样本列表明确选择已授权区域，或指定原轮次重新预览。无参考时仍可使用原始轮廓。')

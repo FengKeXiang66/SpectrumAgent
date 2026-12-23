@@ -12,9 +12,9 @@ from backend.identity import EngineIdentity
 from spectrumagent.agent import single_loop
 from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, ChatResult, _egress_blocked, _hide_user_paths
 from spectrumagent.agent.state import AgentStore
-from spectrumagent.agent.tool_catalog import WORKSPACE_KITS
+from spectrumagent.agent.tool_catalog import KIT_MEMBERS, WORKSPACE_KITS
 from spectrumagent.agent.tools.experiments import DraftUpdate
-from spectrumagent.agent.tool_policy import CORE_TOOLS
+from spectrumagent.agent.tool_policy import CORE_TOOLS, HIDDEN_NAMES
 from spectrumagent.app import create_app
 from spectrumagent import projects
 from spectrumagent.experiments.session_state import snapshot
@@ -156,7 +156,7 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
         return enable('experiment')
 
     def active(messages, tools):
-        assert names(tools) == single_loop.KITS['experiment'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+        assert names(tools) == KIT_MEMBERS['experiment'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         assert next(m['content'] for m in reversed(messages) if m['role'] == 'user').endswith('训练 S1，测试 S2')
         assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
@@ -383,7 +383,7 @@ def test_sample_evaluation_uses_open_form_on_next_turn(single_app, tmp_path):
 
     def update(messages, tools):
         assert 'sample_evaluation_form' in str(messages)
-        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+        assert names(tools) == KIT_MEMBERS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
         assert 'draft_update' not in system_messages(messages).replace('draft_update(reset=true)', '')
         assert 'SAM 2.1 Tiny' not in system_messages(messages)
         return tool('experiments.sample_evaluation_update', {'experiment_id': identifier,
@@ -634,7 +634,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
         return enable('results')
 
     def explain(messages, tools):
-        assert names(tools) == single_loop.KITS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
+        assert names(tools) == KIT_MEMBERS['results'] | {'tools.enable_kit', 'datasets.describe', 'workspace.current'}
         return tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'coefficients'})
 
     model = Model(cold, explain)
@@ -648,7 +648,7 @@ def test_explain_and_ordinary_kits_share_the_main_loop(single_app, tmp_path):
     ):
         def continuation(messages, tools):
             assert name in names(tools)
-            assert single_loop.WORKSPACE_ADDITIONS[kit] <= names(tools)
+            assert not names(tools) & HIDDEN_NAMES
             assert all(term in system_messages(messages) for term in (
                 'annotations.open', 'SAM 不需要超像素', '不得隐式调用 prepare', '不能猜材料类别', '不能代为保存'))
             assert WORKSPACE_KITS[kit] <= names(tools)
@@ -679,7 +679,7 @@ def test_results_kit_does_not_escape_work_session(single_app, monkeypatch, reque
     # Keep the real scoped registry and force its work-session policy for this fixture.
     monkeypatch.setattr(machine.tools, 'work', True)
     events = list(machine.message(content='查看归档里的实物级评价'))
-    assert all(not (names(tools) & single_loop.KITS['results']) for _, tools in machine.llm.requests)
+    assert all(not (names(tools) & KIT_MEMBERS['results']) for _, tools in machine.llm.requests)
     assert card(events, 'tools.enable_kit') is None
     assert any(event == 'error' and data['code'] == 'SESSION_SCOPE_MISMATCH'
                or event == 'step' and data['result_summary'].get('error') == 'SESSION_SCOPE_MISMATCH'
@@ -1393,12 +1393,25 @@ def test_close_training_draft_preserves_archive_and_inference(single_app, tmp_pa
     assert not base.tasks.latest(sid) and not base.inference.read(sid)['run_id']
 
 
+def test_explicit_controls_on_empty_session_do_not_fabricate_a_target(single_app):
+    sid = owner(single_app)
+    dialogue = single_app.state.agent_tools.experiment_dialogue
+    for text, expected in [('取消训练方案', 'clarify'), ('取消寻优', 'clarify'), ('取消推理', 'clarify'),
+                           ('查看当前训练方案', 'error'), ('查看上次推理结果', 'done'), ('查询推理结果', 'done')]:
+        model = Model()
+        events = send(single_app, sid, text, model)
+        assert not model.requests and events[-1][0] == expected, (text, events)
+        if expected == 'error':
+            assert events[-1][1]['code'] == 'EXPERIMENT_DRAFT_REQUIRED'
+        assert not (dialogue._read(sid) or {}).get('document') and not dialogue.tasks.latest(sid)
+
+
 def test_free_text_routes_to_main_agent(single_app):
     sid = owner(single_app)
-    for text in ('取消实验', '取消训练方案', '回到训练方案编辑', '查看当前训练方案', '查询寻优结果',
-                 '训练集内自动寻优 3 折数 2', '调整寻优，按实物评分', '查看上次推理结果',
-                 '采用推荐方案新建正式训练', '取消寻优', '基于此数据寻优 '+str(uuid4()),
-                 '查询推理结果', '取消推理', '新建推理方案', '探查前景', '查询实验结果',
+    for text in ('取消实验', '回到训练方案编辑', '查询寻优结果',
+                 '训练集内自动寻优 3 折数 2', '调整寻优，按实物评分',
+                 '采用推荐方案新建正式训练', '基于此数据寻优 '+str(uuid4()),
+                 '新建推理方案', '探查前景', '查询实验结果',
                  '解释测试混淆情况', '查看上次实验', '列出历史实验', '换个预处理再训一次',
                  '预处理用默认', '发起寻优', '进入预处理', '配置预处理与训练'):
         model = Model(say('已收到请求。'))

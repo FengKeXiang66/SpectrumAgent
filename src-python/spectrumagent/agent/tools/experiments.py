@@ -589,7 +589,7 @@ def register_experiments(registry, dialogue):
                       '读取本会话的训练测试实验草稿、修订号、方案与待补字段',
                       get_draft)
     registry.register('experiments.workspace_split', WorkspaceSplit,
-                      '空间分界线用 spatial 仅预览，待用户点击应用。工作台草稿按图片编号指定测试集，或按每幅图内完整标注区域固定留出比例 region_test_fraction（如 0.2，探索性，同图非独立）。只改划分，不训练或寻优。',
+                      '工作台训练清单按图片序号划分训练集与测试集，例“第2张测试，其余训练”传 test_numbers=[2]。空间分界线用 spatial 仅预览，待用户点击应用。也可按每幅图内完整标注区域固定留出比例 region_test_fraction（如 0.2，探索性，同图非独立）。只改划分，不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
     registry.register('experiments.csv_split', CsvSplit,
                       '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',

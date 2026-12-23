@@ -19,7 +19,20 @@ export type ApplyExplicitBandsAction = {
   source_label?: 'key_bands' | 'frozen_bands' | 'diff_bands';
 };
 
+export type AnnotationOperation = 'labels'|'permission'|'freeze'|'reuse'|'cancel'|'cancel_auto'
+  |'start'|'verify'|'resegment'|'retry'|'single'|'multiple'|'interior'|'samples'|'expected'|'defaults'
+  |'previous'|'next'|'use_all'|'replace'|'close';
+export type TaskOperation = 'progress'|'stop'|'errors'|'results'|'retry_failed'|'resume'|'retry_empty'|'verify_task';
+export type ReferencePurpose = 'reference'|'exclude'|'test'|'revoke';
+export type AnnotationAction =
+  | {kind:'annotation_card'; card_ref:string; operation:AnnotationOperation; declare?:boolean}
+  | {kind:'annotation_catalog'; operation:'catalog'|'rounds'}
+  | {kind:'annotation_task'; control_ref:string; operation:TaskOperation}
+  | {kind:'annotation_regions'; card_ref:string; samples:string[]; batch?:string; object_id?:string; purpose?:ReferencePurpose}
+  | {kind:'annotation_round'; card_ref:string; operation:'use'|'renew'; code:string};
+
 export type UiAction =
+  | AnnotationAction
   | {kind:'spatial_move';preview_id:string;position:number;image_number?:number}
   | {kind:'spatial_apply';preview_id:string}
   | ApplyExplicitBandsAction
@@ -61,6 +74,17 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'annotation_catalog': return action.operation==='catalog'?'查看参考样本':'查看参考轮次';
+    case 'annotation_regions': return action.purpose||action.object_id||action.batch?'预览登记参考区域':'预览所选区域的参考轮次';
+    case 'annotation_round': return action.operation==='use'?'使用参考轮次':'重新预览参考轮次';
+    case 'annotation_task': return {progress:'查看当前任务',stop:'停止当前自动标注',errors:'查看失败原因',results:'查看本次自动标注结果',
+      retry_failed:'重试失败项',resume:'继续未尝试图片',retry_empty:'重新处理未检出图片',verify_task:'重新核验本次自动标注结果'}[action.operation];
+    case 'annotation_card': return (action.declare?'确认参考实物编号真实，待处理图片中没有参考实物的重复采集，':'') + {
+      labels:'确认创建标签',permission:'确认参考用途',freeze:'确认生成参考轮次',reuse:'确认使用参考轮次',cancel:'取消当前方案',
+      cancel_auto:'取消当前自动标注方案',start:'确认开始自动标注',verify:'确认重新核验',resegment:'确认重新分割',retry:'确认重试',
+      single:'每张图只有一个主体',multiple:'一张图可能有多个物体',interior:'使用内部取样提纯',samples:'使用人工参考样本提纯',
+      expected:'使用已确认的图片类别',defaults:'恢复默认设置',previous:'上一页',next:'下一页',use_all:'使用已授权参考样本',
+      replace:'更换参考样本',close:'关闭参考目录'}[action.operation];
     case 'spatial_apply': return '应用空间划分';
     case 'spatial_move': return '调整空间分界线';
     case 'apply_explicit_bands': {

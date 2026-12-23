@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 from pydantic import Field, FiniteFloat, StringConstraints, ValidationError, model_validator
 
 from spectrumagent.data import DataError
+from . import annotation_actions
+from .annotation_actions import AnnotationCardAction, AnnotationCatalog, AnnotationRegions, AnnotationRound, AnnotationTask
 from .sample_evaluation import Form, MappingRow
 from .tools.experiments import DataProfileQuery
 from spectrumagent.experiments.data_profile import SourceKind
@@ -258,6 +260,7 @@ class DataProfileRunAction(DataProfileQuery):
 
 
 UiAction = Annotated[
+    AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
     SpatialAction | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
@@ -289,6 +292,8 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind in annotation_actions.KINDS:
+        return annotation_actions.label(action)
     if kind == 'spatial_apply':
         return '应用空间划分'
     if kind == 'spatial_move':
@@ -386,6 +391,9 @@ def dispatch(machine, action):
     if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'} and getattr(machine.tools, 'work', False):
         raise DataError('SESSION_SCOPE_MISMATCH', '请在项目全局会话操作方案草稿。')
     content = label(action)
+    if kind in annotation_actions.KINDS:
+        from .annotation_dialogue import generate
+        return generate(machine, content, ui_action=action)
     if kind in ('csv_start_training', 'inference_from_csv', 'intake_start_training', 'study_from_archive'):
         from .session_facts import machine_facts
         from .workflow_rules import decide, subjects

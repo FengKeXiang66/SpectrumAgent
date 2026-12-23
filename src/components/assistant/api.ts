@@ -214,7 +214,7 @@ export type AnnotationCard = {
   kind:'labels'|'catalog'|'rounds'|'permission'|'freeze'|'reuse'|'mapping'|'automatic';
   operation?:AutomaticProgress['operation']; independent?:boolean; blocked?:boolean; declared?:boolean; remaining_ms?:number;
   total:number; title?:string; note?:string; lines?:string[]; issues?:string[]; classes?:string[];
-  review_ref?:string; samples?:string[]; rounds?:string[]; renew?:string[]; page?:number; more?:boolean; cube_id?:string; usable?:number;
+  review_ref?:string; view_ref?:string; samples?:string[]; rounds?:string[]; renew?:string[]; page?:number; more?:boolean; cube_id?:string; usable?:number;
 };
 export type AnnotationBrief = {
   stage:string; imported:number; saved:number; remaining:number; label_count:number; labels:string[];

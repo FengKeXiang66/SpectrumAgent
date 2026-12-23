@@ -414,3 +414,41 @@ def test_spatial_preview_adjust_apply(application, tmp_path):
     assert not dialogue.tasks.latest(sid)
     action(client, sid, 'spatial_apply', preview_id=moved['spatial_id'])
     assert dialogue._read(sid)['revision'] == revision+1
+
+
+def test_numbered_workspace_split_has_no_reference_permission_target(application, tmp_path):
+    from structlog.testing import capture_logs
+    from spectrumagent.agent.annotation_dialogue import route, Turn
+    from spectrumagent.agent.annotation_planner import preview_tools
+
+    sid, dialogue, _ = imported(application, tmp_path, count=6)
+    application.state.agent_sessions.activate(sid)
+    text = '将第2张设为测试，其余用于训练'
+    before = dialogue._read(sid)
+    model = ScriptedModel(tool('experiments.workspace_split', {'test_numbers': [2]}))
+    machine = machine_for(application, sid, model)
+    assert route(machine, text) is None
+    with capture_logs() as logs:
+        events = list(machine.message(content=text))
+    assert len(model.requests) == 1
+    names = {t['function']['name'] for t in model.requests[0][1]}
+    assert 'experiments.workspace_split' in names and 'references.plan' not in names
+    steps = [v for k, v in events if k == 'step' and v['tool'] != 'experiments.draft_presentation']
+    assert [v['tool'] for v in steps] == ['experiments.workspace_split']
+    assert steps[0]['status'] == 'ok' and steps[0]['result_summary']['test_count'] == 1
+    after = dialogue._read(sid)
+    assert after['revision'] == before['revision'] + 1
+    assert len(after['document']['train']['members']) == 5
+    assert [m['roi_ref'] for m in after['document']['test']['members']] == [
+        before['document']['workspace_selection'][1]['roi_ref']]
+    assert not dialogue.tasks.latest(sid)
+    trace = [r for r in logs if r['event'].startswith('agent_route_')]
+    assert len({r['trace_id'] for r in trace}) == 1
+    assert set(trace[0]['visible']) == names
+    assert trace[1]['selected'] == ['experiments.workspace_split']
+    assert trace[-1]['route'] == 'workflow' and trace[-1]['error_code'] is None
+    assert text not in str(trace)
+    # A real R handle still enables the permission tool. Its ownership is
+    # independently verified by reference_dialogue.selected on execution.
+    turn = Turn(machine, '请把 R0123456789 保留为独立测试')
+    assert 'references.plan' in {t['function']['name'] for t in preview_tools(turn)}

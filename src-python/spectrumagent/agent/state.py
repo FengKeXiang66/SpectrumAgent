@@ -10,6 +10,7 @@ from uuid import uuid4
 from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import safe_error
+from . import route_trace
 from .llm import (LLMClient, OpenAICompatibleClient, _json, redact_reasoning,
                   require_safe_record, sensitive, sensitive_input, sensitive_error)
 from .skill import _write, active_skill
@@ -479,6 +480,7 @@ class StateMachine:
                 raise _failure('CONFIRMATION_AMBIGUOUS', '请指定要处理的卡片')
         return card['id'], card['check_id'], record
 
+    @route_trace.observe
     def message(self, **kwargs):
         if sensitive_input(kwargs):
             return iter([sensitive_error()])
@@ -577,6 +579,7 @@ class StateMachine:
             if kwargs.get('content') is not None:
                 kwargs['content'] = content
             if annotation is not None:
+                route_trace.mark("annotation_control")
                 self.store.preflight(self.session_id)
                 events = annotation
             else:
@@ -670,6 +673,7 @@ class StateMachine:
         if ui_action is not None:
             from .ui_actions import dispatch
             self.store.preflight(self.session_id)
+            route_trace.mark("ui_action")
             return dispatch(self, ui_action)
         if plan_id is not None and content is None and check_id is None and decision is None:
             if action not in {"approve", "reject", "skip", "rollback"}:
@@ -697,6 +701,7 @@ class StateMachine:
             if getattr(self.tools, 'experiment_dialogue', None):
                 from .router import next_answer, next_question
                 if next_question(content):
+                    route_trace.mark("next_answer")
                     return next_answer(self, content)
             from .clarification_flow import route
             # Explicit composer mode only changes routing, never grants execution.
@@ -707,6 +712,7 @@ class StateMachine:
             else:
                 routed = route(self, content)
                 if routed is not None:
+                    route_trace.mark("clarification")
                     return routed
             return self._dispatch(content=content, workspace=workspace)
         if content is None and check_id is not None and decision in {"approve", "reject"}:
@@ -721,26 +727,32 @@ class StateMachine:
             from .sample_evaluation import route as sample_route
             routed = sample_route(self, kwargs['content'])
             if routed is not None:
+                route_trace.mark("sample_evaluation")
                 return routed
             from .regression_plan import route as regression_route
             routed = regression_route(self, kwargs['content'])
             if routed is not None:
+                route_trace.mark("regression_plan")
                 return routed
             from .preprocessing_editor import route as editor_route
             routed = editor_route(self, kwargs['content'])
             if routed is not None:
+                route_trace.mark("preprocessing_editor")
                 return routed
         intake = getattr(self.tools, 'data_intake', None)
         if intake and kwargs.get('content'):
             routed = intake.route(self, kwargs['content'])
             if routed is not None:
+                route_trace.mark("intake")
                 return routed
         dialogue = getattr(self.tools, 'experiment_dialogue', None)
         if dialogue and kwargs.get('content'):
             from .router import direct
             routed = direct(self, dialogue, kwargs['content'])
             if routed is not None:
+                route_trace.mark("direct")
                 return routed
+        route_trace.mark("workflow")
         from .workflow import generate
         def with_reply_state(**extra):
             events=generate(self,**kwargs,**extra)
