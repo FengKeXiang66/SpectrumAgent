@@ -22,6 +22,7 @@ class TrainingDraft(BaseModel):
     active: bool
     revision: int
     ready: bool
+    awaiting_edit: bool = False
     has_preprocessing: bool
     needs_test: bool
     input_kind: str | None
@@ -450,7 +451,7 @@ def _training_in(db, facts, tables, include_document):
     facts.training_missing = training_missing(train=bool(kind), test=test == 'object', model=model == 'object',
         awaiting_edit=resume == rev, claimed=bool(facts.training_task and status not in LIVE))
     facts.training = TrainingDraft(task_type=task_type or 'classification', active=bool(active),
-        revision=rev, ready=bool(confirmation), has_preprocessing=bool(processing),
+        revision=rev, ready=bool(confirmation), awaiting_edit=resume == rev, has_preprocessing=bool(processing),
         needs_test=test != 'object', input_kind='csv' if csv else kind, run_status=status,
         experiment_id=experiment, task_id=facts.training_task.reference if facts.training_task else None,
         review_token=confirmation[2] if confirmation else None)

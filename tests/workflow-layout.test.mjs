@@ -43,13 +43,13 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const historyOnly=render({state:{...base.state,entries:cards}});
     const grid={folds:3,seed:42,prepCount:15,modelCount:6,grouping:'同图非独立',scoring:'观测级折均值',
       preparations:[['光谱变换',['原谱','SG 1 阶导 · 窗口 9']]],models:[['SVM 线性核',['C = 0.1','C = 1']]],
-      notice:'留出测试集不参与寻优'};
+      notice:'留出测试集不参与寻优',planNotice:'当前步骤只允许准备或审阅，不能执行。'};
     const structured=structuredClone(cards);
     structured[2].data.result_summary.study_grid_json=JSON.stringify(grid);
     const workflow_state={stage:'study_preview',training_draft:{revision:3},study:{study_id:'study',preview_pending:true},
       active_confirmation:{kind:'study',review_token:'study',revision:3}};
     const preview=render({state:{...base.state,entries:structured},active:{id:'chat',workflow_state}});
-    assert.match(preview,/90 个候选.*15 组预处理 × 6 组模型.*3 折交叉验证.*同图非独立.*SG 1 阶导.*SVM 线性核.*留出测试集不参与寻优/s);
+    assert.match(preview,/90 个候选.*15 组预处理 × 6 组模型.*3 折交叉验证.*同图非独立.*当前步骤只允许准备或审阅.*SG 1 阶导.*SVM 线性核.*留出测试集不参与寻优/s);
     assert.match(preview,/<button class="draft-primary">确认探索性寻优<\/button>/);
     assert.doesNotMatch(historyOnly,/<button[^>]*>确认探索性寻优<\/button>/);
     assert.doesNotMatch(preview,/study_grid_json/);

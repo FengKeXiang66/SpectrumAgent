@@ -28,6 +28,12 @@ def test_report_labels_follow_matrix_order_and_parameters_are_visible():
                                                 dict(op='standard_scale')]))
     assert 'SVM · 核函数 linear · C 0.1' in summary
     assert summary.index('窗口 17 · 多项式阶数 3 · 导数阶数 1') < summary.index('训练集标准化')
+    assert 'data-confusion="test"' in confusion_table(dict(confusion_labels=[], confusion=[]), {}, 'test')
+    explicit = configuration_html(dict(model=dict(kind='cnn1d', epochs=15, learning_rate=.001), wavelengths_nm=[900,1000],
+                                  preprocessing=[dict(op='band_select', method='explicit',
+                                                      wavelengths_nm=[900+i*10 for i in range(10)], tolerance_nm=1.0)]))
+    assert '1D-CNN · 训练轮数 15 · 学习率 0.001' in explicit
+    assert '固定波段 共 10 个（900–990 nm）' in explicit and '匹配容差（nm） 1.0' in explicit and '[' not in explicit
 
 
 @pytest.mark.parametrize("has_importance", [True, False], ids=["new-vip", "legacy"])

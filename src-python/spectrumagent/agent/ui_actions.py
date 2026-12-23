@@ -108,18 +108,16 @@ class ImageSplitAction(ToolInput):
     preview_id: Uuid
 
 
-class SpatialAction(ToolInput):
-    kind: Literal['spatial_apply', 'spatial_move']
+class SpatialApply(ToolInput):
+    kind: Literal['spatial_apply']
     preview_id: Uuid
-    position: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
-    image_number: Positive | None = None
 
-    @model_validator(mode='after')
-    def valid_move(self):
-        if self.kind == 'spatial_move' and self.position is None or self.kind == 'spatial_apply' and (
-                self.position is not None or self.image_number is not None):
-            raise ValueError('应用已预览的划分，或单独更新分界线。')
-        return self
+
+class SpatialMove(ToolInput):
+    kind: Literal['spatial_move']
+    preview_id: Uuid
+    position: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+    image_number: Positive | None = None
 
 
 class ApplyExplicitBandsAction(ToolInput):
@@ -286,7 +284,7 @@ UiAction = Annotated[
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
-    WorkspaceRepreview | ImageSplitAction | SpatialAction | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
+    WorkspaceRepreview | ImageSplitAction | SpatialApply | SpatialMove | ApplyExplicitBandsAction | ArchiveAction | StudyAutoStart | StudySwitchTarget | StudyConfirm | StudyAdopt | InferenceProbe |
     InferenceView | InferenceRestart | InferenceAdjustment | SampleEvaluationSubmit | SplitAction | CenterAction |
     CsvImportUpdateAction | CsvImportConfirmAction | CsvTrainingAction | InferenceFromCsvAction | DataProfileRunAction,
     Field(discriminator='kind'),

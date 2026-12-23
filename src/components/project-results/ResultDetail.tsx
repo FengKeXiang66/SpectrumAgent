@@ -4,21 +4,24 @@ import {requestError} from '../assistant/sse';
 import ExperimentResults from '../assistant/ExperimentResults';
 import type {ExperimentResult,InferenceResult,StudyResult} from '../assistant/api';
 import InferenceViewer,{InferenceSummary} from '../assistant/InferenceResultsView';
-import {StudyProtocol,StudyCandidateDetails,pct} from '../assistant/StudyLeaderboard';
-import {compatibleCandidates,sortCandidates,modelLabel} from '../assistant/study-ranking';
+import {StudyHighlights} from '../assistant/StudyCard';
+import {StudyProtocol,CandidateSort,CandidateTable,RegressionRanking} from '../assistant/StudyLeaderboard';
+import {candidatePage,candidatePageSize,compatibleCandidates,hasPrecisionRecall,sortCandidates,type CandidateSortKey} from '../assistant/study-ranking';
 import LegacyModelResult from '../../screens/S08';
 import {ImpactSummary} from '../preprocess/ImpactSummary';
 import RebuildPanel from './RebuildPanel';
 import type {AssistantSession} from '../assistant/useSession';
 
-function SavedStudy({data}:{data:StudyResult}){
-  const [page,setPage]=useState(0),[sort,setSort]=useState<'balanced'|'precision'|'recall'>('balanced');
-  const rows=sortCandidates(compatibleCandidates(data),sort),shown=rows.slice(page*20,page*20+20);
-  return <><StudyProtocol result={data}/><label>候选排序<select value={sort} onChange={e=>{setSort(e.target.value as typeof sort);setPage(0);}}><option value="balanced">Macro-F1</option><option value="precision">精确率</option><option value="recall">召回率</option></select></label>
-    <div className="project-result-table"><table><caption>已保存的寻优候选</caption><thead><tr>{['候选','预处理','模型','验证 F1','精确率','召回率','准确率','状态'].map(s=><th key={s}>{s}</th>)}</tr></thead>
-      <tbody>{shown.map(row=><tr key={row.id}><td>{row.id}{row.id===data.best?' · 最高分':''}</td><td>{row.name}</td><td>{modelLabel(row)}</td><td>{pct(row.cv_f1)}</td><td>{pct(row.cv_precision)}</td><td>{pct(row.cv_recall)}</td><td>{pct(row.cv_accuracy)}</td><td>{row.error??'有效'}</td></tr>)}</tbody></table></div>
-    <div className="project-results-pages"><button disabled={!page} onClick={()=>setPage(page-1)}>上一页</button><span>{page+1} / {Math.max(1,Math.ceil(rows.length/20))}</span><button disabled={(page+1)*20>=rows.length} onClick={()=>setPage(page+1)}>下一页</button></div>
-    {shown.map(row=><StudyCandidateDetails key={row.id} row={row} classes={data.classes}/>)}</>;
+export function SavedStudy({data}:{data:StudyResult}){
+  const [page,setPage]=useState(0),[sort,setSort]=useState<CandidateSortKey>('balanced');
+  if(data.task_type==='regression')return <RegressionRanking result={data} readOnly/>;
+  const candidates=compatibleCandidates(data);
+  const sortKey=hasPrecisionRecall(candidates)?sort:'balanced';
+  const rows=sortCandidates(candidates,sortKey),shown=candidatePage(rows,page);
+  return <><StudyProtocol result={data}/><StudyHighlights result={data}/>
+    <CandidateSort value={sortKey} rows={candidates} onChange={key=>{setSort(key);setPage(0);}}/>
+    <CandidateTable sortKey={sortKey} rows={shown} result={data} title="已保存的寻优候选"/>
+    <div className="project-results-pages"><button disabled={!page} onClick={()=>setPage(page-1)}>上一页</button><span>{page+1} / {Math.max(1,Math.ceil(rows.length/candidatePageSize))}</span><button disabled={(page+1)*candidatePageSize>=rows.length} onClick={()=>setPage(page+1)}>下一页</button></div></>;
 }
 function SavedInference({data,projectId}:{data:InferenceResult;projectId:string}){
   return <><InferenceSummary result={data}/><p>未提供真值时不计算准确率；未分类数量不代表未知材质。</p>

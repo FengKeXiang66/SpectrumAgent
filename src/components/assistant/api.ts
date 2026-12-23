@@ -195,7 +195,7 @@ export type WorkflowState = {
     'training_running'|'study_preview'|'study_running'|'study_completed'|'experiment_archived'|
     'inference_draft_incomplete'|'inference_draft_ready'|'inference_running'|'inference_completed';
   active_confirmation: {kind:'study'|'experiment'|'inference'; revision:number; review_token:string} | null;
-  training_draft: {task_type?:'classification'|'regression';active:boolean;revision:number;ready:boolean;review_token?:string|null;has_preprocessing:boolean;needs_test:boolean;
+  training_draft: {task_type?:'classification'|'regression';active:boolean;revision:number;ready:boolean;awaiting_edit?:boolean;review_token?:string|null;has_preprocessing:boolean;needs_test:boolean;
     input_kind:string|null;run_status:string;experiment_id:string|null;task_id:string|null} | null;
   study: {study_id:string;status:string;preview_pending:boolean;candidate_count:number|null;exploratory?:boolean} | null;
   inference: {active:boolean;revision:number;ready:boolean;review_token?:string|null;run_status:string;run_id:string|null;envi?:boolean;cancel_requested?:boolean} | null;

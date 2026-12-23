@@ -270,15 +270,18 @@ def split_warning_banner(test_usage, checks):
 
 
 def configuration_html(config):
-    names = {'plsda':'PLS-DA', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
+    names = {'plsda':'PLS-DA', 'plsr':'PLSR', 'svm':'SVM', 'svr':'SVR', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
              'savgol':'SG 平滑与导数', 'standard_scale':'训练集标准化', 'center':'训练集中心化',
              'snv':'SNV 标准正态变量变换', 'l2':'L2 归一化', 'msc':'多元散射校正',
              'continuum':'连续统去除', 'absorbance':'吸光度变换', 'pca':'PCA 降维',
              'band_select':'波段选择', 'band_aggregate':'波段聚合'}
     params = {'kernel':'核函数', 'max_iter':'迭代上限', 'scale':'内部缩放', 'tol':'收敛容差',
-              'class_weight':'类别权重', 'window':'窗口', 'polyorder':'多项式阶数', 'derivative':'导数阶数',
+              'epsilon':'容忍间隔', 'class_weight':'类别权重', 'window':'窗口', 'polyorder':'多项式阶数', 'derivative':'导数阶数',
               'delta_nm':'间隔（nm）', 'mode':'模式', 'method':'方法', 'n_estimators':'树数量',
-              'max_depth':'最大深度', 'min_samples_leaf':'叶节点最少样本数', 'random_state':'随机种子'}
+              'max_depth':'最大深度', 'min_samples_leaf':'叶节点最少样本数', 'random_state':'随机种子',
+              'epochs':'训练轮数', 'learning_rate':'学习率', 'batch_size':'批大小', 'patience':'早停耐心',
+              'top_k':'保留波段数', 'threshold':'阈值', 'target_bands':'目标波段数',
+              'width_nm':'聚合宽度（nm）', 'tolerance_nm':'匹配容差（nm）', 'wavelengths_nm':'固定波段'}
 
     def describe(item, key):
         kind = item.get(key, 'plsda')
@@ -291,7 +294,15 @@ def configuration_html(config):
             label = params.get(k, k)
             if k == 'n_components':
                 label = '潜变量数' if kind != 'pca' else '主成分数'
-            value = '无' if v is None else ('开启' if v else '关闭') if isinstance(v, bool) else str(v)
+            if isinstance(v, list):
+                if k == 'wavelengths_nm' and len(v) > 8 and all(isinstance(x, (int, float)) for x in v):
+                    value = f'共 {len(v)} 个（{min(v):g}–{max(v):g} nm）'
+                elif len(v) > 8:
+                    value = f'共 {len(v)} 项'
+                else:
+                    value = '、'.join(f'{x:g}' if isinstance(x, (int, float)) else str(x) for x in v)
+            else:
+                value = '无' if v is None else ('开启' if v else '关闭') if isinstance(v, bool) else str(v)
             parts.append(f'{label} {value}')
         return escape(' · '.join([names.get(kind, kind.upper()), *parts]))
 
@@ -308,7 +319,7 @@ def confusion_table(score, classes, role):
     names = [str(classes.get(str(k), classes.get(k, k))) for k in labels]
     order = sorted(range(len(labels)), key=lambda i: class_key(names[i]))
     matrix = score['confusion']
-    peak = max(1, max(map(max, matrix)))
+    peak = max(1, max((value for row in matrix for value in row), default=1))
     title = '训练集拟合' if role == 'train' else '测试集'
     body = ['<div style="overflow-x:auto"><table data-confusion="' + role + '" style="white-space:nowrap;text-align:center">',
             f'<caption>{title}混淆矩阵（计数）</caption><thead><tr><th>真值 ↓ ／预测 →</th>',
@@ -397,8 +408,9 @@ def html_report(result, figures=()):
         score = result["metrics"][role]
         sampling = result.get('datasets', {}).get(role, {}).get('sampling')
         if sampling:
+            ordered = sorted(sampling['class_counts'].items(), key=lambda pair: class_key(config['classes'][pair[0]]))
             counts = '、'.join(f'{config["classes"][label]} {item["selected"]}/{item["eligible"]}'
-                             for label, item in sampling['class_counts'].items())
+                             for label, item in ordered)
             body.append(f'<p>训练类别抽样上限 {sampling["max_per_class"]}，种子 {sampling["sampling_seed"]}。'
                         f'实际抽样数／合格数 {escape(counts)}。</p>')
         if 'rmse' in score:

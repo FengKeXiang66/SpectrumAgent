@@ -154,5 +154,22 @@ test('sample ranking uses pooled OOF, shows both ranks and exclusions, and never
     assert.match(fixedHtml,/所有候选使用相同评价总体/);assert.match(fixedHtml,/平票保留并计识别失败/);
     assert.match(fixedHtml,/预测平票 1 个/);assert.match(fixedHtml,/无唯一类别/);
     assert.doesNotMatch(fixedHtml,/平票排除|可能使候选覆盖率不同/);
+
+    const {SavedStudy}=await server.ssrLoadModule('/src/components/project-results/ResultDetail.tsx');
+    const pixelSaved=renderToStaticMarkup(createElement(SavedStudy,{data:{study_id:'p1',best:133,recommended:133,
+      one_se_threshold:null,evaluation_target:'pixel',scoring:'fold_mean_macro_f1',
+      candidates:[{id:133,name:'SG1 / SNV',n_components:6,preprocessing:[],cv_f1:.8173,cv_f1_sd:.0605,
+        cv_precision:.82,cv_precision_sd:.05,cv_recall:.81,cv_recall_sd:.05,
+        cv_accuracy:.8043,cv_accuracy_sd:.0673,train_f1:.9885,train_accuracy:.9869}]}}));
+    assert.match(pixelSaved,/交叉验证准确率.*80\.43%.*± 6\.73%.*98\.69%.*\+18\.26.*过拟合风险/s);
+    assert.match(pixelSaved,/交叉验证表现（主要参考）.*训练拟合表现（辅助参考）.*study-gap-alert"[^>]*>\+18\.26<\/td>/s);
+    assert.doesNotMatch(pixelSaved,/采用最高分候选|>采用</);
+    const sampleSaved=renderToStaticMarkup(createElement(SavedStudy,{data:fixed}));
+    assert.match(sampleSaved,/实物 pooled OOF 最高分.*>状态<.*>有效</s);
+    assert.doesNotMatch(sampleSaved,/泛化差距|>采用</);
+    const regSaved=renderToStaticMarkup(createElement(SavedStudy,{data:{study_id:'r1',task_type:'regression',best:1,recommended:1,
+      one_se_threshold:.52,candidates:[{id:1,name:'原谱',model_label:'PLSR · LV 2',preprocessing:[],cv_rmse:.45,cv_rmse_sd:.03,cv_r2:.91,cv_mae:.32,cv_rpd:3.4}]}}));
+    assert.match(regSaved,/回归寻优 · CV RMSE 升序.*0\.4500 ± 0\.0300/s);
+    assert.doesNotMatch(regSaved,/泛化差距|evaluation_target: pixel|>采用/);
   }finally{await server.close();}
 });

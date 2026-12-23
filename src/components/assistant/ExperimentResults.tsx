@@ -143,7 +143,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     <p className="experiment-note" style={{whiteSpace:'pre-line'}}>{result.split_check_text}</p>
     {result.split_warning&&<p className="agent-error" role="alert" style={{border:'2px solid',padding:'0.6rem',fontWeight:'bold'}}>{result.split_warning}</p>}
     {result.training_sampling&&<p>训练抽样 · 每类上限 {result.training_sampling.max_per_class} · 种子 {result.training_sampling.sampling_seed}
-      <br/>抽样数／合格数 {Object.entries(result.training_sampling.class_counts).map(([id,item])=>`${result.classes[id]} ${item.selected}／${item.eligible}`).join('、')}</p>}
+      <br/>抽样数／合格数 {Object.entries(result.training_sampling.class_counts).sort((a,b)=>compareClasses(result.classes[a[0]]??a[0],result.classes[b[0]]??b[0])).map(([id,item])=>`${result.classes[id]} ${item.selected}／${item.eligible}`).join('、')}</p>}
     <details className="experiment-model"><summary>归档模型与处理方案（实验阶段）</summary>
       <p>模型编号：{result.model.model_id}<br/>SHA-256：{result.model.sha256}</p>
       <p>目标波长：{result.model.wavelengths_nm[0]}–{result.model.wavelengths_nm.at(-1)} nm，共 {result.model.wavelengths_nm.length} 个通道；{result.model.region_sampling ?? `空间邻域：${result.model.neighborhood}`}。</p>

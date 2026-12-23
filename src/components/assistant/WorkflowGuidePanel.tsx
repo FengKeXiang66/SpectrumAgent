@@ -63,7 +63,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  if(train&&!train.active&&train.run_status==='idle'&&!train.task_id&&workflow?.study&&!workflow.study.preview_pending
    &&!['queued','running'].includes(workflow.study.status))pending.push({label:`训练 · 修订 ${train.revision} · 已停用`,
    buttons:[{text:'恢复原训练方案',click:()=>session.sendAction({kind:'experiment_resume'})}]});
- if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${train.experiment_id?'已训练，等待修改':status(train.ready)}`,buttons:[
+ if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${train.awaiting_edit||train.experiment_id?'已训练，等待修改':status(train.ready)}`,buttons:[
   {text:'回到编辑',click:()=>session.sendAction({kind:'experiment_resume'})},
   {text:'取消',click:()=>session.sendAction({kind:'experiment_cancel'})}]});
  if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优',click:()=>session.sendAction({kind:'study_cancel'})}]});

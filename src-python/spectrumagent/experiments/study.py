@@ -895,9 +895,14 @@ class StudyService:
         if resumed and not archive_id and training_editable(original):
             # Keep the reopened draft's exact workspace/CSV selection, even after viewing another archive.
             revision = original['revision'] + 1
+            document = dict(original['document'])
+            if original['run_status'] == 'succeeded' or document.get('resume_pending_revision') == original['revision']:
+                document['resume_pending_revision'] = revision
+            else:
+                document.pop('resume_pending_revision', None)
             record = dict(original, revision=revision, run_status='idle', experiment_id=None,
                           reviewed_revision=None, review_turn=None, review_sources_json=None,
-                          previous_document_json=None, document=dict(original['document'], resume_pending_revision=revision))
+                          previous_document_json=None, document=document)
         else:
             record = self.dialogue._resumed_training(owner, original, archive_id=archive_id, study_only=True) if resumed else original
         rows = []
@@ -1046,7 +1051,8 @@ class StudyService:
             notice='仅训练集内交叉验证，按 RMSE 从低到高排名，1-SE 内推荐最简模型。'
             model_notes=[model_description(m)[0] for m in models]
         from spectrumagent.agent.workflow_display import plan_notice
-        instruction = plan_notice(owner, 'study') or f'审阅后回复“{confirmation}”。'
+        plan_hint = plan_notice(owner, 'study')
+        instruction = plan_hint or f'审阅后回复“{confirmation}”。'
         reply = (f'{base}寻优方案 · {settings["folds"]} 折，{grouping_text}，分折种子 {settings["seed"]}。\n'
                 + (fold_note+'\n' if fold_note else '') + f'预处理候选 {candidates}。'+ ('SG 窗口 '+'、'.join(map(str,windows))+'，二阶多项式。' if windows else '') +
                 ('包含中心化。' if patch.get('center', True) else '') +
@@ -1059,6 +1065,8 @@ class StudyService:
         grid.update(grouping=grouping_text, scoring='RMSE' if not config.classes else
                     '实物 pooled OOF' if settings['evaluation_target']=='sample' else '观测级折均值',
                     notice=notice, hint=hint, source=(record['base_experiment_id'] or '')[:8])
+        if plan_hint:
+            grid['planNotice'] = plan_hint
         return (reply, {'study_preview_id':identifier,'study_confirm':confirmation,'study_overview':overview,'study_fold_note':fold_note,
                          'study_grid_json':json.dumps(grid, ensure_ascii=False, separators=(',', ':')),
                          'training_revision':record['revision'], 'study_sampling':sampling, 'task_type':config.task_type})
@@ -1348,6 +1356,7 @@ class StudyService:
         if current_train != saved_train:
             raise DataError('STUDY_SOURCE_CHANGED','训练目录成员已变化，请重新寻优')
         document = deepcopy(snapshot['document'])
+        document.pop('resume_pending_revision', None)
         if document.get('workspace_selection'):
             from .workspace_evidence import recheck
             if snapshot.get('base_experiment_id') and any(not r['counts'] for r in document['workspace_selection']):

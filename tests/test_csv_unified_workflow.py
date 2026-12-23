@@ -122,7 +122,7 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     axis = 1200 + np.r_[0.,np.cumsum(np.tile([4.18,4.19],12))]
     table = publish(csv_env,tmp_path,group='source',axis=axis)
     prepare_from_csv(base,worker.paths,owner,table)
-    from spectrumagent.agent.single_loop import draft_metadata
+    from spectrumagent.agent.experiment_context import draft_metadata
 
     metadata = draft_metadata(base,owner)
     assert metadata['wavelength_range_nm'] == [axis.min(), axis.max()]
@@ -164,13 +164,14 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     assert not grid_hint(expected)
     view = base.update(owner,DraftUpdate(expected_revision=record['revision'],
         preprocessing=[dict(op='snv'),dict(op='savgol',window=5,polyorder=2,derivative=2)]))
-    assert view['can_run'] and view['auto_delta_nm'] == 5.
+    assert view['can_review'] and view['auto_delta_nm'] == 5.
     preview = base.study.prepare_structured(owner,str(uuid4()),dict(folds=2,profiles=['sg1'],normalizations=['none'],
         components_min=1,components_max=1,include_current_preprocessing=True),structured=True)[1]
     study_task = base.study.submit_action(owner,str(uuid4()),preview['study_preview_id'])
     state = until(base.study,owner,study_task['study_id'])
     assert state['status']=='succeeded',state
     assert base.study.result(owner,study_task['study_id'])['grouping']=='npz_group'
+    base.resume_training(owner)
     token = str(uuid4())
     assert base.presented(owner,token)['can_run']
     task = base.tasks.submit_action(owner,str(uuid4()),revision=base._read(owner)['revision'],review_token=token)
@@ -190,12 +191,14 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
     with pytest.raises(DataError, match='外推'):
         _aligned(X, axis, expected+100, interpolator)
     base.inference.prepare_csv(owner,unlabelled)
-    view = base.inference.presented(owner,str(uuid4()))
+    review_turn = str(uuid4())
+    view = base.inference.presented(owner,review_turn)
     assert view['can_run'] and interpolator in str(view['presentation']['groups']), view
     req = base.inference.config(owner)
     assert req.model_id == mid
     inf = base.inference.service
-    run = inf.submit(owner,req,inf.inspect(req))['inference_run_id']
+    run = base.inference.confirm_action(owner,str(uuid4()),revision=base.inference.read(owner)['revision'],
+                                        review_token=review_turn)['inference_run_id']
     assert wait(inf,mid,run)['status']=='succeeded'
     assert interpolator in inf.result(mid,run)['note']
     manual,_ = resample(X,dict(source=axis,target=expected,method=interpolator))
@@ -245,7 +248,7 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
     result = base.update(owner,DraftUpdate(expected_revision=revision,
         axis=dict(kind='crop',start_nm=1210.,stop_nm=1675.),preprocessing=[dict(op='absorbance'),
         dict(op='savgol',window=7,polyorder=2,derivative=1),dict(op='band_select',method='vip',top_k=10)]))
-    assert result['can_run'] and result['auto_delta_nm']==5.
+    assert result['can_review'] and result['auto_delta_nm']==5.
     record = base._read(owner)
     target = covered(record,'train')[2]
     assert (target[0],target[-1])==(1210.,1675.)
@@ -292,6 +295,7 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
         output = next(csv.DictReader(stream))
     assert {'row_id','source_id','index','class_id','class_name','response_1','response_2'} <= output.keys()
 
+    from test_regression_workflow import _submit_confirmed_inference
     external_bundle = tmp_path/'portable'
     external_bundle.mkdir()
     for name in ('data.csv','metadata.json'):
@@ -299,7 +303,7 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
     canonical = InferenceConfig(model_id=model_id,input=dict(kind='csv',paths=[str(external_bundle)]))
     reviewed = inference.inspect(canonical)
     assert str(external_bundle/'metadata.json') in reviewed['sources']
-    portable_run = inference.submit(owner,canonical,reviewed)['inference_run_id']
+    portable_run = _submit_confirmed_inference(base,owner,model_id,external_bundle,dict(kind='csv'))
     assert wait(inference,model_id,portable_run)['status']=='succeeded'
 
     file = tmp_path/'predict.csv'
@@ -307,7 +311,8 @@ def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_pat
     file.write_text('row_id,sample_id,'+','.join(columns)+'\nrow-7,item-2,'+','.join(['0.46']*len(columns))+'\n','utf-8')
     config = InferenceConfig(model_id=model_id,input=dict(kind='csv',paths=[str(file)],
         spectral_columns=columns,wavelengths_nm=target.tolist()))
-    run = inference.submit(owner,config,inference.inspect(config))['inference_run_id']
+    run = _submit_confirmed_inference(base,owner,model_id,file,dict(kind='csv',
+        spectral_columns=columns,wavelengths_nm=target.tolist()))
     assert wait(inference,model_id,run)['status']=='succeeded'
     with inference.artifact(model_id,run,'0.csv').open(encoding='utf-8-sig',newline='') as stream:
         row = next(csv.DictReader(stream))
@@ -347,29 +352,37 @@ def test_envi_models_accept_only_compatible_csv_spatial_input(csv_env,tmp_path,n
     body = config_for(tmp_path)
     waves = body['wavelengths_nm']
     for role, seed in (('train',17),('test',19)):
-        path = tmp_path/(role+'.hdr')
-        raw = np.random.default_rng(seed).integers(2500,12000,(9,10,len(waves)),dtype=np.uint16)
-        path.with_suffix('.img').write_bytes(raw.tobytes())
-        path.write_text('ENVI\nlines=9\nsamples=10\nbands=9\ndata type=12\ninterleave=bip\nbyte order=0\n'
-                        'reflectance scale factor=10000\nwavelength units=nm\nwavelength={'+','.join(map(str,waves))+'}\n','utf-8')
-        roi = path.with_suffix('.json')
-        roi.write_text(json.dumps(dict(imageHeight=9,imageWidth=10,material_confirmed=True,
-            source_signature=dict(hdr_sha256=sha256(path.read_bytes()).hexdigest()),shapes=[
-            dict(label=name,shape_type='rectangle',points=[[start,0],[stop,8]]) for name,start,stop in [('A',0,4),('B',5,9)]])),'utf-8')
-        body[role] = dict(kind='roi_images',members=[dict(header_path=str(path),roi_path=str(roi),sample_id=role)],
+        members = []
+        for idx, (name, start, stop) in enumerate([('A',0,4),('B',5,9)]):
+            path = tmp_path/f'{role}_{name}.hdr'
+            raw = np.random.default_rng(seed + idx).integers(2500,12000,(9,10,len(waves)),dtype=np.uint16)
+            path.with_suffix('.img').write_bytes(raw.tobytes())
+            path.write_text('ENVI\nlines=9\nsamples=10\nbands=9\ndata type=12\ninterleave=bip\nbyte order=0\n'
+                            'reflectance scale factor=10000\nwavelength units=nm\nwavelength={'+','.join(map(str,waves))+'}\n','utf-8')
+            roi = path.with_suffix('.json')
+            roi.write_text(json.dumps(dict(imageHeight=9,imageWidth=10,material_confirmed=True,
+                source_signature=dict(hdr_sha256=sha256(path.read_bytes()).hexdigest()),shapes=[
+                dict(label=name,shape_type='rectangle',points=[[start,0],[stop,8]])])),'utf-8')
+            members.append(dict(header_path=str(path),roi_path=str(roi),sample_id=f'{role}_{name}'))
+        body[role] = dict(kind='roi_images',members=members,
             neighborhood=neighborhood,wavelength_unit='nm',mapping_window_nm=5.,nearest_tolerance_nm=0.,
             quality=dict(min_mean=0.,min_std=0.,max_zero_fraction=1.,saturation=None))
     trained = app.state.experiments.run(ExperimentConfig.model_validate(body))
     model_id = trained['experiment_id']
     table = publish(csv_env,tmp_path,kind='none',axis=np.asarray(waves))
-    service = app.state.agent_tools.experiment_dialogue.inference.service
+    dialogue = app.state.agent_tools.experiment_dialogue
+    service = dialogue.inference.service
     config = InferenceConfig(model_id=model_id,input=dict(kind='csv',table_ids=[table]))
     if neighborhood==3:
         with pytest.raises(DataError) as caught:
             service.inspect(config)
         assert caught.value.code=='INFERENCE_STAGE_MISMATCH'
     else:
-        run = service.submit(caller.session_id,config,service.inspect(config))['inference_run_id']
+        dialogue.inference.prepare_csv(caller.session_id,table,model_id=model_id)
+        turn = str(uuid4())
+        assert dialogue.inference.presented(caller.session_id,turn)['can_run']
+        run = dialogue.inference.confirm_action(caller.session_id,str(uuid4()),
+            revision=dialogue.inference.read(caller.session_id)['revision'],review_token=turn)['inference_run_id']
         assert wait(service,model_id,run)['status']=='succeeded'
 
 

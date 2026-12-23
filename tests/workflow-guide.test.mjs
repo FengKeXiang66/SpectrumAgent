@@ -232,10 +232,14 @@ test('Study owns confirmation, running progress and candidate selection until th
 });
 
 test('reopened trained revision offers the original result without asking for missing inputs', () => {
-  const training_draft={active:true,run_status:'idle',experiment_id:'abc'};
+  const training_draft={active:true,run_status:'idle',experiment_id:'abc',awaiting_edit:true};
   const reopened=get([],{active:{workflow_state:{stage:'training_draft_incomplete',training_draft}}});
   assert.equal(reopened.actions[0].label,'查看原实验结果');
   assert.doesNotMatch(JSON.stringify(reopened),/待补充|补齐训练方案/);
+  const afterStudyCancel=get([],{active:{workflow_state:{stage:'training_draft_incomplete',
+    training_draft:{active:true,run_status:'idle',experiment_id:null,awaiting_edit:true}}}});
+  assert.equal(afterStudyCancel.actions[0].label,'查看训练方案');
+  assert.doesNotMatch(JSON.stringify(afterStudyCancel),/待补充|补齐训练方案|查看实验 null/);
 });
 
 test('session snapshot wins over stale receipts even outside the last 50 messages', () => {

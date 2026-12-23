@@ -16,6 +16,26 @@ from test_experiments import config_for, workspace
 from spectrumagent.experiments.schema import ExperimentConfig
 
 
+def _submit_confirmed_inference(dialogue, owner, model_id, path, spec):
+    from spectrumagent.agent.tools.inference import InferenceUpdate
+    inf = dialogue.inference
+    row = inf.read(owner)
+    if row and (row['run_id'] or not row['active']):
+        inf.restart(owner)
+    inf.capture(owner, f'"{path}"')
+    row = inf.read(owner)
+    ref = next(key for key, value in row['sources'].items() if value == str(path))
+    ref_key = 'path_refs' if spec['kind'] == 'csv' else 'source_refs'
+    inf.update(owner, InferenceUpdate(
+        expected_revision=row['revision'], reset=True, model_id=model_id,
+        input={**spec, ref_key: [ref]},
+    ))
+    turn = str(uuid4())
+    view = inf.presented(owner, turn)
+    assert view['can_run'], view
+    return inf.confirm_action(owner, str(uuid4()), revision=inf.read(owner)['revision'], review_token=turn)['inference_run_id']
+
+
 @pytest.mark.filterwarnings("error:Glyph .* missing from font")
 @pytest.mark.parametrize('kind,model,method', [
     ('npz',dict(kind='plsr',n_components=2,scale=False,max_iter=1000),'plsr_vip'),
@@ -49,8 +69,8 @@ def test_regression_archive(tmp_path, csv_env, kind, model, method):
     score=result['metrics']['test']
     assert score['rmse']==pytest.approx(np.mean((pred-y)**2)**.5)
     assert score['rpd']==pytest.approx(np.std(y)/score['rmse'])
-    from spectrumagent.experiments.inference import InferenceService
-    inf=InferenceService(service)
+    dialogue=csv_env[0].state.agent_tools.experiment_dialogue
+    inf=dialogue.inference.service
     mid=result['experiment_id']
     owner=csv_env[2].session_id
     from types import SimpleNamespace
@@ -59,7 +79,10 @@ def test_regression_archive(tmp_path, csv_env, kind, model, method):
         inf.inspect(InferenceConfig.model_construct(model_id=mid,input=SimpleNamespace(kind='envi')))
     req=InferenceConfig(model_id=mid,input=dict(kind='npz',paths=[str(path)],spectra_key='X',
         wavelengths_key='wavelengths_nm',input_stage='spectra',neighborhood=1,evaluation_unit='spectrum'))
-    run=inf.submit(owner,req,inf.inspect(req))['inference_run_id']
+    with pytest.raises(DataError,match='请先审阅推理方案'):
+        inf.submit(owner,req,inf.inspect(req))
+    run=_submit_confirmed_inference(dialogue,owner,mid,path,dict(kind='npz',spectra_key='X',
+        wavelengths_key='wavelengths_nm',input_stage='spectra',neighborhood=1,evaluation_unit='spectrum'))
     assert wait(inf,mid,run)['status']=='succeeded'
     np.testing.assert_allclose(np.load(inf.folder(mid,run)/'0.npz')['prediction'],pred)
     assert score['bias']==pytest.approx(np.mean(pred-y))
@@ -98,7 +121,7 @@ def run_egg(csv_env,tmp_path):
     csv_training.prepare_from_csv(d,service.paths,owner,table)
     csv_training.split_csv(d,service.paths,owner,test_fraction=.2)
     record=d._read(owner)
-    from spectrumagent.agent.single_loop import draft_metadata
+    from spectrumagent.agent.experiment_context import draft_metadata
     assert draft_metadata(d,owner)['task_type']=='regression'
     assert record['document']['target_name']=='Mass (g)'
     assert record['document']['csv_selection']['group_kind']=='confirmed_sample'
@@ -132,9 +155,8 @@ def run_egg(csv_env,tmp_path):
     path=tmp_path/'unlabeled.csv'
     columns=[f'f{i}' for i in range(data.X.shape[1])]
     np.savetxt(path,data.X,delimiter=',',header=','.join(columns),comments='')
-    req=InferenceConfig(model_id=mid,input=dict(kind='csv',paths=[str(path)],spectral_columns=columns,
+    run=_submit_confirmed_inference(d,owner,mid,path,dict(kind='csv',spectral_columns=columns,
                         wavelengths_nm=cfg.wavelengths_nm))
-    run=inf.submit(owner,req,inf.inspect(req))['inference_run_id']
     state=wait(inf,mid,run)
     assert state['status']=='succeeded',state
     loaded=joblib.load(service.artifact(mid,'model.joblib'))
@@ -155,7 +177,7 @@ def run_egg(csv_env,tmp_path):
     from test_single_loop_agent import Model, enable, send, tool
     events=send(app,owner,'解读权重',Model(enable('results'),tool('experiments.explain_result',dict(experiment_id=mid,topic='coefficients'))))
     assert 'VIP' in events[-1][1]['content'], events[-1]
-    from spectrumagent.agent.single_loop import archived_result_facts
+    from spectrumagent.agent.tools.experiment_inputs import archived_result_facts
     assert archived_result_facts(result)['metrics']['test']['rmse']==result['metrics']['test']['rmse']
 
 

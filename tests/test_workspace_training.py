@@ -629,15 +629,22 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
         assert all(m.region_split.seed == 17 for m in dialogue._config(after).train.members)
         return
     if resume_action == 'study':
+        from spectrumagent.experiments.session_state import snapshot
+        from spectrumagent.agent.workflow_rules import training_editable
         assert reopened['study_folds'] >= 2
         events = action(client, sid, 'study_auto_start', revision=before['revision'], folds=2)
         pending = step(events, 'experiments.study_preview')
         events = action(client, sid, 'study_cancel', study_preview_id=pending['study_preview_id'])
         assert step(events, 'experiments.draft_presentation')['draft_awaiting_edit']
         assert not dialogue.view(sid)['can_run']
+        project = projects.session_project(dialogue.database, sid)
+        reopened_state = snapshot(dialogue.database, sid, project_id=project)['training_draft']
+        assert reopened_state['awaiting_edit'] is True and reopened_state['experiment_id'] is None
         assert dialogue._read(sid)['document']['workspace_selection'] == before['document']['workspace_selection']
+        assert training_editable({**dialogue._read(sid), 'run_status': 'failed', 'document': {}})
         split(dialogue, sid, test_numbers=[1,2])
         assert len(dialogue._config(dialogue._read(sid)).test.members) == 2
+        assert 'resume_pending_revision' not in dialogue._read(sid)['document']
         return
     with pytest.raises(DataError, match='划分未变化'):
         split(dialogue, sid, spatial_id=preview['spatial_id'])

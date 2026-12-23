@@ -483,7 +483,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               study?workflow?.training_draft?.revision:inference?.revision??Number(card?.draft_revision));
             const awaitingEdit = !inference && (card?.draft_awaiting_edit===true ||
               row?.actions.some(a=>a.missing.includes('draft_edit')) ||
-              (workflow?.training_draft?.active && workflow.training_draft.experiment_id && workflow.training_draft.revision===revision));
+              (workflow?.training_draft?.active && (workflow.training_draft.awaiting_edit || workflow.training_draft.experiment_id) && workflow.training_draft.revision===revision));
             const currentDraft = draftIndex>=0&&draftIndex===(inference?latestInferenceDraft:latestTrainingDraft)
               && ((inference && !inference.editable && workflow?.inference?.revision===inference.revision) || access.current);
             const studyActive = studyIndex===latestStudyPreview && access.current && (!!workflow||current||retained);

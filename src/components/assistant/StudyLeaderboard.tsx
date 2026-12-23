@@ -64,29 +64,29 @@ function validationCell(mean?:number,sd?:number) {
   return <td>{pct(mean)}{mean!=null&&sd!=null&&<small>± {pct(sd)}</small>}</td>;
 }
 
-export function CandidateTable({rows,result,title,enabled,adopt,sortKey}:{sortKey:CandidateSortKey;rows:StudyCandidate[];result:StudyResult;
-  title:string;enabled:boolean;adopt:(row:StudyCandidate)=>void}) {
+export function CandidateTable({rows,result,title,enabled=false,adopt,sortKey}:{sortKey:CandidateSortKey;rows:StudyCandidate[];result:StudyResult;
+  title:string;enabled?:boolean;adopt?:(row:StudyCandidate)=>void}) {
   const arrow=(key:CandidateSortKey)=>key===sortKey?' ↓':'';
   rows=rows.filter(row=>(row.evaluation_target??'pixel')===(result.evaluation_target??'pixel'));
   if(result.evaluation_target==='sample')return <>
-    <div className="experiment-table"><table><caption>{title} · 实物 pooled OOF 主排名（折间波动仅辅助）</caption><thead><tr><th>候选</th><th>预处理</th><th>模型 / 参数</th><th>实物 OOF Macro-F1{arrow('balanced')}</th><th>实物 OOF 精确率{arrow('precision')}</th><th>实物 OOF 召回率{arrow('recall')}</th><th>实物 OOF 准确率</th><th>实物纳入／总数</th><th>观测 OOF F1</th><th>观测／实物排名</th><th>折 F1 均值 ± SD（辅助）</th><th>操作</th></tr></thead><tbody>
+    <div className="experiment-table"><table><caption>{title} · 实物 pooled OOF 主排名（折间波动仅辅助）</caption><thead><tr><th>候选</th><th>预处理</th><th>模型 / 参数</th><th>实物 OOF Macro-F1{arrow('balanced')}</th><th>实物 OOF 精确率{arrow('precision')}</th><th>实物 OOF 召回率{arrow('recall')}</th><th>实物 OOF 准确率</th><th>实物纳入／总数</th><th>观测 OOF F1</th><th>观测／实物排名</th><th>折 F1 均值 ± SD（辅助）</th><th>{adopt?'操作':'状态'}</th></tr></thead><tbody>
       {rows.map(row=><tr key={row.id} className={row.id===result.best?'study-recommendation':undefined}><th>{row.id}{row.id===result.best&&<small>OOF 最高分</small>}</th><td>{row.name}</td><td>{modelLabel(row)}</td><td>{pct(row.cv_f1)}</td><td>{pct(row.cv_precision)}</td><td>{pct(row.cv_recall)}</td><td>{pct(row.cv_accuracy)}</td>
         <td>{row.sample_oof?`${row.sample_oof.included} / ${row.sample_oof.total}`:'—'}</td><td>{pct(row.pixel_oof_f1)}</td><td>{row.pixel_rank??'—'}／{row.sample_rank??'无效'}</td><td>{pct(row.fold_f1_mean)} ± {pct(row.fold_f1_sd)}</td>
-        <td>{row.error?<span role="status">{row.error}</span>:<button disabled={!enabled||row.cv_f1===undefined} onClick={()=>adopt(row)}>采用</button>}</td></tr>)}
+        <td>{row.error?<span role="status">{row.error}</span>:adopt?<button disabled={!enabled||row.cv_f1===undefined} onClick={()=>adopt(row)}>采用</button>:'有效'}</td></tr>)}
     </tbody></table></div>{rows.map(row=><StudyCandidateDetails key={row.id} row={row} classes={result.classes}/>)}</>;
   return <div className="experiment-table study-comparison"><table><caption>{title} · 折间均值 ± 标准差</caption>
     <thead><tr><th rowSpan={2}>候选</th><th rowSpan={2}>预处理</th><th rowSpan={2}>模型 / 参数</th>
       <th colSpan={4} scope="colgroup">交叉验证表现（主要参考）</th>
-      <th colSpan={3} scope="colgroup">训练拟合表现（辅助参考）</th><th rowSpan={2}>操作</th></tr>
+      <th colSpan={3} scope="colgroup">训练拟合表现（辅助参考）</th>{adopt&&<th rowSpan={2}>操作</th>}</tr>
       <tr><th>CV Macro-F1{arrow('balanced')}</th><th>CV 精确率{arrow('precision')}</th><th>CV 召回率{arrow('recall')}</th><th>CV 准确率</th><th>训练 Macro-F1</th><th>训练准确率</th><th>泛化差距<small>百分点</small></th></tr></thead>
     <tbody>{rows.map(row=><tr key={row.id} className={row.id===result.best?'study-recommendation':undefined}>
       <th>{row.id}{row.id===result.best&&<small>最高分</small>}</th>
-      <td>{row.name}</td><td>{modelLabel(row)}</td>{row.error?<td colSpan={8}>{row.error}</td>:<>
+      <td>{row.name}</td><td>{modelLabel(row)}</td>{row.error?<td colSpan={adopt?8:7}>{row.error}</td>:<>
         {validationCell(row.cv_f1,row.cv_f1_sd)}{validationCell(row.cv_precision,row.cv_precision_sd)}
         {validationCell(row.cv_recall,row.cv_recall_sd)}{validationCell(row.cv_accuracy,row.cv_accuracy_sd)}
         <td>{pct(row.train_f1)}</td><td>{pct(row.train_accuracy)}</td>
         <GapCell row={row}/>
-        <td><button disabled={!enabled} onClick={()=>adopt(row)}>采用</button></td></>}
+        {adopt&&<td><button disabled={!enabled} onClick={()=>adopt(row)}>采用</button></td>}</>}
     </tr>)}</tbody>
   </table></div>;
 }
@@ -96,16 +96,17 @@ function GapCell({row}:{row:StudyCandidate}) {
   return <td className={gap?.highlight?'study-gap-alert':''} title="训练准确率减去交叉验证准确率（百分点）">{gap?.text??'—'}</td>;
 }
 
-export function RegressionRanking({result,enabled,send,limit}:{result:StudyResult;enabled:boolean;send:SendAction;limit?:number}) {
+export function RegressionRanking({result,enabled=false,send,limit,readOnly=false}:{result:StudyResult;enabled?:boolean;send?:SendAction;limit?:number;readOnly?:boolean}) {
   const rows=[...result.candidates].sort((a,b)=>(a.cv_rmse??Infinity)-(b.cv_rmse??Infinity));
+  const headers=['编号','预处理','模型','CV RMSE ↓ ± SD','R² ↑','MAE ↓','RPD ↑',...(readOnly?[]:['操作'])];
   return <section><h4>回归寻优 · CV RMSE 升序</h4>
     <p>最低误差 #{result.best} · 1-SE 内最简候选 #{result.recommended}（上限 {result.one_se_threshold?.toFixed(4)}）</p>
-    <div className="experiment-table"><table><thead><tr>{['编号','预处理','模型','CV RMSE ↓ ± SD','R² ↑','MAE ↓','RPD ↑','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead>
+    <div className="experiment-table"><table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.slice(0,limit).map(r=><tr key={r.id}><th>{r.id}</th><td>{r.name}</td><td>{r.model_label}</td>
-      {r.error?<td colSpan={5}>{r.error}</td>:<><td>{r.cv_rmse?.toFixed(4)} ± {r.cv_rmse_sd?.toFixed(4)}</td>
+      {r.error?<td colSpan={readOnly?4:5}>{r.error}</td>:<><td>{r.cv_rmse?.toFixed(4)} ± {r.cv_rmse_sd?.toFixed(4)}</td>
       <td>{r.cv_r2?.toFixed(4)??'—'}</td><td>{r.cv_mae?.toFixed(4)}</td><td>{r.cv_rpd?.toFixed(4)??'—'}</td>
-      <td><button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:r.id})}>
-        {r.id===result.recommended?'采用推荐':'采用'}</button></td></>}</tr>)}</tbody></table></div></section>;
+      {!readOnly&&<td><button disabled={!enabled} onClick={()=>send?.({kind:'study_adopt',study_id:result.study_id,candidate_id:r.id})}>
+        {r.id===result.recommended?'采用推荐':'采用'}</button></td>}</>}</tr>)}</tbody></table></div></section>;
 }
 
 export default function StudyLeaderboard({result,enabled,send}:{result:StudyResult;enabled:boolean;send:SendAction}) {

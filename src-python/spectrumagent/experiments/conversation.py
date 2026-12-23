@@ -1770,7 +1770,8 @@ class ExperimentDialogue:
             try:
                 if document.get('csv_selection'):
                     from .csv_training import apply_crop
-                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'])
+                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'],
+                                         awaiting_edit=record['document'].get('resume_pending_revision') == record['revision'])
                 else:
                     self._crop(session_id, document, record, crop, proposal, check)
             except (OSError, DataError, ValueError) as error:
