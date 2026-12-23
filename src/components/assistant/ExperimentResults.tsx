@@ -6,6 +6,7 @@ import { InferenceHistory } from './InferenceTaskCard';
 import type { OpenInferenceView } from './InferenceResultsView';
 import SampleEvaluationCard from './SampleEvaluationCard';
 import { BandReuse } from './BandReuse';
+import {compareClasses,displayScore} from './class-order';
 import {projectResults} from '../project-results/api';
 
 const number=(value:number|null|undefined)=>value==null?'未定义':value.toFixed(6);
@@ -133,7 +134,8 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
   if(!result)return <p role="status">正在读取本地实验结果…</p>;
   const reference=experimentId!==undefined?{experimentId,projectId}:{taskId};
   const regression=result.task_type==='regression';
-  const score=result.metrics[role],max=regression?1:Math.max(1,...score.confusion.flat());
+  const score=regression?result.metrics[role]:displayScore(result.metrics[role],result.classes);
+  const max=regression?1:Math.max(1,...score.confusion.flat());
   return <section className="experiment-results" aria-label="实验结果">
     <h4>{result.name} · 训练与测试结果</h4>
     <p>实验 {result.experiment_id.slice(0,8)}。下列数值直接读取已保存产物，不重新训练。</p>
@@ -182,7 +184,7 @@ export default function ExperimentResults({sessionId,taskId,experimentId,enabled
     {stage==='processed'&&result.wavelength_importance?.selected_wavelengths_nm&&result.processed_wavelengths_nm&&
       <p>处理后使用冻结入选的 {result.processed_wavelengths_nm.length} 个物理波段。</p>}
     <Plot sessionId={sessionId} {...reference} name={`${role}_${stage}.png`} enabled={enabled}/>
-    <p>图例编号：{Object.entries(result.classes).map(([id,name])=>`${id}=${name}`).join('，')}</p>
+    <p>图例编号：{Object.entries(result.classes).sort((a,b)=>compareClasses(a[1],b[1])).map(([id,name])=>`${id}=${name}`).join('，')}</p>
     </>}
     <WavelengthImportance onAction={onAction} bandsDisabled={bandsDisabled} sessionId={sessionId} {...reference} enabled={enabled} result={result}/>
     {!projectId&&<><button disabled={!enabled||saving} onClick={()=>void save('report')}>导出完整HTML报告</button>

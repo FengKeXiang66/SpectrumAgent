@@ -489,10 +489,14 @@ def test_spatial_region_methods_keep_partition_and_use_only_selected_pixels(appl
         assert len(load(config.train).X) == (4 if size==3 else len(refs[0].X))
 
 
-def test_spatial_study_adoption_preserves_region_method_and_exact_masks(application, tmp_path):
+@pytest.mark.parametrize('resume_action', ['spatial', 'study', 'random'])
+def test_spatial_study_adoption_preserves_region_method_and_exact_masks(application, tmp_path, resume_action):
     from fastapi.testclient import TestClient
     from spectrumagent.api.project_paths import set_project_paths
-    from test_ui_actions import action
+    from spectrumagent.agent.experiment_context import draft_metadata
+    from spectrumagent.agent.session_summary import session_summary
+    from spectrumagent.experiments.workspace_training import split
+    from test_ui_actions import action, step
     from spectrumagent.experiments.spatial_split import latest
 
     paths = application.state.experiments.paths
@@ -532,6 +536,33 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
         assert trained['metrics'][side]['n']==6
         assert trained['metrics'][side]['evaluation_unit']=='region'
     assert '区域均值' in dialogue.service.archive.model_metadata(state['experiment_id'])['region_sampling']
+    if resume_action == 'spatial':
+        from io import BytesIO
+        from zipfile import ZipFile
+        from PIL import Image
+        from spectrumagent.experiments.results import ExperimentResults
+        results = ExperimentResults(dialogue)
+        html = results.export(sid, None, 'report', experiment_id=state['experiment_id'])
+        assert '图内空间划分' in html.decode() and b'src="spatial_split_' not in html
+        assert html.count(b'data-confusion=') == 2 and '模型与预处理' in html.decode()
+        with ZipFile(BytesIO(results.export(sid, None, 'bundle', experiment_id=state['experiment_id']))) as bundle:
+            assert bundle.read('report.html') == html
+            for i in range(1, 7):
+                image = Image.open(BytesIO(bundle.read(f'spatial_split_{i:03d}.png')))
+                assert {1,2,3} <= set(np.unique(image))
+
+        # Re-export a previous-format report using only its verified mask snapshots.
+        legacy = {**trained, 'artifacts': {k:v for k,v in trained['artifacts'].items()
+                                          if not k.startswith('spatial_split_')}}
+        results.record = lambda *args, **kwargs: legacy
+        read = results.read
+        old_html = '<html><h1>旧实验</h1>'+2*'<details><summary>完整指标与混淆矩阵</summary><pre>{}</pre></details>'+'</html>'
+        results.read = lambda record, name: old_html.encode() if name == 'report.html' else read(record, name)
+        with ZipFile(BytesIO(results.export(sid, None, 'bundle', experiment_id=state['experiment_id']))) as bundle:
+            upgraded = bundle.read('report.html').decode()
+            assert upgraded.count('data-confusion=') == 2 and '<pre>' not in upgraded
+            assert '模型与预处理' in upgraded and upgraded.count('data:image/png;base64,') == 6
+            assert bundle.read('spatial_split_001.png') == read(trained, 'spatial_split_001.png')
 
     # Reopening an archive allows inspection before the first edit, never resubmission.
     dialogue.resume_training(sid, require_edit=True)
@@ -547,3 +578,37 @@ def test_spatial_study_adoption_preserves_region_method_and_exact_masks(applicat
     assert client.get(url).json()['mask']
     assert dialogue._read(sid) == before
     assert not dialogue.view(sid)['can_run'] and not dialogue.confirmation(sid)
+    assert '尚未修改' in draft_metadata(dialogue, sid)['next_step']
+    assert '等待修改' in session_summary(dialogue, sid)['pending_json']
+    view = dialogue.view(sid)
+    reopened = dialogue.draft_presentation(sid, view)
+    assert reopened['draft_awaiting_edit'] and not reopened['draft_changes']
+    assert '本轮变更' not in view['plan']
+    if resume_action == 'random':
+        split(dialogue, sid, region_test_fraction=.5, seed=17)
+        after = dialogue._read(sid)
+        assert after['revision'] == before['revision'] + 1 and after['run_status'] == 'idle'
+        assert all(m.region_split.seed == 17 for m in dialogue._config(after).train.members)
+        return
+    if resume_action == 'study':
+        assert reopened['study_folds'] >= 2
+        events = action(client, sid, 'study_auto_start', revision=before['revision'], folds=2)
+        pending = step(events, 'experiments.study_preview')
+        events = action(client, sid, 'study_cancel', study_preview_id=pending['study_preview_id'])
+        assert step(events, 'experiments.draft_presentation')['draft_awaiting_edit']
+        assert not dialogue.view(sid)['can_run']
+        assert dialogue._read(sid)['document']['workspace_selection'] == before['document']['workspace_selection']
+        split(dialogue, sid, test_numbers=[1,2])
+        assert len(dialogue._config(dialogue._read(sid)).test.members) == 2
+        return
+    with pytest.raises(DataError, match='划分未变化'):
+        split(dialogue, sid, spatial_id=preview['spatial_id'])
+    moved = action(client, sid, 'spatial_move', preview_id=preview['spatial_id'], position=.48)
+    changed = latest(dialogue, sid, before['revision'])
+    assert changed['spatial_id'] != preview['spatial_id'], moved
+    result = action(client, sid, 'spatial_apply', preview_id=changed['spatial_id'])
+    edited = dialogue._read(sid)
+    assert edited['revision'] == before['revision'] + 1 and edited['run_status']=='idle', result
+    assert edited['base_experiment_id'] == state['experiment_id'] and not edited['experiment_id']
+    assert dialogue._config(edited).train.members[0].region_split.spatial.position == .48
+    assert dialogue.service.get(state['experiment_id'])['config'] == trained['config']

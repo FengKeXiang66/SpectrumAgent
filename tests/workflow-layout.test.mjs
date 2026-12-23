@@ -3,6 +3,18 @@ import test from 'node:test';
 import {createElement as h} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
+import {compareClasses,displayScore} from '../src/components/assistant/class-order.ts';
+
+test('natural class order keeps both axes, failures and original class IDs aligned',()=>{
+  assert.deepEqual(['样品10','样品2','PP','PET','PE','10','2'].sort(compareClasses),['2','10','PE','PET','PP','样品2','样品10']);
+  const score={confusion_labels:[1,2],confusion:[[51,0],[6,45]],confusion_unclassified:[1,3],
+    per_class:[{name:'6',label:1},{name:'4',label:2}]};
+  const sorted=displayScore(score,{1:'6',2:'4'});
+  assert.deepEqual(sorted.confusion,[[45,6],[0,51]]);
+  assert.deepEqual(sorted.confusion_unclassified,[3,1]);
+  assert.deepEqual(sorted.per_class.map(row=>row.label),[2,1]);
+  assert.deepEqual(score.confusion_labels,[1,2]);
+});
 
 test('a single conversation uses the five-step guide; Project CSV links back to conversational sampling',async()=>{
   const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
@@ -29,9 +41,21 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const cards=[{event:'done',data:{data_intake:intake,content:'已导入'}},
       {event:'user',data:{content:'发起寻优'}},study,{event:'clarify',data:{question:'请确认'}}];
     const historyOnly=render({state:{...base.state,entries:cards}});
+    const grid={folds:3,seed:42,prepCount:15,modelCount:6,grouping:'同图非独立',scoring:'观测级折均值',
+      preparations:[['光谱变换',['原谱','SG 1 阶导 · 窗口 9']]],models:[['SVM 线性核',['C = 0.1','C = 1']]],
+      notice:'留出测试集不参与寻优'};
+    const structured=structuredClone(cards);
+    structured[2].data.result_summary.study_grid_json=JSON.stringify(grid);
+    const workflow_state={stage:'study_preview',training_draft:{revision:3},study:{study_id:'study',preview_pending:true},
+      active_confirmation:{kind:'study',review_token:'study',revision:3}};
+    const preview=render({state:{...base.state,entries:structured},active:{id:'chat',workflow_state}});
+    assert.match(preview,/90 个候选.*15 组预处理 × 6 组模型.*3 折交叉验证.*同图非独立.*SG 1 阶导.*SVM 线性核.*留出测试集不参与寻优/s);
+    assert.match(preview,/<button class="draft-primary">确认探索性寻优<\/button>/);
+    assert.doesNotMatch(historyOnly,/<button[^>]*>确认探索性寻优<\/button>/);
+    assert.doesNotMatch(preview,/study_grid_json/);
     assert.doesNotMatch(historyOnly,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
     const html=render({state:{...base.state,entries:cards},activeSessionId:'chat',
-      active:{id:'chat',project_id:'project',current_intake:intake}});
+      active:{id:'chat',project_id:'project',current_intake:intake,workflow_state}});
     assert.match(html,/<button(?![^>]*disabled)[^>]*>配置预处理与训练<\/button>/);
     assert.match(html,/采样提取为轻数据（CSV \/ NPZ）/);
     assert.match(html,/<button class="draft-primary">确认探索性寻优<\/button>/);
@@ -49,7 +73,7 @@ test('a single conversation uses the five-step guide; Project CSV links back to 
     const retained=[...cards,{event:'user',data:{content:'不变'}},{event:'step',data:{
       tool:'experiments.study_preview_retained',status:'ok',result_summary:{retained_study_preview_id:'study'}}},
       {event:'done',data:{content:'继续使用上一份方案'}}];
-    assert.match(render({state:{...base.state,entries:retained}}),/<button class="draft-primary">确认探索性寻优<\/button>/);
+    assert.match(render({state:{...base.state,entries:retained},active:{id:'chat',workflow_state}}),/<button class="draft-primary">确认探索性寻优<\/button>/);
 
     for(const pending of [{check_id:'check',tool:'experiments.draft_update',reason:'核对实验参数',summary:{}},
       {plan_id:'plan',reason:'核对计划',steps:[]}]){

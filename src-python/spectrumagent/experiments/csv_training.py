@@ -13,7 +13,7 @@ from spectrumagent import projects
 from spectrumagent.api.registry import display_names, safe_name
 from spectrumagent.csv_store.store import CsvStore
 from spectrumagent.data import DataError
-from spectrumagent.agent.workflow_rules import check_inputs
+from spectrumagent.agent.workflow_rules import check_inputs, training_editable
 from spectrumagent.storage import guard
 from .inputs import file_snapshot, sha256
 from .service import read_json, save_arrays, write_json
@@ -242,19 +242,20 @@ def _ensure_idle(dialogue, owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再修改方案。')
 
 
-def _save(dialogue, owner, previous, document, sources):
+def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=None):
     _ensure_idle(dialogue, owner)
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
+        dialogue._check_training_change(db, owner)
         current = dialogue._read(owner, db)
         if current != previous:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请查看最新方案再操作。')
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
         db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
                    "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,"
-                   "previous_document_json=?,base_experiment_id=NULL WHERE session_id=?",
+                   "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False),
-                    json.dumps(previous['document'], ensure_ascii=False) if previous else None, owner))
+                    json.dumps(previous['document'], ensure_ascii=False) if previous else None, base_experiment_id, owner))
         invalidated = dialogue.study.discard_preview(db, owner)
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
     return invalidated
@@ -392,7 +393,7 @@ def _split_mask(selection, y, groups, numbers, fraction, seed):
 def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None):
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
-    if not record or record['run_status'] != 'idle' or not record['document'].get('csv_selection'):
+    if not training_editable(record) or not record['document'].get('csv_selection'):
         raise DataError('INVALID_SPLIT', '请先在项目 CSV 选择一张表新建训练方案。')
     if sum(value is not None for value in (test_numbers, test_fraction, test_table_id)) != 1:
         raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例或另一张测试表中的一种划分方式。')
@@ -401,6 +402,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     manifest = _read_manifest(document, record['sources'])
     store = CsvStore(paths)
     data, full_axis = _checked(store, selection['table_id'])
+    previous_table = manifest.get('test_table_id')
+    previous_partition = selection.get('test_partition_sha256')
     identity = _identity(data)
     if any(manifest[key] != value for key, value in identity.items()):
         raise DataError('CSV_SNAPSHOT_CHANGED', '源 CSV 与首次选表时的摘要不同，请重新建立方案。')
@@ -428,6 +431,10 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         if kind == 'row':
             document['notes'] = ('按行分层划分' if classes else '按行随机划分')+'，实物独立性未知。'
         _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
+    if (document.get('resume_pending_revision') == record['revision']
+            and test_table_id == previous_table and selection.get('test_partition_sha256') == previous_partition):
+        raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
+    document.pop('resume_pending_revision', None)
     from .split_detail import table_split
     strategy = ('项目 CSV 双表划分' if test_table_id else ('按行分层划分' if classes else '按行随机划分') if kind == 'row' else GROUP_NAMES[kind])
     document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
@@ -436,7 +443,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         numbers={'train': np.flatnonzero(~mask) + 1, 'test': np.flatnonzero(mask) + 1}
                 if not test_table_id and kind == 'row' else None)
     sources = _freeze(dialogue, document, axis, splits, manifest)
-    invalidated = _save(dialogue, owner, record, document, sources)
+    invalidated = _save(dialogue, owner, record, document, sources, base_experiment_id=record['base_experiment_id'])
     return dict(training_count=len(splits['train'][1]), test_count=len(splits['test'][1]),
                 study_preview_invalidated=invalidated)
 
@@ -445,6 +452,8 @@ def _apply_axis(dialogue, document, sources, rule):
     manifest = _read_manifest(document, sources)
     axis = np.asarray(document['wavelengths_nm'])
     target, columns = _axis_rule(axis, rule)
+    if document.get('resume_pending_revision') and rule['kind'] == 'crop' and np.array_equal(target, axis):
+        return sources
     splits = {}
     for role, item in manifest['files'].items():
         path = Path(sources[item['ref']])

@@ -1,7 +1,7 @@
 """Experiment adapter for one conversational request. No registration or execution."""
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import parameter_answer
-from .experiment_arguments import validate_arguments
+from .experiment_arguments import RESULT_TOPIC_HINT, validate_arguments
 from .experiment_context import ExperimentContext
 from .experiment_receipts import ExperimentReceipts
 from .tool_catalog import ANALYSIS_KITS
@@ -49,7 +49,7 @@ class SingleLoop:
     @staticmethod
     def correction_hint(error):
         detail = parameter_answer(error)
-        if error.payload.detail.startswith('请勿将 experiment_task_id 当作实验编号。'):
+        if error.payload.detail == RESULT_TOPIC_HINT or error.payload.detail.startswith('请勿将 experiment_task_id 当作实验编号。'):
             detail = error.payload.detail
         return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail
 

@@ -203,6 +203,37 @@ def test_nonuniform_csv_resamples_replays_and_trains(csv_env,tmp_path,split_firs
         np.testing.assert_array_equal(result['prediction'],model.predict(manual,expected))
 
 
+@pytest.mark.parametrize('change', ['crop','split','study'])
+def test_reopened_csv_crop_and_resplit(csv_env, tmp_path, change):
+    app, worker, caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    prepare_from_csv(base, worker.paths, owner, publish(csv_env, tmp_path, group='source'))
+    split_csv(base, worker.paths, owner, test_numbers=[5,6])
+    base.presented(owner, str(uuid4()))
+    base.run_confirmed(owner, '确认执行', str(uuid4()))
+    base.resume_training(owner, require_edit=True)
+    before = base._read(owner)
+    assert before['run_status']=='succeeded' and base.can_crop_wavelength(owner)
+    with pytest.raises(DataError, match='测试集未变化'):
+        split_csv(base, worker.paths, owner, test_numbers=[5,6])
+    if change == 'study':
+        events = list(machine_for(app,owner,ScriptedModel(tool('experiments.study_prepare',{'folds':2}))).message(
+            content='基于当前方案重新发起两折寻优'))
+        assert step(events,'experiments.study_preview')['study_preview_id']
+        assert base._read(owner)['document']['csv_selection'] == before['document']['csv_selection']
+        assert not base.view(owner)['can_run']
+        return
+    if change == 'crop':
+        base.apply_wavelength(owner, before['revision'], bounds=(1200, 1685))
+        assert base._read(owner) == before
+        base.apply_wavelength(owner, before['revision'], bounds=(1210, 1670))
+        assert base._read(owner)['document']['wavelengths_nm'][0] == 1210
+    else:
+        split_csv(base, worker.paths, owner, test_numbers=[1,2])
+    assert base._read(owner)['revision'] == before['revision'] + 1
+    assert base._read(owner)['run_status']=='idle'
+
+
 def test_csv_training_study_crop_report_and_label_free_inference(csv_env,tmp_path,monkeypatch):
     app,worker,caller = csv_env
     base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id

@@ -403,8 +403,16 @@ class ExperimentService:
                     importance_plot(importance, stream, importance["title"])
         write_json(folder / "curves.json", curves)
         write_json(folder / "metrics.json", scores)
+        figures = []
+        if any((m.get('region_split') or {}).get('spatial') for m in config_document['train'].get('members', [])):
+            from .spatial_split import report_maps
+            for name, data, caption in report_maps(config_document, source_manifest, self.paths.exports):
+                if name:
+                    with storage.atomic_output(folder / name, kind="EXPERIMENT_PLOT") as stream:
+                        stream.write(data)
+                figures.append((name, caption))
         with storage.atomic_output(folder / "report.html", kind="EXPERIMENT_REPORT", encoding="utf-8") as stream:
-            stream.write(html_report(result))
+            stream.write(html_report(result, figures))
         result["artifacts"] = {p.name: {"sha256": sha256(p), "bytes": p.stat().st_size}
                                for p in sorted(storage.io_path(folder).iterdir())
                                if p.name not in ("status.json", "result.json") and not p.name.endswith('.tmp') and p.is_file()}

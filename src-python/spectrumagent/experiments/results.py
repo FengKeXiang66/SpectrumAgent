@@ -74,6 +74,33 @@ class ExperimentResults:
             raise DataError('EXPERIMENT_ARTIFACT_NOT_FOUND', '不支持的导出类型')
         record = self.record(owner, task_id, experiment_id=experiment_id)
         report = self.read(record, 'report.html').decode('utf-8')
+        # Upgrade old reports in memory without rewriting signed archive files.
+        from .report import class_metrics_table, configuration_html, confusion_table, spatial_html
+        config = record['config']
+        if 'data-experiment-config=' not in report:
+            report = report.replace('</h1>', '</h1>'+configuration_html(config), 1)
+        for role in ('train', 'test'):
+            marker = '<details><summary>完整指标与混淆矩阵</summary>'
+            start = report.find(marker)
+            if start < 0:
+                break
+            end = report.index('</details>', start) + len('</details>')
+            score = record['metrics'][role]
+            table = report.rfind('<table><tr><th>类别</th><th>真值数</th>', 0, start)
+            if table >= 0 and report.find('</table>', table) + len('</table>') == start:
+                start = table
+            report = report[:start] + class_metrics_table(score) + confusion_table(score, config['classes'], role) + report[end:]
+        generated = {}
+        members = config['train'].get('members', [])
+        if 'data-spatial-split=' not in report and any((m.get('region_split') or {}).get('spatial') for m in members):
+            from .spatial_split import report_maps
+            sources = json.loads(self.read(record, 'sources.json'))
+            figures = []
+            for name, png, caption in report_maps(config, sources, self.service.paths.exports):
+                if name:
+                    generated[name] = png
+                figures.append((name, caption))
+            report = report.replace('</html>', spatial_html(figures)+'</html>')
         from .sample_evaluation import report_html
         sample_view = self.service.sample_evaluations.view(record['experiment_id'])
         if sample_view['report']:
@@ -84,16 +111,22 @@ class ExperimentResults:
         if 'data-split-warning=' not in report:
             report = report.replace('</html>', split_warning_banner(record['config']['test_usage'], record.get('split_checks'))+'</html>')
         artifacts = record.get('artifacts') or {}
-        plots = PLOTS + tuple(name for name in OPTIONAL_PLOTS if name in artifacts)
-        extra_files = tuple(name for name in OPTIONAL_FILES if name in artifacts)
+        maps = tuple(f'spatial_split_{i:03d}.png' for i in range(1, len(members)+1)
+                     if f'spatial_split_{i:03d}.png' in artifacts)
+        plots = PLOTS + tuple(name for name in OPTIONAL_PLOTS if name in artifacts) + maps
+        extra_files = tuple(name for name in OPTIONAL_FILES if name in artifacts) + maps
         if record['config'].get('task_type') == 'regression':
             plots += REGRESSION_PLOTS
             extra_files += REGRESSION_PLOTS
         report_size = len(report.encode('utf-8'))
         embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in plots)
+        embedded_size += sum(4*((len(png)+2)//3) + 40 for png in generated.values())
         if embedded_size <= LIMIT:
             for name in plots:
                 encoded = base64.b64encode(self.read(record, name)).decode('ascii')
+                report = report.replace(f'src="{name}"', f'src="data:image/png;base64,{encoded}"')
+            for name, png in generated.items():
+                encoded = base64.b64encode(png).decode('ascii')
                 report = report.replace(f'src="{name}"', f'src="data:image/png;base64,{encoded}"')
         data = report.encode('utf-8')
         if kind == 'report':
@@ -103,6 +136,8 @@ class ExperimentResults:
         target = output if output is not None else BytesIO()
         with ZipFile(target, 'w', compression=ZIP_DEFLATED) as archive:
             archive.writestr('report.html', data)
+            for name, png in generated.items():
+                archive.writestr(name, png)
             archive.writestr('result.json', json.dumps(record, ensure_ascii=False, indent=2))
             if sample_view['report']:
                 archive.writestr('sample_evaluation.json', json.dumps(sample_view, ensure_ascii=False, indent=2))

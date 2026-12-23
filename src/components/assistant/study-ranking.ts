@@ -6,6 +6,15 @@ export function compatibleCandidates(result:Pick<StudyResult,'candidates'|'evalu
 
 export type CandidateSortKey = 'balanced' | 'precision' | 'recall';
 
+export function accuracyGap(row:StudyCandidate) {
+  const {train_accuracy:train,cv_accuracy:cv}=row;
+  if(row.error||row.evaluation_target==='sample'||train==null||cv==null||
+     !Number.isFinite(train)||!Number.isFinite(cv))return null;
+  // Percentage points, rounded once after subtraction. Emphasis is a display hint only.
+  const points=Number(((train-cv)*100).toFixed(2));
+  return {text:(points>0?'+':'')+points.toFixed(2), highlight:points>=10};
+}
+
 export function hasPrecisionRecall(rows:StudyCandidate[]) {
   return rows.some(row=>!row.error && Number.isFinite(row.cv_precision) && Number.isFinite(row.cv_recall));
 }

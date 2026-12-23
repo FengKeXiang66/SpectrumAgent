@@ -101,7 +101,8 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert workflow('training_draft_incomplete')['training_draft']['input_kind'] == 'npz'
     revision = base._read(sid)['revision']
     rejected = action(client, sid, 'study_auto_start', revision=revision+1, folds=2)
-    assert '草稿已更新' in rejected[-1]['question']
+    assert '原修订已变化' in rejected[-1]['question']
+    assert not base.study.draft_summary(sid)
     preview = step(action(client, sid, 'study_auto_start', revision=revision, folds=2), 'experiments.study_preview')
     assert not base.study.has_active(sid)
     current = workflow('study_preview')

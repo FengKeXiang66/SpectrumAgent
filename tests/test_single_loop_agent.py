@@ -346,6 +346,15 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
     assert card(events, 'experiments.draft_get')['revision'] == revision
 
 
+def test_study_preview_groups_the_actual_svm_grid():
+    from spectrumagent.experiments.study import structured_options, preview_grid
+    settings = structured_options(dict(model_kinds=['svm'], svm_c=[.1,1,10]), list(range(20)), [])
+    grid = preview_grid(settings, settings['other_models'])
+    assert (grid['prepCount'], grid['modelCount']) == (15, 6)
+    assert ['SG 参数', ['窗口 9、15', '2 阶多项式']] in grid['preparations']
+    assert grid['models'] == [[kernel, ['C = 0.1','C = 1','C = 10']] for kernel in ('SVM 线性核','SVM RBF 核')]
+
+
 def test_study_does_not_read_holdout_and_mixed_writes_are_rejected(single_app, tmp_path, monkeypatch):
     sid, base, config, _ = seeded(single_app, tmp_path)
     holdout = Path(config['test']['paths'][0])
@@ -367,6 +376,9 @@ def test_study_does_not_read_holdout_and_mixed_writes_are_rejected(single_app, t
     events = send(single_app, sid, '发起寻优，折数 3，预处理候选原谱、吸光度和 MSC，模型 PLS-DA、SVM、RF', model)
     preview = card(events, 'experiments.study_preview')
     assert preview and len(model.requests) == 1 and base.study.latest(sid) is None, events
+    grid = json.loads(preview['study_grid_json'])
+    assert grid['folds'] == 3 and grid['prepCount'] * grid['modelCount'] > 0
+    assert any(name.startswith('SVM') for name, _ in grid['models'])
     assert base.confirmation(sid)[2] == preview['study_preview_id']
 
 
@@ -841,7 +853,9 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
     assert state['stage'] == 'training_draft_incomplete'
     assert state['latest_experiment_id'] == identifier
     assert not base.view(sid)['can_run']
-    assert not card(send(single_app, sid, '确认训练', Model()), 'experiments.run')
+    blocked = send(single_app, sid, '确认训练', Model())
+    assert not card(blocked, 'experiments.run')
+    assert '尚未修改' in str(blocked) and '请补充方案修改' not in str(blocked)
     assert base.tasks.latest(sid) is None
     model = Model(tool('experiments.draft_update', {
         'expected_revision': presentation['draft_revision'], 'additional_metrics': ['balanced_accuracy'],
@@ -969,6 +983,15 @@ def test_freeform_result_explanation_reaches_model_with_verified_facts(single_ap
     assert len(model.requests) == 3 and '参与拟合的样本' in events[-1][1]['content']
     assert 'archived_experiment_id' not in card(events, 'experiments.explain_result')
     assert card(events, 'experiments.history_select') is None
+
+    def correct(messages, tools):
+        assert 'topic="result" 并保留 experiment_id' in system_messages(messages)
+        return explain(messages, tools)
+
+    wrong = tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'inference'})
+    retry = Model(enable('results'), wrong, correct, answer)
+    events = send(single_app, sid, '这个实验训练准确率很高，可靠吗？', retry)
+    assert len(retry.requests) == 4 and '参与拟合的样本' in events[-1][1]['content']
 
 
 def test_study_prepare_shows_advice_without_persisting_it(single_app, tmp_path):

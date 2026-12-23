@@ -8,6 +8,7 @@ from backend.database import connect_database
 from spectrumagent.data import DataError
 from spectrumagent.experiments.language import PATHS
 from ..experiment_context import redact_values
+from ..experiment_arguments import validate_result_topic
 from ..llm import ABSOLUTE_FRAGMENT, _json
 from ..tool_context import owner_session
 from . import NoArguments, Reference, ToolInput
@@ -129,9 +130,8 @@ def register_tools(registry, dialogue):
 
     def explain(args):
         owner = owner_session.get()
+        validate_result_topic(args.topic, args.experiment_id)
         if args.topic == 'inference':
-            if args.experiment_id:
-                raise DataError('TOOL_ARGS_INVALID', '查询会话推理结果请省略训练实验编号。')
             answer = explain_result(dialogue, owner, '', inference_only=True)
             return {'topic': 'inference', 'answer': dialogue.redact(owner, answer)}
         focus = dialogue.focus(owner)
@@ -213,4 +213,5 @@ def register_tools(registry, dialogue):
     registry.register('experiments.group_split_preview', GroupSplitPreview,
                       '预览外部原图和标注的划分，使用当前 S 引用。用户确认后才保存划分。工作台已有草稿改用 workspace_split。', split)
     registry.register('experiments.explain_result', ExplainResult,
-                      '解读实验指标或关键波段。推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)
+                      '训练或测试成绩、过拟合与可靠性用 topic=result，指定实验时传 experiment_id。关键波段用 topic=coefficients。'
+                      '推理模型如何训练、寻优来源或推理诊断用 topic=inference，不传 experiment_id，读取当前会话聚焦或最近提交的推理及关联训练归档。', explain)

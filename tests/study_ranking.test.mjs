@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { candidateCommand, candidatePage, compatibleCandidates, filterCandidates, hasPrecisionRecall, sortCandidates, topCandidates } from '../src/components/assistant/study-ranking.ts';
+import { accuracyGap, candidateCommand, candidatePage, compatibleCandidates, filterCandidates, hasPrecisionRecall, sortCandidates, topCandidates } from '../src/components/assistant/study-ranking.ts';
+
+test('accuracy differences use percentage points only for comparable observation scores',()=>{
+  const row={train_accuracy:.9869,cv_accuracy:.8043};
+  assert.deepEqual(accuracyGap(row),{text:'+18.26',highlight:true});
+  assert.deepEqual(accuracyGap({train_accuracy:.8,cv_accuracy:.7}),{text:'+10.00',highlight:true});
+  assert.deepEqual(accuracyGap({train_accuracy:.7,cv_accuracy:.8}),{text:'-10.00',highlight:false});
+  assert.equal(accuracyGap({cv_accuracy:.8}),null);
+  assert.equal(accuracyGap({...row,evaluation_target:'sample'}),null);
+  assert.equal(accuracyGap({...row,error:'无效'}),null);
+});
 
 const rows = Array.from({length:225},(_,index)=>({id:index+1,name:index%2?'SG1 / L2':'SG2 / SNV',
   n_components:2+index%15,cv_f1:index===224?undefined:1-index/1000,preprocessing:[]}));
@@ -69,9 +79,17 @@ test('Study highlights render the highest F1 choice and the viewer renders a twe
     const summary = renderToStaticMarkup(createElement(StudyHighlights,props));
     assert.doesNotMatch(summary,/1-SE/);
     assert.match(summary,/最高分候选/);
-    assert.match(summary,/采用最高分方案新建正式训练/);
+    assert.match(summary,/采用最高分候选并审阅训练方案/);
     const full = renderToStaticMarkup(createElement(StudyLeaderboard,props));
-    assert.equal((full.match(/<tr[ >]/g)??[]).length,21);
+    assert.equal((full.match(/<tr[ >]/g)??[]).length,22);
+    assert.match(full,/交叉验证表现（主要参考）.*训练拟合表现（辅助参考）.*泛化差距/s);
+    assert.doesNotMatch(full,/NaN|过拟合风险/);
+    const example={...result,candidates:[{...rows[0],cv_accuracy:.8043,cv_accuracy_sd:.0673,
+      cv_f1:.8173,cv_f1_sd:.0605,train_accuracy:.9869,train_f1:.9885}]};
+    const highlight=renderToStaticMarkup(createElement(StudyHighlights,{...props,result:example}));
+    assert.match(highlight,/交叉验证准确率.*80.43%.*± 6.73%.*81.73%.*98.69%.*\+18.26.*过拟合风险/s);
+    assert.match(renderToStaticMarkup(createElement(StudyLeaderboard,{...props,result:example})),/study-gap-alert"[^>]*>\+18\.26<\/td>/);
+    assert.doesNotMatch(summary,/过拟合风险/);
     assert.doesNotMatch(full,/1-SE/);
     assert.match(full,/该历史寻优未保存精确率与召回率/);
     assert.match(full,/<option value="precision" disabled/);
@@ -126,6 +144,7 @@ test('sample ranking uses pooled OOF, shows both ranks and exclusions, and never
     assert.match(html,/egg-1/);assert.doesNotMatch(html,/do-not-mix-pixel|仅看达到 1-SE|1-SE 推荐/);
     const summary=renderToStaticMarkup(createElement(StudyHighlights,{result,enabled:true,send:()=>{}}));
     assert.match(summary,/实物 pooled OOF 最高分/);assert.doesNotMatch(summary,/CV Macro-F1.*±|1-SE 推荐/);
+    assert.doesNotMatch(summary,/泛化差距/);
     const tiedObject={...object,prediction:null,correct:false,reasons:['tie']};
     const fixedCount={...count,included:41,excluded:0,exclusion_counts:{},tie_policy:'count_as_error',
       failure_counts:{tie:1},rows:[tiedObject]};

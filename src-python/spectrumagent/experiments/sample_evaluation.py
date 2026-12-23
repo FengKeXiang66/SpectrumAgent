@@ -15,7 +15,7 @@ import numpy as np
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
-from .report import metrics
+from .report import class_metrics_table, confusion_table, metrics
 
 PROTOCOL = 'sample_vote_v1'
 FIXED_COHORT_PROTOCOL = 'sample_vote_fixed_cohort_v2'
@@ -341,7 +341,9 @@ def report_html(view, classes):
         body.append('<p>排除原因（可重叠）：'+escape(encode(result['exclusion_counts']))+'</p>')
         if result.get('tie_policy') == 'count_as_error':
             body.append(f'<p>纳入评价的预测平票 {result["failure_counts"].get("tie", 0)} 个，均计识别失败；混淆矩阵中的未分类数量按真值类别单列。</p>')
-        if score: body.append('<details><summary>实物混淆矩阵与各类指标</summary><pre>'+escape(encode(score))+'</pre></details>')
+        if score:
+            body.append('<details><summary>实物混淆矩阵与各类指标</summary>'
+                        + confusion_table(score, classes, role) + class_metrics_table(score) + '</details>')
         for included, caption in ((True, '纳入评价的逐实物结果'), (False, '未计入实物指标的完整列表')):
             body.append('<h4>'+caption+'</h4><table><tr><th>实物</th><th>图数</th><th>有效观测</th><th>真值</th><th>预测</th><th>判对</th><th>状态</th></tr>')
             for row in result['rows']:
