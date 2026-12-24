@@ -58,15 +58,15 @@
 | `csv_publication` | 1 | 6 |
 | `csv_user_operation` | 10 | 40 |
 | `data_profile_run` | 1 | 4 |
-| `dataset_intake` | 7 | 7 |
-| `dataset_registry` | 54 | 111 |
+| `dataset_intake` | 8 | 8 |
+| `dataset_registry` | 55 | 113 |
 | `experiment_dialogue` | 12 | 40 |
 | `experiment_inference_task` | 9 | 25 |
 | `inference_draft` | 6 | 22 |
 | `inference_foreground_probe` | 1 | 5 |
 | `inference_restart_request` | 1 | 8 |
 | `inference_run` | 5 | 12 |
-| `label` | 30 | 64 |
+| `label` | 31 | 67 |
 | `label_alias` | 3 | 4 |
 | `label_schema` | 10 | 21 |
 | `model_registry` | 3 | 11 |
@@ -83,7 +83,7 @@
 | `project_trash` | 1 | 4 |
 | `recipe_draft` | 7 | 18 |
 | `recipe_execution_confirmation` | 7 | 15 |
-| `sample_label` | 7 | 22 |
+| `sample_label` | 8 | 25 |
 | `sample_target` | 7 | 12 |
 | `sampling_review` | 3 | 6 |
 | `spectral_table` | 8 | 16 |
@@ -174,14 +174,21 @@
 | `src-python/spectrumagent/agent/band_snapshot.py:121` · `read` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT json_extract(payload,'$.name') FROM dataset_registry WHERE id=?` |
 | `src-python/spectrumagent/agent/clarification_flow.py:45` · `active` | configuration_draft_active | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT draft_id FROM configuration_draft_active WHERE project_id=? AND session_id=?` |
 | `src-python/spectrumagent/agent/clarification_flow.py:76` · `_operation` | business_operation_intent, configuration_draft, configuration_draft_active, csv_intake_source, csv_user_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT u.reference, u.source_id, u.authorized_sha256, s.input_sha256, json_extract(s.document_json,'$.standalone'), i.operation_id` |
-| `src-python/spectrumagent/agent/data_intake.py:95` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
-| `src-python/spectrumagent/agent/data_intake.py:140` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
-| `src-python/spectrumagent/agent/data_intake.py:506` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
+| `src-python/spectrumagent/agent/data_intake.py:96` · `save` | dataset_intake | 写入 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `INSERT INTO dataset_intake VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET document_json=excluded.document_json` |
+| `src-python/spectrumagent/agent/data_intake.py:187` · `route` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT project_id FROM dataset_registry WHERE id=?` |
+| `src-python/spectrumagent/agent/data_intake.py:580` · `generate` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid` |
 | `src-python/spectrumagent/agent/experiment_arguments.py:84` · `validate_arguments` | project_resource | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT status, json_extract(snapshot, '$.experiment_id') FROM experiment_task WHERE task_id=? AND session_id=? AND NOT EXISTS (SEL` |
 | `src-python/spectrumagent/agent/experiment_authorization.py:92` · `snapshot` | study_task | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT study_id,status,revision,started_at FROM study_task WHERE session_id=? ORDER BY started_at DESC,rowid DESC LIMIT 1` |
 | `src-python/spectrumagent/agent/foreground_adoption.py:59` · `permission` | experiment_inference_task | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT 1 FROM experiment_inference_task WHERE session_id=? AND status IN ('queued','running')` |
 | `src-python/spectrumagent/agent/foreground_adoption.py:295` · `receipt` | inference_draft | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT revision,document_json,active,run_id FROM inference_draft WHERE session_id=?` |
 | `src-python/spectrumagent/agent/foreground_adoption.py:331` · `receipt` | experiment_inference_task | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT status FROM experiment_inference_task WHERE session_id=? AND project_id=? AND run_id=?` |
+| `src-python/spectrumagent/agent/intake_support.py:48` · `check_existing` | dataset_registry | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT d.project_id,s.signature FROM dataset_registry d LEFT JOIN dataset_source_signature s ON s.cube_id=d.id WHERE d.header_key=` |
+| `src-python/spectrumagent/agent/intake_support.py:86` · `groups` | dataset_registry, label, sample_label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT d.id,l.name FROM dataset_registry d LEFT JOIN sample_label s ON s.cube_id=d.id AND s.project_id=d.project_id LEFT JOIN labe` |
+| `src-python/spectrumagent/agent/intake_support.py:151` · `rename` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT id,name,code FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0` |
+| `src-python/spectrumagent/agent/intake_support.py:159` · `rename` | sample_label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT count(*) FROM sample_label WHERE label_id=?` |
+| `src-python/spectrumagent/agent/intake_support.py:174` · `guard` | dataset_intake | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT document_json FROM dataset_intake WHERE session_id=?` |
+| `src-python/spectrumagent/agent/intake_support.py:176` · `guard` | label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT code FROM label WHERE id=? AND project_id=? AND deleted_at IS NULL` |
+| `src-python/spectrumagent/agent/intake_support.py:182` · `guard` | sample_label | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT count(*) FROM sample_label WHERE label_id=?` |
 | `src-python/spectrumagent/agent/migrations.py:4` · `<module>` | agent_session, dataset_registry | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `-- G1：LLM 配置（非敏感，key 不在此表，2026-11-12 起 key 密文另存 credential_store 独立文件，仍不入库） CREATE TABLE IF NOT EXISTS llm_settings ( key TEXT PRI` |
 | `src-python/spectrumagent/agent/migrations.py:137` · `migrate` | agent_session | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `ALTER TABLE agent_session ADD COLUMN auto_confirm INTEGER NOT NULL DEFAULT 0` |
 | `src-python/spectrumagent/agent/operation_observation.py:59` · `operations` | business_operation | 编号读取/校验 | ScopedToolRegistry + 服务域校验；列表/编号用项目内目录 | D 编号、UUID 绕过、旧引用与确认 | `SELECT operation_id,submission_ref,action_ref,status,created_at,kind, payload_sha256,authorization_source,run_id FROM business_ope` |
@@ -466,29 +473,29 @@
 | `src-python/spectrumagent/annotation/labels.py:294` · `ensure_names` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id,code,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL` |
 | `src-python/spectrumagent/annotation/labels.py:295` · `ensure_names` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT code FROM label WHERE project_id=?` |
 | `src-python/spectrumagent/annotation/labels.py:321` · `require_label` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT * FROM label WHERE id=? AND deleted_at IS NULL` |
-| `src-python/spectrumagent/annotation/labels.py:335` · `update` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT name FROM label WHERE project_id=? AND id<>? AND deleted_at IS NULL` |
-| `src-python/spectrumagent/annotation/labels.py:340` · `update` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM label WHERE project_id=? AND shortcut_key=? AND id<>?` |
-| `src-python/spectrumagent/annotation/labels.py:345` · `update` | label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE label SET name=:name,color_hex=:color_hex,shortcut_key=:shortcut_key,tree_path=:tree_path,schema_id=:schema_id WHERE id=:id` |
-| `src-python/spectrumagent/annotation/labels.py:352` · `_draft_references` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT a.document_json FROM annotation_draft a JOIN dataset_registry d ON d.id=a.cube_id WHERE (? IS NULL OR d.project_id=?)` |
-| `src-python/spectrumagent/annotation/labels.py:372` · `delete` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM sample_label WHERE label_id=? LIMIT 1` |
-| `src-python/spectrumagent/annotation/labels.py:380` · `delete` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT d.id,a.document_json FROM dataset_registry d LEFT JOIN annotation_draft a ON a.cube_id=d.id WHERE d.project_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:385` · `delete` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM sample_label WHERE cube_id=? AND label_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:388` · `delete` | label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE label SET deleted_at=?,shortcut_key=NULL WHERE id=?` |
-| `src-python/spectrumagent/annotation/labels.py:389` · `delete` | label_alias | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM label_alias WHERE label_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:390` · `delete` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM sample_label WHERE label_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:393` · `delete` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id,code,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL ORDER BY sort_order,code` |
-| `src-python/spectrumagent/annotation/labels.py:395` · `delete` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT a.cube_id,a.document_json,a.revision,d.payload FROM annotation_draft a JOIN dataset_registry d ON d.id=a.cube_id WHERE d.pr` |
-| `src-python/spectrumagent/annotation/labels.py:435` · `merge` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT cube_id FROM sample_label WHERE label_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:443` · `merge` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT count(*) FROM sample_label WHERE label_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:446` · `merge` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE folder_item SET live=0 WHERE label_id=? AND cube_id IN (SELECT cube_id FROM sample_label WHERE label_id=?)` |
-| `src-python/spectrumagent/annotation/labels.py:449` · `merge` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) SELECT project_id,cube_id,?,source,created_at F` |
-| `src-python/spectrumagent/annotation/labels.py:452` · `merge` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM sample_label WHERE label_id=?` |
-| `src-python/spectrumagent/annotation/labels.py:453` · `merge` | label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM label WHERE id=?` |
+| `src-python/spectrumagent/annotation/labels.py:337` · `update` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT name FROM label WHERE project_id=? AND id<>? AND deleted_at IS NULL` |
+| `src-python/spectrumagent/annotation/labels.py:342` · `update` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM label WHERE project_id=? AND shortcut_key=? AND id<>?` |
+| `src-python/spectrumagent/annotation/labels.py:347` · `update` | label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE label SET name=:name,color_hex=:color_hex,shortcut_key=:shortcut_key,tree_path=:tree_path,schema_id=:schema_id WHERE id=:id` |
+| `src-python/spectrumagent/annotation/labels.py:354` · `_draft_references` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT a.document_json FROM annotation_draft a JOIN dataset_registry d ON d.id=a.cube_id WHERE (? IS NULL OR d.project_id=?)` |
+| `src-python/spectrumagent/annotation/labels.py:374` · `delete` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM sample_label WHERE label_id=? LIMIT 1` |
+| `src-python/spectrumagent/annotation/labels.py:382` · `delete` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT d.id,a.document_json FROM dataset_registry d LEFT JOIN annotation_draft a ON a.cube_id=d.id WHERE d.project_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:387` · `delete` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT 1 FROM sample_label WHERE cube_id=? AND label_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:390` · `delete` | label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE label SET deleted_at=?,shortcut_key=NULL WHERE id=?` |
+| `src-python/spectrumagent/annotation/labels.py:391` · `delete` | label_alias | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM label_alias WHERE label_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:392` · `delete` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM sample_label WHERE label_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:395` · `delete` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id,code,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL ORDER BY sort_order,code` |
+| `src-python/spectrumagent/annotation/labels.py:397` · `delete` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT a.cube_id,a.document_json,a.revision,d.payload FROM annotation_draft a JOIN dataset_registry d ON d.id=a.cube_id WHERE d.pr` |
+| `src-python/spectrumagent/annotation/labels.py:437` · `merge` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT cube_id FROM sample_label WHERE label_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:445` · `merge` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT count(*) FROM sample_label WHERE label_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:448` · `merge` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `UPDATE folder_item SET live=0 WHERE label_id=? AND cube_id IN (SELECT cube_id FROM sample_label WHERE label_id=?)` |
+| `src-python/spectrumagent/annotation/labels.py:451` · `merge` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `INSERT OR IGNORE INTO sample_label (project_id,cube_id,label_id,source,created_at) SELECT project_id,cube_id,?,source,created_at F` |
+| `src-python/spectrumagent/annotation/labels.py:454` · `merge` | sample_label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM sample_label WHERE label_id=?` |
+| `src-python/spectrumagent/annotation/labels.py:455` · `merge` | label | 写入 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `DELETE FROM label WHERE id=?` |
 | `src-python/spectrumagent/annotation/mapping_store.py:67` · `_state` | agent_session, agent_session_archive, agent_session_scope, dataset_intake | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT d.document_json FROM dataset_intake d JOIN agent_session s ON s.id=d.session_id JOIN agent_session_scope a ON a.session_id=` |
 | `src-python/spectrumagent/annotation/mapping_store.py:85` · `__init__` | dataset_registry | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT id,payload FROM dataset_registry WHERE project_id=? AND id IN (SELECT value FROM json_each(?))` |
 | `src-python/spectrumagent/annotation/mapping_store.py:131` · `__init__` | sample_label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT cube_id,label_id,source,created_at FROM sample_label WHERE project_id=? AND cube_id IN (SELECT value FROM json_each(?)) ORD` |
 | `src-python/spectrumagent/annotation/mapping_store.py:285` · `_commit` | label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT code FROM label WHERE id=?` |
-| `src-python/spectrumagent/annotation/mapping_store.py:437` · `expectation` | dataset_registry, label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT e.detail,m.config,b.undone,b.id,d.payload,i.live,l.name,l.code FROM folder_expectation e JOIN folder_mapping m ON m.batch_i` |
+| `src-python/spectrumagent/annotation/mapping_store.py:439` · `expectation` | dataset_registry, label | 编号读取/校验 | Registry.get 或 LabelStore.require_project/require_label；缓存重验 | 跨项目标注/标签；并发复用；颜色隔离 | `SELECT e.detail,m.config,b.undone,b.id,d.payload,i.live,l.name,l.code FROM folder_expectation e JOIN folder_mapping m ON m.batch_i` |
 | `src-python/spectrumagent/annotation/migrations.py:7` · `<module>` | dataset_registry, label, label_alias, label_schema, project, sample_label | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `-- 项目由用户创建；旧版无归属记录仅在迁移时使用兼容项目 CREATE TABLE IF NOT EXISTS project ( id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NU` |
 | `src-python/spectrumagent/annotation/migrations.py:124` · `default_project_id` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `SELECT id FROM project WHERE name=? ORDER BY created_at,id LIMIT 1` |
 | `src-python/spectrumagent/annotation/migrations.py:133` · `legacy_project` | project | 结构/维护 | 启动/结构维护；不作为会话发现入口 | 迁移备份与重启用例 | `INSERT INTO project(id,name,created_at) VALUES(?,?,?)` |

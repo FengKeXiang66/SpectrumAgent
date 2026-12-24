@@ -15,7 +15,7 @@ from spectrumagent import projects
 from spectrumagent.annotation import folders, mapping_store
 from spectrumagent.annotation.labels import LabelStore
 from spectrumagent.data import DataError
-from . import context, mapping_tools
+from . import context, mapping_tools, intake_support
 from .annotation_selection import invalid, resolve_selection
 from .llm import ABSOLUTE_FRAGMENT
 from .tools import ToolInput
@@ -246,8 +246,8 @@ def mapping_request(service,store,request,*,check=lambda:None, staged=None):
 def mapping_receipt(result):
     return dict(stage='completed',kind='mapping',receipt_ref=result['batch_id'],total=result['total'],
                 matched=result['expected'],created=result['created_labels'],
-                message=f"已保存 {result['expected']} 张图片的预期类别，新增 {result['created_labels']} 个标签。"
-                        '未写入样品类别或区域标注。')
+                message=(f"已为 {result['expected']} 张设置预期类别，新增 {result['created_labels']} 个标签。"
+                         if result['expected'] else '本次未设置图片类别。'))
 
 
 def completed(state,review,result):
@@ -511,9 +511,10 @@ class Turn:
                 '恢复原始字段名称':'unmerge','恢复自动识别':'automatic'}.get(text,'undo'))
         if re.fullmatch(r'(?:请|帮我)?按(?:照)?材质(?:分类|设置标签|打标签)?',text):
             return 'mapping.plan',dict(operation='basis',basis='material')
-        if text in ('按品类分类','切换到编码分类','用文件夹名称设置标签','根据对应表分类'):
-            return 'mapping.plan',dict(operation='basis',basis={'按品类分类':'category','切换到编码分类':'code',
-                '用文件夹名称设置标签':'directory'}.get(text,'table'))
+        if intake_support.FOLDER_LABELS.fullmatch(text):
+            return 'mapping.plan',dict(operation='basis',basis='directory')
+        if text in ('按品类分类','切换到编码分类','根据对应表分类'):
+            return 'mapping.plan',dict(operation='basis',basis={'按品类分类':'category','切换到编码分类':'code'}.get(text,'table'))
         if re.fullmatch(r'(?:查看|使用|复用)参考轮次\s*B[0-9a-f]{10}',text,re.I) and not text.startswith('查看'):
             return 'references.round',dict(operation='reuse')
         if re.fullmatch(r'(?:使用|用)之前的参考样本|使用已授权参考样本|重新冻结参考轮次|创建新的参考轮次|用参考区域 [Ra-f0-9、]+ 预览参考轮次|重新预览参考轮次 B[0-9a-f]{10}',text):
@@ -736,6 +737,11 @@ def route(machine,content):
         bound = auto.decision(text,machine.tools.service.annotation_dialogue.get(machine.session_id))
         if bound:
             return generate(machine,text,bound)
+        if text.strip(' 。！!') in {'放弃创建标签','取消创建标签','先不分','先不分类','跳过标签','先不建标签','稍后再分','标签以后再说'}:
+            current = machine.tools.service.annotation_dialogue.get(machine.session_id)
+            pending = current.current() if current else None
+            if pending and pending.kind in ('labels','mapping'):
+                return generate(machine,text,('取消当前方案',pending.ref))
     decision = DECISION.fullmatch(text)
     if decision:
         with LOCK:
@@ -751,6 +757,9 @@ def route(machine,content):
             return generate(machine,text,(command,ref))
     # Structured controls carry references or have a single, bounded meaning.
     # Free text (including natural variants of these controls) is planned later.
+    if text.strip(' 。！!') in {'开始自动标注','自动标注当前导入批次','自动标注剩余图片'}:
+        # The exact shortcuts only build a preview. A separate live confirmation is required.
+        return generate(machine,text)
     if auto.TASK_CONTROL.fullmatch(text) or text in {'选择整个导入批次','关闭参考目录',
                 '打开参考目录','打开参考轮次列表','更换参考样本'}:
         return generate(machine,text)

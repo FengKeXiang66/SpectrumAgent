@@ -56,7 +56,13 @@ function entryText(entry: ChatEntry): string {
     case 'clarify': return entry.data.question;
     case 'human_check': return `${entry.data.reason} · ${entry.data.tool} · ${scalarText(entry.data.summary)}`;
     case 'plan': return `${entry.data.reason} · ${entry.data.steps.length} 步`;
-    case 'done': return entry.data.content;
+    case 'done': {
+      // Show the compact summary for earlier intake replies without rewriting history.
+      const old = /^按本批图片关联统计，区域标注另计。\\n未关联图片标签（(\d+) 张）/.exec(entry.data.content);
+      if (old && !entry.data.content.slice(old[0].length).includes('\\n')) return '本批 '+old[1]+' 张未关联图片标签。';
+      return entry.data.content.startsWith('按本批图片关联统计，区域标注另计。')
+        ? entry.data.content.replaceAll('\\n','\n') : entry.data.content;
+    }
     case 'error': return friendlyError(entry.data.code, entry.data.detail);
     case 'workspace': return '';
     case 'progress': return '';
@@ -302,10 +308,10 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
     setPickerError('');
     const ticket = session.currentEpoch();
     try{
-      const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ / MAT）':'选择数据文件',directory,multiple:false,
-        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','spe','csv','npz','mat']}]}:{})});
+      const selected=await open({title:directory?'选择数据目录':importing?'选择数据文件（ENVI / CSV / NPZ / MAT）':'选择数据文件',directory,multiple:!directory,
+        ...(!directory&&importing?{filters:[{name:'高光谱或光谱表文件',extensions:['hdr','spe','img','dat','raw','csv','npz','mat']}]}:{})});
       if (!session.isCurrentEpoch(ticket)) return;
-      if(typeof selected==='string')attach([selected],directory);
+      if(selected)attach(Array.isArray(selected)?selected:[selected],directory);
     }catch{if (session.isCurrentEpoch(ticket)) setPickerError('无法打开文件选择器，请重试。');}
   }
   const renderCheck = (state: { pending: PendingCheck; busy: boolean }) => <section className="agent-check" aria-label="人工确认">

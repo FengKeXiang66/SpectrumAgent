@@ -186,7 +186,7 @@ function annotationGuide(facts:AnnotationBrief):Guide {
   const hint = facts.round_selected ? '已选择参考轮次，预览时会检查适用性。'
     : facts.mapping_record ? '已有映射记录，预览时会核对预期类别。'
     : facts.label_count ? '已有 '+facts.label_count+' 个前景标签。自动标注前，请核对每张图对应的类别。'
-    : '先创建标签。若文件夹名就是类别，可在“更多操作”中批量创建。';
+    : '标签可稍后再建。可以说“按文件夹分类”或“创建标签：黄芪切片”。';
   return guide('awaiting_annotation',1,scope+hint,annotationPreview(facts),manual,
     ...(facts.task?[action('查看本次自动标注结果')]:[]),listData,...(facts.saved?[training]:[]));
 }

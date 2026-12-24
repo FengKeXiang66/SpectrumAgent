@@ -143,11 +143,11 @@ export default function MappingReview({session,project,intake,disabled,labels,le
       {message && <button disabled={disabled||busy} onClick={()=>message('选择整个导入批次')}>重新选择整个导入批次</button>}</p>}
     <fieldset disabled={disabled||busy}>
       {receipt ? <>
-        <strong>标签已确认 · {receipt.expected} 张有预期类别，{receipt.skipped} 张待核对</strong>
-        <p>本批 {receipt.total} 张均已保留。可在对话中预览自动标注，核对方案后再启动。</p>
+        <strong>{receipt.expected ? '已设置预期类别 '+receipt.expected+' 张' +
+          (receipt.skipped ? ' · 未分类 '+receipt.skipped+' 张' : '') : '本批尚未设置预期类别'}</strong>
         <div className="work-actions">
-          <button onClick={()=>{setDetails(true);void load({action:'preview'});}}>查看或调整映射</button>
-          <button onClick={()=>setUndo(!undo)}>{undo?'取消撤销':'撤销映射'}</button>
+          <button onClick={()=>{setDetails(true);void load({action:'preview'});}}>调整分类</button>
+          <button onClick={()=>setUndo(!undo)}>{undo?'取消撤销':'撤销分类'}</button>
           {undo && <button onClick={()=>void save(true)}>确认撤销预期，保留标签和标注</button>}
         </div>
       </> : <>
@@ -158,29 +158,32 @@ export default function MappingReview({session,project,intake,disabled,labels,le
           {!tables.length && <button onClick={()=>{setEditing(true);void load({action:'suggest',table:''});}}>按目录或文件名设置预期</button>}
         </div>}
         {preview && stats && plan && draft && <>
-          <strong>{preview.origin==='assistant'?'助手建议':'分类预览'} · 按{selected || (plan.rule.source==='file'?'文件名':'文件夹名称')}</strong>
-          <p>{stats.directories} 个文件夹 · {stats.total} 张图片{plan.table && ' · 对应表 '+tables.find(t=>t.ref===plan.table)?.name}</p>
+          {(!message || plan.table || plan.rule.source==='file') &&
+            <strong>按{selected || (plan.rule.source==='file'?'文件名':'文件夹名称')}分类</strong>}
+          {plan.table && <p>对应表 {tables.find(t=>t.ref===plan.table)?.name}</p>}
           {inspect && <div className="work-actions">{inspect.fields.filter(f=>f.column!==plan.key && ['material','category'].includes(f.role)).map(f=>
             <button key={f.column} aria-pressed={plan.target===f.column} disabled={dirty||plan.target===f.column}
               onClick={()=>void load({action:'preview',plan:switchBasis(plan,{target:f.column})})}>按{f.name}</button>)}</div>}
           {dirty && <p role="alert">规则已更改或预览已失效，请重新预览后确认。</p>}
-          <p>新增 {preview.categories.filter(c=>!c.reuse).length} 个标签 · 复用 {preview.categories.filter(c=>c.reuse).length} 个 · 影响 {stats.affected} 张</p>
+          {!stats.matched && <p role="status">没有匹配的标签，请调整分类方式。</p>}
           <div className="mapping-counts">{preview.categories.slice(0,10).map(c=><span key={c.name}>{c.name}　{c.count} 张{c.reuse?' · 复用':' · 新建'}</span>)}</div>
           {preview.categories.length>10 && <details><summary>更多类别</summary>{preview.categories.slice(10).map(c=>
             <p key={c.name}>{c.name} · {c.count} 张 · {c.reuse?'复用':'新建'}</p>)}</details>}
-          <p>{stats.matched} 张有单一预期，{stats.pending} 张待核对。仅设置预期，全部图片保留，不自动预填。</p>
+          {!!stats.matched && <p>{stats.matched} 张将设置预期类别{stats.pending>0 && '，另有 '+stats.pending+' 张待核对'}。不会改动区域标注。</p>}
           <small>{Object.entries(stats.counts).filter(([k])=>k!=='mapped').map(([k,n])=>reasons[k]+' '+n+' 张').join(' · ')}</small>
           {plan.table && (stats.duplicates>0 || stats.missing_keys>0) && <p>重复编码 {stats.duplicates} 个，其中冲突 {stats.conflicts} 个。缺少编码 {stats.missing_keys} 行。</p>}
           {plan.unresolved==='skip' && <small>不确定的图片暂时跳过赋类。</small>}
-          {preview.active && <p>重新确认会替换本批预期，已有标注保留。</p>}
-          {!!stats.changes && <p>本次将改变 {stats.changes} 张图片的预期，可在详情中筛选“预期变更”。</p>}
+          {!!stats.changes && <small>将更新 {stats.changes} 张图片的分类。</small>}
           {basisNotice && <p role="alert">{basisNotice}</p>}
           {(!!stats.corrections || stats.review_required || !!basisNotice) && <label><input type="checkbox" checked={allowChanges}
             onChange={e=>setAllowChanges(e.target.checked)}/>已核对改类和排除项{stats.corrections>0 && `，同意修改其中 ${stats.corrections} 张的人工设置或跳过规则`}</label>}
           <div className="work-actions">
-            <button className="draft-primary" disabled={dirty || ((!!stats.corrections || stats.review_required || !!basisNotice) && !allowChanges)} onClick={()=>void save()}>{preview.active?'确认更新预期':'确认设置标签'}</button>
+            {(stats.matched>0 || plan.unresolved==='skip' || !!stats.counts.excluded) &&
+              <button className="draft-primary" disabled={dirty || ((!!stats.corrections || stats.review_required || !!basisNotice) && !allowChanges)}
+                onClick={()=>message && preview.review_ref && !allowChanges
+                  ? message('确认设置标签 #'+preview.review_ref) : void save()}>{stats.matched?'确认设置标签':'确认跳过'}</button>}
             <button aria-expanded={details} onClick={()=>setDetails(!details)}>查看映射详情</button>
-            {message && <button disabled={dirty} onClick={()=>message('查看异常')}>查看异常</button>}
+            {message && stats.pending>0 && <button disabled={dirty} onClick={()=>message('查看异常')}>查看异常</button>}
             <button aria-expanded={editing} onClick={()=>setEditing(!editing)}>调整分类方式</button>
             {message && <button disabled={dirty} onClick={()=>message('取消当前方案 #'+preview.review_ref)}>取消方案</button>}
           </div>

@@ -545,7 +545,12 @@ class StateMachine:
                 request = step_plan.StepRequest(self.session_id, step_plan.read(self.store.database,self.session_id),
                     control=getattr(self,'control',None), project=project, desktop=selected, scope=binding)
                 return bound_stream(project,respond(self,original,handoff),request)
-            task_read = (command(original, self) if original and not edit_reply and not bound_reply(original)
+            # Explicit local ENVI imports must not be consumed by an incidental
+            # query signal in a filename or in the word “已有标注”.
+            from .data_intake import IMPORT_REQUEST, PATHS
+            local_import = bool(original and PATHS.search(original) and
+                                IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
+            task_read = (command(original, self) if original and not local_import and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
@@ -628,7 +633,7 @@ class StateMachine:
             from .sam_transfer import requested
             from .preprocess_intent import relevant as image_read
             # Only a bound trial control or offline fallback can preselect a tool.
-            local_trial = bool(kwargs.get('content')) and not online and not task_read and not bound
+            local_trial = bool(kwargs.get('content')) and not local_import and not online and not task_read and not bound
             image = foreground or adoption or local_trial and image_read(original, self.tools)
             transfer = not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
             sam = local_trial and not image and sam_read(original, self.tools)
@@ -788,8 +793,10 @@ class StateMachine:
                 route_trace.observation('admitted', origin=query.origin, topic=query.topic)
                 from .workflow import generate
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
+            from .data_intake import IMPORT_REQUEST, PATHS
+            local_import = bool(PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ', content).strip()))
             plain = content.removeprefix('切换到普通对话：')
-            if trial_topic and not bound_reply(content) and plain == self.tools.annotation_original:
+            if trial_topic and not local_import and not bound_reply(content) and plain == self.tools.annotation_original:
                 self.store.preflight(self.session_id)
                 route_trace.mark('workflow_query')
                 route_trace.observation('admitted', origin='natural', topic=trial_topic)

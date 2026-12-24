@@ -395,6 +395,8 @@ def _request(store, request, guard, check, renew, staged):
                 raise stale()
             if current_preview(*slot) is not previous:
                 raise stale()
+            if not stats['matched'] and plan.unresolved!='skip' and not stats['counts'].get('excluded'):
+                raise DataError('MAPPING_REVIEW','没有匹配的标签，请调整分类方式。')
             receipt = _commit(db,scope,batch,key,config,rows,stats)
             _latest_preview.pop(slot, None)
             return receipt
