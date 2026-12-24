@@ -86,43 +86,164 @@ class ObservationSample:
         self.counts = defaultdict(int)
         self.valid = defaultdict(int)
         self.rows = {}
+        self.cutoffs = {}
         self.n = self.nan = self.inf = self.flat = self.zero = self.small_norm = 0
 
-    def add(self, X, labels):
-        values = np.asarray(X, dtype=np.float64)
-        missing = np.isnan(values).any(axis=1)
-        infinite = np.isinf(values).any(axis=1)
-        finite = ~(missing | infinite)
-        valid = values[finite]
-        self.n += len(values)
-        self.nan += int(missing.sum())
-        self.inf += int(infinite.sum())
-        self.flat += int(np.all(valid == valid[:, :1], axis=1).sum())
-        self.zero += int(np.all(valid == 0, axis=1).sum())
-        self.small_norm += int((np.linalg.norm(valid, axis=1) <= EPSILON).sum())
-        groups = defaultdict(list)
-        if labels is None:
-            self.counts[None] += len(values)
-            groups[None] = np.flatnonzero(finite)
+    def _merge_indexed(self, label, source, indices, scores, scale=None):
+        count = len(indices)
+        self.valid[label] += count
+        if label not in self.rows:
+            if count > CAP:
+                keep = np.argpartition(scores, CAP - 1)[:CAP]
+                indices, scores = indices[keep], scores[keep]
+            sample = (np.divide(source[indices], scale, dtype=np.float64) if scale is not None
+                      else np.array(source[indices], dtype=np.float64, copy=True))
+            self.rows[label] = (sample, scores.copy())
+            if len(scores) >= CAP:
+                self.cutoffs[label] = float(scores.max())
+            return
+
+        previous, previous_scores = self.rows[label]
+        prev_len = len(previous_scores)
+        if prev_len < CAP:
+            total = prev_len + count
+            if total <= CAP:
+                added = (np.divide(source[indices], scale, dtype=np.float64) if scale is not None
+                         else np.asarray(source[indices], dtype=np.float64))
+                merged_rows = np.concatenate((previous, added))
+                merged_scores = np.concatenate((previous_scores, scores))
+                self.rows[label] = (merged_rows, merged_scores)
+                if total == CAP:
+                    self.cutoffs[label] = float(merged_scores.max())
+                return
+            all_scores = np.concatenate((previous_scores, scores))
+            keep = np.argpartition(all_scores, CAP - 1)[:CAP]
+            keep_prev = keep[keep < prev_len]
+            keep_new = keep[keep >= prev_len] - prev_len
+            added = (np.divide(source[indices[keep_new]], scale, dtype=np.float64) if scale is not None
+                     else np.asarray(source[indices[keep_new]], dtype=np.float64))
+            merged_rows = np.concatenate((previous[keep_prev], added))
+            merged_scores = np.concatenate((previous_scores[keep_prev], scores[keep_new]))
+            self.rows[label] = (merged_rows, merged_scores)
+            self.cutoffs[label] = float(merged_scores.max())
+            return
+
+        cutoff = self.cutoffs[label]
+        take = scores < cutoff
+        if not take.any():
+            return
+        cand_idx = indices[take]
+        cand_scores = scores[take]
+        k = len(cand_scores)
+        if k > CAP:
+            top = np.argpartition(cand_scores, CAP - 1)[:CAP]
+            cand_idx, cand_scores = cand_idx[top], cand_scores[top]
+            k = CAP
+        worst = np.argpartition(previous_scores, CAP - k)[CAP - k:]
+        worst = worst[np.argsort(previous_scores[worst])[::-1]]
+        inc_order = np.argsort(cand_scores)
+        r = int(np.count_nonzero(cand_scores[inc_order] < previous_scores[worst]))
+        if r:
+            dst = worst[:r]
+            chosen = cand_idx[inc_order[:r]]
+            previous[dst] = (np.divide(source[chosen], scale, dtype=np.float64) if scale is not None
+                             else source[chosen])
+            previous_scores[dst] = cand_scores[inc_order[:r]]
+            self.cutoffs[label] = float(previous_scores.max())
+
+    def add(self, X, labels, *, scale=None):
+        arr = np.asarray(X)
+        if not len(arr):
+            return
+        self.n += len(arr)
+        if arr.dtype.kind in ('i', 'u'):
+            rmin = arr.min(axis=1)
+            rmax = arr.max(axis=1)
+            finite = None
+            self.flat += int(np.count_nonzero(rmin == rmax))
+            zeros = (rmin == 0) & (rmax == 0)
+            zcount = int(np.count_nonzero(zeros))
+            self.zero += zcount
+            eff_scale = 1.0 if scale is None else float(scale)
+            if 1.0 / eff_scale > EPSILON:
+                self.small_norm += zcount
+            else:
+                cand = (np.maximum(np.abs(rmin.astype(np.float64)), np.abs(rmax.astype(np.float64)))
+                        / eff_scale <= EPSILON)
+                if cand.any():
+                    sub = np.divide(arr[cand], eff_scale, dtype=np.float64)
+                    self.small_norm += int(np.count_nonzero(np.linalg.norm(sub, axis=1) <= EPSILON))
         else:
+            arr = np.asarray(arr, dtype=np.float64)
+            if scale is not None and scale != 1.0:
+                arr = np.divide(arr, scale, dtype=np.float64)
+            scale = None
+            rmin = arr.min(axis=1)
+            rmax = arr.max(axis=1)
+            bad = ~(np.isfinite(rmin) & np.isfinite(rmax))
+            if bad.any():
+                bad_v = arr[bad]
+                self.nan += int(np.isnan(bad_v).any(axis=1).sum())
+                self.inf += int(np.isinf(bad_v).any(axis=1).sum())
+                finite = ~bad
+                rmin_ok, rmax_ok = rmin[finite], rmax[finite]
+                valid_idx = np.flatnonzero(finite)
+            else:
+                finite = None
+                rmin_ok, rmax_ok = rmin, rmax
+                valid_idx = None
+            self.flat += int(np.count_nonzero(rmin_ok == rmax_ok))
+            self.zero += int(np.count_nonzero((rmin_ok == 0) & (rmax_ok == 0)))
+            cand = np.maximum(np.abs(rmin_ok), np.abs(rmax_ok)) <= EPSILON
+            if cand.any():
+                sub = arr[valid_idx[cand]] if valid_idx is not None else arr[cand]
+                self.small_norm += int(np.count_nonzero(np.linalg.norm(sub, axis=1) <= EPSILON))
+
+        keys = self.rng.random(len(arr))
+        if labels is None:
+            self.counts[None] += len(arr)
+            idx = np.arange(len(arr), dtype=np.intp) if finite is None else np.flatnonzero(finite)
+            if len(idx):
+                self._merge_indexed(None, arr, idx, keys[idx], scale=scale)
+            return
+        if isinstance(labels, np.ndarray) and labels.dtype.kind != 'O':
+            for label in np.unique(labels).tolist():
+                mask = labels == label
+                self.counts[label] += int(np.count_nonzero(mask))
+                idx = np.flatnonzero(mask if finite is None else (mask & finite))
+                if len(idx):
+                    self._merge_indexed(label, arr, idx, keys[idx], scale=scale)
+            return
+        if len(arr) <= 1024:
+            groups = defaultdict(list)
             for i, label in enumerate(labels):
                 self.counts[label] += 1
-                if finite[i]:
+                if finite is None or finite[i]:
                     groups[label].append(i)
-        keys = self.rng.random(len(values))
-        for label, indices in groups.items():
-            if not len(indices):
-                continue
-            self.valid[label] += len(indices)
-            sample, scores = values[indices], keys[indices]
-            if label in self.rows:
-                previous, previous_scores = self.rows[label]
-                sample = np.concatenate((previous, sample))
-                scores = np.concatenate((previous_scores, scores))
-            if len(sample) > CAP:
-                keep = np.argpartition(scores, CAP-1)[:CAP]
-                sample, scores = sample[keep], scores[keep]
-            self.rows[label] = sample, scores
+            for label, indices in groups.items():
+                idx = np.asarray(indices, dtype=np.intp)
+                self._merge_indexed(label, arr, idx, keys[idx], scale=scale)
+            return
+        label_arr = np.asarray(labels, dtype=object)
+        has_none = False
+        seen = []
+        for item in dict.fromkeys(labels):
+            if item is None:
+                has_none = True
+            else:
+                seen.append(item)
+        if has_none:
+            mask = np.fromiter((v is None for v in labels), dtype=bool, count=len(arr))
+            self.counts[None] += int(np.count_nonzero(mask))
+            idx = np.flatnonzero(mask if finite is None else (mask & finite))
+            if len(idx):
+                self._merge_indexed(None, arr, idx, keys[idx], scale=scale)
+        for label in seen:
+            mask = label_arr == label
+            self.counts[label] += int(np.count_nonzero(mask))
+            idx = np.flatnonzero(mask if finite is None else (mask & finite))
+            if len(idx):
+                self._merge_indexed(label, arr, idx, keys[idx], scale=scale)
 
 
 def distance(metric, X, center):
@@ -203,9 +324,12 @@ def band_scores(groups, positions):
 
 def analyze(source, *, check=lambda: None):
     sample = ObservationSample()
-    for X, labels in source.batches:
+    for batch in source.batches:
         check()
-        sample.add(X, labels)
+        if len(batch) == 3:
+            sample.add(batch[0], batch[1], scale=batch[2])
+        else:
+            sample.add(batch[0], batch[1])
     if not sample.n:
         raise DataError('DATA_PROFILE_INPUT_REQUIRED', '当前来源没有可分析的观测。')
     labels = sorted(key for key in sample.counts if key is not None)
@@ -490,7 +614,8 @@ class DataProfiles:
             for cube in cubes:
                 check()
                 snap = snapshots.capture(self.sessions, cube)
-                data, _ = self.sessions.registry.readable(cube, raw=False)
+                data, _ = self.sessions.registry.readable(cube, raw=True)
+                scale = float(data.metadata.get('scale_factor', getattr(data, '_scale', 1.0)))
                 raw_axis = tuple(data.wavelengths)
                 features = data.shape[2]
                 unit = data.metadata.get('wavelength units')
@@ -506,16 +631,61 @@ class DataProfiles:
                     raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。')
                 indexed = {int(key): labels[value] for key, value in snap.label_index.items() if value in labels}
                 indices = list(indexed)
-                for start in range(0, data.shape[0], 32):
-                    check()
-                    end = min(start+32, data.shape[0])
-                    block = raster[start:end]
-                    keep = np.isin(block, indices)
-                    if keep.any():
-                        spectra = data.read_region(start, end, 0, data.shape[1])[keep]
-                        if np.iscomplexobj(spectra):
-                            raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
-                        yield spectra, [indexed[int(key)] for key in block[keep]]
+                if indices:
+                    max_key = max(indices)
+                    max_len = max(1, *(len(name) for name in indexed.values()))
+                    lut = np.empty(max_key + 1, dtype=f'<U{max_len}')
+                    for key, name in indexed.items():
+                        lut[key] = name
+                    keep_full = np.isin(raster, indices)
+                    if keep_full.any():
+                        raw_arr = None
+                        if data.interleave == 'bsq':
+                            try:
+                                raw_arr = data.to_numpy()
+                            except (DataError, AttributeError):
+                                raw_arr = None
+                        if raw_arr is not None:
+                            if np.iscomplexobj(raw_arr):
+                                raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                            row_counts = keep_full.sum(axis=1)
+                            max_pixels = max(4096, (64 * 1024 * 1024) // max(1, features * raw_arr.dtype.itemsize))
+                            r0 = 0
+                            height = data.shape[0]
+                            while r0 < height:
+                                while r0 < height and row_counts[r0] == 0:
+                                    r0 += 1
+                                if r0 >= height:
+                                    break
+                                r1 = r0 + 1
+                                acc = int(row_counts[r0])
+                                while r1 < height and acc + int(row_counts[r1]) <= max_pixels:
+                                    acc += int(row_counts[r1])
+                                    r1 += 1
+                                sub_keep = keep_full[r0:r1]
+                                flat_idx = np.flatnonzero(sub_keep)
+                                sub_keys = raster[r0:r1].ravel()[flat_idx]
+                                raw_buf = np.empty((features, acc), dtype=raw_arr.dtype)
+                                for band in range(features):
+                                    if band % 16 == 0:
+                                        check()
+                                    raw_buf[band] = raw_arr[r0:r1, :, band].ravel()[flat_idx]
+                                for pos in range(0, acc, 8192):
+                                    check()
+                                    stop = min(pos + 8192, acc)
+                                    chunk = np.ascontiguousarray(raw_buf[:, pos:stop].T)
+                                    yield chunk, lut[sub_keys[pos:stop]], scale
+                                r0 = r1
+                        else:
+                            for start in range(0, data.shape[0], 32):
+                                check()
+                                end = min(start + 32, data.shape[0])
+                                keep = keep_full[start:end]
+                                if keep.any():
+                                    raw_block = data.read_region(start, end, 0, data.shape[1])
+                                    if np.iscomplexobj(raw_block):
+                                        raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
+                                    yield raw_block[keep], lut[raster[start:end][keep]], scale
                 snapshots.check(self.sessions, snap)
                 if indices:
                     key_to_label = {int(k): v for k, v in snap.label_index.items() if v in labels}

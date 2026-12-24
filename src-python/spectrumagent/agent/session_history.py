@@ -217,6 +217,10 @@ class SessionHistory:
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("UPDATE agent_session_request SET status=?,finished_at=?,events_complete=? WHERE session_id=? AND request_id=? AND status='running'",(status,_now(),int(complete),sid,request))
+            if status != 'running':
+                db.execute("""UPDATE agent_round SET status='error' WHERE session_id=? AND status='running'
+                    AND NOT EXISTS (SELECT 1 FROM agent_session_request r WHERE r.session_id=agent_round.session_id
+                                    AND r.status='running')""", (sid,))
 
     def replay(self, sid, request, old):
         # start() already compared the original payload hash. The numerical

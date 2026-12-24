@@ -24,7 +24,7 @@ def sha256(path, check=None):
         while True:
             if check:
                 check()
-            block = stream.read(1024 * 1024)
+            block = stream.read(4 * 1024 * 1024)
             if not block:
                 break
             digest.update(block)

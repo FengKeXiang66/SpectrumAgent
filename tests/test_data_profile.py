@@ -489,3 +489,190 @@ def test_workspace_and_draft_annotation_previews_and_standalone_html_export(csv_
         digests['summary.json'] = sha256(summary_path.read_bytes()).hexdigest()
         db.execute('UPDATE data_profile_run SET digests_json=? WHERE profile_id=?', (json.dumps(digests), csv_pid))
     assert '当前体检未附带原图标注截图' in service.export_report(caller.session_id, csv_pid).decode('utf-8')
+
+
+def test_cancelled_data_profile_action_clears_running_round_and_bsq_profile_matches(csv_env, tmp_path, monkeypatch):
+    from spectrumagent.agent.execution import RequestCancelled
+    from spectrumagent.data.readers import open_envi
+    from test_ui_actions import action as send_action
+
+    app, worker, _ = csv_env
+    folder = tmp_path / 'bsq_envi'
+    folder.mkdir()
+    sid, base, _ = imported(app, folder, count=2, prepare_training=False)
+    service = data_service(app)
+    baseline_res = service.run(sid, 'workspace_annotations')
+    baseline = service.summary(sid, baseline_res['profile_id'])
+
+    # Re-write both registered ENVI cubes into fresh BSQ files to exercise sequential BSQ extraction + 3-band preview.
+    bsq_dir = tmp_path / 'bsq_converted'
+    bsq_dir.mkdir()
+    with connect_database(base.database) as db:
+        rows = db.execute('SELECT id, payload FROM dataset_registry').fetchall()
+    dtype_codes = {'uint8': 1, 'int16': 2, 'int32': 3, 'float32': 4, 'float64': 5, 'uint16': 12, 'uint32': 13}
+    for idx, (cube_id, raw_payload) in enumerate(rows):
+        info = json.loads(raw_payload)
+        src = open_envi(info['header_path'], info['data_path'], raw=True)
+        cube_data = np.asarray(src.to_numpy())
+        lines, samples, bands = cube_data.shape
+        code = dtype_codes[cube_data.dtype.name]
+        dat_path = bsq_dir / f'cube_{idx}.dat'
+        hdr_path = bsq_dir / f'cube_{idx}.hdr'
+        dat_path.write_bytes(np.ascontiguousarray(cube_data.transpose(2, 0, 1)).tobytes())
+        waves_str = ', '.join(str(float(w)) for w in info['wavelengths'])
+        scale = float((info.get('metadata') or {}).get('scale_factor', 1.0))
+        hdr_text = (
+            'ENVI\n'
+            f'samples = {samples}\n'
+            f'lines = {lines}\n'
+            f'bands = {bands}\n'
+            'header offset = 0\n'
+            'file type = ENVI Standard\n'
+            f'data type = {code}\n'
+            'interleave = bsq\n'
+            'byte order = 0\n'
+            f'reflectance scale factor = {scale}\n'
+            'wavelength units = nm\n'
+            f'wavelength = {{{waves_str}}}\n'
+        )
+        hdr_path.write_text(hdr_text, encoding='utf-8')
+        info['header_path'] = str(hdr_path)
+        info['data_path'] = str(dat_path)
+        info['interleave'] = 'bsq'
+        with connect_database(base.database) as db:
+            db.execute('UPDATE dataset_registry SET payload=? WHERE id=?', (json.dumps(info), cube_id))
+    if hasattr(app.state, 'dataset_registry') and hasattr(app.state.dataset_registry, '_cache'):
+        app.state.dataset_registry._cache.clear()
+    if hasattr(app.state, 'annotation_sessions') and hasattr(app.state.annotation_sessions.registry, '_cache'):
+        app.state.annotation_sessions.registry._cache.clear()
+
+    # 1. Cancelling a running data_profile_run UI action must NOT leave agent_round stuck in 'running'.
+    original_run = service.run
+    def cancel_mid_run(*args, **kwargs):
+        raise RequestCancelled()
+    monkeypatch.setattr(service, 'run', cancel_mid_run)
+
+    with TestClient(app, headers={'Authorization': 'Bearer ' + app.state.testing_identity.token}) as client:
+        events = send_action(client, sid, 'data_profile_run', source_kind='workspace_annotations')
+        assert any(e.get('code') in ('REQUEST_INTERRUPTED', 'REQUEST_STOPPED') for e in events), events
+        with connect_database(worker.database) as db:
+            running = db.execute(
+                "SELECT COUNT(*) FROM agent_round WHERE session_id=? AND status='running'", (sid,)
+            ).fetchone()[0]
+        assert running == 0
+
+        # 2. The very next data_profile_run in the same session succeeds cleanly on the BSQ cubes
+        #    and matches the original non-BSQ baseline numerically!
+        monkeypatch.setattr(service, 'run', original_run)
+        ok_events = send_action(client, sid, 'data_profile_run', source_kind='workspace_annotations')
+        step_evt = next(e for e in ok_events if e.get('tool') == CARD)
+        pid = step_evt['result_summary']['profile_id']
+        summary = service.summary(sid, pid)
+        assert summary['source_kind'] == 'workspace_annotations'
+        assert summary['total_count'] == baseline['total_count'] > 0
+        assert summary['valid_count'] == baseline['valid_count']
+        assert summary['classes'] == baseline['classes']
+        for metric in ('sam_deg', 'cosine', 'euclidean'):
+            assert np.allclose(summary['distances'][metric]['between'], baseline['distances'][metric]['between'])
+        assert summary['top_bands'] == baseline['top_bands']
+        assert len(summary['annotation_previews']) == 2
+        assert 'data-annotation-previews="1"' in service.export_report(sid, pid).decode('utf-8')
+
+
+def test_observation_sample_inplace_reservoir_and_scaled_int_exact():
+    from spectrumagent.experiments.data_profile import CAP, ObservationSample
+
+    rng = np.random.default_rng(123)
+    total = CAP + 6000
+    raw = rng.integers(1, 25000, size=(total, 12), dtype=np.uint16)
+    raw[3] = 0
+    raw[17] = 512
+    labels = np.array(['A', 'B'], dtype='<U1')[rng.integers(0, 2, size=total)]
+    # Compare scaled uint16 path vs pre-scaled float64 path across multiple chunks crossing CAP.
+    int_sample = ObservationSample()
+    flt_sample = ObservationSample()
+    for pos in range(0, total, 4096):
+        int_sample.add(raw[pos:pos + 4096], labels[pos:pos + 4096], scale=10000.0)
+        flt_sample.add(np.divide(raw[pos:pos + 4096], 10000.0, dtype=np.float64), labels[pos:pos + 4096])
+    assert (int_sample.n, int_sample.nan, int_sample.inf, int_sample.flat, int_sample.zero, int_sample.small_norm) == (
+        flt_sample.n, flt_sample.nan, flt_sample.inf, flt_sample.flat, flt_sample.zero, flt_sample.small_norm
+    )
+    assert int_sample.zero == 1 and int_sample.flat == 2 and int_sample.small_norm == 1
+    for key in ('A', 'B'):
+        ir, isc = int_sample.rows[key]
+        fr, fsc = flt_sample.rows[key]
+        io, fo = np.argsort(isc), np.argsort(fsc)
+        assert np.array_equal(isc[io], fsc[fo])
+        assert np.array_equal(ir[io], fr[fo])
+
+    # Float edge cases: NaN, +Inf, -Inf, mixed NaN+Inf, flat, zero, small-norm, None label.
+    edge = np.array([
+        [1.0, 2.0, 3.0],
+        [np.nan, 1.0, 2.0],
+        [np.inf, 1.0, 2.0],
+        [np.nan, -np.inf, 0.0],
+        [4.0, 4.0, 4.0],
+        [0.0, 0.0, 0.0],
+        [1e-15, 0.0, 0.0],
+    ], dtype=np.float64)
+    edge_sample = ObservationSample()
+    edge_sample.add(edge, ['A', 'A', 'A', None, 'A', 'B', 'B'])
+    assert (edge_sample.n, edge_sample.nan, edge_sample.inf, edge_sample.flat, edge_sample.zero, edge_sample.small_norm) == (7, 2, 2, 2, 1, 2)
+    assert dict(edge_sample.counts) == {'A': 4, None: 1, 'B': 2}
+    assert dict(edge_sample.valid) == {'A': 2, 'B': 2}
+
+
+def test_large_catalog_replans_as_one_profile(csv_env, tmp_path):
+    app, _, _ = csv_env
+    owner, _, _ = imported(app, tmp_path, count=18, prepare_training=False)
+    many = tool('datasets.describe', {'dataset_id': 'D1'})
+    for i in range(2, 11):
+        many.tool_calls.extend(tool('datasets.describe', {'dataset_id': f'D{i}'}).tool_calls)
+    model = ScriptedModel(tool('datasets.list', {}), many,
+                          tool(TOOL, {'source_kind': 'workspace_annotations'}),
+                          ChatResult(content='体检完成。', finish_reason='stop'))
+    events = send(app, owner, model, content='查看数据差异')
+    assert receipt(events, 'datasets.list')['count'] == 18
+    assert not any(e == 'step' and d['tool'] == 'datasets.describe' for e, d in events)
+    assert receipt(events)['source_kind'] == 'workspace_annotations'
+    assert TOOL in {t['function']['name'] for t in model.requests[2][1]}
+    assert events[-1][0] == 'done'
+
+
+def test_catalog_interrupted_after_workspace_summary(csv_env):
+    app, _, caller = csv_env
+    app.state.agent_sessions.activate(caller.session_id)
+    mixed = tool('workspace.current', {})
+    mixed.tool_calls.extend(tool('datasets.list', {}).tool_calls)
+
+    def interrupted(_):
+        raise TimeoutError()
+
+    events = send(app, caller.session_id, ScriptedModel(mixed, interrupted), content='检查已有数据')
+    assert events[-1][0] == 'done', events[-1]
+    answer = events[-1][1]
+    assert answer['reply_status'] == 'replied'
+    assert '当前项目' in answer['content'] and '未执行' in answer['content']
+
+
+def test_profile_after_workspace_summary(csv_env, tmp_path):
+    app, _, _ = csv_env
+    owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
+    app.state.agent_sessions.activate(owner)
+    model = ScriptedModel(tool('workspace.current', {}), tool(TOOL, {'source_kind': 'workspace_annotations'}))
+    events = send(app, owner, model, content='核实已保存标注并分析类间差异')
+    assert receipt(events)['source_kind'] == 'workspace_annotations'
+    assert events[-1][0] == 'done', events[-1]
+    assert '数据体检已完成' in events[-1][1]['content']
+
+
+def test_repeated_oversize_descriptions_stop_without_execution(csv_env):
+    app, _, caller = csv_env
+    many = tool('datasets.describe', {'dataset_id': 'D1'})
+    for i in range(2, 11):
+        many.tool_calls.extend(tool('datasets.describe', {'dataset_id': f'D{i}'}).tool_calls)
+    model = ScriptedModel(many, many)
+    events = send(app, caller.session_id, model, content='核对各图尺寸')
+    assert len(model.requests) == 2
+    assert not any(e == 'step' for e, _ in events)
+    assert '本批未执行' in events[-1][1]['content']

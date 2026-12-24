@@ -33,6 +33,10 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         request.add('queries', '按用户目标组合必要的只读查询。依赖前一步时收到结果后再选工具。同批不夹带写入。'
                     '用户说标注已完成时核对工作台保存状态和已有草稿。仅声明完成时只建议下一步。'
                     '用户要求准备训练时先核对范围，保留已有方案，独立建稿，正式执行另行确认。')
+    if 'datasets.describe' in request.names and 'experiments.data_profile' in offer.eligible:
+        request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，清单用 datasets.list，分开查询。'
+                    'datasets.describe 仅查指定图形状，不能计算光谱差异。明确要求光谱分布或类间差异时单独用 '
+                    'experiments.data_profile（未展示时启用 experiment 的 inputs 组），不要逐图查形状。')
     if foreground.TOOL in request.names:
         foreground.instructions(request, machine.tools)
     if image_trial.TOOL in request.names:
@@ -99,6 +103,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     control = getattr(machine, 'control', None)
     check_request = control.check if control else None
     correction, correction_used, write_attempted = None, False, False
+    catalog_seen = False
+    describe_replanned = False
     retried_revisions = set()
     enabled_kits, enabled_groups, expansions = set(), set(), set()
     recovered = set()
@@ -172,6 +178,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                           blocked=context.blocked, only=only, **options)
         if not context.image_read_only:
             offer.names.update(offer.eligible & observations.READS)
+            if catalog_seen or describe_replanned or any(
+                    key[0] in (observations.WORKSPACE, observations.DRAFT) for key in reads.answers):
+                offer.names.update(offer.eligible & {'experiments.data_profile'})
         return offer
 
     def expand(target):
@@ -725,12 +734,31 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if check_request:
                         check_request()
                     if (observing and not trial_only or reads.answers) and not write_attempted:
-                        yield from conclude('model_error', '已保留核实结果，未能继续规划。' if reads.split else '')
+                        if (reads.split and reads.split <= {'datasets.list', 'datasets.describe'}
+                                and not reads.issues and not observing
+                                and any(key[0] == observations.WORKSPACE for key in reads.answers)):
+                            text, outcome, conclusion = reads.final()
+                            yield from finish_query(text + '\n模型后续请求失败。以上仅为已核实的结果，其余操作未执行。',
+                                                    outcome, conclusion)
+                        else:
+                            yield from conclude('model_error', '模型后续请求失败，其余操作未执行。' if reads.split else '')
                         return
                     raise
                 route_trace.selected(reply, offered_tools)
                 correction = None
                 selected = {c.name for c in reply.tool_calls}
+                if (selected == {'datasets.describe'} and selected <= offer.names
+                        and not write_attempted and not continuation and not observing
+                        and len(reply.tool_calls) > MAX_TOOL_CALLS):
+                    if describe_replanned:
+                        yield from finish_query(f'本批未执行。每批最多查询 {MAX_TOOL_CALLS} 张图片的形状，请缩小范围。',
+                                                'needs_input', 'needs_input')
+                        return
+                    describe_replanned = True
+                    correction = (f'逐图查询超过单批 {MAX_TOOL_CALLS} 次上限，整批未执行。'
+                                  '仅需形状时分批查询。光谱差异请改用一次数据体检，工作台已保存标注用 '
+                                  'source_kind=workspace_annotations；训练侧用 active_draft。')
+                    continue
                 if (selected and not selected & available_names and not trial_only and not write_attempted
                         and not continuation and not correction_used):
                     correction_used = True
@@ -777,7 +805,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     calls = None
                     continue
                 if (reads.answers or reads.issues) and selected and not (selected <= {ENABLE_KIT} or
-                        len(reply.tool_calls)==1 and selected <= edits.LABELS.keys() and not reads.issues):
+                        len(reply.tool_calls)==1 and not reads.issues and (
+                            selected <= edits.LABELS.keys() or selected == {'experiments.data_profile'} and selected <= offer.names)):
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
@@ -1128,6 +1157,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     else:
                         edit.readback(json.loads(step['result_summary']))
                     model_note = reads.final()[0] if reads.answers else ''
+                if not error and call['name'] == 'datasets.list':
+                    catalog_seen = True
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:
                     return
@@ -1155,6 +1186,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     break  # Give the model a clean chance to inspect the right source before any dependent write.
                 if single and (yield from present(single.after_tool(
                         call, result, error, last=index==len(calls)-1, turn=turn_id, note=model_note, check=check_request))):
+                    return
+                if (reads.answers and call['name'] == 'experiments.data_profile'
+                        and not error and result.get('status') == 'succeeded'):
+                    text, outcome, conclusion = reads.final()
+                    yield from finish_query(text + '\n数据体检已完成，分布与差异见体检卡。', outcome, conclusion)
                     return
                 if error and error.code in INPUT_ERRORS:
                     yield from parameter_reply(error)

@@ -46,24 +46,33 @@ def falsecolor_rgb(dataset, *, max_side: int = DEFAULT_MAX_SIDE) -> tuple[np.nda
     height, width = dataset.shape[:2]
     stride = max(1, math.ceil(max(height, width) / max(1, max_side)))
     (r_idx, g_idx, b_idx), preview_waves = _channel_indices(dataset)
-    row_indices = range(0, height, stride)
-    out_h = len(row_indices)
-    out_w = len(range(0, width, stride))
-    cube = np.empty((out_h, out_w, 3), dtype=np.float32)
     channel_tuple = [r_idx, g_idx, b_idx]
-    out_row = 0
-    chunk = max(32, stride * 16)
-    for start in range(0, height, chunk):
-        stop = min(height, start + chunk)
-        first_offset = (stride - (start % stride)) % stride
-        local_rows = range(first_offset, stop - start, stride)
-        if not local_rows:
-            continue
-        block = dataset.read_region(start, stop, 0, width)
-        sampled = block[first_offset::stride, ::stride, :][:, :, channel_tuple]
-        count = sampled.shape[0]
-        cube[out_row:out_row + count] = np.asarray(sampled, dtype=np.float32)
-        out_row += count
+    if hasattr(dataset, 'read_subimage'):
+        rows = range(0, height, stride)
+        cols = range(0, width, stride)
+        planes = {}
+        for idx in channel_tuple:
+            if idx not in planes:
+                planes[idx] = np.asarray(dataset.read_subimage(rows, cols, [idx])[:, :, 0], dtype=np.float32)
+        cube = np.stack((planes[r_idx], planes[g_idx], planes[b_idx]), axis=2)
+    else:
+        row_indices = range(0, height, stride)
+        out_h = len(row_indices)
+        out_w = len(range(0, width, stride))
+        cube = np.empty((out_h, out_w, 3), dtype=np.float32)
+        out_row = 0
+        chunk = max(32, stride * 16)
+        for start in range(0, height, chunk):
+            stop = min(height, start + chunk)
+            first_offset = (stride - (start % stride)) % stride
+            local_rows = range(first_offset, stop - start, stride)
+            if not local_rows:
+                continue
+            block = dataset.read_region(start, stop, 0, width)
+            sampled = block[first_offset::stride, ::stride, :][:, :, channel_tuple]
+            count = sampled.shape[0]
+            cube[out_row:out_row + count] = np.asarray(sampled, dtype=np.float32)
+            out_row += count
     rgb = map_values(cube, 'auto')
     return rgb, preview_waves, stride
 

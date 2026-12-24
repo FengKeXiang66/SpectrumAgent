@@ -409,26 +409,30 @@ def run_data_profile(machine, content, action):
     owner = machine.session_id
     row = machine.store.new_round(owner, content, [], 'running')
     control = getattr(machine, 'control', None)
-    yield 'progress', {'phase': 'tool', 'tool': 'experiments.data_profile'}
     try:
-        result = machine.tools.experiment_dialogue.data_profiles.run(
-            owner, action.source_kind, action.table_id, check=control.check if control else lambda: None)
-    except DataError as error:
-        machine.store.round_status(row['id'], 'error')
-        yield 'error', {'code': error.code, 'detail': safe_error(error).get('detail', '无法读取所选数据。')}
-        return
-    if result['status'] == 'succeeded':
-        from .draft_actions import profile_card
-        card = profile_card(result)
-        yield machine._step_event(machine.store.add_step(row, 'experiments.data_profile_presentation', {}, 'ok', card, 0))
-        answer = '数据体检已完成，请查看分布、质量与差异分析。'
-        event, payload = 'done', {'content':answer, 'step_count':1}
-    else:
-        answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布与类间差异」。'
-        event, payload = 'clarify', {'question':answer, 'step_count':0}
-    machine.store.save_answer(row['id'], answer)
-    machine.store.round_status(row['id'], 'done')
-    yield event, payload
+        yield 'progress', {'phase': 'tool', 'tool': 'experiments.data_profile'}
+        try:
+            result = machine.tools.experiment_dialogue.data_profiles.run(
+                owner, action.source_kind, action.table_id, check=control.check if control else lambda: None)
+        except DataError as error:
+            machine.store.cancel_running(row['id'])
+            yield 'error', {'code': error.code, 'detail': safe_error(error).get('detail', '无法读取所选数据。')}
+            return
+        if result['status'] == 'succeeded':
+            from .draft_actions import profile_card
+            card = profile_card(result)
+            yield machine._step_event(machine.store.add_step(row, 'experiments.data_profile_presentation', {}, 'ok', card, 0))
+            answer = '数据体检已完成，请查看分布、质量与差异分析。'
+            event, payload = 'done', {'content':answer, 'step_count':1}
+        else:
+            answer = result['message'] + ' 可在「项目光谱表」中为目标表点击「查看数据分布与类间差异」。'
+            event, payload = 'clarify', {'question':answer, 'step_count':0}
+        machine.store.save_answer(row['id'], answer)
+        machine.store.round_status(row['id'], 'done')
+        yield event, payload
+    except BaseException:
+        machine.store.cancel_running(row['id'])
+        raise
 
 
 def dispatch(machine, action):

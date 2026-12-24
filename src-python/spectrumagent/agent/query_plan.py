@@ -91,14 +91,14 @@ class ReadPlan:
         self.stalls = 0
         self.primary_done = False
         self.local = False
-        self.split = False
+        self.split = set()
 
     def prepare(self, calls, offer, facts, primary, content, single):
         batch, bindings = [], {}
         for raw in calls:
             name = raw.name
             if name not in obs.READS:
-                self.split = True
+                self.split.add(name)
                 route_trace.observation('split', reason='mixed')
                 continue
             args = {}
