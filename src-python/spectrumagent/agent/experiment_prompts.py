@@ -9,7 +9,7 @@ changes 支持 extraction（两侧共用，region_method 可选 region_mean、re
 
 WORKSPACE_AUDIT = """查漏、独立性或缺编号用 mode=audit。按实物或批次重划用 mode=group、goal=object 或 batch。映射预览用 mode=mapping，rows 仅传明确的 number、object_id、batch、region_id，图级省略 region_id。明确整图同物但无编号用 same_numbers，已有冲突请用户修正，其他缺号可打开空映射表单。一图一物用 declaration=single，仅明确互异才用 distinct。不可从文件、类别、编号、批次或取谱方式推断实物。映射、试算与应用分轮。"""
 
-WORKSPACE_DIRECT = """只有明确直接修改整图划分才用 experiments.workspace_split(test_numbers)。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上测试、after 右或下测试。默认 basis=annotations 按标注外接框，全图用 image。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
+WORKSPACE_DIRECT = """只有明确直接修改整图划分才用 experiments.workspace_split(test_numbers)。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
 
 DRAFT_EDIT = """除工作台组合预检外，直接修改用 experiments.draft_update，expected_revision 取本轮草稿修订。只传新增或明确修改项，保留零、false 和显式清空。仅明确新数据新实验才 reset=true。缺项先保留已知值，按 question 补齐。用户只要求澄清时先问。无法生效的要求逐项登记 unapplied_requests（topic、无路径 requested、reason），不替换错误值。支持与不支持的指标混合时保存支持项，同时说明未生效项。
 局部改一步用 preprocessing_edit，多步用 preprocessing_edits 按序提交。update、insert、remove 的 index 从 1 起，step 只传 op 与变更项，append 不传 index。仅明确整组替换时才传 preprocessing 或 classes。只给起止波长用 axis.kind=crop，等距网格用 grid 加 start_nm、stop_nm、step_nm，只有 CSV 可选 linear 或 spline。沿用范围取已核验波长，不外推。训练折内拟合预处理。归一化区分 L2、SNV 和标准化，散射校正区分 SNV 与 MSC。SG 窗口、多项式与导数阶数缺项须追问，等距轴可省略 delta_nm，显式间距须匹配，非等距导数不得称已生效。"""
@@ -25,7 +25,7 @@ INFERENCE_PROMPT = """推理只用归档模型完整 UUID，按用户指定或�
 
 INFERENCE_EDIT = """仅用户明确要编辑正式推理草稿时用 experiments.inference_update 增量保存已知项。试算、比较、选字母、未要求生效均不得更新或应用旧建议，expected_revision 用最新 revision。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。仅新数据或明确新建才 reset=true，重置输入和任务，默认保留模型，换模型传真实 model_id。提交须用户独立确认推理。
 NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
-ENVI 用 HDR 或目录，无需 ROI。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。子区域推理传 region：继承模型空间分界线测试侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
+ENVI 用 HDR 或目录，无需 ROI；ROI 区域取谱（region_mean、region_median、eroded_mean）模型同样支持 ENVI 整图及子区域逐像元（1×1）染色推理。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。子区域推理传 region：继承模型空间分界线留出侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
 
 RESULTS_PROMPT = """用 experiments.explain_result 核对事实。topic=result 解释成绩、过拟合或训练测试差异，不必先打开报告。可省略当前 experiment_id，不能用 experiment_task_id 替代。按指标原名和数值回答，Macro-F1 不等于准确率，分类混淆行是真值，counts 按 labels 顺序。回归比较 R²、RMSE、MAE、Bias、RPD，残差为预测减实测，正 Bias 表示平均高估。分数不能单独证明原因。
 topic=coefficients 查 PLS 系数/VIP、随机森林重要性或线性 SVM 权重，RBF SVR 与 1D-CNN 无直接线性波段权重。topic=inference 追溯上次推理时省略 experiment_id，依该次 model_id、training_method 和核实候选解释，勿用最新实验或草稿替代。效果看覆盖率、类别分布和排除原因，无真值不报准确率，不用训练分数替代。"""
@@ -53,7 +53,7 @@ def _inputs(request, context):
 
 def _workspace(request, context, facts):
     names, add = request.names, request.add
-    add('workspace', '沿用工作台清单真实图片编号和用途，与 D、R 和外部文件编号区分。图片不同不证明实物或批次独立。shared_images 表示图内留出。无清单先说明需接入已保存标注，不自动建稿。')
+    add('workspace', '沿用工作台清单真实图片编号和用途，与 D、R 和外部文件编号区分。图片不同不证明实物或批次独立。shared_images 表示图内留出。无清单先说明需接入已保存标注，不自动建稿。用户只提出划分数据或测试集但未指明方式时，先不调用工具，直接用业务语言简明列出可选方式并结合当前状态提示适用项：按整图编号指定、按实物/批次分组（缺编号需先补录）、图内空间分界线划分、图内按区域随机留出，或不设测试集仅训练定型；答复不暴露内部字段名。')
     if IMAGE_PREVIEW in names:
         add('workspace.preview', WORKSPACE_PLAN)
         add('workspace.audit', WORKSPACE_AUDIT)

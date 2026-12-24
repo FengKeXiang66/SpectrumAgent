@@ -72,7 +72,22 @@ def image_summary(document, *, with_selection=False):
         result[role + '_count'] = len(members)
         if not with_selection:
             result[role + '_numbers'] = [by_ref.get(m['roi_ref']) for m in members[:64]]
-    result['shared_images'] = any(m.get('region_split') for m in document['train']['members'])
+    partitions = [m['region_split'] for m in (document.get('train') or {}).get('members', []) if m.get('region_split')]
+    result['shared_images'] = bool(partitions)
+    if partitions:
+        held = sum(len(part.get('test_ids') or ()) for part in partitions)
+        total = sum(part.get('total') or 0 for part in partitions)
+        no_test = document.get('test_usage') == 'none' and not document.get('test')
+        result['training_regions'] = max(0, total - held)
+        result['held_out_regions'] = held
+        result['held_out_purpose'] = 'inference_only' if no_test else 'development_test'
+        spatial = next((part.get('spatial') for part in partitions if part.get('spatial')), None)
+        result['spatial_holdout_saved'] = bool(spatial)
+        if spatial:
+            info = {key: spatial[key] for key in ('axis', 'basis', 'position', 'test_side') if key in spatial}
+            if spatial.get('overrides'):
+                info['has_overrides'] = True
+            result['spatial_split'] = info
     if len(rows) > 64 and not with_selection:
         result['note'] = '每侧最多列出64个编号。不得推测未展示成员。'
     return result

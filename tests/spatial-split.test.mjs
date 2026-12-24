@@ -17,6 +17,11 @@ test('spatial preview assigns whole regions by centroid and flags crossings', as
   assert.match(html,/距上边 30% · 上侧测试/);
   assert.match(html,/第 2 张有一侧为空/);
   assert.match(html,/disabled=""[^>]*>应用划分到训练方案/);
+  // Train-only (no_test=true) spatial split card uses holdout-only terminology without test labels.
+  const holdoutHtml=render(h(Card,{sessionId:'a',card:{...card,no_test:true,training_regions:345,test_regions:169,invalid_images:''}}));
+  assert.match(holdoutHtml,/距上边 30% · 上侧留出（不设测试集）/);
+  assert.match(holdoutHtml,/全部 · 训练 345 \/ 留出 169 个区域 · 仅训练定型（留出区不参与测试，可供推理）/);
+  assert.doesNotMatch(holdoutHtml,/上侧测试|同图探索性评价/);
   const {default:Bar}=await server.ssrLoadModule('/src/components/assistant/AssistantBar.tsx');
   const {default:useSession}=await server.ssrLoadModule('/src/components/assistant/useSession.ts');
   function Chat({applied}){

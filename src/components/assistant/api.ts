@@ -65,7 +65,7 @@ export type InferenceStatus = {run_id:string;model_id:string;status:'queued'|'ru
 export type InferenceResult = {distribution?:Record<string,number>;task_type?:'classification'|'regression';run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi'|'csv';classes:Record<string,string>;colors:Record<string,string>;
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
-  evaluation_unit:string;note:string;foreground?:{mode:string;[key:string]:unknown}|null;region?:{mode:string;[key:string]:unknown}|null;
+  evaluation_unit:string;note:string;training_unit_note?:string;foreground?:{mode:string;[key:string]:unknown}|null;region?:{mode:string;[key:string]:unknown}|null;
   files:{file_index:number;name:string;relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
     shape?:number[];edges?:{left:number;right:number};region?:{mode:string;row_start:number;row_end:number;col_start:number;col_end:number;full_shape:number[];shape:number[];training_overlap_pixels?:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 

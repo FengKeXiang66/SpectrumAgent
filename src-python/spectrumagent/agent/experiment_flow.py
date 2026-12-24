@@ -134,6 +134,8 @@ def explain_result(dialogue, session, content, *, experiment_id=None, inference_
         if any(row.get('exclusion_counts') for row in files):
             lines.append('未分类原因：' + '、'.join(f"{name} {sum(row.get('exclusion_counts', {}).get(key, 0) for row in files)}"
                                                    for key,name in reasons.items()) + f'（共 {total-classified}）')
+        if result.get('training_unit_note'):
+            lines.append(result['training_unit_note'])
         return '\n'.join(lines)
 
     result = dialogue.service.get(focus[1]) if focus else dialogue.result(session)

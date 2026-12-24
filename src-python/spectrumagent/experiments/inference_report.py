@@ -209,6 +209,7 @@ def render_report(result, config, companions):
     content = [f'<h1>ENVI 分类对比报告</h1><p>模型 {escape(result["model_id"])} · 任务 {escape(result["run_id"])}</p>',
                f'<p>模型 SHA-256 <code>{escape(result["model_sha256"])}</code></p>',
                '<p>预测图和多数票用于查看结果。无真值标签。像元百分比的分母为全部已分类像元。</p>',
+               *([f'<p>{escape(result["training_unit_note"])}</p>'] if result.get('training_unit_note') else []),
                f'<details><summary>运行配置</summary><pre>{escape(json.dumps(config_view,ensure_ascii=False,indent=2))}</pre></details>',
                '<h2>批次汇总</h2>',
                table(['纳入推理的文件','按范围排除的文件','总像元','已分类','未分类'],

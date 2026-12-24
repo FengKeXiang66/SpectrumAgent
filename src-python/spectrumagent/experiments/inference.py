@@ -36,12 +36,25 @@ from .session_state import restore_tasks
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .inputs import CheckedStream, file_snapshot, record_source, check_sources, mapping_weights, sha256
 from .mat_io import archive_files, load_archive_arrays, spectra_matrix, wavelengths_nm
-from .schema import InputModel, Quality
+from .schema import InputModel, Quality, region_description
 from .exclusions import ExclusionRules
 from .service import write_json, read_json, save_arrays
 
 
 BACKGROUND_COLORS = {'brightness': (0, 0, 0), 'other': (224, 224, 224)}
+
+
+def supports_envi_staining(metadata):
+    return metadata['evaluation_unit'] == 'center_pixel' or (
+        metadata.get('input_stage') == 'roi_images' and metadata.get('evaluation_unit') == 'region'
+    )
+
+
+def region_pixel_inference_note(metadata):
+    if metadata.get('input_stage') == 'roi_images' and metadata.get('evaluation_unit') == 'region':
+        sampling = metadata.get('region_sampling') or '标注区域取谱'
+        return f'模型训练按{sampling}，本次 ENVI 染色按逐像元（1×1）独立预测（单像元噪声高于训练时的区域汇总谱）。'
+    return None
 
 
 _EXPORT_BLOCK = 1024*1024
@@ -515,7 +528,7 @@ class InferenceService:
             if (spec.input_stage != expected_stage or spec.neighborhood != metadata['neighborhood']
                     or spec.kind == 'npz' and spec.evaluation_unit != metadata['evaluation_unit']):
                 raise DataError('INFERENCE_STAGE_MISMATCH', '输入阶段、邻域或评价单位与模型训练定义不同；不重复平均或重新拟合预处理')
-        elif metadata['evaluation_unit'] != 'center_pixel':
+        elif not supports_envi_staining(metadata):
             raise DataError('INFERENCE_STAGE_MISMATCH', '该模型按光谱样本训练，不能直接冒充整图像元分类模型')
         csv_entries = {}
         if spec.kind == 'csv':
@@ -1094,6 +1107,14 @@ class InferenceService:
             progress(phase='reporting')
             write_json(folder / 'sources.json', sources)
             score_definition = getattr(model, 'score_definition', SCORE_DEFINITIONS['plsda'])
+            train_meta = {
+                'input_stage': getattr(model.config.train, 'input_stage', 'roi_images'),
+                'evaluation_unit': model.config.train.evaluation_unit,
+                **({'region_sampling': region_description(
+                    model.config.train.region_method, model.config.train.erosion_radius)}
+                   if getattr(model.config.train, 'region_method', None) else {}),
+            }
+            training_unit_note = region_pixel_inference_note(train_meta) if config.input.kind == 'envi' else None
             result = {'run_id': run_id, 'model_id': config.model_id, 'kind': config.input.kind,
                       'created_at': datetime.now(timezone.utc).isoformat(), 'model_sha256': current['model_sha256'],
                       'classes': {str(label): name for label, name in model.config.classes.items()}, 'files': rows,
@@ -1106,6 +1127,7 @@ class InferenceService:
                       'region': (config.input.region.model_dump(mode='json')
                                  if config.input.kind == 'envi' and config.input.region and config.input.region.mode != 'full' else None),
                       'excluded_files': current['excluded_files'],
+                      **({'training_unit_note': training_unit_note} if training_unit_note else {}),
                       'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
                                +('未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
                                  if config.input.kind=='envi' else ''))}
