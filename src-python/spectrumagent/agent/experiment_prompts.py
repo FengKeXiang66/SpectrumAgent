@@ -3,8 +3,8 @@
 from .experiment_arguments import IMAGE_PREVIEW
 
 
-WORKSPACE_PLAN = """工作台组合修改、预检具体改动或续改候选只单独调用 experiments.workspace_split_preview。不拆写、不应用、不启动，不推断准确率。以当前 revision 为准，首次传完整 test_numbers（其余训练）或 mode=group，仅参数用 mode=keep。
-changes 支持 extraction（两侧共用，region_method 可选 region_mean、region_median、eroded_mean）、model 和 preprocessing_edits。模型同类增量，换型传 kind，svm 需 kernel 和 C，rf 用 n_estimators。按候选步骤从 1 编号，依次 update、insert、append 或 remove。仅明确清空才传 clear_preprocessing。保留零、false、清空及越界要求，无法完整表达先追问。
+WORKSPACE_PLAN = """仅对工作台训练草稿的组合修改、预检或续改候选单独调用 experiments.workspace_split_preview。不拆写、不应用、不启动，不推断准确率。以当前 revision 为准，首次传完整 test_numbers（其余训练）或 mode=group，仅参数用 mode=keep。
+changes 支持 extraction（两侧共用，region_method 可选 region_mean、region_median、eroded_mean）、model 和 preprocessing_edits。模型同类增量，换型传 kind，svm 需 kernel 和 C，rf 用 n_estimators。区域单谱保持 neighborhood=1、sampling_stride=1，关闭 non_overlapping。按候选步骤从 1 编号，依次 update、insert、append 或 remove。仅明确清空才传 clear_preprocessing。保留零、false、清空及越界要求，无法完整表达先追问。
 续改必须传 pending_image_preview.plan_ref 作为 based_on，只传本轮变化，省略 mode 和 test_numbers 继承候选。明确恢复正式划分才用 keep，恢复原参数用 changes.restore 指定 preprocessing、model 或 extraction。仅明确放弃候选用 mode=discard 加 based_on，保留正式草稿。过期或版本变化须重新预览，禁止猜引用或从历史拼回候选。口头同意不提交，应用须用户点击最新有效卡片。"""
 
 WORKSPACE_AUDIT = """查漏、独立性或缺编号用 mode=audit。按实物或批次重划用 mode=group、goal=object 或 batch。映射预览用 mode=mapping，rows 仅传明确的 number、object_id、batch、region_id，图级省略 region_id。明确整图同物但无编号用 same_numbers，已有冲突请用户修正，其他缺号可打开空映射表单。一图一物用 declaration=single，仅明确互异才用 distinct。不可从文件、类别、编号、批次或取谱方式推断实物。映射、试算与应用分轮。"""
@@ -19,13 +19,13 @@ DRAFT_MODELS = """切换模型才传新 kind，清除不兼容参数，同模型
 
 DRAFT_BANDS = """波段聚合 band_aggregate 在 band_select 和 PCA 前。按目标数用 count 与 target_bands，按宽度用 width_nm，可选起止，按区间用 intervals（互不相交的 nm 区间），reducer 用 mean 或 median。仅写明示值。band_select 放在 SG、聚合后且在 PCA 前。SPA 需 top_k，VIP 需 top_k 或 threshold（同时给时先筛阈值），可指定 n_components。缺项先保存再追问。明确指定波长用 method=explicit、wavelengths_nm 和 tolerance_nm（默认 1 nm）。增删波长传核实后的完整列表，改容差或方法只改该步，恢复全波段移除该步。"""
 
-DRAFT_ROI = """原图用 roi_images，逐项核对 header_ref、roi_ref、sample_id，可选 data_ref、centers_ref、batch，不猜匹配或材质。已保存划分固定成员。训练、测试共用取谱，修改任一侧即可。每区域一条谱用 region_method=region_mean、region_median 或 eroded_mean（erosion_radius 默认 1），取消像元上限、步长和邻域，按区域评价，不打开采样表单。恢复单像元 neighborhood=1，3 或 5 为区域内非重叠邻域均值，明确兼容旧采样才传 sampling_stride。max_per_class、sampling_seed 只改训练侧。"""
+DRAFT_ROI = """原图用 roi_images，逐项核对 header_ref、roi_ref、sample_id，可选 data_ref、centers_ref、batch，不猜匹配或材质。已保存划分固定成员。训练、测试共用取谱，修改任一侧即可。每区域一条谱用 region_method=region_mean、region_median 或 eroded_mean（erosion_radius 默认 1），清空像元上限，邻域和步长均为1，关闭无重叠，不传空邻域，按区域评价，不打开采样表单。恢复单像元 neighborhood=1，3 或 5 为区域内非重叠邻域均值，明确兼容旧采样才传 sampling_stride。max_per_class、sampling_seed 只改训练侧。"""
 
 INFERENCE_PROMPT = """推理只用归档模型完整 UUID，按用户指定或已选模型，不按准确率猜。沿用 model_neighborhood 和 model_evaluation_unit。入口波长须逐项匹配，完整复用模型内部预处理，不重复处理、拟合或调参。无真值不报准确率或回归误差，PLS 响应不是概率。回归仅 CSV、MAT、NPZ 无标签推理，不做整图染色。"""
 
 INFERENCE_EDIT = """仅用户明确要编辑正式推理草稿时用 experiments.inference_update 增量保存已知项。试算、比较、选字母、未要求生效均不得更新或应用旧建议，expected_revision 用最新 revision。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。仅新数据或明确新建才 reset=true，重置输入和任务，默认保留模型，换模型传真实 model_id。提交须用户独立确认推理。
 NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
-ENVI 用 HDR 或目录，无需 ROI。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
+ENVI 用 HDR 或目录，无需 ROI。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。子区域推理传 region：继承模型空间分界线测试侧用 mode=model_holdout，按分界线用 mode=split（axis、position、side），按矩形框用 mode=box（row_start、row_end、col_start、col_end），恢复整图用 mode=full；仅计算并输出该区域染色图。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
 
 RESULTS_PROMPT = """用 experiments.explain_result 核对事实。topic=result 解释成绩、过拟合或训练测试差异，不必先打开报告。可省略当前 experiment_id，不能用 experiment_task_id 替代。按指标原名和数值回答，Macro-F1 不等于准确率，分类混淆行是真值，counts 按 labels 顺序。回归比较 R²、RMSE、MAE、Bias、RPD，残差为预测减实测，正 Bias 表示平均高估。分数不能单独证明原因。
 topic=coefficients 查 PLS 系数/VIP、随机森林重要性或线性 SVM 权重，RBF SVR 与 1D-CNN 无直接线性波段权重。topic=inference 追溯上次推理时省略 experiment_id，依该次 model_id、training_method 和核实候选解释，勿用最新实验或草稿替代。效果看覆盖率、类别分布和排除原因，无真值不报准确率，不用训练分数替代。"""
@@ -105,7 +105,7 @@ def _study(request):
     names, add = request.names, request.add
     add('study', '只用训练侧交叉验证，按实物、批次或区域保持组内不拆分。分折核对类别和组数，实物排序须有明确映射，不能从 NPZ groups 推断实物。不可用独立测试集选参。回归按验证 RMSE 最小和 1-SE 推荐。寻优与正式训练分别确认，运行中可单独说“停止后台寻优”。')
     if 'experiments.study_prepare' in names:
-        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC，二者组合时保留用户要求的未归一化候选。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
+        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC，二者组合时保留用户要求的未归一化候选。当前寻优的候选及取谱修改用本工具，不走工作台划分预检。sampling 为 pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit，采纳才同步。SVM 用 svm_kernels 和 svm_c 数组。重用本会话已结束或取消的寻优用 reuse_study_id 传已核实的完整任务编号，按当前训练数据新建预览。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
     if 'experiments.study_result' in names:
         add('study.result', '用 experiments.study_result 查排行和采纳记录。best 仅表示排名，明确打开排行榜才传 show_card=true。')
     if 'experiments.study_adopt' in names:
@@ -157,7 +157,7 @@ def rules(request, context, facts):
     if 'tasks.observe' in names:
         add('tasks', '查任务、断线核实、停止是否生效或历史进度时单独用 tasks.observe。采用和执行分开。后台停止和原记录对账由服务端按本轮原文独立核验，不能用工具参数代发。多项时请用户说清类型或序号。')
     if 'experiments.session_summary' in names:
-        add('session', '查待办、下一步和关闭状态单独用 experiments.session_summary。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
+        add('session', '查待办、下一步和关闭状态单独用 experiments.session_summary。若为其他操作核对状态，核对后继续原请求。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
     if 'experiments.history_list' in names:
         add('history', 'experiments.history_list 分页核对归档真实编号。“上次”为最近一次，多项匹配先问，不按成绩猜选。')
     if 'experiments.tables_list' in names:
@@ -167,7 +167,7 @@ def rules(request, context, facts):
     if names & {'experiments.draft_update', 'experiments.study_prepare', 'experiments.inference_update'}:
         add('edit', '每次最多一个草稿写操作且放最后。同轮改方案并提问时在 advice 简答，写入会直接返回卡片。建议与确认值分开。')
     if groups & {'draft', 'workspace', 'study', 'inputs'}:
-        add('isolation', 'test_usage 要区分 independent_test 和 development_regression。参与选参或已使用的数据不能冒充新独立测试。')
+        add('isolation', 'test_usage 要区分 independent_test 和 development_regression；仅当用户明确不设测试集、只训练拟合导出模型时才设 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
     if 'inputs' in groups:
         _inputs(request, context)
     if 'workspace' in groups:

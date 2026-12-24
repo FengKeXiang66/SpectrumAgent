@@ -97,7 +97,7 @@ export default function DataIntakeCard({ card, active, enabled, send, edit, proj
     try {
       const images = card.stage === 'need_images';
       const path = await open({ title: images ? '选择原图位置' : '选择标注位置', directory, multiple: false,
-        ...(!directory ? { filters: [{ name: images ? 'ENVI 原图' : 'ROI 标注', extensions: images ? ['hdr'] : ['json'] }] } : {}) });
+        ...(!directory ? { filters: [{ name: images ? 'ENVI 原图' : 'ROI 标注', extensions: images ? ['hdr', 'spe'] : ['json'] }] } : {}) });
       // A picker is local and reversible. The eventual submission still checks
       // the session/epoch in useSession, and the backend owns the intake ID.
       if (typeof path === 'string' && live.current && current.current.active && current.current.enabled)

@@ -2,10 +2,11 @@
 import numpy as np
 
 from spectrumagent.experiments import foreground_screen as screen, foreground_sources as src
+from spectrumagent.experiments.inference_presentation import format_region
 from spectrumagent.data.readers import open_envi
 
 LAYERS = {'input','mask','difference','reasons'}
-CAPABILITY = ('ENVI 整图分类可关闭前景，或按缩放后原始通道中位亮度严格大于有限阈值筛选（0 合法）。'
+CAPABILITY = ('ENVI 分类可关闭前景，或按缩放后原始通道中位亮度严格大于有限阈值筛选（0 合法）。'
               '探测波长用互异 nm，左右最少列和每侧搜索列为非负整数，异常比例在 (0,1]，下界须小于上界。'
               '固定质量、邻域和边界。可抽样建议，或对最多 3 张开发图比较当前与 3 个候选。'
               '选定候选后核对整批，明确确认只改前景，正式推理另行确认。')
@@ -40,11 +41,16 @@ def quality(frozen):
             f'侧边外 {k}×{k} 整窗须有效且不越界，亮度仅判断中心。')
 
 
+def extent(frozen):
+    region = frozen['config'].input.region
+    return format_region(region.model_dump(mode='json') if region else None)
+
+
 def parameters(frozen,row,numbers,check):
     spec = frozen['config'].input
     values = spec.foreground.model_dump()
     facts = dict(baseline=frozen['origin'], foreground_mode=values['mode'])
-    lines = [CAPABILITY, f"当前（{frozen['origin']}）{fmt(values)}，最近通道容差 ±{spec.nearest_tolerance_nm} nm。",
+    lines = [CAPABILITY, f"推理区域为{extent(frozen)}。当前（{frozen['origin']}）{fmt(values)}，最近通道容差 ±{spec.nearest_tolerance_nm} nm。",
              quality(frozen), '映射和质量基于'+frozen['defaults']+'合并草稿指定项。']
     if frozen['incomplete']:
         lines.append('尚未配齐的草稿值 · '+fmt(frozen['incomplete']))
@@ -57,8 +63,8 @@ def parameters(frozen,row,numbers,check):
         paths,excluded,_ = src.manifest(frozen,row,check)
         src.require(max(numbers)<=len(paths),f'排除后仅 {len(paths)} 张。')
         for i in numbers:
-            ds = open_envi(paths[i-1],raw=True)
-            lines.append(f'排除后第{i}张宽 {ds.shape[1]} 列，左右合计至多 {ds.shape[1]-1} 列。')
+            ds = src.inference_window(paths[i-1], open_envi(paths[i-1], raw=True), frozen)
+            lines.append(f'排除后第{i}张推理区域宽 {ds.shape[1]} 列，左右合计至多 {ds.shape[1]-1} 列。')
     return dict(facts,local_answer='\n'.join(lines))
 
 
@@ -111,7 +117,7 @@ def receipt(entry,args):
     selected = [args.plan] if args.plan and args.mode=='inspect' else list(plans)
     layer = args.show if args.show in LAYERS else ''
     if layer:
-        src.require(plans,'仅有抽样建议，请先做整图试算。')
+        src.require(plans,'仅有抽样建议，请先对推理区域做完整试算。')
         target = args.plan or next((k for k in reversed(plans) if k!=ref),ref)
         src.require(layer!='difference' or target!=ref,'需要两个不同方案才能查看差异。')
     lines,available,paired = [],[],[]
@@ -150,18 +156,18 @@ def receipt(entry,args):
         denominator = sum(r['current']['total'] for r in paired)
         totals = '、'.join(f'{LABEL[k]} {sum(r[k]["kept"] for r in paired)}/{denominator}'
                           for k in selected) if denominator else '无共同可比图'
-        lines.append(f'全部方案共同成功 {len(paired)} 张，按原图像元合计 {totals}。')
+        lines.append(f'全部方案共同成功 {len(paired)} 张，按推理区域像元合计 {totals}。')
     extra = {}
     if available:
         extra.update(layer=layer, image_numbers=','.join(map(str,available)), plan=target, reference=ref)
     if not plans:
-        lines.append('逐图独立建议，未计完整质量和邻域，不能作为整图保留率或整批统一参数。')
+        lines.append('逐图独立建议，未计完整质量和邻域，不能作为实际保留率或整批统一参数。')
     if detail and plans:
         lines.append('互斥归因按侧边、有限低亮度、图像边界、质量或邻域优先。外部来源使用史无法完全核实。')
     selection = '默认首图，' if entry['default'] else ''
-    coverage = f"排除 {entry['excluded']} 张后共 {entry['total']} 张，{selection}"
+    coverage = f"推理区域为{extent(entry['frozen'])}。排除 {entry['excluded']} 张后共 {entry['total']} 张，{selection}"
     if plans:
-        coverage += '按原图统计有效中心，'+entry['frozen']['origin']+'。'
+        coverage += '按推理区域统计有效中心，'+entry['frozen']['origin']+'。'
     lines.insert(0,coverage.rstrip('，'))
     lines.append('仅试算，未改草稿，未预测。')
     if not detail and len(entry['numbers'])==1:

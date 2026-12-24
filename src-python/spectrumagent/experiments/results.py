@@ -86,6 +86,8 @@ class ExperimentResults:
         if 'data-experiment-config=' not in report:
             report = report.replace('</h1>', '</h1>'+configuration_html(config), 1)
         for role in ('train', 'test'):
+            if role not in record['metrics']:
+                continue
             marker = '<details><summary>完整指标与混淆矩阵</summary>'
             start = report.find(marker)
             if start < 0:
@@ -119,11 +121,12 @@ class ExperimentResults:
         artifacts = record.get('artifacts') or {}
         maps = tuple(f'spatial_split_{i:03d}.png' for i in range(1, len(members)+1)
                      if f'spatial_split_{i:03d}.png' in artifacts)
-        plots = PLOTS + tuple(name for name in OPTIONAL_PLOTS if name in artifacts) + maps
+        present_plots = tuple(name for name in PLOTS if name in artifacts)
+        plots = present_plots + tuple(name for name in OPTIONAL_PLOTS if name in artifacts) + maps
         extra_files = tuple(name for name in OPTIONAL_FILES if name in artifacts) + maps
         if record['config'].get('task_type') == 'regression':
-            plots += REGRESSION_PLOTS
-            extra_files += REGRESSION_PLOTS
+            plots += tuple(name for name in REGRESSION_PLOTS if name in artifacts)
+            extra_files += tuple(name for name in REGRESSION_PLOTS if name in artifacts)
         report_size = len(report.encode('utf-8'))
         embedded_size = report_size + sum(4*((artifact_size(record,name)+2)//3) + 40 for name in plots)
         embedded_size += sum(4*((len(png)+2)//3) + 40 for png in generated.values())
@@ -147,6 +150,7 @@ class ExperimentResults:
             archive.writestr('result.json', json.dumps(record, ensure_ascii=False, indent=2))
             if sample_view['report']:
                 archive.writestr('sample_evaluation.json', json.dumps(sample_view, ensure_ascii=False, indent=2))
-            for name in FILES + extra_files:
+            base_files = tuple(name for name in FILES if name in artifacts)
+            for name in base_files + extra_files:
                 archive.write(self.service.artifact(record['experiment_id'], name), name)
         return target.getvalue() if output is None else None

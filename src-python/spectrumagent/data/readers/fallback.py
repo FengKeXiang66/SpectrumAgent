@@ -31,7 +31,7 @@ class FallbackEnviReader:
                         raise DataError("HEADER_INVALID", "内外头字段冲突", field=key)
                     fields[key] = value
         else:
-            fields = classic(text)
+            fields = classic(text, allow_colon=True)
         return mapped_dataset(path, normalize(fields), data_path, raw=raw, reader="fallback_envi")
 
 

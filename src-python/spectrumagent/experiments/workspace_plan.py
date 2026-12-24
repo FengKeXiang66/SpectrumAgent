@@ -158,10 +158,10 @@ def preflight(dialogue, record, document, params, details, used):
             checks.add(prefix, rejected, '请核对工作台分类模型或区域取谱和像元采样的互斥要求。')
     try:
         config = dialogue._config({**record, 'document': candidate})
-        left, right = (getattr(config, role).model_dump(exclude={'members', 'sampling_seed', 'max_per_class'})
-                       for role in ('train', 'test'))
-        if left != right:
-            checks.add('extraction', 'sampling_mismatch', '训练和测试必须共用取谱、质量筛选及光谱映射参数。')
+        if config.test is not None:
+            excluded = {'members', 'sampling_seed', 'max_per_class'}
+            if config.train.model_dump(exclude=excluded) != config.test.model_dump(exclude=excluded):
+                checks.add('extraction', 'sampling_mismatch', '训练和测试必须共用取谱、质量筛选及光谱映射参数。')
     except ValidationError as error:
         checks.schema_errors(error)
     except DataError as error:

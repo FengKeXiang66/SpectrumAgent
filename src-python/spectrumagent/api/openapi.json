@@ -16723,6 +16723,40 @@
           "experiments.study_prepare": {
             "additionalProperties": false,
             "properties": {
+              "reuse_study_id": {
+                "anyOf": [
+                  {
+                    "description": "复用本会话已结束任务的寻优配置，以当前训练数据重新预览，不续跑旧任务。",
+                    "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Reuse Study Id"
+              },
+              "sampling": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "inherit",
+                      "pixel",
+                      "block_3x3",
+                      "block_5x5",
+                      "region_mean",
+                      "region_median",
+                      "eroded_mean"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "本次寻优单独取谱，inherit 恢复继承。采纳候选后同步训练与测试。",
+                "title": "Sampling"
+              },
               "task_type": {
                 "anyOf": [
                   {
@@ -17640,7 +17674,10 @@
                 "$ref": "#/components/schemas/ImageSplitAction"
               },
               {
-                "$ref": "#/components/schemas/SpatialAction"
+                "$ref": "#/components/schemas/SpatialApply"
+              },
+              {
+                "$ref": "#/components/schemas/SpatialMove"
               },
               {
                 "$ref": "#/components/schemas/ApplyExplicitBandsAction"
@@ -17738,8 +17775,8 @@
                 "intake_view_issues": "#/components/schemas/IntakeAction",
                 "pairing_action": "#/components/schemas/PairingAction",
                 "sample_evaluation_submit": "#/components/schemas/SampleEvaluationSubmit",
-                "spatial_apply": "#/components/schemas/SpatialAction",
-                "spatial_move": "#/components/schemas/SpatialAction",
+                "spatial_apply": "#/components/schemas/SpatialApply",
+                "spatial_move": "#/components/schemas/SpatialMove",
                 "split_action": "#/components/schemas/SplitAction",
                 "study_adopt": "#/components/schemas/StudyAdopt",
                 "study_auto_start": "#/components/schemas/StudyAutoStart",
@@ -23892,22 +23929,29 @@
             }
           },
           "test": {
-            "oneOf": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/ArchiveInput"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ArchiveInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ImageInput"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "npz": "#/components/schemas/ArchiveInput",
+                    "roi_images": "#/components/schemas/ImageInput"
+                  }
+                }
               },
               {
-                "$ref": "#/components/schemas/ImageInput"
+                "type": "null"
               }
             ],
-            "title": "Test",
-            "discriminator": {
-              "propertyName": "kind",
-              "mapping": {
-                "npz": "#/components/schemas/ArchiveInput",
-                "roi_images": "#/components/schemas/ImageInput"
-              }
-            }
+            "title": "Test"
           },
           "wavelengths_nm": {
             "items": {
@@ -24074,7 +24118,8 @@
             "type": "string",
             "enum": [
               "independent_test",
-              "development_regression"
+              "development_regression",
+              "none"
             ],
             "title": "Test Usage"
           },
@@ -24141,7 +24186,6 @@
         "required": [
           "name",
           "train",
-          "test",
           "wavelengths_nm",
           "preprocessing",
           "model",
@@ -31570,46 +31614,17 @@
         ],
         "title": "Source"
       },
-      "SpatialAction": {
+      "SpatialApply": {
         "properties": {
           "kind": {
             "type": "string",
-            "enum": [
-              "spatial_apply",
-              "spatial_move"
-            ],
+            "const": "spatial_apply",
             "title": "Kind"
           },
           "preview_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
             "title": "Preview Id"
-          },
-          "position": {
-            "anyOf": [
-              {
-                "type": "number",
-                "exclusiveMaximum": 1.0,
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Position"
-          },
-          "image_number": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Image Number"
           }
         },
         "additionalProperties": false,
@@ -31618,7 +31633,7 @@
           "kind",
           "preview_id"
         ],
-        "title": "SpatialAction"
+        "title": "SpatialApply"
       },
       "SpatialLine": {
         "properties": {
@@ -31672,6 +31687,47 @@
           "overrides"
         ],
         "title": "SpatialLine"
+      },
+      "SpatialMove": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "spatial_move",
+            "title": "Kind"
+          },
+          "preview_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preview Id"
+          },
+          "position": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Position"
+          },
+          "image_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Number"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "preview_id",
+          "position"
+        ],
+        "title": "SpatialMove"
       },
       "SpectralView": {
         "properties": {
@@ -33092,6 +33148,11 @@
           "ready": {
             "type": "boolean",
             "title": "Ready"
+          },
+          "awaiting_edit": {
+            "type": "boolean",
+            "title": "Awaiting Edit",
+            "default": false
           },
           "has_preprocessing": {
             "type": "boolean",

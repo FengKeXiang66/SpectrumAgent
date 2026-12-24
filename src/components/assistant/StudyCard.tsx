@@ -67,7 +67,7 @@ function ValidationSummary({best}:{best:StudyCandidate}) {
   </>;
 }
 
-export function StudyHighlights({result,enabled,send}:{result:StudyResult;enabled:boolean;send:SendAction}) {
+export function StudyHighlights({result,enabled=false,send}:{result:StudyResult;enabled?:boolean;send?:SendAction}) {
   const candidates=compatibleCandidates(result);
   const best = candidates.find(row=>row.id===result.best);
   const sample=result.evaluation_target==='sample';
@@ -77,7 +77,7 @@ export function StudyHighlights({result,enabled,send}:{result:StudyResult;enable
     {sample?<p>实物 OOF Macro-F1 {pct(best.cv_f1)} · 精确率 {pct(best.cv_precision)} · 召回率 {pct(best.cv_recall)} · 准确率 {pct(best.cv_accuracy)}</p>
       :<ValidationSummary best={best}/>}
     {sample&&<p>纳入 {best.sample_oof?.included} / {best.sample_oof?.total} 个实物。折间 F1 均值 {pct(best.fold_f1_mean)}，标准差 {pct(best.fold_f1_sd)}（辅助）。</p>}
-    <button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用最高分候选并审阅训练方案</button>
+    {send&&<button disabled={!enabled} onClick={()=>send({kind:'study_adopt',study_id:result.study_id,candidate_id:best.id})}>采用最高分候选并审阅训练方案</button>}
   </section>;
 }
 

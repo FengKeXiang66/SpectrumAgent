@@ -25,6 +25,10 @@ DraftAdvice = Annotated[str, Field(min_length=1, max_length=600,
 
 
 class StudySpec(InputModel):
+    reuse_study_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+        description='复用本会话已结束任务的寻优配置，以当前训练数据重新预览，不续跑旧任务。')] | None = None
+    sampling: Literal['inherit', 'pixel', 'block_3x3', 'block_5x5', 'region_mean', 'region_median', 'eroded_mean'] | None = Field(
+        default=None, description='本次寻优单独取谱，inherit 恢复继承。采纳候选后同步训练与测试。')
     task_type: Literal['classification','regression'] | None = None
     advice: DraftAdvice | None = None
     archive_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
@@ -467,7 +471,7 @@ class ExperimentConfig(InputModel):
     schema_version: Literal[1] = 1
     name: Annotated[str, Field(min_length=1, max_length=200)]
     train: DatasetInput
-    test: DatasetInput
+    test: DatasetInput | None = None
     wavelengths_nm: Annotated[list[FiniteFloat], Field(min_length=2)]
     task_type: Literal['classification','regression'] = 'classification'
     target_name: str | None = None
@@ -477,7 +481,7 @@ class ExperimentConfig(InputModel):
     preprocessing: list[Step]
     model: ClassifierConfig
     additional_metrics: list[Metric] = Field(default_factory=list)
-    test_usage: Literal["independent_test", "development_regression"]
+    test_usage: Literal["independent_test", "development_regression", "none"]
     notes: str = ""
     split_manifest: SplitManifest | None = None
     training_sampling: TrainingSampling | None = None
@@ -505,7 +509,14 @@ class ExperimentConfig(InputModel):
     def consistent(self):
         from spectrumagent.data import DataError
         regression = self.task_type == 'regression'
-        if regression and any(d.kind=='roi_images' for d in (self.train,self.test)):
+        if self.test is None and self.test_usage != 'none':
+            raise ValueError('尚未提供测试集；请指定测试集，或显式设 test_usage="none" 仅训练拟合导出模型')
+        if self.test is not None and self.test_usage == 'none':
+            raise ValueError('已指定测试集时，测试用途须为 independent_test 或 development_regression')
+        if self.test is None and self.split_manifest is not None:
+            raise ValueError('已绑定双侧划分清单时须同时提供训练与测试数据')
+        sides = (self.train, self.test) if self.test is not None else (self.train,)
+        if regression and any(d.kind=='roi_images' for d in sides):
             raise DataError('EXPERIMENT_CONFIG_INVALID','回归请先采样为轻表并关联连续目标，或提供 CSV、NPZ、MAT')
         if regression != (self.model.kind in ('plsr','svr','rfr')):
             raise DataError('EXPERIMENT_CONFIG_INVALID','分类与回归模型不可混用')
@@ -513,20 +524,21 @@ class ExperimentConfig(InputModel):
             raise DataError('EXPERIMENT_CONFIG_INVALID','回归不支持分类标签、分类指标或实物投票')
         if set(self.class_colors) - set(self.classes):
             raise ValueError('颜色须对应已声明的类别编号')
-        if self.test.kind == 'roi_images' and self.test.max_per_class is not None:
+        if self.test is not None and self.test.kind == 'roi_images' and self.test.max_per_class is not None:
             raise ValueError("类别抽样上限仅用于训练侧")
         if not np.all(np.diff(self.wavelengths_nm) > 0):
             raise ValueError("目标波长须有限且严格递增，单位nm")
         if not regression and (len(self.classes) < 2 or len(set(self.classes.values())) != len(self.classes)
                 or any(not name.strip() for name in self.classes.values())):
             raise ValueError("需要至少两个名称互异的类别")
-        if (getattr(self.train, 'region_method', None) != getattr(self.test, 'region_method', None)
-                or getattr(self.train, 'erosion_radius', 1) != getattr(self.test, 'erosion_radius', 1)):
-            raise ValueError("训练与测试的区域取谱方式和腐蚀半径必须一致")
-        if self.train.neighborhood != self.test.neighborhood:
-            raise ValueError("训练与测试的空间邻域定义必须一致")
-        if self.train.evaluation_unit != self.test.evaluation_unit:
-            raise ValueError("训练与测试的评价单位必须一致")
+        if self.test is not None:
+            if (getattr(self.train, 'region_method', None) != getattr(self.test, 'region_method', None)
+                    or getattr(self.train, 'erosion_radius', 1) != getattr(self.test, 'erosion_radius', 1)):
+                raise ValueError("训练与测试的区域取谱方式和腐蚀半径必须一致")
+            if self.train.neighborhood != self.test.neighborhood:
+                raise ValueError("训练与测试的空间邻域定义必须一致")
+            if self.train.evaluation_unit != self.test.evaluation_unit:
+                raise ValueError("训练与测试的评价单位必须一致")
         axis = np.asarray(self.wavelengths_nm)
         band_limit = len(axis)
         pca_components = None

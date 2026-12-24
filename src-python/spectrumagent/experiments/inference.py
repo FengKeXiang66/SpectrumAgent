@@ -28,6 +28,7 @@ from spectrumagent import projects
 from spectrumagent.annotation.labels import LABEL_COLORS
 from spectrumagent.annotation.palette import model_colors
 from spectrumagent.data.readers import open_envi
+from spectrumagent.data.readers.header import DATA_EXTENSIONS, find_header
 from spectrumagent.storage import guard as storage
 from . import inference_report
 from .admission import InferenceClaim
@@ -149,6 +150,41 @@ class BrightnessEdges(InputModel):
         return self
 
 
+class FullImageRegion(InputModel):
+    mode: Literal['full']
+
+
+class ModelHoldoutRegion(InputModel):
+    mode: Literal['model_holdout']
+
+
+class SplitImageRegion(InputModel):
+    mode: Literal['split']
+    axis: Literal['vertical', 'horizontal']
+    position: Annotated[FiniteFloat, Field(gt=0, lt=1)]
+    side: Literal['before', 'after']
+
+
+class BoxImageRegion(InputModel):
+    mode: Literal['box']
+    row_start: Annotated[int, Field(ge=0)]
+    row_end: Annotated[int, Field(gt=0)]
+    col_start: Annotated[int, Field(ge=0)]
+    col_end: Annotated[int, Field(gt=0)]
+
+    @model_validator(mode='after')
+    def valid_bounds(self):
+        if self.row_start >= self.row_end or self.col_start >= self.col_end:
+            raise ValueError('推理区域起止行列须满足 row_start < row_end 且 col_start < col_end')
+        return self
+
+
+ENVIInferenceRegion = Annotated[
+    Union[FullImageRegion, ModelHoldoutRegion, SplitImageRegion, BoxImageRegion],
+    Field(discriminator='mode'),
+]
+
+
 class ENVIInference(InputModel):
     kind: Literal['envi']
     paths: Annotated[list[str], Field(min_length=1)]
@@ -158,6 +194,137 @@ class ENVIInference(InputModel):
     quality: Quality
     foreground: Annotated[Union[NoForeground,BrightnessEdges],Field(discriminator='mode')] = NoForeground(mode='none')
     exclusions: ExclusionRules | None = None
+    region: ENVIInferenceRegion | None = None
+
+
+def _matching_train_member(path, dataset, model_record, model_sources=None):
+    if not model_record:
+        return None
+    train = (model_record.get('config') or {}).get('train') or {}
+    if train.get('kind') != 'roi_images':
+        return None
+    hdr_resolved = Path(path).resolve()
+    data_resolved = Path(dataset.data_path).resolve()
+    for member in train.get('members') or ():
+        try:
+            if Path(member['header_path']).resolve() == hdr_resolved:
+                return member
+            if member.get('data_path') and Path(member['data_path']).resolve() == data_resolved:
+                return member
+        except OSError:
+            continue
+    if model_sources:
+        hdr_sha = sha256(hdr_resolved)
+        for member in train.get('members') or ():
+            if (model_sources.get(member.get('header_path')) or {}).get('sha256') == hdr_sha:
+                return member
+    return None
+
+
+def _roi_arrays(member, model_sources=None):
+    roi_path = member.get('roi_path')
+    if not roi_path:
+        return None, None
+    path = Path(roi_path)
+    if not path.is_file():
+        return None, None
+    expected = (model_sources or {}).get(str(path), {}).get('sha256')
+    if expected and sha256(path) != expected:
+        raise DataError('INFERENCE_REGION_INVALID', '模型归档的标注区域快照已变化，无法安全核验推理区域。')
+    with np.load(path, allow_pickle=False) as archive:
+        regions = archive['annotation_regions'].copy() if 'annotation_regions' in archive else None
+        labels = archive['label_map'].copy() if 'label_map' in archive else None
+    return regions, labels
+
+
+class EnviWindow:
+    """Expose one validated inference region in local coordinates without copying the cube."""
+
+    def __init__(self, dataset, region):
+        self.dataset = dataset
+        self.bounds = (region['row_start'], region['row_end'], region['col_start'], region['col_end'])
+        r0, r1, c0, c1 = self.bounds
+        self.shape = (r1 - r0, c1 - c0, dataset.shape[2])
+        self.full_shape = dataset.shape
+        self.metadata = dataset.metadata
+        self.wavelengths = dataset.wavelengths
+        self.dtype = dataset.dtype
+
+    def read_region(self, first, last, left, right):
+        if not (0 <= first < last <= self.shape[0] and 0 <= left < right <= self.shape[1]):
+            raise DataError('INFERENCE_REGION_INVALID', '读取范围超出指定推理区域。')
+        r0, _, c0, _ = self.bounds
+        return self.dataset.read_region(r0 + first, r0 + last, c0 + left, c0 + right)
+
+
+def resolve_envi_region(path, dataset, spec, model_record=None, model_sources=None, *, neighborhood=1):
+    region = getattr(spec, 'region', None)
+    if region is None or region.mode == 'full':
+        return None
+    height, width = int(dataset.shape[0]), int(dataset.shape[1])
+    member = _matching_train_member(path, dataset, model_record, model_sources)
+    regions, labels = _roi_arrays(member, model_sources) if member else (None, None)
+    if region.mode == 'model_holdout':
+        plan = (member or {}).get('region_split') or {}
+        line = plan.get('spatial')
+        if not line:
+            raise DataError('INFERENCE_REGION_INVALID',
+                            '当前模型未记录该原图的图内空间分界线，无法自动继承留出测试区域；请改用 split 或 box 指定推理区域。')
+        horizontal = line['axis'] == 'horizontal'
+        length = height if horizontal else width
+        low, high = 0, length
+        if line.get('basis') == 'annotations':
+            mask = (regions > 0) if regions is not None else (labels > 0 if labels is not None else None)
+            if mask is None or mask.shape != (height, width) or not mask.any():
+                raise DataError('INFERENCE_REGION_INVALID', '缺少可核验的标注外接框快照，无法还原模型空间分界线。')
+            indices = np.flatnonzero(np.any(mask, axis=1 if horizontal else 0))
+            low, high = int(indices[0]), int(indices[-1]) + 1
+        cut = int(round(low + plan['fraction'] * (high - low)))
+        if not 0 < cut < length:
+            raise DataError('INFERENCE_REGION_INVALID', '模型空间分界线未留下有效的留出推理区域。')
+        if horizontal:
+            r0, r1, c0, c1 = (0, cut, 0, width) if line['test_side'] == 'before' else (cut, height, 0, width)
+        else:
+            r0, r1, c0, c1 = (0, height, 0, cut) if line['test_side'] == 'before' else (0, height, cut, width)
+    elif region.mode == 'split':
+        horizontal = region.axis == 'horizontal'
+        length = height if horizontal else width
+        cut = int(round(region.position * length))
+        if not 0 < cut < length:
+            raise DataError('INFERENCE_REGION_INVALID', '分界线位置超出图像有效范围，未留下有效推理区域。')
+        if horizontal:
+            r0, r1, c0, c1 = (0, cut, 0, width) if region.side == 'before' else (cut, height, 0, width)
+        else:
+            r0, r1, c0, c1 = (0, height, 0, cut) if region.side == 'before' else (0, height, cut, width)
+    else:
+        r0, r1, c0, c1 = region.row_start, region.row_end, region.col_start, region.col_end
+        if not (0 <= r0 < r1 <= height and 0 <= c0 < c1 <= width):
+            raise DataError('INFERENCE_REGION_INVALID', f'推理区域超出原图尺寸（{height} × {width}）。')
+    sub_h, sub_w = r1 - r0, c1 - c0
+    if neighborhood > min(sub_h, sub_w):
+        raise DataError('INFERENCE_REGION_INVALID',
+                        f'指定推理区域尺寸（{sub_h} × {sub_w}）小于模型空间邻域（{neighborhood} × {neighborhood}）。')
+    overlap = None
+    if member is not None:
+        train_mask = None
+        plan = member.get('region_split') or {}
+        if plan.get('role') == 'train' and regions is not None:
+            held = list(plan.get('test_ids') or ())
+            train_mask = (regions > 0) & (~np.isin(regions, held))
+        elif labels is not None:
+            train_mask = labels > 0
+        elif regions is not None:
+            train_mask = regions > 0
+        if train_mask is not None and train_mask.shape == (height, width):
+            overlap = int(train_mask[r0:r1, c0:c1].sum())
+    return {
+        'mode': region.mode,
+        'row_start': r0, 'row_end': r1,
+        'col_start': c0, 'col_end': c1,
+        'full_shape': [height, width],
+        'shape': [sub_h, sub_w],
+        **({'training_overlap_pixels': overlap} if overlap is not None else {}),
+    }
 
 
 class InferenceConfig(InputModel):
@@ -190,6 +357,11 @@ def file_entries(spec, check=None):
                 if entry.is_file():
                     found.append(entry)
             files.extend((entry,path) for entry in sorted(found))
+        elif spec.kind == 'envi' and path.suffix.lower() in DATA_EXTENSIONS:
+            header = find_header(path)
+            if header is None:
+                raise DataError('INFERENCE_INPUT_INVALID', '高光谱数据文件缺少同目录伴随 .hdr 头文件')
+            files.append((header, None))
         else:
             files.append((path, None))
     resolved = [path.resolve() for path,_ in files]
@@ -352,6 +524,13 @@ class InferenceService:
             files, excluded = list(csv_entries), []
         else:
             files, excluded = filtered_files(spec, check)
+        model_record, model_sources = None, None
+        if spec.kind == 'envi' and spec.region and spec.region.mode != 'full':
+            model_record = self.experiments.get(config.model_id)
+            try:
+                model_sources = read_json(self.experiments.artifact(config.model_id, 'sources.json', check=check))
+            except (DataError, OSError, ValueError):
+                model_sources = None
         manifest, images, applied = {}, {}, []
         for index,path in enumerate(files,1):
             if check:
@@ -374,13 +553,17 @@ class InferenceService:
                     record_source(binary, manifest, check)
                     if file_snapshot(binary,check) != image:
                         raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 在核验期间发生变化。')
-                images[str(path)] = {'path':str(binary),'snapshot':image,'shape':list(dataset.shape)}
-                if metadata['neighborhood'] > min(dataset.shape[:2]):
+                region_info = resolve_envi_region(path, dataset, spec, model_record, model_sources,
+                                                  neighborhood=metadata['neighborhood'])
+                eff_h, eff_w = region_info['shape'] if region_info else dataset.shape[:2]
+                images[str(path)] = {'path':str(binary),'snapshot':image,'shape':list(dataset.shape),
+                                     **({'region': region_info} if region_info else {})}
+                if metadata['neighborhood'] > min(eff_h, eff_w):
                     raise DataError('INFERENCE_INPUT_INVALID', '模型要求的邻域大于输入图像尺寸')
                 fg=spec.foreground
                 if fg.mode!='none':
                     wave=np.asarray(dataset.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
-                    if fg.left_min+fg.right_min>=dataset.shape[1] or np.any(np.min(np.abs(wave[:,None]-fg.wavelengths_nm),axis=0)>spec.nearest_tolerance_nm):
+                    if fg.left_min+fg.right_min>=eff_w or np.any(np.min(np.abs(wave[:,None]-fg.wavelengths_nm),axis=0)>spec.nearest_tolerance_nm):
                         raise DataError('INFERENCE_FOREGROUND_INVALID','前景规则的边缘宽度或探测波长与原图不兼容')
             if on_file:
                 on_file(index)
@@ -899,7 +1082,8 @@ class InferenceService:
                         if original and original['sha256'] != sources[binary]['sha256']:
                             raise DataError('INFERENCE_SOURCE_CHANGED', 'IMG 内容与审阅时的摘要不同。')
                         verify_image(info)
-                        prediction, excluded, total, image_info = self._image(path, config.input, model, folder, index, progress, check)
+                        prediction, excluded, total, image_info = self._image(
+                            path, config.input, model, folder, index, progress, check, region_info=info.get('region'))
                         verify_image(info,sources[binary]['sha256'])
                         check_sources({value:sources[value]},check)
                     rows.append({'file_index': index, 'name': name, 'relative_path': name if config.input.kind=='csv' and config.input.table_ids else relative[index], 'classified': len(prediction), 'excluded': excluded, 'total': total,
@@ -919,6 +1103,8 @@ class InferenceService:
                       'evaluation_unit': config.input.evaluation_unit if config.input.kind=='csv' else model.config.train.evaluation_unit,
                       'score_definition': score_definition,
                       'foreground': config.input.foreground.model_dump(mode='json') if config.input.kind=='envi' else None,
+                      'region': (config.input.region.model_dump(mode='json')
+                                 if config.input.kind == 'envi' and config.input.region and config.input.region.mode != 'full' else None),
                       'excluded_files': current['excluded_files'],
                       'note': ('闭集分类；无真值标签，不计算准确率。'+SCORE_NOTES[score_definition]
                                +('未分类像元含边界、质量或已声明前景规则排除，均不代表已识别背景或未知类。'
@@ -990,7 +1176,7 @@ class InferenceService:
                 self.experiments.lock.release()
 
     def _image_context(self,dataset,spec,target,progress):
-        height,width=dataset.shape[:2]
+        height, width = dataset.shape[:2]
         wave=np.asarray(dataset.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
         preview_ids=np.abs(wave[:,None]-np.asarray([target[-1],target[len(target)//2],target[0]])).argmin(axis=0)
         preview=np.empty((height,width,3),np.float32)
@@ -1012,8 +1198,10 @@ class InferenceService:
         rgb=np.uint8(np.nan_to_num(np.clip((preview-low)/np.maximum(high-low,1),0,1))*255)
         return level,left,right,rgb,wave[preview_ids].tolist()
 
-    def _image(self, path, spec, model, folder, index, progress, check):
+    def _image(self, path, spec, model, folder, index, progress, check, *, region_info=None):
         dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm)
+        if region_info:
+            dataset = EnviWindow(dataset, region_info)
         height, width = dataset.shape[:2]
         k, q = model.config.train.neighborhood, spec.quality
         radius = k // 2
@@ -1048,13 +1236,16 @@ class InferenceService:
             accepted[first:last] = safe
             progress(completed_rows=last, total_rows=height)
         reasons[accepted]=0
-        save_arrays(folder / f'{index}.npz', check=check, prediction_map=labels, valid_mask=accepted, exclusion_reason=reasons)
+        extra = ({'crop_box': np.asarray(dataset.bounds, dtype=np.int64),
+                  'full_shape': np.asarray(dataset.full_shape[:2], dtype=np.int64)} if region_info else {})
+        save_arrays(folder / f'{index}.npz', check=check, prediction_map=labels, valid_mask=accepted, exclusion_reason=reasons, **extra)
         palette = class_palette(model.classes_, model.config.classes, model.config.class_colors)
         image = classification_preview(labels, accepted, reasons, palette)
         with storage.atomic_output(folder/f'{index}.png',kind='INFERENCE_MAP') as stream:
             image.save(CheckedStream(stream,check),format='PNG')
         counts={name:int((reasons==code).sum()) for code,name in ((1,'brightness'),(2,'side_edges'),(3,'quality_or_neighborhood'),(4,'image_boundary'))}
         return labels[accepted], int((~accepted).sum()), height*width, {'shape':[height,width],'edges':{'left':left,'right':right},
+                **({'region': region_info} if region_info else {}),
                 'exclusion_counts':counts,'preview_wavelengths_nm':preview_waves}
 
     def _checked_result(self, folder, model_id, run_id, state, *, legacy=False):

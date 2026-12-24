@@ -246,7 +246,7 @@ class DraftUpdate(ToolInput):
     unapplied_requests: list[UnappliedRequest] | None = None
     advice: DraftAdvice | None = None
     additional_metrics: list[Metric] | None = None
-    test_usage: Literal['independent_test', 'development_regression'] | None = None
+    test_usage: Literal['independent_test', 'development_regression', 'none'] | None = None
     sample_evaluation: SampleDefinition | None = None
 
     @model_validator(mode='after')

@@ -20,7 +20,7 @@ def main():
         config = ExperimentConfig.model_validate_json(args.config.read_text("utf-8-sig"))
         paths = AppPaths(args.output_root.resolve())
         # Reject a misplaced output root before creating any files.
-        specifications = (config.train, config.test)
+        specifications = (config.train, config.test) if config.test is not None else (config.train,)
         sources = []
         for spec in specifications:
             sources.extend(spec.paths if spec.kind == "npz" else

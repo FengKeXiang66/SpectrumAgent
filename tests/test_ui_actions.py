@@ -129,9 +129,9 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     assert (draft['adopted_study_id'], draft['adopted_candidate_id']) == (study_id, result['best'])
     assert draft['draft_ready'] and draft['draft_review_token']
     assert workflow('training_draft_ready')['active_confirmation']['review_token'] == draft['draft_review_token']
-    from test_single_loop_agent import Model, card, say, tool, send as ask
-    query = card(ask(application, sid, '查询寻优结果', Model(tool('experiments.study_result', {}),
-                 say('已完成。'))), 'experiments.study_result')
+    from test_single_loop_agent import Model, card, enable, say, tool, send as ask
+    query = card(ask(application, sid, '查询寻优结果', Model(enable('experiment', 'study'),
+                 tool('experiments.study_result', {}), say('已完成。'))), 'experiments.study_result')
     assert query['status'] == 'succeeded' and query['study_id'] == study_id
     assert json.loads(query['adopted_candidates_json']) == [result['best']]
     link, = json.loads(query['lineage_json'])
@@ -172,10 +172,10 @@ def test_study_adopt_and_train_infer_actions_share_confirmation_guards(applicati
     run = inference.read(sid)['run_id']
     assert run and wait(inference.service, task['experiment_id'], run)['status'] == 'succeeded'
     assert workflow('inference_completed')['inference']['run_id'] == run
-    def lookup(name, arguments):
-        events = ask(application, sid, '上次寻优采用后做过推理吗？', Model(tool(name, arguments), say('已核对。')))
+    def lookup(name, arguments, *prefix):
+        events = ask(application, sid, '上次寻优采用后做过推理吗？', Model(*prefix, tool(name, arguments), say('已核对。')))
         return card(events, name)
-    query = lookup('experiments.study_result', {'study_id':study_id})
+    query = lookup('experiments.study_result', {'study_id':study_id}, enable('experiment', 'study'))
     link, = json.loads(query['lineage_json'])
     assert link['candidate_id'] == result['best'] and link['experiment_id'] == task['experiment_id']
     assert link['model_and_preprocessing'] == '一致'

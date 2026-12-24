@@ -15,6 +15,7 @@ from spectrumagent.csv_store.store import CsvStore
 from spectrumagent.data import DataError
 from spectrumagent.agent.workflow_rules import check_inputs, training_editable
 from spectrumagent.storage import guard
+from .class_order import class_key
 from .inputs import file_snapshot, sha256
 from .service import read_json, save_arrays, write_json
 
@@ -333,7 +334,7 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
     store = CsvStore(paths)
     data, axis = _checked(store, table_id)
     labels = [str(label) for label in data.table.y]
-    classes = [dict(label=index, name=name) for index, name in enumerate(sorted(set(labels)), 1)]
+    classes = [dict(label=index, name=name) for index, name in enumerate(sorted(set(labels), key=class_key), 1)]
     if data.metadata.targets.kind=='regression':
         labels=['观测']*len(labels)
         classes=[]
@@ -427,6 +428,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
     X, y = _replay_spectra(data.X, operations), _encode(data, classes)
     manifest = {**identity, 'group_kind': kind}
     document['notes'] = GROUP_NAMES[kind]+'。'
+    if document.get('test_usage') == 'none':
+        document['test_usage'] = 'independent_test'
     if test_table_id:
         test, test_axis = _checked(store, test_table_id)
         test_X, test_y, test_groups = _test_data(data, full_axis, test, test_axis, classes, kind, groups)
@@ -459,11 +462,11 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
                 study_preview_invalidated=invalidated)
 
 
-def _apply_axis(dialogue, document, sources, rule):
+def _apply_axis(dialogue, document, sources, rule, *, awaiting_edit=False):
     manifest = _read_manifest(document, sources)
     axis = np.asarray(document['wavelengths_nm'])
     target, columns = _axis_rule(axis, rule)
-    if document.get('resume_pending_revision') and rule['kind'] == 'crop' and np.array_equal(target, axis):
+    if awaiting_edit and rule['kind'] == 'crop' and np.array_equal(target, axis):
         return sources
     splits = {}
     for role, item in manifest['files'].items():
@@ -484,8 +487,9 @@ def _apply_axis(dialogue, document, sources, rule):
     return references
 
 
-def apply_crop(dialogue, document, sources, start, stop):
-    return _apply_axis(dialogue, document, sources, dict(kind='crop', start_nm=start, stop_nm=stop))
+def apply_crop(dialogue, document, sources, start, stop, *, awaiting_edit=False):
+    return _apply_axis(dialogue, document, sources, dict(kind='crop', start_nm=start, stop_nm=stop),
+                       awaiting_edit=awaiting_edit)
 
 
 def apply_resample(dialogue, document, sources, start_nm, stop_nm, step_nm, method='linear'):

@@ -108,6 +108,8 @@ def apply_draft_patch(base, patch, edits, *, strict=False):
         if strict and spec.get('non_overlapping') and neighborhood == 1:
             raise DataError('EXPERIMENT_SAMPLING_INVALID', '无重叠邻域要求 neighborhood 为大于 1 的奇数。')
         if spec.get('region_method'):
+            if spec.get('sampling_stride') is None:
+                spec['sampling_stride'] = 1
             if (neighborhood not in (None, 1) or spec.get('sampling_stride', 1) != 1 or spec.get('max_per_class')
                     or spec.get('non_overlapping') or spec.get('evaluation_unit') == 'center_pixel'):
                 raise DataError('EXPERIMENT_SAMPLING_INVALID', '区域取谱与像元抽样、邻域取谱不能同时使用。')
@@ -471,10 +473,12 @@ def describe(document, *, wavelengths_nm=None):
         lines.append('同图按完整标注区域留出，测试仅用于探索性验证。')
     if document.get('workspace_selection'):
         lines.append('工作台审计：' + document.get('workspace_audit', {}).get('summary', '数据独立性未验证。'))
-        lines.append('测试用途：' + ('独立留出评价' if document.get('test_usage') == 'independent_test'
+        lines.append('测试用途：' + ('不设测试集（仅训练拟合定型，无留出测试评价）' if document.get('test_usage') == 'none'
+                     else '独立留出评价' if document.get('test_usage') == 'independent_test'
                      and document.get('workspace_audit', {}).get('eligible') else '开发验证'))
     else:
-        lines.append('测试用途：' + {'independent_test': '新的独立测试', 'development_regression': '既有数据开发复现核验'}.get(document.get('test_usage'), '待补充'))
+        lines.append('测试用途：' + {'independent_test': '新的独立测试', 'development_regression': '既有数据开发复现核验',
+                                   'none': '不设测试集（仅训练拟合定型，无留出测试评价）'}.get(document.get('test_usage'), '待补充'))
     return '\n'.join(lines)
 
 
@@ -884,6 +888,7 @@ class ExperimentDialogue:
         document = deepcopy(record['document'])
         document.pop('resume_pending_revision', None)
         document.pop('split_preview', None)
+        no_test = training_only or (document.get('test_usage') == 'none' and not document.get('test'))
         if csv_selection := document.pop('csv_selection', None):
             for rule in reversed(csv_selection.get('axis_operations', [])):
                 if rule['kind'] == 'resample':
@@ -893,8 +898,8 @@ class ExperimentDialogue:
             try:
                 # Adoption validates the full configuration after the trial's frozen
                 # manifest/partition checks. Never open the held-out archive here.
-                verify_snapshot(document, record['sources'], training_only=training_only)
-                if not training_only and document.get('test_usage') == 'independent_test' and document.get('test'):
+                verify_snapshot(document, record['sources'], training_only=no_test)
+                if not no_test and document.get('test_usage') == 'independent_test' and document.get('test'):
                     from . import csv_usage
                     with connect_database(self.database) as db:
                         csv_usage.check_experiment(db, self, record)
@@ -920,7 +925,7 @@ class ExperimentDialogue:
                         'split_seed', 'development_only'):
                 document.pop(key, None)
         selection = document.pop('workspace_selection', None)
-        roles = ('train',) if training_only else ('train', 'test')
+        roles = ('train',) if no_test else ('train', 'test')
         if selection:
             from .workspace_audit import identities
             by_ref = {r['roi_ref']: identities(r) for r in selection}
@@ -1026,7 +1031,7 @@ class ExperimentDialogue:
                 raise DraftIssue('类别编号重复')
             document['classes'] = {item['label']: item['name'] for item in entries}
         if axis:
-            if axis['kind'] == 'saved_native' and axis.get('train_only') and not training_only:
+            if axis['kind'] == 'saved_native' and axis.get('train_only') and not no_test:
                 raise DraftIssue('训练与测试原图波长轴不同，请设置共同目标波长网格、映射窗口和最近波长容差。')
             if metadata_only and axis['kind'] not in ('saved_native','grid','archived_axis'):
                 raise DraftIssue('采用需要原草稿已绑定的物理轴，不能通过读取归档补充。')
@@ -1046,6 +1051,10 @@ class ExperimentDialogue:
         if training_only and 'train' in document:
             document['test'] = deepcopy(document['train'])
             document['test'].pop('max_per_class', None)
+            if document.get('test_usage') == 'none':
+                document['test_usage'] = 'development_regression'
+        elif no_test:
+            document['test'] = None
         from .evaluation_definition import normalize_config
         if selection:
             from .sample_evaluation import source_ref
@@ -1060,7 +1069,7 @@ class ExperimentDialogue:
             elif definition.get('mode') in ('MAPPED', 'IMAGE'):
                 document.pop('sample_evaluation')
         config=ExperimentConfig.model_validate(document)
-        return normalize_config(config, training_only=training_only) if normalize_evaluation else config
+        return normalize_config(config, training_only=no_test) if normalize_evaluation else config
 
     def has_paired_inputs(self, session_id):
         from .pairing import can_train
@@ -1343,9 +1352,11 @@ class ExperimentDialogue:
             shown['preprocessing'] = [step.model_dump() for step in config.preprocessing]
             shown['model'] = config.model.model_dump()
             for role in ('train', 'test'):
-                shown[role]['evaluation_unit'] = getattr(config, role).evaluation_unit
+                spec = getattr(config, role)
+                if spec is None:
+                    continue
+                shown[role]['evaluation_unit'] = spec.evaluation_unit
                 if shown.get('split_id'):
-                    spec = getattr(config, role)
                     shown[role].update(mapping_window_nm=spec.mapping_window_nm, nearest_tolerance_nm=spec.nearest_tolerance_nm)
         display_config = config or train_config
         plan = describe(shown, wavelengths_nm=display_config.wavelengths_nm if display_config is not None else None)
@@ -1362,7 +1373,9 @@ class ExperimentDialogue:
             if config.split_manifest and config.split_manifest.one_image_one_sample:
                 plan += '\n实物口径：用户声明每幅图对应独立实物。'
             plan += f'\n已核验目标波长：{len(waves)}个，{waves[0]:g}至{waves[-1]:g} nm。'
-            plan += '\n默认输出准确率、宏平均precision/recall/F1、各类指标、混淆矩阵、分类均值与标准差曲线。'
+            plan += ('\n仅训练拟合定型（无留出测试集）；将输出训练集拟合指标与归档模型，可供后续推理使用。'
+                     if config.test is None else
+                     '\n默认输出准确率、宏平均precision/recall/F1、各类指标、混淆矩阵、分类均值与标准差曲线。')
             plan += '\n'+SCORE_NOTES[SCORE_DEFINITIONS[config.model.kind]]+' 拟合型预处理仅使用训练集。'
         if issues:
             question = '请补充或修正：\n' + '\n'.join('• ' + item for item in issues[:16])
@@ -1454,7 +1467,7 @@ class ExperimentDialogue:
         if csv:
             sizes = csv['split_counts']
             summary.append(f"项目 CSV：{csv['table_name']} · 训练 {sizes['train']} 行 · "+
-                           (f"测试 {sizes['test']} 行" if 'test' in sizes else '测试待划分'))
+                           (f"测试 {sizes['test']} 行" if 'test' in sizes else '不设测试集' if document.get('test_usage') == 'none' else '测试待划分'))
             summary.append(document['notes'])
             if document.get('task_type') != 'regression':
                 summary.append('原表类别：'+'、'.join(f'{name} {count} 行' for name,count in csv['class_counts'].items()))
@@ -1475,7 +1488,7 @@ class ExperimentDialogue:
                 elif spec.get('kind') == 'npz' and spec.get('source_refs'):
                     sizes.append(f"{title} {len(spec['source_refs'])} 个光谱归档来源")
                 elif key == 'test' and pictures:
-                    sizes.append('测试待划分')
+                    sizes.append('不设测试集' if document.get('test_usage') == 'none' else '测试待划分')
             if sizes:
                 summary.append(' · '.join(sizes))
         detail = document.get('split_preview')
@@ -1491,10 +1504,16 @@ class ExperimentDialogue:
             total = sum(p['total'] for p in partitions)
             policy = ('空间分界线 · 按区域重心整体归组' if partitions[0].get('spatial') else
                       f"每图留出约 {partitions[0]['fraction']:.1%} · 种子 {partitions[0].get('seed')}")
-            summary = [f"图内按完整标注区域固定划分 · 训练 {total-held} 区域 · 测试 {held} 区域",
-                       f"{policy} · 同图探索性验证，非独立测试，按{unit}评价"]
-            pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 测试 {len(p['test_ids'])} 区域"
-                        for i, p in enumerate(partitions, 1)]
+            if document.get('test_usage') == 'none' and not document.get('test'):
+                summary = [f"图内空间分界线保留训练侧 · 训练 {total-held} 区域 · 留出 {held} 区域（不作测试评估，仅保留用于推理）",
+                           f"{policy} · 仅训练拟合定型，按{unit}评价"]
+                pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 留出推理 {len(p['test_ids'])} 区域"
+                            for i, p in enumerate(partitions, 1)]
+            else:
+                summary = [f"图内按完整标注区域固定划分 · 训练 {total-held} 区域 · 测试 {held} 区域",
+                           f"{policy} · 同图探索性验证，非独立测试，按{unit}评价"]
+                pictures = [f"第 {i} 张 · 训练 {p['total']-len(p['test_ids'])} 区域 · 测试 {len(p['test_ids'])} 区域"
+                            for i, p in enumerate(partitions, 1)]
         elif document.get('test') and (counts or workspace or detail):
             from .split_detail import describe_split, image_split
             if workspace:
@@ -1522,7 +1541,8 @@ class ExperimentDialogue:
         if workspace:
             summary.extend(line for line in view['plan'].splitlines() if line.startswith(('工作台审计：', '测试用途：')))
         elif usage and not partitions:
-            summary.append('测试用途：开发复现核验' if usage == 'development_regression' else '测试用途：独立测试')
+            summary.append({'development_regression': '测试用途：开发复现核验', 'independent_test': '测试用途：独立测试',
+                            'none': '测试用途：不设测试集（仅训练拟合定型）'}.get(usage, '测试用途：待补充'))
         if train.get('region_method'):
             workspace_notes = '按最终有效标注区域取谱，区域不自动视为独立实物。' if workspace else ''
             summary.append('取谱：' + region_description(train['region_method'], train.get('erosion_radius', 1)))
@@ -1561,7 +1581,8 @@ class ExperimentDialogue:
             result['study_preview_retained'] = True
         if detail and document.get('test'):
             result['draft_split_detail'] = detail
-        result.update(input_kind=(document.get('train') or {}).get('kind'), needs_test=not document.get('test'))
+        result.update(input_kind=(document.get('train') or {}).get('kind'),
+                      needs_test=not document.get('test') and document.get('test_usage') != 'none')
         if csv:
             result.update(csv_selection=True, csv_grouped=bool(csv['groups']))
         if ready:
@@ -1773,12 +1794,26 @@ class ExperimentDialogue:
             from .csv_training import STUDY_OVERLAP
             raise DataError('INVALID_SPLIT', STUDY_OVERLAP+'请另选未参与寻优的测试表。')
         base = deepcopy({} if reset else record['document'])
+        if not reset and patch.get('test_usage') == 'none':
+            if patch.get('test'):
+                raise DataError('TOOL_ARGS_INVALID', '同时指定测试集时不能将测试用途设为 none。')
+            if base.get('workspace_selection') and base.get('test'):
+                from .workspace_training import region_holdout
+                if not region_holdout(base):
+                    order = {row['roi_ref']: row['number'] for row in base['workspace_selection']}
+                    merged = {m['roi_ref']: m for m in base['train']['members'] + base['test']['members']}
+                    base['train']['members'] = [merged[ref] for ref in sorted(merged, key=lambda ref: order.get(ref, 0))]
+            for key in ('test', 'split_id', 'split_sha256', 'split_manifest', 'split_preview', 'split_counts', 'split_test_uncovered'):
+                base.pop(key, None)
+            base['test_usage'] = 'none'
+        elif not reset and patch.get('test') and 'test_usage' not in patch and base.get('test_usage') == 'none':
+            base['test_usage'] = 'development_regression'
         if base.get('workspace_selection'):
             from .workspace_audit import refresh
             from .workspace_evidence import history
             if 'sample_evaluation' in patch and (patch.get('sample_evaluation') or {}).get('mode') in ('IMAGE', 'MAPPED'):
                 raise DataError('INVALID_SPLIT', '工作台实物定义须先在分组映射卡预览并确认。')
-            if 'test_usage' in patch:
+            if 'test_usage' in patch and patch['test_usage'] != 'none':
                 base['development_only'] = patch['test_usage'] == 'development_regression'
             with connect_database(self.database) as db:
                 report = refresh(base, exposed=history(db, base))
@@ -1796,7 +1831,8 @@ class ExperimentDialogue:
             try:
                 if document.get('csv_selection'):
                     from .csv_training import apply_crop
-                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'])
+                    sources = apply_crop(self, document, sources, crop['start_nm'], crop['stop_nm'],
+                                         awaiting_edit=record['document'].get('resume_pending_revision') == record['revision'])
                 else:
                     self._crop(session_id, document, record, crop, proposal, check)
             except (OSError, DataError, ValueError) as error:
@@ -2065,6 +2101,8 @@ class ExperimentDialogue:
         summary.update({'same_' + key: value for key, value in comparison['checks'].items()})
         for prefix, scores in zip(('first', 'second'), comparison['metrics']):
             for role in ('train', 'test'):
+                if role not in scores:
+                    continue
                 for key in ('n', 'correct', 'accuracy', 'macro_f1', 'kappa', 'r2', 'rmse', 'mae', 'bias', 'rpd', 'evaluation_unit', 'purpose'):
                     if key in scores[role]:
                         summary[f'{prefix}_{role}_{key}'] = scores[role][key]

@@ -42,7 +42,7 @@ export type ExperimentResult = {task_type?:'classification'|'regression';experim
   training_sampling?:{max_per_class:number;sampling_seed:number;class_counts:Record<string,{eligible:number;selected:number}>}|null;
   split_checks:{status:string;conflicts?:string[];duplicate_test_spectra?:number|null;physical_sample_independence?:string};
   split_check_text:string;split_warning?:string|null;
-  metrics:Record<'train'|'test',ExperimentScore>;score_definition:string;
+  metrics:{train:ExperimentScore;test?:ExperimentScore};score_definition:string;
   model:{model_id:string;experiment_id:string;stage:string;sha256:string;wavelengths_nm:number[];preprocessing:{op:string;[key:string]:unknown}[];
     parameters:Record<string,number|boolean|string|null>;input_stage:string;neighborhood:number;evaluation_unit:string;region_sampling?:string}};
 export type ArchivedExperiment = {test_r2?:number;test_rmse?:number;task_type?:'classification'|'regression';experiment_id:string;name:string;status:string;created_at:string;model_id:string|null;
@@ -58,16 +58,16 @@ export type PairingQuery = {preview_id?:string;section:PairingSection;offset:num
 
 export type ExperimentHistory = {items:ArchivedExperiment[];total:number;offset:number;limit:number;selected_experiment_id:string|null};
 export type ExperimentComparison = {task_type?:'classification'|'regression';first:string;second:string;comparable:boolean;checks:Record<string,boolean>;
-  metrics:Record<'train'|'test',ExperimentScore>[];note:string};
+  metrics:{train:ExperimentScore;test?:ExperimentScore}[];note:string};
 export type InferenceStatus = {run_id:string;model_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
   kind:'npz'|'envi'|'csv'|null;phase:string;checked_files?:number;completed_files:number;total_files:number;completed_rows:number;total_rows:number;elapsed_seconds:number;
   error:string|null;can_cancel:boolean;cancel_requested:boolean};
 export type InferenceResult = {distribution?:Record<string,number>;task_type?:'classification'|'regression';run_id:string;model_id:string;model_sha256:string;kind:'npz'|'envi'|'csv';classes:Record<string,string>;colors:Record<string,string>;
   excluded_files?:{file:string;reason:string}[];
   background_colors?:{brightness:string;other:string}|null;
-  evaluation_unit:string;note:string;foreground?:{mode:string;[key:string]:unknown}|null;
+  evaluation_unit:string;note:string;foreground?:{mode:string;[key:string]:unknown}|null;region?:{mode:string;[key:string]:unknown}|null;
   files:{file_index:number;name:string;relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
-    shape?:number[];edges?:{left:number;right:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
+    shape?:number[];edges?:{left:number;right:number};region?:{mode:string;row_start:number;row_end:number;col_start:number;col_end:number;full_shape:number[];shape:number[];training_overlap_pixels?:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 
 export type BandCanvas = {
   strokes?: {generation:string; runs:import('../annotation/types').SampleRun[]};
@@ -246,7 +246,7 @@ export type WorkflowState = {
     'training_running'|'study_preview'|'study_running'|'study_completed'|'experiment_archived'|
     'inference_draft_incomplete'|'inference_draft_ready'|'inference_running'|'inference_completed';
   active_confirmation: {kind:'study'|'experiment'|'inference'; revision:number; review_token:string} | null;
-  training_draft: {task_type?:'classification'|'regression';active:boolean;revision:number;ready:boolean;review_token?:string|null;has_preprocessing:boolean;needs_test:boolean;
+  training_draft: {task_type?:'classification'|'regression';active:boolean;revision:number;ready:boolean;awaiting_edit?:boolean;review_token?:string|null;has_preprocessing:boolean;needs_test:boolean;
     input_kind:string|null;run_status:string;experiment_id:string|null;task_id:string|null} | null;
   study: {study_id:string;status:string;preview_pending:boolean;candidate_count:number|null;exploratory?:boolean} | null;
   inference: {active:boolean;revision:number;ready:boolean;review_token?:string|null;run_status:string;run_id:string|null;envi?:boolean;cancel_requested?:boolean} | null;

@@ -56,7 +56,7 @@ class SingleLoop:
     @staticmethod
     def correction_hint(error):
         detail = parameter_answer(error)
-        if (error.payload.detail == RESULT_TOPIC_HINT or
+        if (error.payload.detail in (RESULT_TOPIC_HINT, '续改请引用当前候选。') or
                 error.payload.detail.startswith(('请勿将 experiment_task_id 当作实验编号。', '输入引用不属于当前来源'))):
             detail = error.payload.detail
         return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail

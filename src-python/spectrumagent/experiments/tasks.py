@@ -276,10 +276,11 @@ class ExperimentTasks:
         try:
             result = self.dialogue.run_confirmed(row['session_id'], content, turn,
                          progress=progress, on_detail=on_detail, expected_revision=row['revision'], accepted_plan=accepted_plan)
+            test_metrics = result['metrics'].get('test') or {}
             with self.lock:
                 row.update(status='succeeded', finished_at=time(), completed_phases=list(PHASES), experiment_id=result['experiment_id'],
-                           train_accuracy=result['metrics']['train'].get('accuracy'), test_accuracy=result['metrics']['test'].get('accuracy'),
-                           test_r2=result['metrics']['test'].get('r2'), test_rmse=result['metrics']['test'].get('rmse'))
+                           train_accuracy=result['metrics']['train'].get('accuracy'), test_accuracy=test_metrics.get('accuracy'),
+                           test_r2=test_metrics.get('r2'), test_rmse=test_metrics.get('rmse'))
                 self._persist(row, claim, result=result)
         except Exception as error:
             with self.lock:

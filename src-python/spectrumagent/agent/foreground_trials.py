@@ -47,6 +47,7 @@ def guard(tools, entry, check, *, initial=False, snapshot=None):
     for i, source in entry['sources'].items():
         scene = src.open_scene(paths[i-1], frozen, check)
         src.require(str(scene[3]) == source['binary']['path'] and scene[2] == source['header'])
+        src.require(getattr(scene[0], 'bounds', None) == source['bounds'])
     with (reading(tools) if snapshot is None else nullcontext(snapshot)) as db:
         authorize(tools, db)
         src.draft(dialogue, tools.session_id, db, row)

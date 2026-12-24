@@ -4,7 +4,7 @@ type Rows = [string,string[]][];
 type Grid = {
   prepCount:number; modelCount:number; folds:number; seed:number;
   preparations:Rows; models:Rows; grouping:string; scoring:string;
-  notice:string; hint?:string; source?:string;
+  notice:string; hint?:string; source?:string; planNotice?:string;
 };
 
 function readGrid(raw:unknown):Grid|undefined {
@@ -14,7 +14,7 @@ function readGrid(raw:unknown):Grid|undefined {
     if([grid.preparations,grid.models].every(rows=>Array.isArray(rows)&&rows.every(row=>
       Array.isArray(row)&&typeof row[0]==='string'&&Array.isArray(row[1])&&row[1].every((v:unknown)=>typeof v==='string')))
       &&[grid.prepCount,grid.modelCount,grid.folds,grid.seed].every(Number.isInteger)
-      &&[grid.grouping,grid.scoring,grid.notice,grid.hint??'',grid.source??''].every(s=>typeof s==='string'))return grid;
+      &&[grid.grouping,grid.scoring,grid.notice,grid.hint??'',grid.source??'',grid.planNotice??''].every(s=>typeof s==='string'))return grid;
   } catch { /* Older or incomplete records retain their original text. */ }
 }
 
@@ -49,6 +49,7 @@ export default function StudyPreview({study,original}:{study:Scalars;original:st
     </dl>
     {advice}
     {grid.hint&&<p className="draft-advice">{grid.hint}</p>}
+    {grid.planNotice&&<p className="draft-todo">{grid.planNotice}</p>}
     <Choices title="预处理候选" count={grid.prepCount} rows={grid.preparations}/>
     <Choices title="模型候选" count={grid.modelCount} rows={grid.models}/>
     <details className="draft-details"><summary>仅使用训练集 · 查看评价与排序规则</summary><p>{grid.notice}</p></details>

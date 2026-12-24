@@ -39,7 +39,7 @@ def parameter_question(raw, pending):
         r'可以.*吗|默认值|上限是多少|下限是多少|有什么不同|解释|能用吗', text))
 
 
-def image_read_only(raw, *, workspace, pending=False):
+def image_read_only(raw, *, workspace, pending=False, study=False):
     """A negative permission boundary, never a parser for members or a write grant."""
     text = PATHS.sub(' ', raw or '').strip().lower()
     if not text or any(word in text for word in ('csv', 'npz', '.mat', '外部目录')):
@@ -54,13 +54,11 @@ def image_read_only(raw, *, workspace, pending=False):
         return True
     if not partition and any(term in text for term in ('寻优', 'study', '历史实验', '归档', '推理')):
         return False
-    if pending and fields:
-        return True
-    if isinstance(pending, dict) and pending.get('combined') and not any(
-            term in text for term in ('历史', '归档', '推理', '标注', '寻优结果', '其他任务')):
+    # A pending plan restricts its own edits, not unrelated turns or a parallel Study.
+    if pending and fields and not study:
         return True
     if fields and (workspace or partition and ('张' in text or '图片' in text)) and (
-            fields > 1 or partition or any(term in text for term in (
+            (fields > 1 and not study) or partition or any(term in text for term in (
                 '先看', '看看', '预览', '预检', '试算', '试试', '比较', '对比', '不改', '别改',
                 '不保存', '不要保存', '先别', '暂不', '怎么样', '能否', '？', '?', 'preview'))):
         return True

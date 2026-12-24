@@ -56,6 +56,22 @@ def show_resampling(view, reviewed):
         card['groups'].append({'title':'输入波长对齐','fields':[{'label':'输入重采样','value':value}]})
 
 
+def format_region(value):
+    if not value or value.get('mode') == 'full':
+        return '整图'
+    mode = value.get('mode')
+    if mode == 'model_holdout':
+        return '继承模型空间分界线的留出测试侧'
+    if mode == 'split':
+        axis = '纵向（按列）' if value.get('axis') == 'vertical' else '横向（按行）'
+        side = ('左/上侧' if value.get('side') == 'before' else '右/下侧')
+        pos = value.get('position')
+        return f'{axis}分界 {pos:.1%} · {side}' if isinstance(pos, (int, float)) else f'{axis}分界 · {side}'
+    if mode == 'box':
+        return f"矩形框 行 {value.get('row_start')}–{value.get('row_end')}，列 {value.get('col_start')}–{value.get('col_end')}"
+    return str(mode)
+
+
 def display_groups(document, model, waiting=False):
     spec = document.get('input', {})
     groups = {}
@@ -88,6 +104,8 @@ def display_groups(document, model, waiting=False):
     field('模型与输入','排除规则引用',spec,'exclusions_ref')
     field('模型与输入','文件排除规则',spec,'exclusions',
           lambda value:f"前缀 {len(value.get('prefixes', []))} 项 · 关键词 {len(value.get('name_fragments', []))} 项 · 编码 {len(value.get('codes', {}))} 项" if value else '未启用')
+    if spec.get('kind') == 'envi' and spec.get('region') and spec['region'].get('mode') != 'full':
+        field('模型与输入', '推理区域', spec, 'region', format_region)
     field('光谱处理','输入波长单位',spec,'wavelength_unit',lambda value:'µm' if value=='um' else value)
     for key, label in (('mapping_window_nm','映射窗口'),('nearest_tolerance_nm','最近通道容差')):
         field('光谱处理',label,spec,key,lambda value:number(value)+' nm')

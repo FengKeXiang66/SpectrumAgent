@@ -72,7 +72,8 @@ def member(path, frozen, config, check, pins, weak):
         src.require(bands*len(spec.foreground.wavelengths_nm) <= 8*1024**2, '探测波长映射超出核验预算')
         channels = probe_channels(wave, spec.foreground, spec.nearest_tolerance_nm).tolist()
     stamp = file_snapshot(binary, check)
-    src.require(stamp['size'] >= h*w*bands*np.dtype(ds.dtype).itemsize, '实际二进制长度不足')
+    full_h, full_w, _ = getattr(ds, 'full_shape', ds.shape)
+    src.require(stamp['size'] >= full_h*full_w*bands*np.dtype(ds.dtype).itemsize, '实际二进制长度不足')
     # Hash opaque bytes only where the filesystem lacks reliable change evidence.
     fallback = None
     if not stamp['change_time'] or not stamp['file_id']:
@@ -81,7 +82,8 @@ def member(path, frozen, config, check, pins, weak):
         weak[str(path)] = hdr['sha256']
     for file, snapshot in ((path,hdr['stat']), (binary,stamp)):
         src.require(file_snapshot(file,check) == snapshot == pins.setdefault(str(file),snapshot))
-    return digest([hdr,str(binary),stamp,fallback,ds.shape,scale,channels]), len(set(channels)) < len(channels)
+    return digest([hdr,str(binary),stamp,fallback,ds.shape,scale,channels,
+                   getattr(ds, 'bounds', None)]), len(set(channels)) < len(channels)
 
 
 def inspect(dialogue, entry, config, check):

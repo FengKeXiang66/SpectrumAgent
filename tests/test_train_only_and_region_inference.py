@@ -1,0 +1,454 @@
+"""Compatible train-only finalization (test_usage='none') and ENVI sub-region window inference."""
+import json
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import numpy as np
+from PIL import Image
+import pytest
+from spectral.io import envi
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.agent.experiment_flow import archive_summary, comparison_answer, explain_result
+from spectrumagent.agent.tools.experiment_inputs import archived_result_facts
+from spectrumagent.agent.tools.experiments import DraftUpdate
+from spectrumagent.agent.tools.inference import InferenceUpdate
+from spectrumagent.annotation.labels import LabelStore
+from spectrumagent.data import DataError
+from spectrumagent.experiments.results import ExperimentResults
+from spectrumagent.experiments.schema import ExperimentConfig
+from spectrumagent.experiments.session_state import snapshot
+from spectrumagent.experiments import spatial_split
+from test_data_intake import session
+from test_experiment_conversation import (
+    ScriptedModel, application, enable_kit, machine_for, tool, wait_task, workspace,
+)
+from test_experiment_inference import wait as wait_inference
+from test_experiment_study import chat, until as until_study
+from test_experiments import config_for
+from test_ui_actions import action, step
+
+
+def _single_per_class_envi_source(tmp_path, *, height=24, width=24):
+    images = tmp_path / 'single_per_class_envi'
+    images.mkdir()
+    headers = []
+    for idx, (stem, delta) in enumerate([
+        ('huangqi_a', np.array([0.15, 0.12, 0.08, 0.02, -0.02, -0.04], dtype=np.float32)),
+        ('huangqi_b', np.array([-0.03, -0.01, 0.04, 0.10, 0.14, 0.18], dtype=np.float32)),
+    ]):
+        header = images / f'{stem}.hdr'
+        rng = np.random.default_rng(7 + idx)
+        cube = rng.uniform(0.25, 0.35, (height, width, 6)).astype(np.float32) + delta
+        envi.save_image(
+            str(header),
+            cube,
+            ext='.dat',
+            metadata={'wavelength': [1000, 1020, 1040, 1060, 1080, 1100], 'wavelength units': 'nm'},
+        )
+        headers.append(header)
+    return headers, images
+
+
+def _import_single_per_class(app, tmp_path, *, annotate_right_half=False):
+    from spectrumagent.annotation.engines.superpixels import Parameters
+    from spectrumagent.annotation.labels import SimpleLabelRequest
+
+    headers, images = _single_per_class_envi_source(tmp_path)
+    owner, send = session(app)
+    reply, _ = send(f'导入 "{images}"')
+    intake = reply['data_intake']['id']
+    send(f'选择导入方式 {intake} 未标注')
+    registry = app.state.dataset_registry
+    sessions = app.state.annotation_sessions
+    cubes = [row['id'] for row in registry.catalog()['datasets']]
+    with connect_database(registry.database) as db:
+        project = projects.current(db)
+    store = LabelStore(registry.database)
+    labels = [
+        store.add(SimpleLabelRequest(project_id=project, name='pe', color_hex='#2288cc'))['id'],
+        store.add(SimpleLabelRequest(project_id=project, name='pet', color_hex='#ee5522'))['id'],
+    ]
+    for cube_id, label_id in zip(cubes, labels):
+        app.state.segmentation_resources.prepare(cube_id, Parameters(n_segments=4, pca_components=3))
+
+        def mark(r0, r1, c0, c1):
+            mask = np.zeros((24, 24), bool)
+            mask[r0:r1, c0:c1] = True
+            sessions.edit(cube_id, mask, action='confirm', label_id=label_id)
+
+        # Left half (cols 0..12): four 5x4 non-touching annotated regions (supports 3x3 neighborhoods).
+        mark(1, 6, 1, 5)
+        mark(1, 6, 6, 10)
+        mark(13, 18, 1, 5)
+        mark(13, 18, 6, 10)
+        if annotate_right_half:
+            mark(1, 6, 13, 17)
+            mark(1, 6, 18, 22)
+            mark(13, 18, 13, 17)
+            mark(13, 18, 18, 22)
+        sessions.save(cube_id)
+    send('接下来对数据进行预处理')
+    return owner, headers[0], images, app.state.agent_tools.experiment_dialogue
+
+
+def _run_official_envi_inference(dialogue, owner, model_id, header, *, region=None, reset=False):
+    inf = dialogue.inference
+    row = inf.read(owner)
+    if reset or not row or row['run_id'] or not row['active']:
+        if row and (row['run_id'] or not row['active']):
+            inf.restart(owner)
+        inf.capture(owner, f'用模型 {model_id} 推理 "{header}"')
+    row = inf.read(owner)
+    envi_input = {
+        'kind': 'envi',
+        'source_refs': ['I1'],
+        'wavelength_unit': 'nm',
+        'mapping_window_nm': 10.0,
+        'nearest_tolerance_nm': 5.0,
+        'quality': {'min_mean': 0.0, 'min_std': 0.0, 'max_zero_fraction': 1.0, 'saturation': None},
+        'foreground': {'mode': 'none'},
+    }
+    if region is not None:
+        envi_input['region'] = region
+    inf.update(owner, InferenceUpdate(expected_revision=row['revision'], reset=reset, model_id=model_id, input=envi_input))
+    review_turn = str(uuid4())
+    view = inf.presented(owner, review_turn)
+    return view, review_turn
+
+
+def test_parallel_study_and_workspace_preview_routing():
+    from spectrumagent.agent.experiment_arguments import image_read_only
+    pending = dict(combined=True, plan_ref='P123456789abc')
+    for text in ('怎么回事', '重试', '不要测试集，仅训练，验证集就足够'):
+        assert not image_read_only(text, workspace=True, pending=pending)
+    for text in ('SG窗口改为5、7、9，归一化去掉无，模型加上SVM线性核', '按区域平均取谱'):
+        assert not image_read_only(text, workspace=True, pending=pending, study=True)
+        assert image_read_only(text, workspace=True, pending=pending)
+    assert image_read_only('先预览SG和模型组合', workspace=True, pending=pending, study=True)
+
+
+def test_study_sampling_override_and_reuse(application, tmp_path):
+    from spectrumagent.experiments.service import write_json
+    owner, _, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=False)
+    application.state.agent_sessions.activate(owner)
+    before = dialogue._read(owner)
+    manager = dialogue.study
+    manager.prepare_structured(owner, str(uuid4()), dict(folds=2, profiles=['raw'],
+        normalizations=['l2'], components_min=1, components_max=1))
+    for mode, size in [('block_5x5', 5), ('block_3x3', 3), ('inherit', 1)]:
+        manager.prepare_structured(owner, str(uuid4()), dict(edit=True, sampling=mode))
+        with connect_database(dialogue.database) as db:
+            train = manager._active_preview(owner, db)['config']['train']
+        assert train['neighborhood'] == size and train['non_overlapping'] == (size > 1)
+    events = chat(application, owner, '按标注区域平均取一条谱',
+                  tool('experiments.study_prepare', dict(edit=True, sampling='region_mean')))
+    assert any(k == 'step' and p['tool'] == 'experiments.study_preview' for k,p in events), events
+    assert dialogue._read(owner) == before
+    chat(application, owner, '确认探索性寻优')
+    study_id = manager.latest(owner)['study_id']
+    state = until_study(manager, owner, study_id)
+    assert state['status'] == 'succeeded', state
+    assert dialogue._read(owner)['document'] == before['document']
+    manager.adopt(owner, study_id, None)
+    assert dialogue._read(owner)['document']['train']['region_method'] == 'region_mean'
+    # Simulate a terminal cancelled task with an intact, integrity-checked plan.
+    folder = manager.folder(study_id)
+    write_json(folder / 'status.json', dict(manager.status(owner, study_id), status='cancelled'))
+    events = chat(application, owner, '沿用上次取消的候选配置重新寻优',
+                  tool('experiments.session_summary', {}),
+                  tool('experiments.study_prepare', dict(reuse_study_id=study_id)))
+    with connect_database(dialogue.database) as db:
+        draft = manager._active_preview(owner, db)
+    assert draft and draft['id'] != study_id, events
+    assert draft['spec']['sampling'] == 'region_mean' and draft['options']['folds'] == 2
+    assert manager.status(owner, study_id)['status'] == 'cancelled'
+    (folder / 'plan.json').write_bytes(b'{}')
+    with pytest.raises(DataError, match='核验'):
+        manager.prepare_structured(owner, str(uuid4()), dict(reuse_study_id=study_id))
+
+
+def test_train_only_parameter_preview(application, tmp_path):
+    from spectrumagent.experiments import image_preview
+    owner, _, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=False)
+    application.state.agent_sessions.activate(owner)
+    changes = dict(extraction=dict(region_method='region_mean', neighborhood=None, sampling_stride=None))
+    assert not image_preview.preview(dialogue, owner, mode='keep', changes=changes)['can_apply']
+    dialogue.update(owner, DraftUpdate(expected_revision=dialogue._read(owner)['revision'], test_usage='none'))
+    events = chat(application, owner, '预检区域取谱',
+                  tool('experiments.workspace_split_preview', dict(mode='keep', changes=changes)))
+    with connect_database(dialogue.database) as db:
+        card = image_preview.latest(db, owner)
+    assert card.get('can_apply'), (card.get('issue'), events)
+    image_preview.apply(dialogue, owner, card['split_preview_id'])
+    doc = dialogue._read(owner)['document']
+    assert doc['test_usage'] == 'none' and not doc.get('test')
+    assert doc['train']['region_method'] == 'region_mean' and doc['train']['neighborhood'] == 1
+
+
+def test_single_image_train_only_study_finalize_and_subregion_inference(application, tmp_path):
+    owner, header, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=False)
+    application.state.agent_sessions.activate(owner)
+    database = dialogue.database
+    with connect_database(database) as db:
+        project = projects.current(db)
+
+    # 1. Default standard preserved: without test set, Study works, formal training stays blocked.
+    view = dialogue.view(owner)
+    assert view['can_study'] is True
+    assert view['can_review'] is False and view['can_run'] is False
+    assert snapshot(database, owner, project_id=project)['training_draft']['needs_test'] is True
+
+    # 2. Run Study CV without any test set and adopt best candidate.
+    chat(
+        application,
+        owner,
+        '准备两折寻优',
+        enable_kit('experiment', 'study'),
+        tool('experiments.study_prepare', {'folds': 2, 'components_min': 1, 'components_max': 2}),
+    )
+    chat(application, owner, '确认探索性寻优')
+    study_id = dialogue.study.latest(owner)['study_id']
+    assert until_study(dialogue.study, owner, study_id)['status'] == 'succeeded'
+    chat(
+        application,
+        owner,
+        '采用最高分候选',
+        enable_kit('experiment', 'study'),
+        tool('experiments.study_adopt', {}),
+    )
+    # Still blocked by default until user explicitly opts into test_usage='none'.
+    assert dialogue.view(owner)['can_review'] is False
+
+    # 3. Explicitly opt into train-only finalization (test_usage='none') and confirm formal training.
+    rev = dialogue._read(owner)['revision']
+    dialogue.update(owner, DraftUpdate(expected_revision=rev, test_usage='none'))
+    state = snapshot(database, owner, project_id=project)
+    assert state['training_draft']['needs_test'] is False
+    presented = dialogue.presented(owner, str(uuid4()))
+    assert presented['can_review'] is True and presented['can_run'] is True
+    assert '不设测试集' in presented['plan']
+
+    chat(application, owner, '确认训练')
+    task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
+    assert task['status'] == 'succeeded', task
+    model_id = task['experiment_id']
+    record = dialogue.service.get(model_id)
+    assert record['config']['test'] is None
+    assert record['config']['test_usage'] == 'none'
+    assert set(record['metrics']) == {'train'}
+    assert record['split_checks']['status'] == 'no_test'
+
+    # 4. Downstream archive/report/result/comparison helpers all tolerate missing test metrics cleanly.
+    results = ExperimentResults(dialogue)
+    summary = results.summary(owner, experiment_id=model_id)
+    assert set(summary['metrics']) == {'train'}
+    report_html = results.export(owner, None, 'report', experiment_id=model_id).decode('utf-8')
+    assert '仅训练拟合定型（无留出测试集）' in report_html
+    assert results.export(owner, None, 'bundle', experiment_id=model_id)
+    assert dialogue.service.archive.item(model_id)['test_usage'] == 'none'
+    assert '无留出测试集' in archive_summary(record)
+    assert '无留出测试集' in explain_result(dialogue, owner, '解释结果', experiment_id=model_id)
+    assert set(archived_result_facts(record)['metrics']) == {'train'}
+
+    # Compare train-only archive with a regular with-test archive without crashing.
+    other_dir = tmp_path / 'other_exp'
+    other_dir.mkdir()
+    other_body = config_for(other_dir)
+    other_id = dialogue.service.run(ExperimentConfig.model_validate(other_body))['experiment_id']
+    comp = dialogue.compare(model_id, other_id)
+    assert comp['comparable'] is False
+    assert '无留出测试集' in comparison_answer(comp)
+
+    # 5a. Sub-region ENVI inference on right half (unannotated region, col 8..16): probe + infer.
+    inf = dialogue.inference
+    inf.capture(owner, f'用模型 {model_id} 推理 "{header}"')
+    inf.update(
+        owner,
+        InferenceUpdate(
+            expected_revision=inf.read(owner)['revision'],
+            model_id=model_id,
+            input={
+                'kind': 'envi',
+                'source_refs': ['I1'],
+                'wavelength_unit': 'nm',
+                'mapping_window_nm': 10.0,
+                'nearest_tolerance_nm': 5.0,
+                'quality': {'min_mean': 0.0, 'min_std': 0.0, 'max_zero_fraction': 1.0, 'saturation': None},
+                'region': {'mode': 'split', 'axis': 'vertical', 'position': 0.5, 'side': 'after'},
+            },
+        ),
+    )
+    probe = inf.probe(owner)
+    assert probe['width'] == 12  # Probed strictly inside right-half window!
+
+    view, review_turn = _run_official_envi_inference(
+        dialogue,
+        owner,
+        model_id,
+        header,
+        region={'mode': 'split', 'axis': 'vertical', 'position': 0.5, 'side': 'after'},
+    )
+    assert view['can_run'] is True, view
+    assert '行 0–24，列 12–24' in view['plan'] and '与模型训练标注区无像元重叠' in view['plan']
+    run_id = inf.confirm_action(
+        owner,
+        str(uuid4()),
+        revision=inf.read(owner)['revision'],
+        review_token=review_turn,
+    )['inference_run_id']
+    assert wait_inference(inf.service, model_id, run_id)['status'] == 'succeeded'
+    inf_result = inf.service.result(model_id, run_id)
+    file_row = inf_result['files'][0]
+    assert file_row['shape'] == [24, 12] and file_row['total'] == 288
+    assert file_row['region'] == {
+        'mode': 'split',
+        'row_start': 0,
+        'row_end': 24,
+        'col_start': 12,
+        'col_end': 24,
+        'full_shape': [24, 24],
+        'shape': [24, 12],
+        'training_overlap_pixels': 0,
+    }
+    # Output staining map and input preview are strictly cropped to (width=12, height=24).
+    with Image.open(inf.service.artifact(model_id, run_id, '0.png')) as staining_map:
+        assert staining_map.size == (12, 24)
+    with Image.open(inf.service.artifact(model_id, run_id, '0_input.png')) as input_preview:
+        assert input_preview.size == (12, 24)
+    with np.load(inf.service.artifact(model_id, run_id, '0.npz')) as arrays:
+        assert arrays['prediction_map'].shape == (24, 12)
+        assert arrays['valid_mask'].shape == (24, 12)
+        np.testing.assert_array_equal(arrays['crop_box'], [0, 24, 12, 24])
+        np.testing.assert_array_equal(arrays['full_shape'], [24, 24])
+    assert inf.service.prepare_report(model_id, run_id) == {'ready': True}
+    inf_report = (inf.service.folder(model_id, run_id) / 'report.html').read_text('utf-8')
+    assert '行 0–24，列 12–24' in inf_report and '与训练标注区无重叠' in inf_report
+
+    # 5b. Box region intentionally overlapping left training annotations surfaces overlap count.
+    view_overlap, review_turn_overlap = _run_official_envi_inference(
+        dialogue,
+        owner,
+        model_id,
+        header,
+        region={'mode': 'box', 'row_start': 0, 'row_end': 24, 'col_start': 6, 'col_end': 20},
+    )
+    assert view_overlap['can_run'] is True
+    assert '像元重叠' in view_overlap['plan']
+    run_box = inf.confirm_action(
+        owner,
+        str(uuid4()),
+        revision=inf.read(owner)['revision'],
+        review_token=review_turn_overlap,
+    )['inference_run_id']
+    assert wait_inference(inf.service, model_id, run_box)['status'] == 'succeeded'
+    box_row = inf.service.result(model_id, run_box)['files'][0]
+    assert box_row['shape'] == [24, 14] and box_row['region']['training_overlap_pixels'] > 0
+    with Image.open(inf.service.artifact(model_id, run_box, '0.png')) as staining_box:
+        assert staining_box.size == (14, 24)
+
+    # 5c. Resetting region with mode='full' returns to full 24x24 image inference.
+    view_full, review_turn_full = _run_official_envi_inference(
+        dialogue, owner, model_id, header, region={'mode': 'full'},
+    )
+    assert view_full['can_run'] is True
+    run_full = inf.confirm_action(
+        owner,
+        str(uuid4()),
+        revision=inf.read(owner)['revision'],
+        review_token=review_turn_full,
+    )['inference_run_id']
+    assert wait_inference(inf.service, model_id, run_full)['status'] == 'succeeded'
+    full_row = inf.service.result(model_id, run_full)['files'][0]
+    assert full_row['shape'] == [24, 24] and 'region' not in full_row
+
+    # 5d. Requesting model_holdout on a model without a spatial split fails explicitly (never falls back).
+    view_invalid, _ = _run_official_envi_inference(
+        dialogue, owner, model_id, header, region={'mode': 'model_holdout'},
+    )
+    assert view_invalid['can_run'] is False
+    assert '图内空间分界线' in view_invalid['question']
+
+
+@pytest.mark.parametrize('drop_test_eval', [False, True])
+def test_single_image_spatial_split_model_holdout_inference_and_boundary_isolation(
+    application, tmp_path, drop_test_eval,
+):
+    owner, header, _, dialogue = _import_single_per_class(application, tmp_path, annotate_right_half=True)
+    application.state.agent_sessions.activate(owner)
+    client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
+
+    # Apply vertical spatial split at 50% of image width (left=train, right=held-out test).
+    model = ScriptedModel(tool('experiments.workspace_split', {
+        'spatial': dict(axis='vertical', basis='image', position=0.5, test_side='after'),
+    }))
+    list(machine_for(application, owner, model).message(content='按原图右半边留出'))
+    card = spatial_split.latest(dialogue, owner, dialogue._read(owner)['revision'])
+    action(client, owner, 'spatial_apply', preview_id=card['spatial_id'])
+
+    # Study overrides operate on the existing training regions, never on the holdout.
+    original = dialogue._read(owner)
+    dialogue.study.prepare_structured(owner, str(uuid4()), dict(
+        folds=2, profiles=['raw'], components_min=1, components_max=1,
+        sampling='region_median' if drop_test_eval else 'eroded_mean'))
+    with connect_database(dialogue.database) as db:
+        draft = dialogue.study._active_preview(owner, db)
+    assert draft['grouping'] == 'region' and 'test' not in draft['config']
+    assert draft['config']['train']['evaluation_unit'] == 'region'
+    from spectrumagent.experiments.schema import RegionSplit
+    assert [m['region_split'] for m in draft['config']['train']['members']] == [
+        RegionSplit.model_validate(m['region_split']).model_dump(mode='json')
+        for m in original['document']['train']['members']]
+    assert dialogue._read(owner)['document'] == original['document']
+    dialogue.study.cancel_preview(owner)
+
+    # Use 3x3 neighborhood to verify strict sub-window boundary isolation (no cross-border reads).
+    rev = dialogue._read(owner)['revision']
+    patch = {'expected_revision': rev, 'train': {'kind': 'roi_images', 'neighborhood': 3}}
+    if drop_test_eval:
+        patch['test_usage'] = 'none'
+    dialogue.update(owner, DraftUpdate.model_validate(patch))
+
+    presented = dialogue.presented(owner, str(uuid4()))
+    assert presented['can_run'] is True
+    chat(application, owner, '确认训练')
+    task = wait_task(dialogue.tasks, owner, dialogue.tasks.latest(owner))
+    assert task['status'] == 'succeeded', task
+    model_id = task['experiment_id']
+    record = dialogue.service.get(model_id)
+    if drop_test_eval:
+        assert record['config']['test'] is None and record['config']['test_usage'] == 'none'
+        # Training-side spatial split MUST stay frozen (never merged with held-out right half!).
+        assert record['config']['train']['members'][0]['region_split']['spatial']['test_side'] == 'after'
+        assert set(record['metrics']) == {'train'}
+    else:
+        assert record['config']['test'] is not None and set(record['metrics']) == {'train', 'test'}
+
+    # Inherit the model's frozen held-out test side automatically via mode='model_holdout'.
+    view, review_turn = _run_official_envi_inference(
+        dialogue, owner, model_id, header, region={'mode': 'model_holdout'},
+    )
+    assert view['can_run'] is True, view
+    assert '行 0–24，列 12–24' in view['plan'] and '与模型训练标注区无像元重叠' in view['plan']
+    inf = dialogue.inference
+    run_id = inf.confirm_action(
+        owner,
+        str(uuid4()),
+        revision=inf.read(owner)['revision'],
+        review_token=review_turn,
+    )['inference_run_id']
+    assert wait_inference(inf.service, model_id, run_id)['status'] == 'succeeded'
+    file_row = inf.service.result(model_id, run_id)['files'][0]
+    assert file_row['shape'] == [24, 12]
+    assert file_row['region']['mode'] == 'model_holdout'
+    assert file_row['region']['training_overlap_pixels'] == 0
+    with Image.open(inf.service.artifact(model_id, run_id, '0.png')) as staining_map:
+        assert staining_map.size == (12, 24)
+    with np.load(inf.service.artifact(model_id, run_id, '0.npz')) as arrays:
+        reasons = arrays['exclusion_reason']
+        assert reasons.shape == (24, 12)
+        # Outer 1-pixel border (including col 0, adjacent to training side!) is image_boundary (4).
+        assert np.all(reasons[:, 0] == 4) and np.all(reasons[:, -1] == 4)
+        assert np.all(reasons[0, :] == 4) and np.all(reasons[-1, :] == 4)
+        assert arrays['valid_mask'][1:-1, 1:-1].all()

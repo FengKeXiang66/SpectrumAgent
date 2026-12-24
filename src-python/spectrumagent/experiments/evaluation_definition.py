@@ -14,7 +14,7 @@ def definition_for(config, *, training_only=False):
     if config.sample_evaluation is None: return None
     definition = config.sample_evaluation.model_dump(mode='json')
     if definition['mode'] == 'MIXED': return definition
-    roles = ('train',) if training_only else ('train','test')
+    roles = ('train',) if training_only or config.test is None else ('train','test')
     if any(getattr(config,role).kind != 'roi_images' for role in roles):
         raise ValueError('实物评价只支持有原图来源的ENVI；NPZ groups不能认定为实物编号')
     members = [member for role in roles for member in getattr(config,role).members]
@@ -28,7 +28,7 @@ def definition_for(config, *, training_only=False):
             definition['mapping'] = [dict(source_ref=source_ref(m.header_path),sample_id=m.sample_id.strip()) for m in members]
             definition['mapping'] = list({row['source_ref']:row for row in definition['mapping']}.values())
         mapped = {row['source_ref'] for row in definition['mapping']}
-        if not refs <= mapped or not training_only and mapped != refs:
+        if not refs <= mapped or (not training_only and config.test is not None) and mapped != refs:
             raise ValueError('实物分组表未完整对应当前原图，请核对数据范围和sample_id')
         definition['mapping'] = [dict(source_ref=row['source_ref'],sample_id=row['sample_id'].strip()) for row in definition['mapping']]
     return definition
@@ -41,7 +41,7 @@ def normalize_config(config, *, training_only=False):
     if value['mode']!='MIXED':
         from .sample_evaluation import source_key, source_ref
         mapping={row['source_ref']:row['sample_id'] for row in value['mapping']}
-        for role in (('train',) if training_only else ('train','test')):
+        for role in (('train',) if training_only or config.test is None else ('train','test')):
             spec=getattr(config,role)
             changes[role]=spec.model_copy(update={'members':[member.model_copy(update={'sample_id':
                 source_key(member.header_path) if value['mode']=='IMAGE' else mapping[source_ref(member.header_path)]})

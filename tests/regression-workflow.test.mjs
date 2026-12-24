@@ -35,5 +35,26 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     for(const name of ['PLSR','SVR','随机森林回归'])assert.ok(labels(regressionGroups).includes(name));
     const {InferenceSummary}=await load('InferenceResultsView.tsx');
     assert.match(render(InferenceSummary,{result:{task_type:'regression',distribution:{n:1,min:1,p5:1,median:1,p95:1,max:1,mean:1,std:0}}}),/连续预测分布/);
+    // Train-only regression metrics without test set render train row cleanly without crashing.
+    const trainOnlyHtml=render(RegressionScores,{metrics:{train:score}});
+    assert.match(trainOnlyHtml,/<th>训练<\/th>/);
+    assert.doesNotMatch(trainOnlyHtml,/<th>测试<\/th>/);
+    // ENVI sub-region inference viewer renders crop bounds and training-overlap audit.
+    const {default:InferenceViewer}=await load('InferenceResultsView.tsx');
+    const subRegionResult={
+      model_id:'m1',run_id:'r1',kind:'envi',task_type:'classification',
+      classes:{'0':'pe','1':'pet'},colors:{'0':'#111','1':'#222'},
+      files:[{
+        file_index:0,name:'huangqi_a.hdr',relative_path:'huangqi_a.hdr',
+        total:288,classified:200,excluded:88,counts:{'0':180,'1':20},
+        shape:[24,12],
+        region:{mode:'split',row_start:0,row_end:24,col_start:12,col_end:24,shape:[24,12],full_shape:[24,24],training_overlap_pixels:0},
+      }],
+    };
+    const viewerHtml=render(InferenceViewer,{sessionId:'s1',result:subRegionResult,fileIndex:0});
+    assert.match(viewerHtml,/推理子区域：行 0–24，列 12–24（输出 24 × 12 ／ 原图 24 × 24）/);
+    assert.match(viewerHtml,/与模型训练标注区无重叠/);
+    const overlapResult={...subRegionResult,files:[{...subRegionResult.files[0],region:{...subRegionResult.files[0].region,training_overlap_pixels:16}}]};
+    assert.match(render(InferenceViewer,{sessionId:'s1',result:overlapResult,fileIndex:0}),/注意：与模型训练标注区重叠 16 像元/);
   } finally {await server.close();}
 });

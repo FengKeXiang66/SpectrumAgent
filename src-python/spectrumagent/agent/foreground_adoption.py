@@ -113,10 +113,10 @@ def summary(entry,letter,edit):
     zero = [i for i,v in records.items() if not v['kept']]
     total = entry['total']
     parts = [f"模型 {row['document']['model_id'][:8]} 的推理草稿修订 {row['revision']}，{letter} 相对{frozen['origin']}，{delta}。",
-             f"排除 {entry['excluded']} 张后共 {total} 张统一使用。第{numbers(records)}张共 {len(records)} 张已整图试算，"
+             f"推理区域为{report.extent(frozen)}。排除 {entry['excluded']} 张后共 {total} 张统一使用。第{numbers(records)}张共 {len(records)} 张已完整试算，"
              f"其余 {total-len(records)} 张仅核对输入，未验证动态异常列和保留率。"]
     if samples := entry['samples']-records.keys():
-        parts.append(f'第{numbers(samples)}张有抽样建议，未做本方案整图试算。')
+        parts.append(f'第{numbers(samples)}张有抽样建议，未做本方案完整试算。')
     if repeated := edit['inputs']['repeated']:
         parts.append(f'第{numbers(repeated)}张多波长命中同一通道，保留重复权重。')
     if zero:
@@ -185,10 +185,10 @@ def repeat(tools,choice,result=None):
             if not 1<=i<=entry['total']:
                 lines.append(f'第{i}张不在排除后的编号范围内。')
             elif fact := choice['records'].get(i):
-                lines.append(f"第{i}张按 {letter} 整图保留 {fact['kept']}/{fact['total']}。")
+                lines.append(f"第{i}张推理区域按 {letter} 保留 {fact['kept']}/{fact['total']}。")
             else:
                 note = '另有抽样建议，' if i in entry['samples'] else ''
-                lines.append(f'第{i}张{note}仅做输入兼容性核验，未按 {letter} 整图试算。')
+                lines.append(f'第{i}张{note}仅做输入兼容性核验，未按 {letter} 完整试算。')
         if re.search('参数|来源|详情|明细|阈值|波长|设置',text):
             lines.append('全批同一套固定参数，'+report.fmt(entry['plans'][letter])+'。')
             if '来源' in text and entry['plans'][letter]['mode']!='none':

@@ -324,9 +324,12 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     }
     case 'training_draft_ready':
     case 'training_draft_incomplete': {
-      if (train?.active && train.experiment_id && train.run_status==='idle')
-        return guide(stage, 2, '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案后再确认训练。',
-          action('查看原实验结果', '查看实验 '+train.experiment_id+' 的结果'), action('查看训练方案'));
+      if (train?.active && (train.awaiting_edit || train.experiment_id) && train.run_status==='idle') {
+        const actions = train.experiment_id
+          ? [action('查看原实验结果', '查看实验 '+train.experiment_id+' 的结果'), action('查看训练方案')]
+          : [action('查看训练方案')];
+        return guide(stage, 2, '原实验已完成，恢复后尚未修改。可查看原结果，或修改方案后再确认训练。', ...actions);
+      }
       // Keep revision-specific wavelength and fold suggestions when their card is still visible.
       const entry = entries[guideCards(entries).latestTrainingDraft];
       if (entry?.event === 'step' && entry.data.tool === 'experiments.draft_presentation' &&

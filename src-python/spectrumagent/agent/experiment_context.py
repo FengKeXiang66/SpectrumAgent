@@ -332,7 +332,7 @@ class ExperimentContext:
             raw = raw.replace('独立测试', '')
         self.parameter_read_only |= workspace and parameter_question(raw, pending)
         self.image_read_only |= self.parameter_read_only or image_read_only(
-            raw, workspace=workspace, pending=pending)
+            raw, workspace=workspace, pending=pending, study=bool(facts.preview))
         if self.image_read_only:
             self.kits.add('experiment')
             self.groups.add('workspace')
@@ -350,7 +350,8 @@ class ExperimentContext:
                 select('workspace', 'workspace')
             if train.input_kind == 'csv':
                 select('inputs', 'csv_draft')
-        if facts.preview or facts.latest_study and facts.latest_study.status in ('queued', 'running'):
+        if facts.preview or facts.latest_study and (train and train.active or
+                                                  facts.latest_study.status in ('queued', 'running')):
             select('study', 'study')
         if facts.sampling == 'review' or facts.pairing_pending or facts.split_pending:
             select('sampling', 'sampling' if facts.sampling == 'review' else 'external')
@@ -601,7 +602,7 @@ class ExperimentContext:
             view['input'] = _pick(spec, 'kind', 'source_refs', 'path_refs', 'table_ids', 'spectra_key',
                                   'wavelengths_key', 'wavelength_unit', 'input_stage', 'neighborhood',
                                   'evaluation_unit', 'mapping_window_nm', 'nearest_tolerance_nm', 'quality',
-                                  'foreground', 'exclusions_ref', 'exclusions', 'encoding')
+                                  'foreground', 'exclusions_ref', 'exclusions', 'encoding', 'region')
             if spec.get('kind') == 'envi':
                 if model:
                     view['training_defaults'] = _pick(model['train'], 'wavelength_unit', 'mapping_window_nm',

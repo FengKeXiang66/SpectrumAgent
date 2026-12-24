@@ -41,8 +41,8 @@ class Model:
         return response(messages, tools) if callable(response) else response
 
 
-def enable(kit):
-    return tool('tools.enable_kit', {'kit': kit})
+def enable(kit, group=None):
+    return tool('tools.enable_kit', {'kit': kit, **({'group': group} if group else {})})
 
 
 def say(text):
@@ -369,13 +369,13 @@ def test_study_does_not_read_holdout_and_mixed_writes_are_rejected(single_app, t
     previous = base._read(sid)['revision']
     mixed = tool('experiments.draft_update', {'expected_revision': previous, 'name': '不应写入'})
     mixed.tool_calls.extend(accepted.tool_calls)
-    events = send(single_app, sid, '比较三种模型并修改参数', Model(mixed))
+    events = send(single_app, sid, '比较三种模型并修改参数', Model(enable('experiment', 'study'), mixed))
     assert events[-1][1]['code'] == 'EXPERIMENT_TOOL_PROTOCOL'
     assert base._read(sid)['revision'] == previous
-    model = Model(accepted)
+    model = Model(enable('experiment', 'study'), accepted)
     events = send(single_app, sid, '发起寻优，折数 3，预处理候选原谱、吸光度和 MSC，模型 PLS-DA、SVM、RF', model)
     preview = card(events, 'experiments.study_preview')
-    assert preview and len(model.requests) == 1 and base.study.latest(sid) is None, events
+    assert preview and len(model.requests) == 2 and base.study.latest(sid) is None, events
     grid = json.loads(preview['study_grid_json'])
     assert grid['folds'] == 3 and grid['prepCount'] * grid['modelCount'] > 0
     assert any(name.startswith('SVM') for name, _ in grid['models'])
@@ -842,7 +842,7 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
     original = base.run_confirmed(sid, '确认执行', 'execute')
     identifier = original['experiment_id']
     archive = (base.service.folder(identifier) / 'result.json').read_bytes()
-    events = send(single_app, sid, command, Model(tool('experiments.draft_resume', {})))
+    events = send(single_app, sid, command, Model(enable('experiment', 'draft'), tool('experiments.draft_resume', {})))
     presentation = card(events, 'experiments.draft_presentation')
     assert presentation['draft_ready'] is False
     assert '已切回训练方案编辑（原归档结果保留）' in events[-1][1]['question']
@@ -961,7 +961,7 @@ def test_freeform_result_explanation_reaches_model_with_verified_facts(single_ap
 
     def explain(messages, tools):
         prompt = system_messages(messages)
-        assert '无需先调用 history_select' in prompt
+        assert '不必先打开报告' in prompt
         return tool('experiments.explain_result', {'experiment_id': identifier, 'topic': 'result'})
 
     def answer(messages, tools):

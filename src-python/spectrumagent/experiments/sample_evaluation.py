@@ -214,17 +214,22 @@ class SampleEvaluations:
         return specification(json.loads(row[0])) if row else None
 
     def sources(self, config):
-        if any(config[role]['kind'] != 'roi_images' for role in ('train', 'test')): return []
+        roles = tuple(role for role in ('train', 'test') if config.get(role))
+        if not roles or any(config[role]['kind'] != 'roi_images' for role in roles): return []
         rows = {}
-        for role in ('train', 'test'):
+        for role in roles:
             for member in config[role]['members']:
                 source = member['header_path']; ref = source_ref(source)
                 rows.setdefault(ref, dict(source_ref=ref, name=Path(source).name, roles=[]))['roles'].append(role)
         return list(rows.values())
 
+    def _required_artifacts(self, record):
+        has_test = record.get('config', {}).get('test') is not None
+        return INPUT_ARTIFACTS if has_test else ('train_predictions.npz', 'train_origins.json', 'metrics.json')
+
     def _digest(self, record, *, verify):
         values = {}
-        for name in INPUT_ARTIFACTS:
+        for name in self._required_artifacts(record):
             if name not in record['artifacts']: raise DataError('SAMPLE_EVALUATION_UNAVAILABLE', '历史记录缺少预测或来源，无法计算实物评价')
             if verify: self.service.artifact(record['experiment_id'], name)
             values[name] = record['artifacts'][name]['sha256']
@@ -234,8 +239,9 @@ class SampleEvaluations:
         record, config = self._record(identifier)
         with connect_database(self.database) as db:
             row = db.execute('SELECT revision,definition,report,source_digest,form_id FROM experiment_sample_evaluation WHERE experiment_id=?', (identifier,)).fetchone()
-        image_input = all(config[r]['kind'] == 'roi_images' for r in ('train', 'test'))
-        complete = all(name in record['artifacts'] for name in INPUT_ARTIFACTS)
+        roles = tuple(r for r in ('train', 'test') if config.get(r))
+        image_input = bool(roles) and all(config[r]['kind'] == 'roi_images' for r in roles)
+        complete = all(name in record['artifacts'] for name in self._required_artifacts(record))
         reason = (None if image_input and complete else '历史记录缺少预测或来源，无法派生实物报告。' if image_input else
             '当前报告需要原图来源。NPZ 的 groups 可能表示批次，本阶段不能将其认定为实物编号。')
         inherited = config.get('sample_evaluation')
@@ -283,6 +289,7 @@ class SampleEvaluations:
             mapping = [dict(source_ref=row['source_ref'], sample_id=row['sample_id'].strip()) for row in mapping]
         elif mapping:
             raise ValueError('仅多图一物模式使用分组表')
+        roles = tuple(role for role in ('train', 'test') if config.get(role))
         if (saved := config.get('workspace_evidence')) and mode != 'MIXED':
             from .workspace_audit import identities
             declared = config.get('sample_evaluation') or {}
@@ -291,7 +298,7 @@ class SampleEvaluations:
             if saved['audit']['mapping_version']:
                 known = {row['roi_ref']: identities(row)['object_id'] for row in saved['selection']}
                 supplied = {r['source_ref']: r['sample_id'] for r in mapping}
-                for role in ('train', 'test'):
+                for role in roles:
                     for ref, member in zip(saved['sides'][role], config[role]['members'], strict=True):
                         obj = known[ref]
                         if obj and (mode != 'MAPPED' or supplied[source_ref(member['header_path'])] not in obj):
@@ -304,19 +311,19 @@ class SampleEvaluations:
         parts = []
         try:
             if mode != 'MIXED':
-                for role in ('train', 'test'):
+                for role in roles:
                     with np.load(self.service.artifact(identifier, role+'_predictions.npz'), allow_pickle=False) as data:
                         truth, predicted = data['truth'].copy(), data['prediction'].copy()
                     if truth.ndim != 1 or truth.shape != predicted.shape or truth.dtype.kind not in 'iu' or predicted.dtype.kind not in 'iu': raise ValueError('预测与真值须为同长整数数组')
                     parts.append((role, truth, predicted, origin_rows(self.service.artifact(identifier, role+'_origins.json'))))
             declared = {role: [member['header_path'] for member in config[role]['members']]
-                        for role in ('train', 'test')} if mode != 'MIXED' else None
+                        for role in roles} if mode != 'MIXED' else None
             report = aggregate(parts, classes, definition, declared)
             pixel = json.loads(self.service.artifact(identifier, 'metrics.json').read_text('utf-8'))
             report['pixel_metrics'] = {role: {key: pixel[role].get(key) for key in
-                ('n', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')} for role in ('train', 'test')}
+                ('n', 'accuracy', 'macro_f1', 'evaluation_unit', 'purpose')} for role in roles if role in pixel}
             for role, row in report['roles'].items():
-                if row['metrics'] is not None:
+                if row['metrics'] is not None and role in pixel:
                     row['metrics'].update(evaluation_unit='sample', purpose=pixel[role]['purpose'])
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise DataError('SAMPLE_EVALUATION_UNAVAILABLE', '保存的来源或预测无法完整对应，未生成实物结论') from error

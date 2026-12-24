@@ -105,6 +105,7 @@ function FileImages({sessionId,result,row,projectId}:{sessionId:string;result:In
     <div className="inference-image-pair">{hasInput?image('input','输入伪彩'):<p>此归档没有输入伪彩。</p>}
       {image('prediction','逐像元分类')}</div>
     {row.preview_wavelengths_nm&&<p>伪彩通道 {row.preview_wavelengths_nm.map(value=>value.toFixed(2)).join('／')} nm</p>}
+    {row.region&&<p>推理子区域：行 {row.region.row_start}–{row.region.row_end}，列 {row.region.col_start}–{row.region.col_end}（输出 {row.region.shape.join(' × ')} ／ 原图 {row.region.full_shape.join(' × ')}）{row.region.training_overlap_pixels===0?' · 与模型训练标注区无重叠':row.region.training_overlap_pixels!=null?` · 注意：与模型训练标注区重叠 ${row.region.training_overlap_pixels} 像元`:''}</p>}
     {row.edges&&<p>尺寸 {row.shape?.join(' × ')} · 左／右屏蔽 {row.edges.left}／{row.edges.right} 列</p>}
     {row.exclusion_counts&&<div className="experiment-table"><table><caption>未分类像元原因</caption><tbody>
       {Object.entries(row.exclusion_counts).map(([key,value])=><tr key={key}><th>{reasons[key]??key}</th><td>{num(value)}</td></tr>)}

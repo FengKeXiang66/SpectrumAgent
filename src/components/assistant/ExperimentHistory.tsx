@@ -8,7 +8,7 @@ const statusNames:Record<string,string>={succeeded:'已完成',failed:'失败',r
 const phaseNames:Record<string,string>={checking:'检查输入',preparing:'准备数据',training:'预处理与训练',testing:'测试评价',reporting:'生成报告'};
 const percent=(value:number|null|undefined)=>value==null?'—':(value*100).toFixed(2)+'%';
 const unit=(value:string|undefined)=>value==='region'?'标注区域':value==='center_pixel'?'中心像元':value==='spectrum'?'光谱样本':value??'—';
-const purpose=(value:string|undefined)=>value==='development_regression'?'开发复现核验':value==='independent_test'?'独立测试':value??'—';
+const purpose=(value:string|undefined)=>value==='none'?'仅训练定型（无测试）':value==='development_regression'?'开发复现核验':value==='independent_test'?'独立测试':value??'—';
 const checks:Record<string,string>={evaluation_unit:'评价单位',test_usage:'测试用途',classes:'类别映射',input_declarations:'输入与划分声明',source_fingerprints:'来源指纹',wavelength_axis:'波长轴',metric_definition:'指标口径'};
 
 export default function ExperimentHistory({sessionId,enabled,bandsDisabled,onInfer,onAction,onInferenceView}:{sessionId:string;enabled:boolean;bandsDisabled?:boolean;onInfer?:(id:string)=>void;onAction?:SendAction;onInferenceView?:OpenInferenceView}) {
@@ -46,7 +46,7 @@ export default function ExperimentHistory({sessionId,enabled,bandsDisabled,onInf
                 setPair(old=>event.target.checked?[...old,row.experiment_id]:old.filter(id=>id!==row.experiment_id));setComparison(null);
               }}/></td>
             <th>{row.name}<br/><small>{row.experiment_id.slice(0,8)} · {row.created_at?new Date(row.created_at).toLocaleString():'时间未知'}</small></th>
-            <td>{statusNames[row.status]??row.status}</td><td>{row.task_type==='regression'?<>R² ↑ {row.test_r2?.toFixed(4)} · RMSE ↓ {row.test_rmse?.toFixed(4)}</>:percent(row.test_accuracy)}</td><td>{unit(row.evaluation_unit)}／{purpose(row.test_usage)}</td>
+            <td>{statusNames[row.status]??row.status}</td><td>{row.test_usage==='none'?(row.task_type==='regression'?'无测试集':`无测试集（训练 ${percent(row.train_accuracy)}）`):row.task_type==='regression'?<>R² ↑ {row.test_r2?.toFixed(4)} · RMSE ↓ {row.test_rmse?.toFixed(4)}</>:percent(row.test_accuracy)}</td><td>{unit(row.evaluation_unit)}／{purpose(row.test_usage)}</td>
             <td><button disabled={!enabled||busy||row.status==='unreadable'} onClick={()=>{setError('');setSelected(row);}}>查看</button></td>
           </tr>)}
         </tbody></table></div>
@@ -60,12 +60,12 @@ export default function ExperimentHistory({sessionId,enabled,bandsDisabled,onInf
         {!comparison.comparable&&<p>不同项：{Object.entries(comparison.checks).filter(([,same])=>!same).map(([key])=>checks[key]??key).join('、')}</p>}
         <div className="experiment-table"><table><caption>保存指标对比</caption><thead><tr><th>指标</th><th>{comparison.first.slice(0,8)}</th><th>{comparison.second.slice(0,8)}</th></tr></thead><tbody>
           {comparison.task_type==='regression'?(['r2','rmse','mae','bias','rpd'] as const).map(k=>
-            <tr key={k}><th>测试 {{r2:'R² ↑',rmse:'RMSE ↓',mae:'MAE ↓',bias:'Bias（越近 0 越好）',rpd:'RPD ↑'}[k]}</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test[k]?.toFixed(4)??'—'}</td>)}</tr>):<>
+            <tr key={k}><th>测试 {{r2:'R² ↑',rmse:'RMSE ↓',mae:'MAE ↓',bias:'Bias（越近 0 越好）',rpd:'RPD ↑'}[k]}</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test?.[k]?.toFixed(4)??'—'}</td>)}</tr>):<>
           <tr><th>训练准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{percent(score.train.accuracy)}</td>)}</tr>
-          <tr><th>测试准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{percent(score.test.accuracy)}</td>)}</tr>
-          <tr><th>测试宏平均 F1</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test.macro_f1.toFixed(6)}</td>)}</tr></>}
-          <tr><th>测试样本数</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test.n}</td>)}</tr>
-          <tr><th>评价单位／用途</th>{comparison.metrics.map((score,i)=><td key={i}>{unit(score.test.evaluation_unit)}／{purpose(score.test.purpose)}</td>)}</tr>
+          <tr><th>测试准确率</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test?percent(score.test.accuracy):'无测试集'}</td>)}</tr>
+          <tr><th>测试宏平均 F1</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test?score.test.macro_f1.toFixed(6):'—'}</td>)}</tr></>}
+          <tr><th>测试样本数</th>{comparison.metrics.map((score,i)=><td key={i}>{score.test?.n??'—'}</td>)}</tr>
+          <tr><th>评价单位／用途</th>{comparison.metrics.map((score,i)=><td key={i}>{unit(score.test?.evaluation_unit??score.train.evaluation_unit)}／{purpose(score.test?.purpose??'none')}</td>)}</tr>
         </tbody></table></div><p>{comparison.note}</p>
       </section>}
       {selected&&(selected.status==='succeeded'

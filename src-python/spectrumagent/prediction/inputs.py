@@ -10,6 +10,7 @@ from spectrumagent.exports.common import digest as file_sha
 from spectrumagent.extraction.inputs import readonly_pin
 from spectrumagent.extraction.kernel import median_workspace, exact_median, BLOCK_BYTES
 from spectrumagent.data.readers import open_envi
+from spectrumagent.data.readers.header import DATA_EXTENSIONS, find_header
 from .adapter import same_axis
 from .models import Mapping
 
@@ -42,7 +43,16 @@ def capture(source, store):
         if not s['paths']:fail('请选择至少一个 ENVI 头文件','PREDICTION_INPUT')
         if any(not Path(p).is_absolute() for p in s['paths']) or s['regions_path'] and not Path(s['regions_path']).is_absolute():
             fail('影像及区域文件必须使用绝对路径','PREDICTION_INPUT')
-        if len(set(str(Path(p).resolve()).casefold() for p in s['paths']))!=len(s['paths']):fail('影像输入重复','PREDICTION_INPUT')
+        resolved_headers=[]
+        for p in s['paths']:
+            item=Path(p)
+            if item.suffix.lower() in DATA_EXTENSIONS:
+                hdr=find_header(item)
+                if hdr is None:fail('高光谱数据文件缺少同目录伴随 .hdr 头文件','PREDICTION_INPUT')
+                item=hdr
+            resolved_headers.append(str(item.resolve()))
+        if len(set(p.casefold() for p in resolved_headers))!=len(resolved_headers):fail('影像输入重复','PREDICTION_INPUT')
+        s['paths']=resolved_headers
         for p in s['paths']:
             ds=open_envi(p,raw=True)
             if np.dtype(ds.dtype).kind=='c':fail('不支持复数源','PREDICTION_DTYPE')

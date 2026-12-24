@@ -3,7 +3,7 @@ from pydantic import Field, FiniteFloat, model_validator
 from . import ToolInput, Reference
 from .experiments import AdviceOnly, QualityDraft, InspectInput
 from ..tool_context import owner_session
-from spectrumagent.experiments.inference import NoForeground
+from spectrumagent.experiments.inference import ENVIInferenceRegion, NoForeground
 from spectrumagent.experiments.schema import DraftAdvice
 
 
@@ -63,6 +63,7 @@ class ENVIDraft(ToolInput):
     foreground: Annotated[Union[NoForeground,BrightnessDraft],Field(discriminator='mode')] | None = None
     exclusions: ExclusionDraft | None = None
     exclusions_ref: Reference | None = None
+    region: ENVIInferenceRegion | None = None
 
 
 class InferenceGet(ToolInput):

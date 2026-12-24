@@ -22,7 +22,7 @@ export function formatDroppedPaths(existing: string, paths: readonly string[]): 
   if (paths.every(path => /\.csv$/i.test(path))) return '导入并检查 CSV ' + quoted;
   if (paths.every(path => /\.(npz|mat)$/i.test(path))) return '检查光谱文件 ' + quoted;
   const basename = paths[0].split(/[\\/]/).pop() ?? '';
-  if (paths.length === 1 && (/\.hdr$/i.test(basename) || !basename.includes('.')))
+  if (paths.length === 1 && (/\.(?:hdr|spe)$/i.test(basename) || !basename.includes('.')))
     return '导入路径 ' + quoted + ' 下的数据';
   return quoted;
 }
@@ -44,7 +44,7 @@ function attachment(path:string, directory=false):Attachment {
   const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
   const ext = name.split('.').pop()?.toLowerCase();
   const kind = directory || !name.includes('.') ? 'dir' :
-    ext==='csv'||ext==='mat'||ext==='npz' ? ext : ext==='hdr'||ext==='img' ? 'envi' : 'file';
+    ext==='csv'||ext==='mat'||ext==='npz' ? ext : ext==='hdr'||ext==='img'||ext==='spe' ? 'envi' : 'file';
   return {path,name,kind};
 }
 

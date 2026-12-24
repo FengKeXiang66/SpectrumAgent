@@ -41,7 +41,8 @@ def regression_plots(folder,train,test,predictions):
     for residual in (False,True):
         fig=Figure(figsize=(7,5), constrained_layout=True)
         ax=fig.subplots()
-        for role,y in [('train',train),('test',test)]:
+        sides = [('train', train)] + ([('test', test)] if test is not None else [])
+        for role, y in sides:
             pred=predictions[role]
             ax.scatter(pred if residual else y,pred-y if residual else pred,label=labels[role],s=12,alpha=.6)
         if residual:
@@ -49,7 +50,7 @@ def regression_plots(folder,train,test,predictions):
             ax.set_xlabel('预测值', fontproperties=font)
             ax.set_ylabel('残差（预测 − 实测）', fontproperties=font)
         else:
-            axis=[min(train.min(),test.min()),max(train.max(),test.max())]
+            axis=[min(y.min() for _, y in sides), max(y.max() for _, y in sides)]
             ax.plot(axis,axis,'k--')
             ax.set_xlabel('实测值', fontproperties=font)
             ax.set_ylabel('预测值', fontproperties=font)
@@ -270,15 +271,18 @@ def split_warning_banner(test_usage, checks):
 
 
 def configuration_html(config):
-    names = {'plsda':'PLS-DA', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
+    names = {'plsda':'PLS-DA', 'plsr':'PLSR', 'svm':'SVM', 'svr':'SVR', 'rf':'随机森林分类', 'rfr':'随机森林回归', 'cnn1d':'1D-CNN',
              'savgol':'SG 平滑与导数', 'standard_scale':'训练集标准化', 'center':'训练集中心化',
              'snv':'SNV 标准正态变量变换', 'l2':'L2 归一化', 'msc':'多元散射校正',
              'continuum':'连续统去除', 'absorbance':'吸光度变换', 'pca':'PCA 降维',
              'band_select':'波段选择', 'band_aggregate':'波段聚合'}
     params = {'kernel':'核函数', 'max_iter':'迭代上限', 'scale':'内部缩放', 'tol':'收敛容差',
-              'class_weight':'类别权重', 'window':'窗口', 'polyorder':'多项式阶数', 'derivative':'导数阶数',
+              'epsilon':'容忍间隔', 'class_weight':'类别权重', 'window':'窗口', 'polyorder':'多项式阶数', 'derivative':'导数阶数',
               'delta_nm':'间隔（nm）', 'mode':'模式', 'method':'方法', 'n_estimators':'树数量',
-              'max_depth':'最大深度', 'min_samples_leaf':'叶节点最少样本数', 'random_state':'随机种子'}
+              'max_depth':'最大深度', 'min_samples_leaf':'叶节点最少样本数', 'random_state':'随机种子',
+              'epochs':'训练轮数', 'learning_rate':'学习率', 'batch_size':'批大小', 'patience':'早停耐心',
+              'top_k':'保留波段数', 'threshold':'阈值', 'target_bands':'目标波段数',
+              'width_nm':'聚合宽度（nm）', 'tolerance_nm':'匹配容差（nm）', 'wavelengths_nm':'固定波段'}
 
     def describe(item, key):
         kind = item.get(key, 'plsda')
@@ -291,7 +295,15 @@ def configuration_html(config):
             label = params.get(k, k)
             if k == 'n_components':
                 label = '潜变量数' if kind != 'pca' else '主成分数'
-            value = '无' if v is None else ('开启' if v else '关闭') if isinstance(v, bool) else str(v)
+            if isinstance(v, list):
+                if k == 'wavelengths_nm' and len(v) > 8 and all(isinstance(x, (int, float)) for x in v):
+                    value = f'共 {len(v)} 个（{min(v):g}–{max(v):g} nm）'
+                elif len(v) > 8:
+                    value = f'共 {len(v)} 项'
+                else:
+                    value = '、'.join(f'{x:g}' if isinstance(x, (int, float)) else str(x) for x in v)
+            else:
+                value = '无' if v is None else ('开启' if v else '关闭') if isinstance(v, bool) else str(v)
             parts.append(f'{label} {value}')
         return escape(' · '.join([names.get(kind, kind.upper()), *parts]))
 
@@ -308,7 +320,7 @@ def confusion_table(score, classes, role):
     names = [str(classes.get(str(k), classes.get(k, k))) for k in labels]
     order = sorted(range(len(labels)), key=lambda i: class_key(names[i]))
     matrix = score['confusion']
-    peak = max(1, max(map(max, matrix)))
+    peak = max(1, max((value for row in matrix for value in row), default=1))
     title = '训练集拟合' if role == 'train' else '测试集'
     body = ['<div style="overflow-x:auto"><table data-confusion="' + role + '" style="white-space:nowrap;text-align:center">',
             f'<caption>{title}混淆矩阵（计数）</caption><thead><tr><th>真值 ↓ ／预测 →</th>',
@@ -358,9 +370,14 @@ def spatial_html(figures):
 def html_report(result, figures=()):
     from .inputs import split_check_text
     config = result["config"]
+    has_test = config.get("test") is not None
+    unit_value = (config.get("test") or config["train"])["evaluation_unit"]
+    protocol_line = ('<p>协议：仅训练拟合定型（无留出测试集）。训练指标仅为拟合成绩，导出归档模型可用于推理。</p>'
+                     if not has_test else
+                     '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>')
     body = [f'<h1>{escape(config["name"])}</h1>',
-            '<p>协议：显式训练/测试。训练指标为拟合成绩。测试用途：' + escape(config["test_usage"]) + '</p>',
-            '<p>评价单位：' + escape('标注区域' if config['test']['evaluation_unit']=='region' else config['test']['evaluation_unit']) +
+            protocol_line,
+            '<p>评价单位：' + escape('标注区域' if unit_value=='region' else unit_value) +
             '。曲线按观测等权，阴影为总体标准差。' +
             SCORE_NOTES.get(result.get('score_definition', SCORE_DEFINITIONS['plsda']), '模型分数未经概率校准。') + '</p>',
             '<p>类别：' + escape('、'.join(f'{k}={v}' for k, v in sorted(config['classes'].items(), key=lambda pair: class_key(pair[1])))) + '</p>']
@@ -380,25 +397,29 @@ def html_report(result, figures=()):
     if config.get('split_manifest'):
         body.append('<p>数据划分：' + escape(config['split_manifest']['split_id']) +
                     '。保存副本为 split_plan.json。</p>')
-    if config['train'].get('kind') == 'roi_images' and config['test'].get('kind') == 'roi_images':
-        for role, title in (('train', '训练'), ('test', '测试')):
-            spec = config[role]
-            neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
-            sampling = (f'{neighborhood}×{neighborhood} 邻域，各标注区域内互不重叠'
-                        if spec.get('non_overlapping') else '单像元取谱' if neighborhood == stride == 1
-                        else f'{neighborhood}×{neighborhood} 邻域，采样步长 {stride} 像元')
-            if spec.get('region_method'):
-                from .schema import region_description
-                sampling = region_description(spec['region_method'], spec.get('erosion_radius', 1))
-            body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
+    for role, title in (('train', '训练'), ('test', '测试')):
+        spec = config.get(role)
+        if not spec or spec.get('kind') != 'roi_images':
+            continue
+        neighborhood, stride = spec['neighborhood'], spec['sampling_stride']
+        sampling = (f'{neighborhood}×{neighborhood} 邻域，各标注区域内互不重叠'
+                    if spec.get('non_overlapping') else '单像元取谱' if neighborhood == stride == 1
+                    else f'{neighborhood}×{neighborhood} 邻域，采样步长 {stride} 像元')
+        if spec.get('region_method'):
+            from .schema import region_description
+            sampling = region_description(spec['region_method'], spec.get('erosion_radius', 1))
+        body.append(f'<p>{title}取谱：{len(spec["members"])} 幅原图，{sampling}。</p>')
     body.append(configuration_html(config))
     body.append(spatial_html(figures))
     for role in ("train", "test"):
+        if role not in result["metrics"]:
+            continue
         score = result["metrics"][role]
         sampling = result.get('datasets', {}).get(role, {}).get('sampling')
         if sampling:
+            ordered = sorted(sampling['class_counts'].items(), key=lambda pair: class_key(config['classes'][pair[0]]))
             counts = '、'.join(f'{config["classes"][label]} {item["selected"]}/{item["eligible"]}'
-                             for label, item in sampling['class_counts'].items())
+                             for label, item in ordered)
             body.append(f'<p>训练类别抽样上限 {sampling["max_per_class"]}，种子 {sampling["sampling_seed"]}。'
                         f'实际抽样数／合格数 {escape(counts)}。</p>')
         if 'rmse' in score:

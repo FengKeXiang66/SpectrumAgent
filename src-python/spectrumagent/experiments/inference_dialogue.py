@@ -288,8 +288,17 @@ class InferenceDialogue:
             raise ValueError('unavailable source')
         from .mat_io import archive_files, inspect_archive
 
+        from spectrumagent.data.readers.header import DATA_EXTENSIONS, find_header
         archives = archive_files(path)
-        headers = sorted(path.rglob('*.hdr')) if path.is_dir() else ([path] if path.suffix.lower()=='.hdr' else [])
+        if path.is_dir():
+            headers = sorted(path.rglob('*.hdr'))
+        elif path.suffix.lower() == '.hdr':
+            headers = [path]
+        elif path.suffix.lower() in DATA_EXTENSIONS:
+            found_hdr = find_header(path)
+            headers = [found_hdr] if found_hdr else []
+        else:
+            headers = []
         result = {'source_ref':ref, 'npz_files':sum(file.suffix.lower()=='.npz' for file in archives),
                   'mat_files':sum(file.suffix.lower()=='.mat' for file in archives),'envi_files':len(headers)}
         csvs = sorted(path.rglob('*.csv')) if path.is_dir() else ([path] if path.suffix.lower()=='.csv' else [])
@@ -551,6 +560,9 @@ class InferenceDialogue:
                 fg=config.input.foreground
                 lines.append('亮度与边缘前景筛选：未启用，仅按质量条件筛除。' if fg.mode=='none' else
                              '亮度与边缘前景筛选：'+json.dumps(fg.model_dump(),ensure_ascii=False))
+                if config.input.region and config.input.region.mode != 'full':
+                    from .inference_presentation import format_region
+                    lines.append('推理区域：' + format_region(config.input.region.model_dump(mode='json')) + '（仅计算并输出该区域子图）。')
                 if seed:
                     lines.append(f'可继承上次已核验的 ENVI 预设（推理 {seed[:8]}）。以上显示本次实际生效值。')
             else:
@@ -688,6 +700,11 @@ class InferenceDialogue:
                         raise DataError('INFERENCE_DRAFT_CONFLICT','探查建议已变化，请重新核对。')
                     if probe['suggestion']['mode']==fg['mode']:
                         patch['input']['foreground'] = merge(probe['suggestion'],fg)
+            region = patch.get('input', {}).get('region')
+            if region is not None:
+                previous.get('input', {}).pop('region', None)
+                if region.get('mode') == 'full':
+                    patch['input'].pop('region', None)
             doc = merge(previous,patch)
             if validate_inline:
                 if doc==row['document']:
@@ -743,6 +760,23 @@ class InferenceDialogue:
     def _review_details(view, reviewed, kind, turn, *, for_tool=False):
         count = len(reviewed['files'])
         view['plan'] += f"\n已核验 {count} 个输入文件；模型SHA-256：{reviewed['model_sha256']}。"
+        if kind == 'envi':
+            regions = [item['region'] for item in (reviewed.get('images') or {}).values() if item.get('region')]
+            if regions:
+                first = regions[0]
+                span = f"行 {first['row_start']}–{first['row_end']}，列 {first['col_start']}–{first['col_end']}（输出 {first['shape'][0]} × {first['shape'][1]} / 原图 {first['full_shape'][0]} × {first['full_shape'][1]}）"
+                overlaps = [r['training_overlap_pixels'] for r in regions if r.get('training_overlap_pixels') is not None]
+                overlap_note = ''
+                if overlaps:
+                    total_overlap = sum(overlaps)
+                    overlap_note = (f'；注意：与模型训练标注区存在 {total_overlap} 个像元重叠，请确认边界。'
+                                    if total_overlap > 0 else '；已核验与模型训练标注区无像元重叠。')
+                view['plan'] += f'\n已核验子区域：{span}{overlap_note}'
+                if card := view.get('presentation'):
+                    card['groups'].append({'title': '子区域核验', 'fields': [
+                        {'label': '实际推理窗口', 'value': span},
+                        *([{'label': '训练区重叠核验', 'value': f'存在 {sum(overlaps)} 个像元重叠，请核对边界' if sum(overlaps) > 0 else '与模型训练标注区无像元重叠'}] if overlaps else []),
+                    ]})
         if kind == 'csv':
             from .inference_presentation import show_resampling
             show_resampling(view, reviewed)

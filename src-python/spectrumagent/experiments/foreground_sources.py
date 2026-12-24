@@ -8,7 +8,7 @@ from spectrumagent import projects
 from spectrumagent.data import DataError
 from . import csv_usage, source_use
 from pydantic import ValidationError
-from .inference import envi_mapping, file_entries, filtered_files
+from .inference import EnviWindow, envi_mapping, file_entries, filtered_files, resolve_envi_region
 from .inputs import file_snapshot, sha256
 
 PURPOSE = 'inference_foreground_preview'
@@ -66,8 +66,16 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
             '模型配置与归档摘要不一致，请重新核验原模型。')
     artifacts = record['artifacts']
     require(artifacts['model.joblib']['sha256'] == meta['sha256'], '归档模型摘要不一致。')
+    region = config.input.region
+    model_sources = None
+    if region and region.mode == 'model_holdout':
+        try:
+            model_sources = read_json(archive.artifact(model, 'sources.json', check=check))
+        except (DataError, OSError, ValueError):
+            # Original paths may still identify the model member. Never fall back to a full image.
+            model_sources = None
     binding = source_use.digest([meta,record['config'],artifacts['config.json']['sha256'],
-                                 preset,config.model_dump(mode='json'),incomplete])
+                                 preset,config.model_dump(mode='json'),incomplete,model_sources])
     supplied = row['document']['input'].get('foreground')
     origin = ('草稿指定项合并上次推理' if supplied and supplied.get('mode')=='brightness_edges'
               and preset[1].get('foreground') and preset[1]['foreground'].keys()-supplied.keys() else
@@ -76,6 +84,8 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
     if incomplete:
         origin = '前景参数未齐，仅以关闭作临时对照'
     return dict(config=config, meta=meta, preset=preset, binding=binding, origin=origin,
+                model_record={'config': record['config']} if region and region.mode == 'model_holdout' else None,
+                model_sources=model_sources,
                 incomplete=incomplete, defaults='训练配置' if not preset[0] else '上次成功推理和训练配置')
 
 
@@ -106,6 +116,13 @@ def pin(path, check):
     return dict(path=str(path), stat=before, sha256=digest)
 
 
+def inference_window(path, dataset, frozen):
+    region = resolve_envi_region(path, dataset, frozen['config'].input,
+                                 frozen['model_record'], frozen['model_sources'],
+                                 neighborhood=frozen['meta']['neighborhood'])
+    return EnviWindow(dataset, region) if region else dataset
+
+
 def open_scene(path, frozen, check, *, representative=True):
     hdr = pin(path, check)
     spec, meta = frozen['config'].input, frozen['meta']
@@ -119,6 +136,7 @@ def open_scene(path, frozen, check, *, representative=True):
     require(np.dtype(dataset.dtype).kind != 'c', '复数光谱不适用于整图推理。')
     require(np.isfinite(dataset.wavelengths).all(), '原图波长轴包含非有限值。')
     binary = Path(dataset.data_path).resolve()
+    dataset = inference_window(path, dataset, frozen)
     if representative:
         require(file_snapshot(binary, check)['size'] <= LIMIT, '单图二进制超过 2 GiB，请换较小的代表图。')
     return dataset, weights, hdr, binary
@@ -133,8 +151,9 @@ def identity(scene, check):
     row = source_use.image('envi:' + fingerprint, fingerprint)
     row['version'] = source_use.digest([header, binary, dataset.shape, dataset.wavelengths,
                                         dataset.metadata['scale_factor'], dataset.dtype,
-                                        dataset.metadata.get('wavelength units'), weights.shape])
-    return dict(row=row, header=header, binary=binary, shape=dataset.shape,
+                                        dataset.metadata.get('wavelength units'), weights.shape,
+                                        getattr(dataset, 'bounds', None)])
+    return dict(row=row, header=header, binary=binary, shape=dataset.shape, bounds=getattr(dataset, 'bounds', None),
                 axis=dataset.wavelengths, units=dataset.metadata.get('wavelength units'),
                 scale=dataset.metadata['scale_factor'])
 

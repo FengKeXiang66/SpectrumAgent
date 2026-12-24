@@ -7,10 +7,11 @@ import numpy as np
 from PIL import Image
 
 from spectrumagent.data import DataError
-from .inference import BrightnessEdges, envi_mapping, filtered_files
+from .inference import BrightnessEdges, EnviWindow, envi_mapping, filtered_files, resolve_envi_region
 
 
-def suggest(spec, wavelengths, sample=None, *, check=None, prepared=None, render=True):
+def suggest(spec, wavelengths, sample=None, *, check=None, prepared=None, render=True,
+            model_record=None, model_sources=None):
     if prepared is not None:
         return _sample(*prepared, spec, wavelengths, check, render)
     files, excluded = filtered_files(spec)
@@ -18,6 +19,9 @@ def suggest(spec, wavelengths, sample=None, *, check=None, prepared=None, render
     if path not in files:
         raise DataError('INFERENCE_PROBE_SOURCE','样本图必须在本次待推理原图清单内')
     dataset, _ = envi_mapping(path,spec,wavelengths)
+    region = resolve_envi_region(path, dataset, spec, model_record, model_sources)
+    if region:
+        dataset = EnviWindow(dataset, region)
     return _sample(dataset, path, excluded, spec, wavelengths, check, render)
 
 
