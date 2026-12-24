@@ -139,26 +139,37 @@ def validate(content, args, tools):
     if selected or args.get('mode') == 'inspect' or args.get('repeat'):
         if not previous(tools, TOOL) and not re.search(r'SAM|最新组|最近一组', text, re.I):
             reject('请明确回到最新一组 SAM 轮廓，或打开对应历史卡。')
-    numeric = NUMBERS.sub('', text)
-    parts = re.split('(' + '|'.join(FIELDS.values()) + ')', numeric)
-    specified = {k: [] for k in FIELDS}
-    for label, tail in zip(parts[1::2], parts[2::2]):
-        key = next(k for k, regex in FIELDS.items() if re.fullmatch(regex, label))
-        specified[key].extend(re.findall(r'[+-]?\d+(?:\.\d+)?', tail))
+    # The model maps language to fields. Only check that every numeric literal
+    # is accounted for, preserving order within each series and shared constants.
+    specified = re.findall(r'[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', NUMBERS.sub(' ', text))
     patches = args.get('plans') or ([args['changes']] if args.get('changes') else [])
     if numbers and not patches and args['mode'] == 'options' and COMPARE.search(text):
         reject('若要换图沿用上一组 SAM 变更，请明确清单和编号，或列出本次比较的数值。')
-    if args.get('based_on') and not any(specified.values()):
+    if args.get('based_on') and not specified:
         reject('请说明要改变的内缩半径或最小面积。')
-    for key in FIELDS:
-        values = [str(p[key]) for p in patches if key in p]
-        if len(specified[key]) == 1 and len(values) == len(patches) and len(set(values)) == 1:
-            values = values[:1]
-        if values != specified[key]:
-            reject('请逐项保留明确的原值和顺序。内缩 0–10、最小面积 4–10000，均为整数像素，其他参数省略。')
-    if re.search(r'\d', parts[0]) or patches and not (COMPARE.search(text) or args.get('based_on')):
-        reject('请明确要试算的数值和顺序，如“比较 SAM 内缩 0、1、2 像素”。')
+    if not _matches_values(specified, patches):
+        reject('请逐项保留明确的原值和顺序。内缩 0–10、最小面积 4–10000，均为整数像素，其他参数省略。')
     if args.get('repeat') and not (numbers and re.search('一起|沿用|同样|继续|刚才|也比|再比', text)):
         reject('请明确是否将刚才的 SAM 参数变化用于这些图。')
     if patches and not patches[0] and not re.search('原|当前|之前|现在|基准|不改|不变|对照', text):
         reject('请明确是否将原配置列为 A，或仅按指定数值比较。')
+
+
+def _matches_values(tokens, patches):
+    # At most four plans with two parameters each. Users may list each plan
+    # separately or give both series, and may name a shared value only once.
+    def series(field):
+        values = tuple(str(p[field]) for p in patches if field in p)
+        yield values
+        if len(values) == len(patches) > 1 and len(set(values)) == 1:
+            yield values[:1]
+
+    def matches(left, right, rest):
+        if len(left) + len(right) != len(rest):
+            return False
+        if not rest:
+            return True
+        return bool(left and left[0] == rest[0] and matches(left[1:], right, rest[1:])
+                    or right and right[0] == rest[0] and matches(left, right[1:], rest[1:]))
+
+    return any(matches(r, m, tokens) for r in series('radius') for m in series('minimum'))

@@ -116,7 +116,7 @@ test('a single ready target is reachable when the user started from a sample',as
     await ui.flush();
     if(ui.nodes.some(n=>n.type==='button' && n.props['aria-pressed']===false &&
         String(n.props.children).includes('最近结果'))){
-      ui.button('最近结果 · 1').props.onClick();await ui.flush();
+      ui.button('最近结果 · 1 张').props.onClick();await ui.flush();
     }
     assert.equal(ui.button('核对已就绪图片').props.disabled,false);
   }finally{ui.close();}
@@ -189,6 +189,43 @@ function harness(api, initial='L1', onJob=()=>{}) {
 }
 const active = {job_ref:'batch',status:'running',method:'superpixels',processed_count:1,total:2,ready_count:1,failed_count:0,
   items:[{cube_id:'one',display_name:'1',status:'ready'},{cube_id:'two',display_name:'2',status:'processing'}]};
+
+const singleBand={name:'单波段阈值',steps:[{id:'spectral_index_threshold'},{id:'connected_components'},
+  {id:'spatial_check',params:{}}]};
+
+test('six failed spectral images have distinct counts and a batch retry, including old receipts',async()=>{
+  const items=Array.from({length:6},(_,i)=>({cube_id:String(i),display_name:'R_'+i,status:'failed',
+    error:{code:'AUTO_CACHE_MISSING',detail:'请在生成设置中选择“重新分割本图”'}}));
+  const job={...active,method:'sam',scheme:singleBand,status:'completed',total:6,processed_count:6,
+    ready_count:0,failed_count:6,items};
+  const ui=harness({read:async()=>job},'L2');
+  try{
+    ui.records(items.map(row=>({id:row.cube_id,display_name:row.display_name})));
+    await ui.flush();
+    ui.button('最近结果 · 6 张 · 6 张需注意').props.onClick();
+    await ui.flush();
+    assert.match(ui.text,/全部失败/);
+    assert.doesNotMatch(ui.text,/准备完成|重新分割本图/);
+    assert.match(ui.text,/重试沿用本批参数/);
+    assert.equal(ui.button('重试未就绪项（6）').props.disabled,false);
+  }finally{ui.close();}
+});
+
+test('empty spectral results explain oversized contours using the frozen cap',async()=>{
+  const scheme=structuredClone(singleBand);
+  scheme.steps[2].params.max_mask_fraction=.91;
+  const job={...active,method:'sam',scheme,status:'completed',total:1,ready_count:0,empty_count:1,
+    items:[{cube_id:'one',display_name:'1',status:'no_candidates',statistics:{large:1,subject_missing:true}}]};
+  const ui=harness({read:async()=>job},'L2');
+  try{
+    await ui.flush();
+    ui.button('最近结果 · 1 张 · 1 张需注意').props.onClick();
+    await ui.flush();
+    assert.match(ui.text,/超过整图面积的 91%/);
+    assert.match(ui.text,/已过滤面积过大的轮廓 1 个/);
+    assert.doesNotMatch(ui.text,/未能确定唯一主体/);
+  }finally{ui.close();}
+});
 
 test('folder suggestions bind only the selected directories and never include a protected image',()=>{
   const folder={root:'data',project_id:'p',cube_ids:['one','two'],rules:[

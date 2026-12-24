@@ -11,7 +11,7 @@ from .llm import validate_tool_response
 from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
 from .execution import RequestCancelled, confirmation_for, display_only, plan_summary
-from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, Effect, validated_arguments
+from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, SCOPES, Effect, validated_arguments
 from . import preprocess_intent as image_trial, foreground_intent as foreground
 from .local_admin import require_agent_access
 from .tool_catalog import ToolOffer, missing_kit, tool_kits
@@ -23,12 +23,16 @@ from .workflow_messages import RequestMessages, instructions, readable, request_
 
 
 def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, offer, facts,
-              context, planning, correction, inquiry=None):
+              context, planning, correction, inquiry=None, prior_query=None):
     from . import sam_intent
     request = RequestMessages(offer, read_only=offer.observation or bool(context and context.image_read_only))
     if context and not offer.observation:
         context.project_sources(offer.kits)
     instructions(request, version, state, has_paths=bool(context and context.paths))
+    if prior_query and observations.READS & request.names:
+        request.fact('query.prior', {'previous_query': prior_query})
+        request.add('query.follow', '仅在追问上次查询时沿用 previous_query。任务追问用 tasks.observe 的 prior，'
+                    '列表第几项传 ordinal。标注目录翻页用 follow_up=true。过期、指代有歧义时先澄清。')
     if observations.READS & request.names and not offer.observation:
         request.add('queries', '按用户目标组合必要的只读查询。依赖前一步时收到结果后再选工具。同批不夹带写入。'
                     '用户说标注已完成时核对工作台保存状态和已有草稿。仅声明完成时只建议下一步。'
@@ -57,7 +61,9 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
         from .annotation_planner import instructions as planning_instructions
         planning_instructions(request, planning, state, facts)
     if not offer.observation:
-        request.extend(machine._history_messages(version, exclude_turn_id=turn_id), 'history')
+        from .experiment_authorization import history_for_model
+        history = machine._history_messages(version, exclude_turn_id=turn_id)
+        request.extend(history_for_model(history), 'history')
     if inquiry and inquiry.tool:
         # Task filters and ordinals have already been bound locally. Keep raw
         # filenames, member questions and previous choices off the wire.
@@ -65,7 +71,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
             '同时核对训练草稿。' if '草稿' in content else '') + ('同时核对会话待办。' if '待办' in content else '')
     else:
         request_hints(request, state, content, facts)
-    if planning:
+    if planning or observations.READS & request.names:
         from .conversation import reference_message
         content = reference_message(content)
     request.extend([{'role': 'user', 'content': content}], 'input')
@@ -406,6 +412,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         include_document = 'experiments.draft_get' in available_names
         task_read = bool(inquiry and inquiry.topic not in ('session','references','rounds'))
         facts = machine_facts(machine, include_document=include_document, query=task_read)
+        if not observing and not continuation:
+            # Capture once, before any discovery or query round changes the journal tip.
+            reads.previous = observations.recent(machine)
         if not trial_only and not continuation and not edit_action and not getattr(machine.tools,'recovery_root',None):
             from .request_recovery import checkpoint
             checkpoint(machine,'planning')
@@ -505,7 +514,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     row = store.new_round(session_id,content,batch,'running',turn_id=turn_id)
                     turn_id = row['turn_id']
                     yield from reads.run(row,batch,bindings,inquiry,execute,facts)
-                if reads.issues:
+                if reads.issues or not reads.answers and not inquiry:
                     yield from finish_query(*reads.final())
                     return
                 if reads.answers:
@@ -712,7 +721,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 request = _messages(machine, version, state, content, turn_id,
                                     reasoning_by_round=reasoning_by_round, offer=offer, facts=facts,
                                     context=single.context if single and not trial_only else None, planning=planning,
-                                    correction=correction, inquiry=inquiry)
+                                    correction=correction, inquiry=inquiry, prior_query=reads.prior_summary())
                 if image_trial.TOOL in offer.names:
                     image_trial.narrow(offered_tools, machine.tools)
                 reasons = {'observation'} if observing else set(single.context.reasons) if single else set()
@@ -759,6 +768,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.selected(reply, offered_tools)
                 correction = None
                 selected = {c.name for c in reply.tool_calls}
+                if getattr(machine.tools, 'work', False) and any(SCOPES.get(name) == 'global' for name in selected):
+                    raise DataError('SESSION_SCOPE_MISMATCH', '工作会话不提供全局工具，整组未执行。')
                 if (selected == {'datasets.describe'} and selected <= offer.names
                         and not write_attempted and not continuation and not observing
                         and len(reply.tool_calls) > MAX_TOOL_CALLS):
@@ -812,7 +823,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     # Provider reasoning can contain discarded actions and private selectors.
                     # Only the validated call/receipt pairs are returned to the planner.
                     yield from reads.run(row,batch,bindings,inquiry,execute,facts)
-                    if reads.stalls >= 2 or len(reply.tool_calls)>limit:
+                    if reads.target_changed or reads.stalls >= 2 or len(reply.tool_calls)>limit:
                         yield from conclude(note='还有部分请求未完成。' if reads.split or len(reply.tool_calls)>limit else '')
                         return
                     correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
@@ -844,6 +855,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             or requested_read and selected != {requested_read}
                             or content != machine.tools.annotation_original):
                         observations.deny('mixed')
+                    if observations.PRIVATE_HANDLE.search(content):
+                        observations.deny('arguments')
                     observing = trial_only = True
                     requested_read = reply.tool_calls[0].name
                     trial_topic = 'foreground' if requested_read == foreground.TOOL else 'preprocess' if requested_read in image_trial.READS else 'sam' if requested_read == sam_intent.TOOL else 'bands'
@@ -867,7 +880,12 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
                 if single and any(preview_call(c) for c in reply.tool_calls):
                     single.context.image_read_only = True
-                model_note = (reply.content or '').strip()
+                # Draft edits are applied directly. A text-only invitation cannot
+                # authorize a second attempt, or point to a non-existent review.
+                reserved = edits.reserved_commands(reply.content)
+                if reserved and not reply.tool_calls:
+                    raise edits.EditDenied(edits.NO_PROPOSAL)
+                model_note = '' if reserved else (reply.content or '').strip()
                 if not reply.tool_calls:
                     if not consulting and not (single and single.context.image_read_only):
                         commit_context()
@@ -911,6 +929,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         if call.name == sam_intent.TOOL:
                             sam_intent.precheck(content, call, machine.tools)
                         arguments = validated_arguments(machine.tools, call.name, call.arguments_json)
+                        if edits.reserved_commands(arguments.get('advice')):
+                            # Model advice can also reach a later presentation card.
+                            # It cannot issue local controls, even alongside a valid call.
+                            arguments.pop('advice')
                         if trial_correction is not None and {k: v for k, v in arguments.items() if k != 'mode'} != trial_correction:
                             raise DataError('OPERATION_NOT_AUTHORIZED', '纠错仅可补齐 mode，请保留原始参数。')
                         if call.name == sam_intent.TOOL:
@@ -920,10 +942,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         elif call.name == image_trial.TOOL:
                             image_trial.validate(content,arguments,machine.tools)
                         elif trial_only and call.name == image_trial.CATALOG:
-                            expected = image_trial.adapter(content,machine.tools)
-                            if expected and arguments.get('adapter') and expected != arguments['adapter']:
-                                raise DataError('TOOL_ARGS_INVALID','请明确要查单图、实验训练还是独立表格算子。')
-                            arguments['adapter'] = expected or arguments.get('adapter') or 'preprocess.image_run'
+                            arguments.setdefault('adapter', 'preprocess.image_run')
                             if arguments['adapter'] not in ('experiments.pipeline','csv.preprocess','preprocess.image_run'):
                                 raise DataError('TOOL_ARGS_INVALID','当前仅查询真实可试算的预处理适配器。')
                         elif trial_only:
@@ -1014,7 +1033,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                        detail='整组未执行。已展开所需工具，请根据新定义重新选择。')
                     yield machine._step_event(store.add_step(row, name, arguments, "rejected", summary, elapsed))
                 if reload_target:
-                    correction = '上一组未执行。请只用本次展示的工具继续原任务，重新核对参数和授权。'
+                    correction = (f'TOOL_KIT_NOT_ENABLED kit={reload_target[0]}。业务操作未执行。'
+                                  '请只用本次展示的工具继续原任务，重新核对参数和授权。')
                     calls = None
                     continue
                 if trial_only and rejected:

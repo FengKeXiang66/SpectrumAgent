@@ -434,8 +434,14 @@ class AutomaticAnnotation:
                                and not indexed and not schemes.uses_index(previous.get('scheme'))))
             same_filters = ready and all(previous['request'].get(k) == job['request'][k]
                                          for k in ('edge_trim_radius', 'min_pixels'))
-            same_search = ready and all(previous['request'].get(k) == job['request'][k]
-                                        for k in ('view', 'points_per_side'))
+            if indexed:
+                # A spectral search is defined by the source, scheme and bound bands.
+                # A retry of an empty result generates new masks, even when the
+                # directory assignment was renewed and the SAM settings are identical.
+                same_search = ready and not retry_empty and previous.get('search_key') == fingerprint
+            else:
+                same_search = ready and all(previous['request'].get(k) == job['request'][k]
+                                            for k in ('view', 'points_per_side'))
             if (same_search and not compatible and not request.resegment and not switching
                     and (changed_config or (not enqueue and not retry_empty and
                          (not cache_ref or previous.get('search_key') == fingerprint)))):
@@ -494,6 +500,10 @@ class AutomaticAnnotation:
                 from .review import latest
                 if latest(db, cube) != previous:
                     raise conflict()
+                if indexed and ready and retry_empty:
+                    from .references import quick_state
+                    if quick_state(self, db, cube) != 'retry':
+                        raise DataError('AUTO_RISK', '上轮结果或核查进度已变化，请重新核对本图。')
                 if rescan:
                     require_rescan(self, db, cube, rescan, (folder_check or {}).get('batch_id'), target)
                 if admission:
@@ -721,6 +731,7 @@ class AutomaticAnnotation:
             expanded = bool(refresh and not switching and (
                 refresh.get('expanding') or job.get('statistics', {}).get('expanded')))
             candidates, stats = apply_masks(masks, blank, request, check, previous, refs,
+                max_mask_fraction=schemes.mask_limit(plan),
                 background_view=background_view, single_object=single_object, subject=subject, target=target, expanded=expanded)
             if purify:
                 samples = purify['source'] == 'samples'

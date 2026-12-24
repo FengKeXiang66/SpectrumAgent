@@ -26,9 +26,9 @@ class SingleLoop:
         if self.context.image_read_only and (name not in IMAGE_READS or arguments.get('mode') == 'discard'):
             raise DataError('TOOL_ARGS_INVALID', '本轮只允许查询草稿或预检工作台训练方案。')
         if name == 'preprocess.operators' and not arguments.get('adapter'):
-            from .preprocess_intent import adapter
-            arguments['adapter'] = adapter(content) or (
-                'experiments.pipeline' if 'experiment' in offer.allowed else 'preprocess.image_run')
+            # The active tool kit determines the documented default. No verb or noun routing.
+            arguments['adapter'] = ('experiments.pipeline' if 'experiment' in offer.kits
+                                    else 'preprocess.image_run')
         if experiment_tool(name):
             validate_arguments(self.context, name, arguments, content)
             if name in {'experiments.inference_update', 'experiments.inference_inspect'}:

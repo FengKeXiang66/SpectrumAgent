@@ -11,7 +11,7 @@ export type IndexParams = {
   operator: Operator; unit: 'index' | 'nm'; bands: number[]; threshold: number | null;
   polarity: 'dark' | 'bright'; min_area: number; components: 'all' | 'largest'; fill: boolean;
   tolerance_nm?: number; sigma?: number; opening?: number; closing?: number; floor_fraction?: number;
-  exclude_border?: boolean; [key: string]: unknown;
+  exclude_border?: boolean; max_mask_fraction?: number; [key: string]: unknown;
 };
 export type Calibration = {
   basis: string; assumptions: string; examples: string[];

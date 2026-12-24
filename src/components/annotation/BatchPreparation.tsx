@@ -432,7 +432,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
   const tabs = !following && !running && hasReceipt && level!=='L0' && <div className="ap-switch" role="group" aria-label="切换批量任务视图">
     <button type="button" aria-pressed={!resultsVisible} onClick={()=>setShowResults(false)}>标注设置</button>
     <button type="button" aria-pressed={resultsVisible} disabled={working || editingScheme} onClick={()=>setShowResults(true)}>
-      最近结果 · {job?.total??0}{!!resultAlerts && <span className="ap-alert-count">{resultAlerts} 项原始提示</span>}
+      最近结果 · {job?.total??0} 张{!!resultAlerts && <span className="ap-alert-count"> · {resultAlerts} 张需注意</span>}
     </button>
   </div>;
   function results(){
@@ -458,7 +458,7 @@ export default function BatchPreparation({ id, imageLabel, targetBrush, drawTarg
       locked={locked} close={()=>{setReferencesOpen(false);refresh();onReferencesChanged?.();}}/>}
     {compact && !running && !following && level!=='L0'
       ? <details className="ap-compact" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}>
-          <summary>{auto?'批量标注设置与结果':'批量准备与评估'}{!expanded && !!resultAlerts && <span className="ap-alert-count">{resultAlerts} 项原始提示</span>}</summary>
+          <summary>{auto?'批量标注设置与结果':'批量准备与评估'}{!expanded && !!resultAlerts && <span className="ap-alert-count"> · {resultAlerts} 张需注意</span>}</summary>
           {tabs}
           {expanded && !resultsVisible && settings}
           {resultsVisible && results()}

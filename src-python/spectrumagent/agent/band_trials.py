@@ -24,6 +24,30 @@ BOUNDARY = 'L0 仅比较形态。判断准确率还需独立开发标注。'
 DEFAULTS = dict(min_area=1, fill=False, polarity='bright', threshold=None)
 
 
+def _pending_inference(machine):
+    """An editable inference draft owns replies that fill in its ENVI parameters."""
+    tools = getattr(machine, 'tools', None)
+    dialogue = getattr(tools, 'experiment_dialogue', None)
+    session = getattr(tools, 'session_id', None)
+    if dialogue is None or not session:
+        return False
+    try:
+        row = dialogue.inference.read(session)
+    except Exception:
+        return False
+    return bool(row and row['active'] and not row['run_id'])
+
+
+def _band_context(tools):
+    canvas = (getattr(tools, 'annotation_workspace', None) or {}).get('band_canvas') or {}
+    if canvas.get('strokes'):
+        return True
+    try:
+        return bool(getattr(tools, 'service', None) and latest(tools))
+    except Exception:
+        return False
+
+
 def restricted(text, machine=None):
     """Remove write permissions, without selecting a tool or deriving a plan."""
     if not text:
@@ -33,7 +57,11 @@ def restricted(text, machine=None):
         return True
     if re.search(r'试算|比较|对比', text) and re.search(r'阈值|Otsu|方案\s*[ABC](?![a-z0-9])|\d\s*(?:nm|[μµu]m|纳米|微米)', text, re.I):
         return True
-    if re.search(r'训练|取谱|寻优|预处理|推理|划分|SG\b|特征|选带|复用波段|波段复用|PCA\b', text, re.I):
+    if re.search(r'训练|取谱|寻优|预处理|推理|划分|映射窗口|最近通道容差|通道容差|质量筛选|最低均值|最低标准差|零值比例|饱和上限|SG\b|特征|选带|复用波段|波段复用|PCA\b', text, re.I):
+        return False
+    if machine and _pending_inference(machine) and not _band_context(machine.tools):
+        # Mapping window, tolerance, quality and foreground thresholds in an
+        # inference draft are not band-canvas trial parameters.
         return False
     explicit_band_trial = bool(re.search(
         r'试算|阈值|Otsu|笔画|画布|波段标注|标注波段|小颗粒|填孔|极性|最小面积|前景|背景|分割|方案\s*[ABC](?![a-z0-9])|#\s*\d{1,5}(?![a-z0-9])',

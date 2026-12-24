@@ -515,11 +515,14 @@ class CsvSplit(ToolInput):
     test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1)] | None = None
     seed: Annotated[int, Field(ge=0, le=2**32-1)] = 42
     test_table_id: Annotated[str, Field(pattern=r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')] | None = None
+    test_tail_per_class: Annotated[int, Field(ge=1, le=100000)] | None = Field(
+        default=None, description='每个类别按原表行顺序取末尾 N 行作测试，其余训练；仅无分组字段的分类项目表可用。')
 
     @model_validator(mode='after')
     def one_method(self):
-        if sum(value is not None for value in (self.test_numbers, self.test_fraction, self.test_table_id)) != 1:
-            raise ValueError('请选择且仅选择测试分组、测试比例或第二张项目 CSV。')
+        if sum(value is not None for value in
+               (self.test_numbers, self.test_fraction, self.test_table_id, self.test_tail_per_class)) != 1:
+            raise ValueError('请选择且仅选择测试分组、测试比例、第二张项目 CSV 或每类末尾行数之一。')
         return self
 
 
@@ -759,7 +762,9 @@ def register_experiments(registry, dialogue):
                       '单独保存整图划分用 test_numbers，其余训练。先看效果用 workspace_split_preview，不用此工具应用旧预览。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
     registry.register('experiments.csv_split', CsvSplit,
-                      '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',
+                      '仅对当前项目 CSV 草稿划分测试集。只支持指定原分组编号、0 到 1 之间的比例、另一张已知项目表 ID，'
+                      '或每类末尾 N 行（test_tail_per_class，仅无分组字段的分类表）；表无分组编号时可用比例、第二张表或每类末尾行数。'
+                      '其他规则不支持，须说明可用方式。不会训练。',
                       lambda args: csv_split(dialogue, args))
     registry.register('experiments.archive_split', ArchiveSplit,
                       '从用户指定的单个 NPZ 或 MAT 切分训练测试快照并生成审阅草稿。单位和测试比例必须明确，不启动训练。',

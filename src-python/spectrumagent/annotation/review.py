@@ -195,6 +195,7 @@ def reconcile(db, cube, job, document, shape):
         previous = job['candidates']
         candidates, stats = contours.filter_masks(raw['items'], rasterize(document, shape) == -1,
             request, lambda: None, previous, job.setdefault('mask_refs', {}),
+            max_mask_fraction=schemes.mask_limit(job.get('scheme')),
             background_indices=job.get('statistics', {}).get('background_indices', ()),
             expanded=job.get('statistics', {}).get('expanded', False),
             subject=job.get('statistics', {}).get('subject'), target=schemes.target_mask(job.get('scheme'), shape))

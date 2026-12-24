@@ -35,7 +35,8 @@ HISTORY_CHAR_BUDGET = 48000
 
 
 def reference_message(text):
-    # Only the deterministic resolver needs the exact sample handles.
+    # Only the deterministic resolver needs the exact sample and control handles.
+    text = re.sub(r'#[a-z0-9-]{8,}', '指定本地记录', text, flags=re.I)
     text = re.sub(r'(?<![a-z0-9])B[a-f0-9]{10}(?![a-z0-9])', '指定参考轮次', text, flags=re.I)
     return re.sub(r'(?<![a-z0-9])R[a-f0-9]{10}(?:[、,，\s]+R[a-f0-9]{10})*(?![a-z0-9])',
                   '所选参考区域', text, flags=re.I)

@@ -18,7 +18,7 @@ from .admission import Submission
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .conversation import PATHS, merge
-from .inference import InferenceConfig, InferenceService, region_pixel_inference_note
+from .inference import InferenceConfig, InferenceService, region_pixel_inference_note, supports_envi_staining
 from .inference_presentation import change_list, display_groups
 from .exclusions import read_exclusions
 from .service import read_json
@@ -459,7 +459,8 @@ class InferenceDialogue:
     def _presentation(self, owner, row, config, model, preset, question, previous_document):
         document = provided(row['document'])
         shown = self._shown_config(config, document) if config else document
-        waiting = config is not None and config.input.kind=='envi' and not document['input'].get('foreground') and not preset
+        waiting = (config is not None and config.input.kind=='envi' and not document['input'].get('foreground')
+                   and not preset and bool(model) and supports_envi_staining(model))
         groups = display_groups(shown,model,waiting)
         previous = previous_document
         if previous is None and row['previous_document_json']:
@@ -814,7 +815,9 @@ class InferenceDialogue:
             self._invalidate(owner, row)
             return view
         try:
-            if config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed:
+            meta = self.base.service.archive.model_metadata(config.model_id)
+            if (config.input.kind=='envi' and not row['document']['input'].get('foreground') and not seed
+                    and supports_envi_staining(meta)):
                 probe = self.probe(owner, revision=row['revision'], expected=row, check=check)
                 view['presentation']['probe_id'] = probe['probe_id']
                 view.update(probe=True, question=self.probe_text(probe),

@@ -12,13 +12,15 @@ type Props = {
   onOpen(id:string):void; onFollow?():void; onCancel():void; onRetry?():void;
 };
 
-function details(row:PreparationItem) {
+function details(row:PreparationItem, indexed:boolean) {
   const stats=row.statistics;
   return [
-    row.error?.detail,
+    indexed && row.error?.code==='AUTO_CACHE_MISSING'
+      ? '上次无法核实原始轮廓，核查与草稿已保留。可先重试本批次。' : row.error?.detail,
     row.candidate_count===0 && row.covered_count ? '已有标注覆盖' :
       row.candidate_count!=null ? row.candidate_count+' 个候选' : '',
-    stats?.subject_missing && '未能确定唯一主体',
+    stats?.large && '已过滤面积过大的轮廓 '+stats.large+' 个',
+    stats?.subject_missing && !stats.large && '未能确定唯一主体',
     stats?.outside_brush && '已跳过未覆盖笔画的候选 '+stats.outside_brush+' 个',
     stats?.purification && '提纯前后 '+stats.purification.before+' → '+stats.purification.after+' px',
     stats?.purification?.skipped.length && '保留 SAM 轮廓 · '+stats.purification.skipped.join('、'),
@@ -52,11 +54,16 @@ export default function PreparationResults({job,running,working,following,curren
   const source=purifying?'按文件夹赋类':assignmentNames[(job.scheme?.class_source??job.mode??(job.inner_dark?'folder':'')) as SchemeSource];
   const step=job.detail;
   const sam=job.method==='sam' && !job.inner_dark && (!job.scheme || job.scheme.steps[0].id==='sam_grid');
+  const indexed=job.scheme?.steps[0]?.id==='spectral_index_threshold';
+  const large=indexed && rows.some(row=>row.status==='no_candidates' && row.statistics?.large);
+  const limit=Number(job.scheme?.steps[2]?.params.max_mask_fraction??.85);
+  const title=job.status==='completed' && job.failed_count
+    ? (job.failed_count===count?'全部失败':'部分失败') : statuses[job.status];
   const reason=job.items.some(r=>r.error?.code==='CACHE_MEMORY_BUDGET')?'部分图片超出内存预算，释放内存后可重试。':
     job.items.some(r=>r.error?.code==='REFERENCE_INVALID')?'参考来源或目标状态有变，请重新核对范围。':'';
   return <section className="ap-results" aria-label="批次结果">
     <div role="status">
-      <div className="ap-result-title"><strong>{statuses[job.status]}</strong><span>已处理 {processed} / {count} 张</span></div>
+      <div className="ap-result-title"><strong>{title}</strong><span>已处理 {processed} / {count} 张</span></div>
       <small>{name}{source && ' · '+source}</small>
       {running && <progress aria-label="批量准备进度" max={Math.max(1,count)} value={processed}/>}
       {running && current && (!following || current.cube_id===previewCube) && <p>
@@ -73,7 +80,8 @@ export default function PreparationResults({job,running,working,following,curren
     {job.error && <p className="annotation-error" role="alert">{job.error.detail}</p>}
     {job.status==='canceling' && <p>已完成的结果会保留。</p>}
     {!running && reason && <p className="annotation-warning">{reason}</p>}
-    {!running && !!job.empty_count && <small>未检出的图片可调整方案后重试，或在工作台手动选区。</small>}
+    {!running && large && <p className="annotation-warning">部分轮廓超过整图面积的 {Number((limit*100).toFixed(6))}%，已过滤。请先检查目标明暗和阈值，确认目标确实较大后可提高轮廓面积上限。</p>}
+    {!running && !!job.empty_count && !indexed && <small>未检出的图片可调整方案后重新开始，或在工作台手动选区。</small>}
     {!running && !!untrimmed.length && <p className="annotation-warning">{untrimmed.length} 张有候选保留原轮廓，保存前请查看逐图原因。</p>}
     {!running && !!warnings.length && <p className="ap-glare">{warnings.length} 张有局部强光，建议优先检查边界。</p>}
     {!running && job.method==='sam' && !!ready.length && <small>核对后可在标注总览批量保存，也可打开图片逐张保存。</small>}
@@ -86,7 +94,9 @@ export default function PreparationResults({job,running,working,following,curren
         ? <button disabled={disabled} onClick={onRetry}>重试未就绪项（{pending.length}）</button>
         : <small>重试前请切回原处理范围。</small>)}
     </div>
-    {job.mode && !running && !!pending.length && <small>重试会沿用本轮目录和取样设置。</small>}
+    {!running && !!pending.length && (indexed
+      ? <small>重试沿用本批参数。如需修改波段或阈值，请在标注设置中重新开始自动标注。</small>
+      : job.mode && <small>重试会沿用本轮目录和取样设置。</small>)}
     {children}
     {running && !following && !!rows.length && <button type="button" className="aw-link"
       aria-expanded={showProgress} onClick={()=>setShowProgress(value=>!value)}>
@@ -104,7 +114,7 @@ export default function PreparationResults({job,running,working,following,curren
         {visible.map(r=>{
           const here=r.cube_id===currentId;
           const canOpen=recordIds.has(r.cube_id) && ['ready','no_candidates'].includes(r.status);
-          const detail=details(r);
+          const detail=details(r,indexed);
           return <li key={r.cube_id}>
             <div><strong>{r.display_name}</strong>
               <small>{rowStatus[r.status]}{glare(r) && <b> · 强光</b>}{detail && ' · '+detail}</small>

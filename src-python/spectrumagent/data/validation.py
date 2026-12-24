@@ -62,6 +62,8 @@ _MESSAGES = {
     'polyorder 必须严格小于 window': ('polynomial_window', 'polyorder < window', '请使 polyorder 严格小于 window'),
     'interp 窗口不得超过输入 bands': ('input_bands', 'window <= input bands', 'interp 窗口不得超过该步骤输入的有效波段数；请缩小 window'),
     '边缘亮度上下界或探测波长不合法': ('foreground_bounds', 'ordered bounds and unique bands', '边缘亮度下限须小于上限，探测波长不得重复'),
+    '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层': (
+        'nested_input', 'input object', '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层'),
 }
 _SEGMENTS = frozenset('''
     pipeline steps params op version window polyorder mode order zero_std method code name description note

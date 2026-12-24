@@ -26,7 +26,40 @@ FOLLOW = ('已核实项无需重查。按原目标补充必要查询，纠正缺
           '仅当原请求明确要求建稿或修改时，按回执单独提出对应操作。没有现成草稿不妨碍新建。查询不授权执行。')
 
 
-def bind(machine, name, args, content, primary, facts, names):
+def _task_query(machine, args, previous):
+    """Resolve model filters against the displayed receipt, never a freshly sorted ordinal."""
+    domain = args.get('domain', 'any')
+    domain = '' if domain == 'any' else domain
+    basis = args.get('basis', 'active')
+    if args.get('ordinal') is not None:
+        basis = 'ordinal'
+    elif args.get('revision') is not None:
+        basis = 'revision'
+    elif basis == 'active' and domain:
+        basis = 'adoption' if domain == 'adoption' else 'domain'
+    follow = basis in ('prior', 'ordinal') or basis in ('earlier', 'original', 'retry') and previous
+    prior = previous if follow else {}
+    if follow:
+        if not prior.get('task_window') or prior.get('expired') or prior.get('ambiguous'):
+            obs.deny('target')
+        if basis == 'ordinal':
+            if not prior.get('choices'):
+                obs.deny('target')
+            from .task_query import competing_choice
+            if not domain and competing_choice(machine.tools):
+                obs.deny('target')
+        elif basis == 'prior':
+            if args.get('page', 1) > prior.get('pages', 1):
+                obs.deny('target')
+        elif prior.get('choices') or domain and prior.get('query_domain') != domain:
+            obs.deny('target')
+    return obs.Inquiry('model', 'task', domain, tool=obs.TASKS, previous=prior, basis=basis,
+                       detail=args.get('detail', prior.get('detail', 'progress')),
+                       page=args.get('page', 1), ordinal=args.get('ordinal'), revision=args.get('revision'),
+                       source_hint=args.get('source') or '', letter=args.get('letter') or '')
+
+
+def bind(machine, name, args, content, primary, facts, names, previous=None):
     """Keep pinned selectors even if the provider changes its choice of task reader."""
     if name in CATALOG_READS and not primary:
         return obs.Inquiry('model', 'workspace', tool=name, params=args)
@@ -38,6 +71,8 @@ def bind(machine, name, args, content, primary, facts, names):
     elif primary and name == primary.required_tool and not (
             name == obs.SUMMARY and primary.tool and primary.topic == 'task'):
         q = primary
+        if name == obs.TASKS and args.keys() - {'domain', 'detail'}:
+            obs.deny('target')  # A local or restored selection is already bound.
         if name == obs.TASKS and not (q.previous or q.ordinal or q.revision or q.basis not in ('domain','active')):
             domain = args.get('domain','any')
             if domain not in ('any',q.domain) or args.get('detail','progress') not in ('progress',q.detail):
@@ -52,17 +87,26 @@ def bind(machine, name, args, content, primary, facts, names):
         q = None
     if q is None:
         if name == obs.TASKS:
-            domain = args.get('domain', 'any')
-            q = obs.Inquiry('model','task','' if domain=='any' else domain,
-                            detail=args.get('detail','progress'), tool=name)
+            q = _task_query(machine, args, previous or {})
         elif name == obs.INFERENCE:
             q = obs.Inquiry('model',args['query'])
         else:
             topic = args['topic']
-            if args.get('category') and args['category'] not in content:
+            prior = {}
+            if args.get('follow_up'):
+                if not previous or previous.get('topic') != topic or previous.get('expired'):
+                    obs.deny('target')
+                prior = previous
+                if args.get('page', 1) > prior.get('pages', 1):
+                    obs.deny('target')
+                for key in ('category', 'show', 'grouping'):
+                    if key in prior['arguments']:
+                        args.setdefault(key, prior['arguments'][key])
+            if (args.get('category') and args['category'] not in content
+                    and args['category'] != prior.get('arguments', {}).get('category')):
                 obs.deny('target')
             q = obs.Inquiry('model', topic, params={k:v for k,v in args.items() if k!='topic'},
-                            page=args.get('page',1), tool=name if topic in obs.AUTOMATIC else '')
+                            previous=prior, page=args.get('page',1), tool=name if topic in obs.AUTOMATIC else '')
         if primary and (primary.previous or primary.revision or primary.ordinal or
                         primary.basis in ('original','retry','request','earlier','history')) and (
                 name == obs.TASKS or name == obs.INFERENCE or q.topic in obs.AUTOMATIC):
@@ -109,6 +153,14 @@ class ReadPlan:
         self.primary_done = False
         self.local = False
         self.split = set()
+        self.previous = {}
+        self.target_changed = False
+
+    def prior_summary(self):
+        # This is the only part of the prior local selection sent to the model.
+        return {k: v for k, v in self.previous.items()
+                if k in ('topic', 'query_domain', 'detail', 'page', 'pages', 'choices', 'expired', 'ambiguous')
+                and type(v) in (str, int, bool)}
 
     def prepare(self, calls, offer, facts, primary, content, single):
         batch, bindings = [], {}
@@ -128,12 +180,14 @@ class ReadPlan:
                     from .experiment_arguments import validate_arguments
                     validate_arguments(single.context, name, args, content)
                 names = {t['function']['name'] for t in self.machine.tools.snapshot()}
-                q = bind(self.machine,name,args,content,primary,facts,names)
+                q = bind(self.machine, name, args, content, primary, facts, names, self.previous)
                 call = dict(name=name,arguments=args,id=raw.id)
                 decide_group(self.machine.tools,[call],experiment=True)
                 bindings[raw.id] = q
             except (DataError, ValueError) as error:
                 code = getattr(error, 'code', 'TOOL_ARGS_INVALID')
+                if isinstance(error, DataError) and error.payload.detail == obs.CHANGED:
+                    self.target_changed = True
                 # Never put unvalidated input into model history or executable plans.
                 call = dict(name=name,arguments={},id=raw.id)
                 bindings[raw.id] = code
@@ -204,6 +258,7 @@ class ReadPlan:
                 key = obs.digest([name,args,q.target,q.topic,q.detail,version(machine,q,facts)])
             except (DataError,ValueError,KeyError):
                 failed.add(name)
+                self.target_changed = True
                 self.issues[name] = LABELS[name]+'的来源或范围已变化，请重新核对。'
                 step = machine.store.add_step(row,name,args,'error',{'error':'SESSION_REFERENCE_INVALID'},0,tool_call_id=cid)
                 yield machine._step_event(step)

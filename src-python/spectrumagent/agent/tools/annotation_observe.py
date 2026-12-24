@@ -14,6 +14,7 @@ class AnnotationObserve(ToolInput):
     page: int = Field(default=1, ge=1, le=100000, description='仅明细及目录，从 1 开始')
     show: Literal['all', 'authorized', 'unauthorized', 'missing', 'test', 'excluded', 'eligible'] = 'all'
     grouping: Literal['object', 'batch'] = 'object'
+    follow_up: bool = Field(default=False, description='沿用上一份同主题查询的对象和筛选，仅翻页时必须为 true')
     category: str = Field(default='', max_length=100, pattern=r'^[\w +·（）().-]*$')
 
     @model_validator(mode='after')

@@ -276,7 +276,9 @@ def test_finished_experiment_does_not_capture_new_inference_path(single_app, tmp
     model = Model(enable('inference'), say('可以检查 I1。'))
     events = send(single_app, sid, f'请用归档模型推理 "{path}"', model)
     assert events[-1][0] == 'done' and base._read(sid)['sources'] == previous
-    assert base.inference.read(sid)['sources'] == {'I1': str(path)}
+    # Discovery projects an alias. Only an admitted input operation can persist it.
+    assert 'I1' in system_messages(model.requests[-1][0]) and str(path) not in str(model.requests)
+    assert base.inference.read(sid) is None
 
 
 @pytest.mark.parametrize('command', ['发起寻优', '预处理用默认'])
@@ -640,6 +642,7 @@ def test_workspace_reports_current_facts_without_recipe_catalog(single_app, tmp_
 
 def test_explicit_recipe_query_keeps_builtin_and_history_separate_from_training(single_app):
     sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
     model = Model(enable('preprocess_recipe'), tool('preprocess.recipes', {}),
                   tool('workspace.current', {}), tool('preprocess.runs', {}), say('已核对。'))
     events = send(single_app, sid, '查看当前有哪些高级预处理配方和历史运行记录', model)
@@ -697,7 +700,12 @@ def test_public_operator_tool_does_not_silently_unlock_experiment_in_work_sessio
     events = list(machine.message(content='有哪些工作台算子？'))
     assert any(event == 'step' and data['result_summary'].get('error') == 'TOOL_KIT_NOT_ENABLED'
                for event, data in events), events
-    assert all('preprocess.operators' not in names(tools) for _, tools in model.requests)
+    assert 'preprocess.operators' not in names(model.requests[0][1])
+    assert card(events, 'preprocess.operators') is None
+    for _, tools in model.requests:
+        assert not any(name.startswith('experiments.') for name in names(tools))
+        discovery = next(t['function'] for t in tools if t['function']['name'] == 'tools.enable_kit')
+        assert 'experiment' not in discovery['parameters']['properties']['kit']['enum']
 
 
 @pytest.mark.parametrize('request_tool', [enable('results'), enable('experiment'), tool('experiments.history_list', {}),
@@ -708,7 +716,11 @@ def test_results_kit_does_not_escape_work_session(single_app, monkeypatch, reque
     # Keep the real scoped registry and force its work-session policy for this fixture.
     monkeypatch.setattr(machine.tools, 'work', True)
     events = list(machine.message(content='查看归档里的实物级评价'))
-    assert all(not (names(tools) & KIT_MEMBERS['results']) for _, tools in machine.llm.requests)
+    # tasks.observe also belongs to the local recipe kit and resolves in-session only.
+    for _, tools in machine.llm.requests:
+        assert not (names(tools) & (KIT_MEMBERS['results'] - {'tasks.observe'}))
+        discovery = next(t['function'] for t in tools if t['function']['name'] == 'tools.enable_kit')
+        assert not {'results', 'experiment', 'inference'} & set(discovery['parameters']['properties']['kit']['enum'])
     assert card(events, 'tools.enable_kit') is None
     assert any(event == 'error' and data['code'] == 'SESSION_SCOPE_MISMATCH'
                or event == 'step' and data['result_summary'].get('error') == 'SESSION_SCOPE_MISMATCH'
@@ -1446,6 +1458,7 @@ def test_close_training_draft_preserves_archive_and_inference(single_app, tmp_pa
 
 def test_explicit_controls_on_empty_session_do_not_fabricate_a_target(single_app):
     sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
     dialogue = single_app.state.agent_tools.experiment_dialogue
     for text in ('取消训练方案', '取消寻优', '取消推理'):
         model = Model()

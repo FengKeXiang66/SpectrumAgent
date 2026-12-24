@@ -32,6 +32,8 @@ LABELS = {
 }
 STALE = '原对象、版本或确认依据已变化，请重新核对具体修改。'
 DENIED = '本轮没有可核验的实验编辑授权，请单独说明要修改的对象和内容。'
+NO_PROPOSAL = '本轮没有收到有效的修改操作，无需回复确认。请让助手沿用上文参数提交修改。'
+COMMANDS = {verb + label: name for name, label in LABELS.items() for verb in ('确认', '同意')}
 
 
 def protected(name, args):
@@ -53,8 +55,42 @@ def plain(text):
 
 
 def confirmation(text):
-    return next((name for name, label in LABELS.items()
-                 if plain(text) in ('确认' + label, '同意' + label)), None)
+    return COMMANDS.get(plain(text))
+
+
+def reserved_commands(answer):
+    """Check the model's output for local controls, never parse user intent or extract arguments."""
+    visible = ''.join(c for c in (answer or '') if c.isalnum())
+    names = {name for command, name in COMMANDS.items() if command in visible}
+    # Some providers abbreviate the reply instruction. This output-only check
+    # does not make a bare "确认" a valid user authorization.
+    if not names and '训练草稿' in visible and ('回复确认' in visible or '回复同意' in visible):
+        names.add(UPDATE)
+    return names
+
+
+def history_for_model(messages):
+    """Keep prior parameters, without teaching the model to imitate local controls."""
+    for message in messages:
+        text = message.get('content')
+        if isinstance(text, str) and message['role'] == 'assistant':
+            for label in LABELS.values():
+                suffix = invitation(label)
+                if text.endswith(suffix):
+                    message = dict(message, content=text[:-len(suffix)])
+                    break
+            else:
+                if reserved_commands(text):
+                    # Legacy text-only requests had no local proposal. The
+                    # original user turns remain available for a new proposal.
+                    message = dict(message, content='此前的文字提示不能授权修改，请按用户要求和当前草稿核对。')
+        elif isinstance(text, str) and message['role'] == 'user' and confirmation(text):
+            message = dict(message, content='用户已回应上次本地提案，是否生效以回执为准。')
+        yield message
+
+
+def invitation(label):
+    return f'如同意，请回复“确认{label}”。'
 
 
 def previous(machine, name):
@@ -73,7 +109,7 @@ def previous(machine, name):
             AND json_extract(s.arguments_json,'$.request')=q.request_id
             ORDER BY s.seq DESC LIMIT 1""",
             (REVIEW, machine.session_id, machine.session_id, tools.request_id, tools.service.boot_id)).fetchone()
-    require(row, '没有上一轮可确认的实验修改。请重新说明要修改的内容。')
+    require(row, '没有待确认的修改。请查看当前草稿，修改参数无需另行回复确认。')
     data = json.loads(row[0])
     require(data['name'] == name and data['expires'] > time() and data['request'] == row[3]
             and row[1] == json.loads(row[2]).get('question') and data['shown'] == digest(row[1]))
@@ -266,7 +302,7 @@ class Edit:
         state = dict(context.initial_training)
         self.revision = state['record'].get('revision', 0)
         self.baseline = digest(state)
-        self.selection = self.resume = None
+        self.selection = self.resume = self.csv_grid = None
         request = step_plan.current_request(self.owner)
         require(request and request.control is getattr(self.tools, 'control', None), DENIED)
         self.plan = request.record
@@ -291,6 +327,18 @@ class Edit:
             from .workflow_rules import training_editable
             require(not state['record'].get('document') or training_editable(state['record']) or args.get('reset'),
                     '当前训练方案已停用，请先恢复原方案。')
+            require(args.get('reset') or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset'},
+                    '未收到具体变更，草稿保持原样。')
+            document = state['record'].get('document') or {}
+            if (document.get('csv_selection') and not args.get('reset')
+                    and (args.get('axis') or {}).get('kind') == 'grid'
+                    and args.keys() & {'preprocessing', 'preprocessing_edit', 'preprocessing_edits'}):
+                from spectrumagent.experiments.csv_training import preview_grid_pipeline
+                try:
+                    target, rule = preview_grid_pipeline(document, args)
+                    self.csv_grid = target, rule, len(document['csv_selection'].get('axis_operations', []))
+                except DataError as exc:
+                    raise EditDenied(exc.payload.detail + ' 未修改草稿。') from exc
         elif self.name == STUDY and args.get('edit'):
             require(state['study'], '当前没有可续改的寻优方案，请先核对原方案。')
         self.handoff = None
@@ -349,6 +397,12 @@ class Edit:
 
     def verify_update(self, db, document):
         self.verify(db)
+        if self.csv_grid is not None:
+            target, rule, previous_count = self.csv_grid
+            operations = document['csv_selection'].get('axis_operations', [])
+            require(document.get('wavelengths_nm') == target and len(operations) > previous_count
+                    and operations[-1] == rule,
+                    '网格未能应用，本轮预处理也未写入。请核对项目表和波长范围。')
         if self.expected_document is not None:
             def parameters(doc):
                 return {k: v for k, v in doc.items() if k not in ('workspace_audit', 'resume_pending_revision')}

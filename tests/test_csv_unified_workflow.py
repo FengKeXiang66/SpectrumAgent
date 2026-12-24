@@ -111,6 +111,29 @@ def test_project_csv_split_modes(csv_env,tmp_path,method):
         assert covered(base._read(owner),'test')[:2] == (test,y_test)
 
 
+def test_project_csv_tail_per_class_split(csv_env, tmp_path):
+    app, worker, caller = csv_env
+    base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
+    table = publish(csv_env, tmp_path, group=None, unit='um')
+    prepare_from_csv(base, worker.paths, owner, table)
+    with pytest.raises(DataError, match='每类至少保留'):
+        split_csv(base, worker.paths, owner, test_tail_per_class=24)
+    report = split_csv(base, worker.paths, owner, test_tail_per_class=2)
+    assert (report['training_count'], report['test_count']) == (44, 4)
+    record = base._read(owner)
+    _, y_train, _ = covered(record, 'train')
+    _, y_test, _ = covered(record, 'test')
+    assert len(y_train) == 44 and list(y_test) == [1, 2, 1, 2]
+    assert set(y_train) == set(y_test) == {1, 2}
+    detail = base.draft_presentation(owner, base.view(owner))['draft_split_detail']
+    assert detail['strategy'] == '按各类别原表末尾留出 2 行（非随机）' and 'seed' not in detail
+    assert '末尾' in record['document']['notes'] and '实物独立性未知' in record['document']['notes']
+    grouped = publish(csv_env, tmp_path, group='batch', unit='um')
+    prepare_from_csv(base, worker.paths, owner, grouped)
+    with pytest.raises(DataError, match='无分组字段'):
+        split_csv(base, worker.paths, owner, test_tail_per_class=2)
+
+
 @pytest.mark.parametrize(('split_first','mode','interpolator'), [
     (False,'numbers','linear'), (True,'ratio','linear'), (False,'table','spline'),
 ])

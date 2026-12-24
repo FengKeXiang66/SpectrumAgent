@@ -14414,6 +14414,12 @@
                 "title": "Grouping",
                 "type": "string"
               },
+              "follow_up": {
+                "default": false,
+                "description": "沿用上一份同主题查询的对象和筛选，仅翻页时必须为 true",
+                "title": "Follow Up",
+                "type": "boolean"
+              },
               "category": {
                 "default": "",
                 "maxLength": 100,
@@ -14459,6 +14465,96 @@
                 ],
                 "title": "Detail",
                 "type": "string"
+              },
+              "basis": {
+                "default": "active",
+                "description": "在运行 active，本次草稿 current，最近一次 latest，任务列表 history，断线或上条提交 request，接着上次查询 prior，更早一次 earlier，原批次 original，上次重试 retry",
+                "enum": [
+                  "active",
+                  "current",
+                  "latest",
+                  "history",
+                  "request",
+                  "prior",
+                  "earlier",
+                  "original",
+                  "retry"
+                ],
+                "title": "Basis",
+                "type": "string"
+              },
+              "ordinal": {
+                "anyOf": [
+                  {
+                    "maximum": 5,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "上次展示的任务列表中本页第几项",
+                "title": "Ordinal"
+              },
+              "page": {
+                "default": 1,
+                "description": "页码从 1 开始，翻页用 prior",
+                "maximum": 100000,
+                "minimum": 1,
+                "title": "Page",
+                "type": "integer"
+              },
+              "revision": {
+                "anyOf": [
+                  {
+                    "maximum": 99999999,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "用户明确指定的修订号",
+                "title": "Revision"
+              },
+              "letter": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅用于核对采用记录",
+                "title": "Letter"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "classification",
+                      "training",
+                      "batch",
+                      "prediction",
+                      "foreground",
+                      "adoption"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅明确区分分类建模、实验训练、批量准备、独立预测、前景采用或预处理采用时传",
+                "title": "Source"
               }
             },
             "title": "TaskObserve",
@@ -16772,6 +16868,20 @@
                   }
                 ],
                 "title": "Test Table Id"
+              },
+              "test_tail_per_class": {
+                "anyOf": [
+                  {
+                    "maximum": 100000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "每个类别按原表行顺序取末尾 N 行作测试，其余训练；仅无分组字段的分类项目表可用。",
+                "title": "Test Tail Per Class"
               }
             },
             "title": "CsvSplit",

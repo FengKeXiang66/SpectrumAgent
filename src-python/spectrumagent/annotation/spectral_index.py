@@ -78,6 +78,10 @@ class ComponentParameters(Settings):
 class SpatialParameters(Settings):
     min_area_fraction: Fraction = 0
     max_area_fraction: Fraction = 1
+    # The final contour can differ from the component after refinement. Omit
+    # unset overrides so existing frozen schemes keep their geometry identity.
+    max_mask_fraction: Annotated[Number, Field(gt=0, le=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     min_support: Fraction = 0
     min_aspect: Channel = 0
     max_aspect: Annotated[Number, Field(gt=0)] | None = None

@@ -139,6 +139,9 @@ def restore(machine,history):
             AND phase='draft' ORDER BY rowid LIMIT 1""",(sid,root)).fetchone()
         record = tools.experiment_dialogue._read(sid,db) if draft and not tools.work else None
         plan = step_plan.read_in(db,sid)
+        saved_reads = original['phase'] == 'reading' and db.execute(
+            'SELECT 1 FROM agent_request_read WHERE session_id=? AND request_id=? LIMIT 1',
+            (sid, root)).fetchone()
     if root==tools.request_id or changed:
         yield done('无法唯一核实原请求或范围已变化。你想继续哪项任务？',ask=True)
         return
@@ -176,7 +179,14 @@ def restore(machine,history):
         return
     content = next((v['content'] for k,v in events if k=='user'),None)
     if content and original['input_kind']=='content' and original['status'] in ('failed','interrupted'):
-        mode = intent(content)
+        if saved_reads and not plan:
+            # Replay only the validated local bindings. A changed or missing target
+            # must not become a new selection by reinterpreting the original prose.
+            tools.annotation_original = content
+            machine.store.preflight(sid)
+            yield from generate(machine, content=content, read_only=True)
+            return
+        mode = intent(content) if original['phase'] in ('inspected', 'checked') else None
         if mode and tools.data_intake and tools.experiment_dialogue:
             from spectrumagent.experiments.admission import desktop, scope
             tools.annotation_original = content
@@ -186,12 +196,17 @@ def restore(machine,history):
             yield from bound_stream(project,handoff(machine,content,mode,recovery=not release),request)
             return
         if original['phase'] in ('reading','admitted','planning') and not plan:
-            tools.annotation_original = content
             primary = inquiry(content,machine)
-            if not primary or isinstance(primary,observations.Inquiry) and not (primary.previous or primary.ordinal or primary.basis=='request'):
+            if isinstance(primary,observations.Inquiry) and not (primary.previous or primary.ordinal or primary.basis=='request'):
+                tools.annotation_original = content
                 machine.store.preflight(sid)
                 yield from generate(machine,content=content,inquiry=primary,read_only=True)
                 return
+            # No tool call was dispatched (acting is checkpointed before any call),
+            # but a read-only replay cannot carry out an edit or a follow-up answer.
+            # Report the failure instead of replacing the request with a summary.
+            yield done('原请求未执行：模型请求失败或中断，草稿、任务和确认均未改变。请重新发送刚才的要求。',ask=True)
+            return
     # Old leases may have durable task/adoption receipts without a linked step.
     recovered = list(history.replay(sid,root,original))
     for kind,payload in reversed(recovered):

@@ -317,7 +317,17 @@ class ToolRegistry:
             return tool.adapter.validate_python(arguments, strict=True)
         except ValidationError as error:
             # No raw arguments, coordinate arrays or provider text in errors.
-            raise validation_error("TOOL_ARGS_INVALID", error) from None
+            failure = validation_error("TOOL_ARGS_INVALID", error)
+            if name == 'experiments.inference_update':
+                nested = {'mapping_window_nm', 'nearest_tolerance_nm', 'quality', 'foreground',
+                          'wavelength_unit', 'source_refs', 'exclusions', 'exclusions_ref', 'region'}
+                fields = failure.payload.context.get('fields')
+                if isinstance(fields, list):
+                    for item in fields:
+                        if (isinstance(item, dict) and item.get('rule') == 'extra_forbidden'
+                                and item.get('field') in nested):
+                            item['message'] = '这些字段属于 input 对象，请放入 input 内，不要放在工具顶层'
+            raise failure from None
 
     def invoke(self, name, arguments):
         tool = self.resolve(name)
@@ -469,7 +479,7 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         registry.register('tasks.observe', TaskObserve,
                           '只读查本会话长任务、断线受理、历史、算子批处理、预处理或采用。'
                           '未知领域用空参，哪些失败用 detail=errors，停了吗用 stop，采用后跑了吗用 domain=adoption。'
-                          '序号由服务端按原文核实，歧义时请用户指定领域或序号。不可传标识、停止或重试。',
+                          '追问用 basis=prior，序号用 ordinal。只能传查询条件，不可传标识、停止或重试。',
                           observe_task if sessions is not None else None)
         registry.register('annotations.observe', AnnotationObserve,
                           '只读核对自动标注进度、结果、失败、未检出或参考区域和轮次。仅 references 可筛选。不会打开卡片。',

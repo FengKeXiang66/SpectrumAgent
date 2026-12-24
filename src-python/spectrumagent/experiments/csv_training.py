@@ -166,6 +166,35 @@ def _axis_rule(axis, rule):
     return target, None
 
 
+def preview_grid_pipeline(document, patch):
+    """Validate a combined proposal on metadata alone, before freezing new CSV inputs."""
+    from pydantic import ValidationError
+    from .conversation import edit_preprocessing, step_output_axis
+    from .schema import SG
+
+    rule = dict(patch['axis'], kind='resample')
+    rule['method'] = rule.get('method') or 'linear'
+    target, _ = _axis_rule(np.asarray(document['wavelengths_nm']), rule)
+    edit = patch.get('preprocessing_edit')
+    changes = patch.get('preprocessing_edits') or ([edit] if edit else [])
+    steps = edit_preprocessing(document, changes) if changes else patch.get('preprocessing') or []
+    axis = target
+    for step in steps:
+        if step['op'] == 'savgol':
+            if axis is None or len(axis) < 2:
+                raise DataError('TOOL_ARGS_INVALID', 'SG 需要位于物理波长轴上，请检查步骤顺序。')
+            delta = step.get('delta_nm')
+            try:
+                sg = SG.model_validate(dict(step, delta_nm=float(axis[1]-axis[0]) if delta is None else delta))
+                sg.check_axis(axis)
+            except ValidationError as exc:
+                raise DataError('TOOL_ARGS_INVALID', '请核对 SG 参数。窗口须为正奇数，导数阶数 ≤ 多项式阶数 < 窗口。') from exc
+            except ValueError as exc:
+                raise DataError('TOOL_ARGS_INVALID', str(exc)) from exc
+        axis = step_output_axis(axis, step)
+    return target.tolist(), rule
+
+
 def _apply_rule(X, axis, target, columns, rule):
     if columns is not None:
         return X[:, columns]
@@ -364,8 +393,17 @@ def prepare_from_csv(dialogue, paths, owner, table_id, *, test_table_id=None):
     _save(dialogue, owner, previous, document, sources)
 
 
-def _split_mask(selection, y, groups, numbers, fraction, seed):
-    if numbers is not None:
+def _split_mask(selection, y, groups, numbers, fraction, seed, tail=None):
+    if tail is not None:
+        if groups is not None or y.dtype.kind == 'f':
+            raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
+        mask = np.zeros(len(y), dtype=bool)
+        for label in np.unique(y):
+            rows = np.flatnonzero(y == label)
+            if len(rows) <= tail:
+                raise DataError('INVALID_SPLIT', '按类别末尾留出时每类至少保留一条训练观测，请减小末尾行数。')
+            mask[rows[-tail:]] = True
+    elif numbers is not None:
         by_number = {row['number']: row['id'] for row in selection['groups']}
         if not numbers or not set(numbers) < set(by_number):
             raise DataError('INVALID_SPLIT', '请从编号清单选择部分分组作为测试，其余分组用于训练。')
@@ -401,13 +439,14 @@ def _split_mask(selection, y, groups, numbers, fraction, seed):
     return mask
 
 
-def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None):
+def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, seed=42, test_table_id=None,
+              test_tail_per_class=None):
     _ensure_idle(dialogue, owner)
     record = dialogue._read(owner)
     if not training_editable(record) or not record['document'].get('csv_selection'):
         raise DataError('INVALID_SPLIT', '请先在项目 CSV 选择一张表新建训练方案。')
-    if sum(value is not None for value in (test_numbers, test_fraction, test_table_id)) != 1:
-        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例或另一张测试表中的一种划分方式。')
+    if sum(value is not None for value in (test_numbers, test_fraction, test_table_id, test_tail_per_class)) != 1:
+        raise DataError('INVALID_SPLIT', '请选择分组编号、测试比例、另一张测试表或每类末尾行数中的一种划分方式。')
     document = deepcopy(record['document'])
     selection, classes = document['csv_selection'], document['classes']
     manifest = _read_manifest(document, record['sources'])
@@ -425,6 +464,8 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         selection['axis_operations'] = [dict(kind='crop', start_nm=float(axis[0]), stop_nm=float(axis[-1]))]
     kind = selection['group_kind']
     groups = _groups(data.metadata.rows, kind)
+    if test_tail_per_class is not None and (kind != 'row' or not classes):
+        raise DataError('INVALID_SPLIT', '按类别末尾留出仅适用于无分组字段的分类项目表。')
     X, y = _replay_spectra(data.X, operations), _encode(data, classes)
     manifest = {**identity, 'group_kind': kind}
     document['notes'] = GROUP_NAMES[kind]+'。'
@@ -437,12 +478,15 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         manifest.update(test_table_id=test_table_id, test_source=_identity(test))
         _mark_study_overlap(dialogue, document, test_table_id=test_table_id)
     else:
-        mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed)
+        mask = _split_mask(selection, y, groups, test_numbers, test_fraction, seed, test_tail_per_class)
         splits = {role: (X[rows], y[rows], groups[rows] if groups is not None else None)
                   for role, rows in (('train', ~mask), ('test', mask))}
-        manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed)
+        manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed,
+                        test_tail_per_class=test_tail_per_class)
         if kind == 'row':
-            document['notes'] = ('按行分层划分' if classes else '按行随机划分')+'，实物独立性未知。'
+            strategy_name = (f'按各类别原表末尾留出 {test_tail_per_class} 行（非随机）'
+                             if test_tail_per_class is not None else ('按行分层划分' if classes else '按行随机划分'))
+            document['notes'] = strategy_name + '，实物独立性未知。'
         selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
         _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
     if (document.get('resume_pending_revision') == record['revision']
@@ -450,9 +494,11 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         raise DataError('INVALID_SPLIT', '测试集未变化，原方案已保留。')
     document.pop('resume_pending_revision', None)
     from .split_detail import table_split
-    strategy = ('项目 CSV 双表划分' if test_table_id else ('按行分层划分' if classes else '按行随机划分') if kind == 'row' else GROUP_NAMES[kind])
+    strategy = ('项目 CSV 双表划分' if test_table_id else
+                f'按各类别原表末尾留出 {test_tail_per_class} 行（非随机）' if test_tail_per_class is not None else
+                ('按行分层划分' if classes else '按行随机划分') if kind == 'row' else GROUP_NAMES[kind])
     document['split_preview'] = table_split(strategy, classes, {k: v[1:] for k, v in splits.items()},
-        seed=seed if not test_table_id and test_numbers is None else None,
+        seed=seed if not test_table_id and test_numbers is None and test_tail_per_class is None else None,
         groups=None if test_table_id else selection['groups'],
         numbers={'train': np.flatnonzero(~mask) + 1, 'test': np.flatnonzero(mask) + 1}
                 if not test_table_id and kind == 'row' else None)

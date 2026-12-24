@@ -245,7 +245,7 @@ def template(source, *, key='sam_default', name='SAM 自动选区', params=None)
         flat = spectral_index.Parameters.model_validate(params).model_dump(mode='json')
         for step in steps[:3]:
             fields = REGISTRY[step['id'], step['version']].parameters.model_fields
-            step['params'] = {key: flat[key] for key in fields}
+            step['params'] = {key: flat[key] for key in fields if key in flat}
     return freeze(dict(id=key, name=name, version=1, class_source=source, steps=steps), source)
 
 
@@ -300,6 +300,11 @@ def check_brush(params, cube, shape):
 
 def uses_index(scheme):
     return bool(scheme and capability(scheme, 0).produces == 'index_mask')
+
+
+def mask_limit(scheme):
+    if uses_index(scheme):
+        return scheme['steps'][2]['params'].get('max_mask_fraction')
 
 
 def conditions(info, unit):

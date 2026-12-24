@@ -385,6 +385,10 @@ class ExperimentContext:
         if self.infer and not self.closed_inference:
             self.kits.add('inference')
             self.reasons.add('inference')
+        # The same local attachment can supply training or inference. Offer
+        # both scoped sets of aliases. Only a validated call binds the input.
+        if self.paths:
+            self.kits.add('inference')
 
         # Keep archive restoration and diagnostic reads available. Service-level
         # checks still decide whether a particular mode, source or revision is valid.
@@ -498,7 +502,7 @@ class ExperimentContext:
     def _experiment(self, request, facts):
         groups, names = request.offer.groups, request.names
         data = {}
-        if groups & {'workspace', 'draft', 'study'} and 'experiments.draft_get' in names:
+        if groups & {'workspace', 'draft', 'study'} and names & {'experiments.draft_get', 'experiments.draft_update'}:
             view = draft_metadata(self.dialogue, self.owner, facts=facts, compact=True,
                                   requested=self.requested, refs=self.requested_refs, workspace='workspace' in groups)
             if 'workspace' in groups and view.get('workspace_selection'):
