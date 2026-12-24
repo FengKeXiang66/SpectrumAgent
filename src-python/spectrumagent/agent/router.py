@@ -177,6 +177,13 @@ def direct(machine, dialogue, content):
     if (local and not getattr(machine.tools, 'work', False) and infer.QUERY.fullmatch(text)
             and text.removeprefix('请').startswith('打开')):
         return inference(machine, content, ui_action={'kind':'inference_view_latest'})
+    if not getattr(machine.tools, 'work', False) and bare == '新建推理方案':
+        draft = dialogue.inference.read(owner)
+        if draft and (draft['run_id'] or not draft['active']) and not dialogue.inference.service.has_active(owner):
+            card = dialogue.inference.view(owner, structured=True).get('presentation') or {}
+            if card.get('restart_token'):
+                return inference(machine, content, view_draft=True)
+            return inference(machine, content, ui_action={'kind': 'inference_restart', 'revision': draft['revision']})
     if not getattr(machine.tools, 'work', False) and (infer.CANCEL.fullmatch(text) or bare == '取消推理草稿'):
         from .ui_actions import dispatch
         return dispatch(machine, {'kind': 'inference_cancel'})

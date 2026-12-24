@@ -1650,3 +1650,63 @@ def test_dialogue_plain_questions_use_general_tools(single_app):
         events = send_request(single_app, sid, text, model)
         assert model.requests and 'tools.enable_kit' in names(model.requests[0][1]), (text, events)
         assert events[-1][1].get('content') == '需要先核对来源。'
+
+
+def test_closed_inference_shows_card_after_read_and_restarts_by_text(single_app, tmp_path):
+    identifier, inference = train(single_app, tmp_path, image=True)
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    path = tmp_path / 'scene.hdr'
+    envi_scene(path, np.arange(1100, 1145, 5))
+
+    # 1. First-turn inference: inference_get(rev=0) -> inference_inspect returns draft_revision=1 -> inference_update succeeds.
+    def update_from_inspect(messages, tools):
+        inspected = next(json.loads(m['content']) for m in reversed(messages) if m['role'] == 'tool')
+        assert inspected['draft_revision'] == 1, inspected
+        return tool('experiments.inference_update', {
+            'expected_revision': inspected['draft_revision'], 'model_id': identifier,
+            'input': {'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+                      'mapping_window_nm': 5, 'nearest_tolerance_nm': 2,
+                      'quality': {'min_mean': 0, 'min_std': 0, 'max_zero_fraction': 1, 'saturation': None},
+                      'foreground': {'mode': 'none'}}})
+
+    setup_model = Model(
+        enable('inference'),
+        tool('experiments.inference_get', {}),
+        tool('experiments.inference_inspect', {'source_ref': 'I1'}),
+        update_from_inspect,
+    )
+    events = send_request(single_app, sid, f'使用模型 {identifier} 对 "{path}" 进行推理', setup_model)
+    assert card(events, 'experiments.inference_inspect')['draft_revision'] == 1
+    first_card = card(events, 'experiments.inference_presentation')
+    assert first_card and json.loads(first_card['inference_card_json'])['ready'], events
+
+    # Run inference to completion so the draft becomes closed/read-only.
+    finished = send_request(single_app, sid, '确认推理', Model())
+    submitted = card(finished, 'experiments.inference_run')
+    assert submitted and wait(inference.service, identifier, submitted['inference_run_id'])['status'] == 'succeeded'
+    closed_row = inference.read(sid)
+    assert closed_row['run_id'] and not closed_row['active']
+
+    # 2. Reading inference_get + session_summary then calling inference_update on a closed draft
+    #    must present the inference card (with restart button), never dump text + "已保留核对结果，其他操作尚未执行。".
+    read_batch = tool('experiments.inference_get', {})
+    read_batch.tool_calls.extend(tool('experiments.session_summary', {}).tool_calls)
+    attempt = tool('experiments.inference_update', {'expected_revision': closed_row['revision'], 'reset': True})
+    modify_model = Model(read_batch, attempt, attempt)
+    events = send_request(single_app, sid, '修改推理方案', modify_model)
+    readonly = card(events, 'experiments.inference_presentation')
+    assert readonly is not None, events
+    assert '已保留核对结果，其他操作尚未执行' not in str(events[-1]), events
+    readonly_card = json.loads(readonly['inference_card_json'])
+    assert not readonly_card['editable'] and readonly_card['restart_command'], readonly_card
+    assert inference.read(sid)['run_id'] == closed_row['run_id']
+
+    # 3. Saying "新建推理方案" directly in chat clones into an editable draft and displays the form card.
+    reopened = send_request(single_app, sid, '新建推理方案', Model())
+    editable = card(reopened, 'experiments.inference_presentation')
+    assert editable is not None, reopened
+    editable_card = json.loads(editable['inference_card_json'])
+    assert editable_card['editable'] and editable_card['ready'], editable_card
+    after = inference.read(sid)
+    assert after['revision'] == closed_row['revision'] + 1 and after['active'] == 1 and after['run_id'] is None

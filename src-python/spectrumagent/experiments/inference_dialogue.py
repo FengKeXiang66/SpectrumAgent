@@ -274,11 +274,17 @@ class InferenceDialogue:
         if UUID.fullmatch(ref):
             from spectrumagent.csv_store.store import CsvStore
             data = CsvStore(self.base.service.paths).read(ref, cache=False)
-            return dict(source_ref=ref, csv_files=1, csv_rows=len(data.X), csv_has_metadata=True,
-                        csv_columns_json=json.dumps([self.redact(owner,column) for column in data.metadata.csv.feature_columns], ensure_ascii=False))
+            result = dict(source_ref=ref, csv_files=1, csv_rows=len(data.X), csv_has_metadata=True,
+                          csv_columns_json=json.dumps([self.redact(owner,column) for column in data.metadata.csv.feature_columns], ensure_ascii=False))
+            if row is not None:
+                result['draft_revision'] = row['revision']
+            return result
         path = Path(sources.get(ref, ''))
         try:
-            return self._inspect_source(owner, ref, path)
+            result = self._inspect_source(owner, ref, path)
+            if row is not None:
+                result['draft_revision'] = row['revision']
+            return result
         except (OSError, ValueError, KeyError) as error:
             raise DataError('INFERENCE_INPUT_INVALID', '输入源引用不存在或不可读',
                             available_refs='、'.join(key for key in sources if key != ref)) from error

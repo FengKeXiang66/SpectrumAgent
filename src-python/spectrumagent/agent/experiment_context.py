@@ -394,8 +394,6 @@ class ExperimentContext:
             self.blocked.add('experiments.csv_split')
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
-        if self.closed_inference:
-            self.blocked.add('experiments.inference_update')
         if not self.paths and not self.sources['experiment']:
             self.blocked.update({'experiments.input_inspect', 'experiments.archive_split', 'experiments.pairing_preview'})
             if not facts.split_available:

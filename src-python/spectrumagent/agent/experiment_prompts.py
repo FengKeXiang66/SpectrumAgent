@@ -135,13 +135,16 @@ def _inference(request, context):
     if 'experiments.inference_get' in names:
         add('inference.read', '查进度和结果摘要用 experiments.inference_get，query=current 查本次，latest 查最近提交。不打开报告。空参仅核对草稿，training_defaults 与 foreground_suggestion 不等于生效值。')
     if 'experiments.inference_inspect' in names:
-        add('inference.inspect', '仅新 I 引用或需核对未查字段时用 experiments.inference_inspect，不重复检查。')
+        add('inference.inspect', '仅新 I 引用或需核对未查字段时用 experiments.inference_inspect，不重复检查。回执中的 draft_revision 即为当前最新修订号，后续 experiments.inference_update 的 expected_revision 须用该值。')
         if context.paths and context.closed_inference:
             add('inference.restart', '旧推理只读。新输入单独检查本轮 I 引用，先展示新建选项，等待用户选择。')
     if 'experiments.inference_update' in names:
-        add('inference.edit', INFERENCE_EDIT)
-        if context.projected:
-            add('inference.binding', '本轮 I 引用尚未保存，直接更新时 expected_revision 用绑定后的 input_revision。')
+        if context.closed_inference:
+            add('inference.edit', '当前推理草稿已执行或已关闭为只读。若用户要求修改、继承或新建推理方案，调用 experiments.inference_update 展示带「新建推理方案」入口的推理方案卡（不会改动已执行记录），或提示用户点击/回复「新建推理方案」。')
+        else:
+            add('inference.edit', INFERENCE_EDIT)
+            if context.projected:
+                add('inference.binding', '本轮 I 引用尚未保存，直接更新时 expected_revision 用绑定后的 input_revision。')
     if 'experiments.inference_cancel' in names:
         add('inference.cancel', '关闭未提交推理草稿用 experiments.inference_cancel。')
 
