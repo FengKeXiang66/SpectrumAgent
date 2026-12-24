@@ -22,6 +22,15 @@ class Reply:
 def observation_reply(name, result):
     """Terminal read receipts carry only facts, never invoke a card presenter."""
     from .observations import ANNOTATION, SUMMARY, INFERENCE
+    if name == 'workspace.current':
+        total, saved = result['sample_count'], result['annotated_count']
+        return (f'当前项目共 {total} 张，已保存标注 {saved} 张，待保存或需重新核对 {total-saved} 张。'
+                f'当前有效配方结果 {result["current_recipe_result_count"]} 张。', 'succeeded', 'observed')
+    if name == 'experiments.draft_get' or name == INFERENCE and not result.get('query') and not result.get('local_answer'):
+        from .training_handoff import draft_answer
+        if result.get('outcome')=='needs_input':
+            return draft_answer(name,result), 'needs_input', 'needs_input'
+        return draft_answer(name, result), 'succeeded', 'observed'
     if name == ANNOTATION or 'local_answer' in result and (result.get('topic') == 'task' or name == INFERENCE):
         conclusion = result.get('conclusion', 'needs_input')
         outcome = 'needs_input' if conclusion in ('needs_input', 'absent', 'ambiguous', 'changed', 'result_invalid', 'unverified') else 'succeeded'

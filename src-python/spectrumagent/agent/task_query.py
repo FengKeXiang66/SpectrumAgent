@@ -40,9 +40,11 @@ def competing_choice(tools):
 
 def _last_request(tools, rows):
     with reading(tools) as (db, _):
-        prior = db.execute("""SELECT request_id FROM agent_session_request
-             WHERE session_id=? AND request_id<>? ORDER BY rowid DESC LIMIT 1""",
-             (tools.session_id, tools.request_id or '')).fetchone()
+        root = getattr(tools,'recovery_root',None)
+        prior = (root,) if root else db.execute("""SELECT COALESCE(p.root,r.request_id)
+             FROM agent_session_request r LEFT JOIN agent_request_progress p USING(session_id,request_id)
+             WHERE r.session_id=? AND r.request_id<>? ORDER BY r.rowid DESC LIMIT 1""",
+              (tools.session_id, tools.request_id or '')).fetchone()
         if not prior:
             return []
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_task_control'").fetchone():
@@ -61,8 +63,8 @@ def _last_request(tools, rows):
         for name, raw in steps:
             field = {'experiments.run':'experiment_task_id', 'experiments.study':'study_id',
                      'experiments.inference_run':'inference_run_id'}.get(name)
-            if field and raw:
-                ids.add(json.loads(raw).get(field))
+            if field and raw and (ref := json.loads(raw).get(field)):
+                ids.add(ref)
         return [r for r in rows if r.request == prior[0] or r.fact.reference in ids]
 
 
@@ -150,7 +152,7 @@ def _choose(q, tools, facts, rows, scope):
         return rows
     if q.basis=='request':
         exact = _last_request(tools, rows)
-        if exact:
+        if exact or getattr(tools,'recovery_root',None):
             return exact
         # Never associate an arbitrary prior success with a missing submission.
         live = [r for r in rows if r.fact.status in LIVE]

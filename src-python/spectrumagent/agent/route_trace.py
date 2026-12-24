@@ -49,7 +49,7 @@ def observation(stage, *, origin=None, reason=None, tool=None, conclusion=None, 
                   'result_invalid', 'unavailable', 'blocked', 'needs_input', 'observed', 'canceled', 'canceling'}
         origins = {'next_answer', 'inference_view_latest', 'natural', 'model', 'automatic.task',
                    'references.catalog', 'task', 'followup', 'explicit'}
-        topics = {'foreground', 'preprocess', 'sam', 'bands', 'task', 'session', 'current', 'latest', 'progress', 'results', 'errors', 'empty', 'references', 'rounds'}
+        topics = {'workspace','draft','inference_draft','foreground', 'preprocess', 'sam', 'bands', 'task', 'session', 'current', 'latest', 'progress', 'results', 'errors', 'empty', 'references', 'rounds'}
         reasons = {'scope', 'unavailable', 'mixed', 'restore', 'arguments', 'workspace_boundary', 'target',
                    'multiple', 'unique', 'absent', 'changed', 'page', 'explicit',
                    'prior_operation', 'execution', 'no_model', 'unconfigured', 'egress_disabled',

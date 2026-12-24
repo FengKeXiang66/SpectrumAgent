@@ -227,6 +227,10 @@ impl WorkspaceContext {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum MessageBody {
+    Recovery {
+        request_id: String,
+        recover_request_id: String,
+    },
     UiAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
@@ -781,6 +785,12 @@ impl AgentRequest {
             Self::SendMessage { id, body } => {
                 uuid(id)?;
                 let request_id = match body {
+                    MessageBody::Recovery { request_id, recover_request_id } => {
+                        uuid(request_id)?;
+                        uuid(recover_request_id)?;
+                        if request_id == recover_request_id { return Err(invalid_request()); }
+                        return Ok(());
+                    }
                     MessageBody::Content { request_id, .. }
                     | MessageBody::Answer { request_id, .. }
                     | MessageBody::Plan { request_id, .. }
@@ -790,6 +800,7 @@ impl AgentRequest {
                     uuid(id)?;
                 }
                 match body {
+                    MessageBody::Recovery { .. } => Ok(()),
                     MessageBody::Content { content, .. } if content.trim().is_empty() => {
                         Err(invalid_request())
                     }

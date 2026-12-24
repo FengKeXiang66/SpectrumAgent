@@ -763,7 +763,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               ? '输入未识别' : entry.data.status === 'ok' && tool === 'experiments.draft_get' && summary.status === 'needs_input'
               ? '草稿待补充' : null;
             return <li key={index} className="agent-tool" data-event="step">
-            <span className="agent-tool-name">{entry.data.tool}</span>
+            <span className="agent-tool-name">{tool==='workspace.annotation_check'?'标注与建稿条件':entry.data.tool}</span>
             <span className="agent-tool-detail">{tool==='workspace.current' && typeof summary.sample_count==='number'
               ? `图片 ${summary.sample_count} 张${summary.truncated?'（分页）':''}`
               : typeof summary.study_grid_json==='string'&&typeof summary.study_overview==='string'

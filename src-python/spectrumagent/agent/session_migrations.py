@@ -36,6 +36,18 @@ CREATE TABLE IF NOT EXISTS agent_session_request (
  PRIMARY KEY(session_id,request_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_session_one_running ON agent_session_request(session_id) WHERE status='running';
+CREATE TABLE IF NOT EXISTS agent_request_progress (
+ session_id TEXT NOT NULL, request_id TEXT NOT NULL, root TEXT NOT NULL, scope_hash TEXT NOT NULL,
+ phase TEXT NOT NULL DEFAULT 'admitted', stopped INTEGER NOT NULL DEFAULT 0,
+ stamp TEXT, revision INTEGER, PRIMARY KEY(session_id,request_id),
+ FOREIGN KEY(session_id,request_id) REFERENCES agent_session_request(session_id,request_id),
+ FOREIGN KEY(session_id,root) REFERENCES agent_session_request(session_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS agent_request_read (
+ session_id TEXT NOT NULL, request_id TEXT NOT NULL, round_id TEXT NOT NULL PRIMARY KEY,
+ bindings_json TEXT NOT NULL,
+ FOREIGN KEY(session_id,request_id) REFERENCES agent_session_request(session_id,request_id)
+);
 CREATE TABLE IF NOT EXISTS agent_task_control (
  session_id TEXT NOT NULL, request_id TEXT NOT NULL, project_id TEXT NOT NULL,
  action TEXT NOT NULL CHECK(action IN ('stop','reconcile')), target_key TEXT NOT NULL,
@@ -103,7 +115,7 @@ def migrate(db):
             db.execute(statement)
             statement = ''
     for table in ('agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive',
-                  'preprocess_adoption', 'foreground_adoption', 'agent_task_control'):
+                  'preprocess_adoption', 'foreground_adoption', 'agent_task_control', 'agent_request_read'):
         for action in ('UPDATE', 'DELETE'):
             db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()} BEFORE {action} ON {table} "
                        "BEGIN SELECT RAISE(ABORT,'SESSION_SNAPSHOT_IMMUTABLE'); END")

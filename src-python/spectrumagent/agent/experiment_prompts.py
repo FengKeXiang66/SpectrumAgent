@@ -43,7 +43,8 @@ def _inputs(request, context):
     if 'experiments.csv_split' in names:
         add('inputs.split', '用 experiments.csv_split 按 csv_selection 原编号、比例小数或第二张项目表 ID 划分，不启动训练。')
     if 'experiments.workspace_training_prepare' in names:
-        add('inputs.workspace', '工作台训练仅接入已保存标注，按图名先核对实际 ID。用 experiments.workspace_training_prepare 传 cube_ids，仅明确全部时省略。范围不清先问。')
+        add('inputs.workspace', '只用正式保存的有效前景标注。先用 workspace.current 核对，工作台范围由服务端绑定。'
+            '用户明确要求配置且无对应草稿时，单独调用 experiments.workspace_training_prepare，默认不传 cube_ids。不能省略未保存成员。')
     if 'experiments.archive_split' in names and any(
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):
         add('inputs.archive', '单个 NPZ/MAT 明确波长单位和测试比例后用 experiments.archive_split 生成审阅稿。双文件分清训练测试用途后进入训练草稿。')
@@ -132,7 +133,7 @@ def _inference(request, context):
     names, add = request.names, request.add
     add('inference', INFERENCE_PROMPT)
     if 'experiments.inference_get' in names:
-        add('inference.read', '查进度和结果摘要单独用 experiments.inference_get，query=current 查本次，latest 查最近提交。不打开报告。空参仅核对草稿，training_defaults 与 foreground_suggestion 不等于生效值。')
+        add('inference.read', '查进度和结果摘要用 experiments.inference_get，query=current 查本次，latest 查最近提交。不打开报告。空参仅核对草稿，training_defaults 与 foreground_suggestion 不等于生效值。')
     if 'experiments.inference_inspect' in names:
         add('inference.inspect', '仅新 I 引用或需核对未查字段时用 experiments.inference_inspect，不重复检查。')
         if context.paths and context.closed_inference:
@@ -155,9 +156,9 @@ def rules(request, context, facts):
         _workspace(request, context, facts)
         return
     if 'tasks.observe' in names:
-        add('tasks', '查任务、断线核实、停止是否生效或历史进度时单独用 tasks.observe。采用和执行分开。后台停止和原记录对账由服务端按本轮原文独立核验，不能用工具参数代发。多项时请用户说清类型或序号。')
+        add('tasks', '查任务、断线核实、停止是否生效或历史进度时用 tasks.observe。采用和执行分开。后台停止和原记录对账由服务端按本轮原文独立核验，不能用工具参数代发。只有无法定位时才询问对象。')
     if 'experiments.session_summary' in names:
-        add('session', '查待办、下一步和关闭状态单独用 experiments.session_summary。若为其他操作核对状态，核对后继续原请求。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
+        add('session', '查待办、下一步和关闭状态用 experiments.session_summary。若为其他操作核对状态，核对后继续原请求。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
     if 'experiments.history_list' in names:
         add('history', 'experiments.history_list 分页核对归档真实编号。“上次”为最近一次，多项匹配先问，不按成绩猜选。')
     if 'experiments.tables_list' in names:

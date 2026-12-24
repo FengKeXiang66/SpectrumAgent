@@ -17,13 +17,18 @@ export default function Composer({ session, screen, inputRef, onExpand }: {
 }) {
   const { enabled, state, content, selected, workspace } = session;
   const context = selected ? displayName(selected) : workspace.cube_id?.slice(0, 8) ?? '未选择';
-  const tail = state.entries.slice(state.entries.reduce((n, e, i) => e.event === 'user' ? i : n, 0));
+  const latest=state.entries.at(-1);
+  const tail=latest?.requestId ? state.entries.filter(e=>e.requestId===latest.requestId) :
+    state.entries.slice(state.entries.reduce((n,e,i)=>e.event==='user'?i:n,0));
   const step = [...tail].reverse().find(e => e.event === 'step' && (e.data.tool==='annotations.sam_preview' || e.data.tool.startsWith('annotations.band_') || e.data.tool.startsWith('band_trial_') || e.data.tool==='band_validation_start'));
   const sam = step?.event==='step' && step.data.tool==='annotations.sam_preview' ? step.data.result_summary : undefined;
   const validation = step?.event==='step' && step.data.result_summary.validation_id;
   const trial = step?.event==='step' && step.data.result_summary.trial_id;
   const group = step?.event === 'step' && step.data.result_summary.band_group;
   const reply = tail.find(e => e.event === 'done');
+  const handoff=tail.some(e=>e.event==='step'&&['workspace.annotation_check','experiments.workspace_training_prepare',
+    'experiments.session_summary','workspace.current','experiments.draft_get','experiments.inference_get','annotations.observe'].includes(e.data.tool));
+  const clarification=tail.find(e=>e.event==='clarify');
   const automatic = tail.some(e=>e.event==='step' && (e.data.tool.startsWith('automatic.') ||
     e.data.tool==='annotation.review' || e.data.tool==='annotations.observe' &&
       ['progress','results','errors','empty'].includes(String(e.data.result_summary.topic))));
@@ -45,7 +50,9 @@ export default function Composer({ session, screen, inputRef, onExpand }: {
       {foreground?.event==='step' && <ForegroundLayers session={session} summary={foreground.data.result_summary}/>}
       {curves?.event==='step' && <SpectrumCurves session={session} summary={curves.data.result_summary}/>}
     </div>}
-    {reply?.event==='done' && (reply.data.topic==='task_query' || reply.data.topic==='task_control' || automatic && !samNotice) &&
+    {handoff && clarification?.event==='clarify' &&
+      <div className="band-dock" role="status" style={{whiteSpace:'pre-line'}}>{clarification.data.question}</div>}
+    {reply?.event==='done' && (handoff || reply.data.topic==='task_query' || reply.data.topic==='task_control' || automatic && !samNotice) &&
       <div className="band-dock" role="status" style={{whiteSpace:'pre-line'}}>{reply.data.content}</div>}
     {state.busy && session.bandApplying && <div className="band-dock" role="status">正在处理波段操作，请等待回执。停止回复后请单独核实操作结果。</div>}
     {failure?.event==='error' && <div className="band-dock" role="alert">{failure.data.detail}</div>}

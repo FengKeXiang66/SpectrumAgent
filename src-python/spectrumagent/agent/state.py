@@ -533,6 +533,15 @@ class StateMachine:
             from .clarification_flow import bound_reply
             from .experiment_authorization import confirmation as edit_confirmation
             edit_reply = bool(dialogue and original and edit_confirmation(original))
+            from .training_handoff import intent as handoff_intent
+            handoff = handoff_intent(original) if dialogue and self.tools.data_intake and not edit_reply else None
+            if handoff:
+                from .training_handoff import respond
+                from .request_recovery import bound_stream
+                self.store.preflight(self.session_id)
+                request = step_plan.StepRequest(self.session_id, step_plan.read(self.store.database,self.session_id),
+                    control=getattr(self,'control',None), project=project, desktop=selected, scope=binding)
+                return bound_stream(project,respond(self,original,handoff),request)
             task_read = ((command(original,self) or task_hint(original, self)) if original and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
@@ -699,7 +708,7 @@ class StateMachine:
                     return
                 if record and item[0] == 'step':
                     result = item[1].get('result_summary', {})
-                    if item[1].get('tool') in ('tasks.observe', 'experiments.session_summary', 'annotations.observe',
+                    if item[1].get('tool') in ('workspace.current', 'experiments.draft_get', 'tasks.observe', 'experiments.session_summary', 'annotations.observe',
                                                'experiments.inference_foreground_preview', 'preprocess.preview', 'annotations.sam_preview', 'annotations.band_options', 'annotations.band_preview', 'annotations.band_eligibility', 'annotations.band_validation') or (
                             item[1].get('tool') == 'experiments.inference_get' and result.get('query')):
                         receipt_only = True

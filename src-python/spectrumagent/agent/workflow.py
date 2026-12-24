@@ -29,6 +29,10 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     if context and not offer.observation:
         context.project_sources(offer.kits)
     instructions(request, version, state, has_paths=bool(context and context.paths))
+    if observations.READS & request.names and not offer.observation:
+        request.add('queries', '按用户目标组合必要的只读查询。依赖前一步时收到结果后再选工具。同批不夹带写入。'
+                    '用户说标注已完成时核对工作台保存状态和已有草稿。仅声明完成时只建议下一步。'
+                    '用户要求准备训练时先核对范围，保留已有方案，独立建稿，正式执行另行确认。')
     if foreground.TOOL in request.names:
         foreground.instructions(request, machine.tools)
     if image_trial.TOOL in request.names:
@@ -50,7 +54,8 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     if inquiry and inquiry.tool:
         # Task filters and ordinals have already been bound locally. Keep raw
         # filenames, member questions and previous choices off the wire.
-        content = '请按已绑定的查询条件只读核实任务状态。'
+        content = '按已绑定的条件核实任务状态。' + ('同时核对工作台标注。' if '工作台' in content else '') + (
+            '同时核对训练草稿。' if '草稿' in content else '') + ('同时核对会话待办。' if '待办' in content else '')
     else:
         request_hints(request, state, content, facts)
     if planning:
@@ -69,7 +74,7 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
 
 
 def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None, guard=None,
-             planning=None, inquiry=None, trial_only=False, edit_action=None):
+             planning=None, inquiry=None, trial_only=False, edit_action=None, read_only=False):
     from . import experiment_authorization as edits
     from . import sam_intent
     from .state import State
@@ -97,8 +102,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     retried_revisions = set()
     enabled_kits, enabled_groups, expansions = set(), set(), set()
     recovered = set()
-    observing = inquiry is not None or trial_only
-    requested_read = inquiry.required_tool if inquiry else None
+    from .query_plan import ReadPlan, FOLLOW
+    reads = ReadPlan(machine)
+    observing = inquiry is not None or trial_only or read_only
+    requested_read = None  # Only isolated trials have a single admissible mode.
     trial_correction = None
     if trial_only:
         from . import band_eligibility, band_validation
@@ -138,13 +145,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def current_offer():
         if observing:
-            if single and single.context.image_read_only:
-                observations.deny('workspace_boundary')
             only = {requested_read} if requested_read else BAND_READS
             if requested_read in image_trial.READS:
                 only = image_trial.READS
             return ToolOffer(tools, (), blocked=single.context.blocked if single else (),
-                             only=only if trial_only or inquiry and inquiry.tool else observations.READS,
+                             only=only if trial_only else observations.READS,
                              observation=True)
         active = workbench.context_kits(state) | enabled_kits
         if followup_kit:
@@ -156,13 +161,18 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             if planning.sam_transfer:
                 return ToolOffer(tools, (), only={'automatic.plan'}, **options)
         if not single:
-            return ToolOffer(tools, active, **options)
+            offer = ToolOffer(tools, active, **options)
+            offer.names.update(offer.eligible & observations.READS)
+            return offer
         context = single.context
         only = IMAGE_READS if context.image_read_only else None
         if context.parameter_read_only:
             only = {'experiments.draft_get'}
-        return ToolOffer(tools, active | context.kits, enabled_groups | context.groups,
-                         blocked=context.blocked, only=only, **options)
+        offer = ToolOffer(tools, active | context.kits, enabled_groups | context.groups,
+                          blocked=context.blocked, only=only, **options)
+        if not context.image_read_only:
+            offer.names.update(offer.eligible & observations.READS)
+        return offer
 
     def expand(target):
         kit, group = target
@@ -171,21 +181,23 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             enabled_groups.add(group)
         expansions.add(target)
 
-    def execute(call, *, pending=None, binding=None):
+    def execute(call, *, query=None, pending=None, binding=None):
         nonlocal business_started
         from .tool_context import annotation_request, observation_request, band_request
         if trial_only:
             if call['name'] not in TRIAL_READS | image_trial.READS or requested_read != call['name']:
                 observations.deny('target')
+        elif query:
+            query.validate(call['name'], call['arguments'], content)
         elif observing:
-            if not observations.allowed(call['name'], call['arguments']):
-                observations.deny('arguments')
-            if inquiry:
-                inquiry.validate(call['name'], call['arguments'], content)
-        business_started |= call['name'] != ENABLE_KIT
-        token = experiment_inputs.set(single.context if single and not observing else None)
+            observations.deny('target')
+        if not query and call['name'] != ENABLE_KIT:
+            from .request_recovery import checkpoint
+            checkpoint(machine,'acting')
+        business_started |= call['name'] != ENABLE_KIT and not query
+        token = experiment_inputs.set(single.context if single and not observing and not query else None)
         band_token = band_request.set(machine.tools if trial_only else None)
-        read_token = observation_request.set((machine, inquiry) if observing and not trial_only else None)
+        read_token = observation_request.set((machine, query) if query else None)
         plan_token = annotation_request.set(planning if call['name'] in PLANNING else None)
         try:
             return machine._execute(row, call, pending, binding=binding)
@@ -200,22 +212,23 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
 
     def finish_query(text, outcome, conclusion):
         nonlocal row, turn_id
-        if row is None:
-            row = store.new_round(session_id, content, [], 'running')
+        if row is None or not any(r['id']==row['id'] and r['status']=='running'
+                                  for r in store.turn_rounds(session_id,turn_id)):
+            row = store.new_round(session_id, content, [], 'running',turn_id=turn_id)
             turn_id = row['turn_id']
         store.save_answer(row['id'], text)
         store.round_status(row['id'], 'done')
         machine.state = State.DONE
         route_trace.observation('finished', conclusion=conclusion)
         yield 'done', dict(content=text, step_count=turn_step_count(), request_status='finished',
-                           **({'topic':'task_query'} if inquiry and inquiry.topic not in ('session','references','rounds') else {}),
+                           **({'topic':'task_query'} if reads.local or inquiry and inquiry.topic not in ('session','references','rounds') else {}),
                            **({'topic': 'foreground_trial'} if requested_read == foreground.TOOL else {}),
                            **({'topic': 'sam_trial'} if requested_read == sam_intent.TOOL else {}),
                            **({'topic': 'preprocess_trial'} if requested_read in image_trial.READS else {}),
                            reply_status='needs_input' if outcome == 'needs_input' else 'replied', task_result=outcome)
 
     def local_query(reason):
-        """Only a known user target, before any handler or rejected proposal."""
+        """Resolve the original target locally, including after a partial response."""
         nonlocal row, turn_id
         name, args = inquiry.local_call()
         if not observations.allowed(name, args):
@@ -228,30 +241,23 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         route_trace.observation('fallback', reason=reason)
         call = dict(name=name, arguments=args, id=None)
         decide_group(machine.tools, [call], experiment=True)
-        row = store.new_round(session_id, content, [], 'running')
-        turn_id = row['turn_id']
-        step, error = execute(call)
-        yield from query_receipt(name, step, error, last=True)
-
-    def query_receipt(name, step, error, *, last):
-        # No workspace observation, context save, draft presentation or model prose.
-        if error:
-            changed = error.code in ('SESSION_SCOPE_MISMATCH', 'SESSION_REFERENCE_INVALID')
-            route_trace.observation('error', tool=name, conclusion='changed' if changed else 'unavailable',
-                                    reason='scope' if changed else 'execution')
-            yield machine._step_event(step)
-            yield from finish_query(observations.CHANGED if changed else observations.UNAVAILABLE,
-                                    'needs_input', 'changed' if changed else 'unavailable')
-            return
-        from .experiment_receipts import observation_reply
-        result = json.loads(step['result_summary'])
-        topic = result.get('topic') or result.get('query') or 'session'
-        if not last or inquiry and (inquiry.required_tool != name or inquiry.topic != topic):
-            observations.deny('target')
-        text, outcome, conclusion = observation_reply(name, result)
-        route_trace.observation('executed', tool=name, topic=topic, conclusion=conclusion)
+        if row is None:
+            row = store.new_round(session_id, content, [], 'running')
+            turn_id = row['turn_id']
+        step, error = execute(call, query=inquiry)
+        if not error:
+            reads.record(name, json.loads(step['result_summary']), inquiry)
+        else:
+            reads.issues[name] = observations.UNAVAILABLE
         yield machine._step_event(step)
-        yield from finish_query(text, outcome, conclusion)
+        yield from finish_query(*reads.final())
+
+    def conclude(reason='no_evidence', note=''):
+        if inquiry and not reads.primary_done and inquiry.required_tool in offer.names and (
+                not row or turn_step_count() < MAX_WORKFLOW_STEPS):
+            yield from local_query(reason)
+        else:
+            yield from finish_query(*reads.final(note))
 
     def planning_reply(answer, result, *, recorded=False):
         from .annotation_dialogue import reply_state
@@ -385,7 +391,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         include_document = 'experiments.draft_get' in available_names
         task_read = bool(inquiry and inquiry.topic not in ('session','references','rounds'))
         facts = machine_facts(machine, include_document=include_document, query=task_read)
-        initial_facts = facts
+        if not trial_only and not continuation and not edit_action and not getattr(machine.tools,'recovery_root',None):
+            from .request_recovery import checkpoint
+            checkpoint(machine,'planning')
         if trial_only:
             if requested_read == sam_intent.TOOL and sam_intent.SEARCH_CHANGE.search(content):
                 route_trace.observation('denied', reason='arguments', topic='sam')
@@ -409,10 +417,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                         'needs_input', 'needs_input')
                 return
             inquiry = observations.resolve(machine, inquiry, facts, available_names)
-            requested_read = inquiry.required_tool
             if inquiry.blocked:
-                reason = ('mixed' if inquiry.blocked == observations.LIMIT else
-                          'page' if inquiry.blocked == observations.PAGE_CHOICE else 'changed')
+                reason = 'page' if inquiry.blocked == observations.PAGE_CHOICE else 'changed'
                 route_trace.observation('denied', reason=reason, topic=inquiry.topic)
                 yield from finish_query(inquiry.blocked, 'needs_input', 'changed')
                 return
@@ -477,8 +483,20 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         elif observing:
             from .annotation_planner import offline_reason
             offer = current_offer()
+            if read_only and getattr(machine.tools,'recovery_root',None):
+                for batch,bindings in reads.restore(offer,facts,inquiry,content,single):
+                    if row:
+                        store.round_status(row['id'],'done')
+                    row = store.new_round(session_id,content,batch,'running',turn_id=turn_id)
+                    turn_id = row['turn_id']
+                    yield from reads.run(row,batch,bindings,inquiry,execute,facts)
+                if reads.issues:
+                    yield from finish_query(*reads.final())
+                    return
+                if reads.answers:
+                    correction = '已恢复原请求的核验结果，仅补充未完成的查询。'
             if reason := offline_reason(machine.llm):
-                yield from local_query(reason)
+                yield from conclude(reason)
                 return
             calls, offset, followup_kit = None, 0, None
         elif continuation is None and planning and planning.sam_transfer:
@@ -695,20 +713,74 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.context(request, offered_tools)
                 try:
                     reply = machine._chat(request.messages, offered_tools, available_names=available_names)
+                    validate_tool_response(reply)
                 except RequestCancelled:
                     raise
-                except Exception:
-                    if not inquiry or business_started or row is not None:
-                        raise
+                except Exception as error:
+                    if (getattr(error,'code',None)=='LLM_TOOL_PROTOCOL' and not correction_used
+                            and not write_attempted and not trial_only and not continuation):
+                        correction_used = True
+                        correction = '上次回复无法解析，未执行。请按当前可见工具定义重新核对原目标。'
+                        continue
                     if check_request:
                         check_request()
-                    yield from local_query('model_error')
-                    return
+                    if (observing and not trial_only or reads.answers) and not write_attempted:
+                        yield from conclude('model_error', '已保留核实结果，未能继续规划。' if reads.split else '')
+                        return
+                    raise
                 route_trace.selected(reply, offered_tools)
-                validate_tool_response(reply)
                 correction = None
-                require_agent_access(call.name for call in reply.tool_calls)
                 selected = {c.name for c in reply.tool_calls}
+                if (selected and not selected & available_names and not trial_only and not write_attempted
+                        and not continuation and not correction_used):
+                    correction_used = True
+                    correction = '上次选择不可用，未执行。请使用本轮展示的能力重新规划。'
+                    continue
+                # Split BEFORE group preflight or any side-effecting handler. Only
+                # admitted reads become executable calls. Never queue the write tail.
+                if not trial_only and not (planning and (planning.target or planning.sam_transfer)) and (
+                        selected & observations.READS or observing or (reads.answers or reads.issues) and not selected):
+                    if not selected or not selected & observations.READS:
+                        if selected and not reads.stalls:
+                            reads.stalls += 1
+                            correction = '只核实当前目标。请按本次可用的查询补充依据。'
+                            continue
+                        yield from conclude(note='已核对可用信息，其他操作尚未执行。' if reads.split and not observing else '')
+                        return
+                    if continuation or write_attempted:
+                        observations.deny('prior_operation')
+                    batches = store.turn_rounds(session_id,turn_id) if turn_id else []
+                    remaining = MAX_WORKFLOW_STEPS - (turn_step_count() if turn_id else 0)
+                    if len(batches) >= MAX_WORKFLOW_BATCHES or remaining <= 0:
+                        yield from conclude(note='已保留本次核实结果，还有部分内容待核对。')
+                        return
+                    if any(parameter_call(c) for c in reply.tool_calls):
+                        observing = True
+                        if single:
+                            single.context.parameter_read_only = single.context.image_read_only = True
+                    limit = min(remaining, MAX_TOOL_CALLS)
+                    batch, bindings = reads.prepare(reply.tool_calls[:limit], offer, facts, inquiry, content, single)
+                    if row:
+                        store.round_status(row['id'],'done')
+                    row = store.new_round(session_id,content,batch,'running',turn_id=turn_id)
+                    if not business_started:
+                        from .request_recovery import checkpoint
+                        checkpoint(machine,'reading',row=row,bindings=bindings,facts=facts)
+                    turn_id = row['turn_id']
+                    # Provider reasoning can contain discarded actions and private selectors.
+                    # Only the validated call/receipt pairs are returned to the planner.
+                    yield from reads.run(row,batch,bindings,inquiry,execute,facts)
+                    if reads.stalls >= 2 or len(reply.tool_calls)>limit:
+                        yield from conclude(note='还有部分请求未完成。' if reads.split or len(reply.tool_calls)>limit else '')
+                        return
+                    correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
+                    calls = None
+                    continue
+                if (reads.answers or reads.issues) and selected and not (selected <= {ENABLE_KIT} or
+                        len(reply.tool_calls)==1 and selected <= edits.LABELS.keys() and not reads.issues):
+                    yield from conclude(note='已保留核对结果，其他操作尚未执行。')
+                    return
+                require_agent_access(call.name for call in reply.tool_calls)
                 if planning and planning.sam_transfer and (selected != {'automatic.plan'} or len(reply.tool_calls)!=1):
                     raise DataError('OPERATION_NOT_AUTHORIZED','请单独指定要带入的 SAM 方案与范围。本轮未提交。')
                 selected_plan = selected & PLANNING
@@ -736,31 +808,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         raise DataError('OPERATION_NOT_AUTHORIZED', '标注规划须在新请求中单独执行，本组未执行。')
                     planning.target = reply.tool_calls[0].name
                     route_trace.planning('selected')
-                # A model-initiated summary can inform the next step. Explicit inquiries
-                # still use the terminal receipt and cannot acquire write access.
-                summary_only = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == observations.SUMMARY
-                if not observing and not (summary_only and not continuation and not write_attempted) and any(
-                        observations.is_read(c.name, c.arguments_json) for c in reply.tool_calls):
-                    if continuation or not context_pending or write_attempted:
-                        observations.deny('prior_operation')
-                    observing = True
-                    requested_read = reply.tool_calls[0].name
-                    route_trace.observation('admitted', origin='model')
-                if observing:
-                    if business_started or single and single.context.image_read_only:
-                        observations.deny('prior_operation')
-                    if not selected <= (TRIAL_READS | image_trial.READS if trial_only else observations.READS) or len(reply.tool_calls) > 1:
-                        observations.deny('mixed')
-                    if selected and selected != {requested_read}:
-                        observations.deny('target')
-                    if not selected:
-                        if inquiry and row is None:
-                            yield from local_query('no_evidence')
-                        else:
-                            yield from finish_query('未取得查询回执，请明确要核对的对象。', 'needs_input', 'needs_input')
-                        return
-                if single and any(parameter_call(c) for c in reply.tool_calls):
-                    single.context.parameter_read_only = single.context.image_read_only = True
+                if trial_only and not selected:
+                    yield from finish_query('未取得试算结果，请核对当前对象。', 'needs_input', 'needs_input')
+                    return
                 if single and len(reply.tool_calls) > 1 and selected.intersection(edits.LABELS):
                     route_trace.discovery('mixed_experiment_edit')
                     raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
@@ -839,38 +889,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         elif trial_only:
                             from .band_trials import validate_input
                             validate_input(content, call, arguments, machine.tools)
-                        if observing and not trial_only and not observations.allowed(call.name, arguments):
-                            raise DataError('TOOL_ARGS_INVALID', '查询参数不适用于当前主题。')
-                        if observing and not inquiry and call.name in (observations.TASKS, observations.INFERENCE):
-                            if call.name == observations.TASKS:
-                                domain = arguments.get('domain','any')
-                                candidate = observations.Inquiry('model','task','' if domain=='any' else domain,
-                                    detail=arguments.get('detail','progress'), tool=call.name)
-                            else:
-                                candidate = observations.Inquiry('model',arguments['query'])
-                            inquiry = observations.resolve(machine, candidate, initial_facts, available_names)
-                            if inquiry.blocked:
-                                observations.deny('target')
-                        if observing and not inquiry and call.name == observations.ANNOTATION:
-                            topic = arguments['topic']
-                            candidate = observations.Inquiry('model', topic,
-                                params={k:v for k,v in arguments.items() if k!='topic'},
-                                page=arguments.get('page',1))
-                            if topic == 'progress' and '标注' not in content:
-                                candidate = observations.Inquiry('task', 'task', generic=True)
-                            if topic in observations.AUTOMATIC:
-                                from dataclasses import replace
-                                candidate = replace(candidate, tool=call.name)
-                            inquiry = observations.resolve(machine, candidate, initial_facts, available_names)
-                            if inquiry.blocked:
-                                observations.deny('target')
-                        if inquiry:
-                            inquiry.validate(call.name, arguments, content)
-                            route_trace.observation('selected', tool=call.name, topic=inquiry.topic)
-                        if single and call.name == 'experiments.draft_get' and arguments.get('query'):
-                            single.context.parameter_read_only = single.context.image_read_only = True
-                            if len(names) != 1 or write_attempted:
-                                raise DataError('TOOL_ARGS_INVALID', '参数查询须单独执行。')
                         if call.name == ENABLE_KIT:
                             target = offer.expansion(arguments)
                             if target[1]:
@@ -1012,8 +1030,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     raise blocked
                 if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
                     # Never retry a typed preview with different user-supplied values.
-                    if (observing and not observations.can_correct(inquiry, rejected)
-                            or IMAGE_PREVIEW in names and not (
+                    if (IMAGE_PREVIEW in names and not (
                                 len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。')
                             or single and single.context.parameter_read_only and
                             (len(names) > 1 or any(item.get('rule') in {
@@ -1103,12 +1120,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     yield machine._step_event(step)
                     yield from planning_reply(answer, result, recorded=not error)
                     return
-                if observing:
-                    last = index == len(calls) - 1
-                    yield from query_receipt(call['name'], step, error, last=last)
-                    if error or last:
-                        return
-                    continue
                 if single and single.context.edit:
                     edit = single.context.edit
                     if error:
@@ -1116,7 +1127,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                                edit.name, edit.revision)
                     else:
                         edit.readback(json.loads(step['result_summary']))
-                    model_note = ''
+                    model_note = reads.final()[0] if reads.answers else ''
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:
                     return
@@ -1165,6 +1176,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             store.cancel_running(row["id"])
         raise
     except Exception as exc:
+        if reads.answers and not write_attempted and row and not continuation:
+            note = exc.payload.detail if isinstance(exc,edits.EditDenied) else '后续操作未完成，请核对当前目标和授权。'
+            yield from finish_query(*reads.final(note))
+            return
         if isinstance(exc, edits.EditDenied):
             route_trace.discovery('binding_changed' if exc.payload.detail == edits.STALE else 'authorization_denied')
             if not continuation and not observing and not write_attempted:

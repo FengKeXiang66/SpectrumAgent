@@ -2,7 +2,7 @@
 import re
 
 from .authorization import QUESTION, QUERY
-from .observations import Inquiry, CHANGED, LIMIT, recent
+from .observations import Inquiry, CHANGED, recent
 from .step_plan import number
 
 DOMAINS = {'training':'训练|分类建模', 'study':'study|寻优|调优', 'inference':'推理|预测',
@@ -43,7 +43,7 @@ def hint(text, machine=None):
     if re.search(r'写进去了|写入了|写好了吗|生效了|采用了吗|采用结果|写入结果', plain) and not re.search('执行|跑了|任务',plain):
         return None
     if PATHS.search(text):
-        return Inquiry('natural','task',blocked=LIMIT) if STATUS.search(text) else None
+        return Inquiry('natural','task',blocked='查询任务无需文件路径，请说明要核对的任务。') if STATUS.search(text) else None
     domain = domain_hint(plain)
     ordinal = ORDINAL.search(plain)
     page = re.fullmatch(r'(?:任务|查询)?(下一页|上一页|第\s*\d{1,5}\s*页)', plain)
@@ -62,8 +62,6 @@ def hint(text, machine=None):
             return Inquiry('followup','task',blocked='页码超出范围，请重新查询该任务。')
         return Inquiry('followup','task',previous=prior, basis='prior', page=p,
                        detail=prior.get('detail','progress'),generic=True)
-    if re.search(r'查一下|查询|进度|查查|看看|核对|了吗|了没',plain) and ACTION.search(plain):
-        return Inquiry('natural','task',blocked=LIMIT)
     if re.search(r'没让你|没有让你|没叫你|并非要求|不要替我',plain) and re.search('重试|重跑|停止|取消|执行',plain):
         return Inquiry('natural','task',blocked='未执行操作。要核对哪项任务？')
     if (not ASK.search(text) and not re.search('上次重试|上一次重试|重试那次|断线|断流|重连|进度',plain)
@@ -84,6 +82,8 @@ def hint(text, machine=None):
               else 'errors' if '失败' in plain else 'results' if '结果' in plain else 'progress')
     if ordinal and not ('任务' in plain or '操作' in plain or (bound or prior.get('expired')) and ORDINAL.fullmatch(plain.removesuffix('呢'))):
         ordinal = None
+    if ordinal and prior.get('ambiguous'):
+        return Inquiry('followup','task',blocked='上一条答复中有多个列表，请说明指的是哪一组任务或操作。')
     if ordinal and not bound:
         return Inquiry('followup','task',blocked=CHANGED)
     if ordinal and machine and prior.get('choices') and '任务' not in plain and '操作' not in plain:
@@ -112,8 +112,6 @@ def hint(text, machine=None):
         from .annotation_planner import offline_reason
         if machine is None or not offline_reason(getattr(machine, 'llm', None)):
             return None
-    if ACTION.search(plain) and not re.search(r'停止成功|取消成功|提交成功|执行了',plain):
-        return Inquiry('natural','task',blocked=LIMIT)
     if adoption:
         domain = 'adoption'
     basis = ('ordinal' if ordinal else 'revision' if revision else 'earlier' if earlier

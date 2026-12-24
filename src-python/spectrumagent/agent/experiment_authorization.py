@@ -155,6 +155,9 @@ def _describe(name, args, state):
     revision = record.get('revision', 0)
     study = state['study']
     target = f'训练草稿第 {revision} 版' if revision else '本会话训练方案'
+    if name == 'experiments.workspace_training_prepare':
+        defaults = '不填默认参数' if args.get('no_defaults') else '默认单像元、无附加预处理'
+        return f"使用已核对的 {len(args['cube_ids'])} 张图片建立分类训练草稿，{defaults}，不启动训练或寻优"
     if name == IMAGE_PREVIEW:
         scope = f"测试图片 {state['test']}" if state['test'] else '保持划分'
         if state['changes']:
@@ -256,6 +259,7 @@ class Edit:
         self.tools = machine.tools
         self.dialogue, self.owner = context.dialogue, context.owner
         self.name, args = call['name'], call['arguments']
+        self.context_text = context.raw
         self.content, self.used, self.ui = content, False, ui
         self.expires = review['expires'] if review else time() + 600
         require(context.initial_training and not self.tools.work and self.name not in context.blocked)
@@ -289,15 +293,31 @@ class Edit:
                     '当前训练方案已停用，请先恢复原方案。')
         elif self.name == STUDY and args.get('edit'):
             require(state['study'], '当前没有可续改的寻优方案，请先核对原方案。')
+        self.handoff = None
+        if self.name == 'experiments.workspace_training_prepare':
+            from .training_handoff import inspect
+            from .task_index import reading
+            with reading(self.tools) as (db,project):
+                checked = inspect(db,self.tools,project,context.raw)
+            require(checked.ready,checked.answer)
+            require(not args.get('cube_ids') or args['cube_ids']==checked.ids,
+                    '所选图片与当前标注范围不一致，请指定要使用的图片。')
+            args['cube_ids'] = checked.ids
+            self.handoff = checked.stamp
         self.arguments = digest(args)
         self.binding = digest([self.name, self.arguments, self.baseline, self.selection, self.resume, self.tools.binding,
-                               self.tools.annotation_epoch, self.plan])
+                               self.tools.annotation_epoch, self.plan, self.handoff])
         with connect_database(machine.store.database) as db:
             db.execute('BEGIN')
             self.verify(db)
         if review:
             require(self.binding == review['binding'] and self.name == review['name'])
         self.direct = not (review or ui) and _direct(plain(content), self.name, args, state)
+        if self.handoff and not review:
+            from .training_handoff import intent
+            self.direct = bool(not ui and not self.plan and intent(content)=='prepare'
+                               and self.handoff == getattr(self.tools,'handoff_stamp',None)
+                               and not args.get('no_defaults'))
         self.authorized = bool(review or self.direct)
         self.expected_document = None
         if self.direct and self.name == UPDATE:
@@ -333,6 +353,9 @@ class Edit:
             require(db.execute("""SELECT 1 FROM agent_session_request WHERE session_id=? AND request_id=?
                 AND input_kind='ui_action' AND status='running' AND boot_id=?""",
                 (self.owner, self.tools.request_id, self.tools.service.boot_id)).fetchone(), DENIED)
+        elif self.handoff and getattr(self.tools,'recovery_root',None):
+            from .request_recovery import verify_handoff
+            verify_handoff(db,self.tools,self.content)
         else:
             try:
                 check_input(db, self.tools, self.content)
@@ -341,6 +364,10 @@ class Edit:
         require(self.plan == step_plan.read_in(db, self.owner))
         self.dialogue._check_training_change(db, self.owner)
         require(self.baseline == digest(snapshot(db, self.dialogue, self.owner)))
+        if self.handoff:
+            from .training_handoff import inspect
+            current = inspect(db,self.tools,projects.current(db),self.context_text)
+            require(current.ready and current.stamp==self.handoff)
 
     def sources_bound(self, db):
         # Only capture() may advance this binding, inside the same checked transaction.
@@ -374,7 +401,7 @@ class Edit:
         require(self.used)
         record = self.dialogue._read(self.owner) or {}
         after = record.get('revision', 0)
-        if self.name in (UPDATE, ADOPT, RESUME, SPLIT):
+        if self.name in (UPDATE, ADOPT, RESUME, SPLIT, 'experiments.workspace_training_prepare'):
             require(record.get('active') and result.get('revision') == after,
                     '操作已返回，但当前草稿已变化。请核对最新修订，勿重复提交。')
         if self.name == ADOPT:

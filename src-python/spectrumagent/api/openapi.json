@@ -12170,6 +12170,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/ActionMessage"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RecoveryMessage"
                   }
                 ],
                 "title": "Body"
@@ -29198,6 +29201,27 @@
           "runs"
         ],
         "title": "Recommend"
+      },
+      "RecoveryMessage": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Request Id"
+          },
+          "recover_request_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Recover Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "recover_request_id"
+        ],
+        "title": "RecoveryMessage"
       },
       "ReferenceRequest": {
         "properties": {

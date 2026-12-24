@@ -24,14 +24,14 @@ from .service import save_arrays, sha256, write_json
 OPEN = '使用当前已标注数据新建训练方案'
 
 
-def confirmed_cube_ids(db):
+def confirmed_cube_ids(db, *, only=None):
     return [row[0] for row in db.execute(
         'SELECT c.cube_id FROM annotation_confirmation_state c '
         'JOIN dataset_registry r ON r.id=c.cube_id '
         'JOIN annotation_draft d ON d.cube_id=c.cube_id AND d.revision=c.draft_revision '
         'JOIN annotation_version v ON v.id=c.annotation_version_id '
         'WHERE r.project_id=? AND v.labeled_pixels>0 AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY r.rowid', (current_project(db),))
-        if image_class.eligible(db, row[0])]
+        if (only is None or row[0] in only) and image_class.eligible(db, row[0])]
 
 
 @contextmanager
@@ -107,7 +107,7 @@ def _label_map(snapshot):
         return archive['label_map']
 
 
-def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False):
+def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False, authorize=None, request_id=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -208,7 +208,7 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
             counts[catalog[identifier][0]] = int(mask.sum())
             offset += count
         if not counts:
-            continue
+            raise DataError('ANNOTATION_REQUIRED','选中范围包含没有有效前景像素的图片，未建立草稿。')
         roi = root/(cube+'.npz')
         from spectrumagent.exports.region_map import replay
         owners, region_index = replay(doc, cube, raster.shape)
@@ -253,6 +253,10 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
         document['axis'] = dict(kind='saved_native', wavelengths=axes[0].tolist(), declared_unit=settings.get('wavelength_unit'))
     with connect_database(dialogue.database) as db:
         db.execute('BEGIN IMMEDIATE')
+        check()
+        dialogue._check_training_change(db,owner)
+        if authorize:
+            authorize(db)
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
         workspace_evidence.recheck(db, document)
         book = Sources(db, owner=owner)
@@ -264,6 +268,10 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
                    "previous_document_json=NULL,base_experiment_id=NULL WHERE session_id=?",
                    (json.dumps(document, ensure_ascii=False), json.dumps(sources, ensure_ascii=False), owner))
         dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
+        if request_id:
+            db.execute("""UPDATE agent_request_progress SET phase='draft', revision=(
+                SELECT revision FROM experiment_dialogue WHERE session_id=?)
+                WHERE session_id=? AND request_id=?""",(owner,owner,request_id))
     return document
 
 

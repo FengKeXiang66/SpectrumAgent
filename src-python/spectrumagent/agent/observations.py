@@ -14,11 +14,12 @@ SUMMARY = 'experiments.session_summary'
 INFERENCE = 'experiments.inference_get'
 ANNOTATION = 'annotations.observe'
 TASKS = 'tasks.observe'
-READS = frozenset((SUMMARY, INFERENCE, ANNOTATION, TASKS))
+WORKSPACE = 'workspace.current'
+DRAFT = 'experiments.draft_get'
+READS = frozenset((SUMMARY, INFERENCE, ANNOTATION, TASKS, WORKSPACE, DRAFT))
 PAGED = {'errors', 'empty', 'references', 'rounds'}
 AUTOMATIC = {'progress', 'results', 'errors', 'empty'}
 DOMAINS = {'training': '训练', 'study': '寻优', 'inference': '推理', 'annotation': '自动标注'}
-LIMIT = '本轮只核对一项查询，整组未执行。请将其他操作分开提出。'
 UNAVAILABLE = '当前会话无法核实这项查询。请检查服务、原会话和授权范围。'
 CHANGED = '查询对象、来源或权限已变化，请明确指定要重新查询的任务或目录。'
 TTL = 1800
@@ -34,15 +35,23 @@ def recent(machine):
     """Only the previous receipt, optionally through one local page clarification."""
     with connect_database(machine.store.database) as db:
         db.execute('PRAGMA query_only=ON')
-        row = db.execute("""WITH last AS (
+        rows = db.execute("""WITH last AS (
                 SELECT seq,assistant_content,status FROM agent_round WHERE session_id=?
                 ORDER BY seq DESC LIMIT 1)
             SELECT s.tool,s.arguments_json,s.result_summary,s.result_digest,s.created_at,r.assistant_content
             FROM last JOIN agent_round r ON r.seq=last.seq-CASE WHEN last.assistant_content=? THEN 1 ELSE 0 END
-            JOIN agent_step s ON s.round_id=r.id AND s.session_id=r.session_id
+            JOIN agent_round part ON part.session_id=r.session_id AND COALESCE(part.turn_id,part.id)=COALESCE(r.turn_id,r.id)
+            JOIN agent_step s ON s.round_id=part.id AND s.session_id=r.session_id
             WHERE r.session_id=? AND r.status='done' AND last.status='done'
-            AND r.assistant_content IS NOT NULL AND s.status='ok' ORDER BY s.seq DESC LIMIT 1""",
-            (machine.session_id, PAGE_CHOICE, machine.session_id)).fetchone()
+            AND r.assistant_content IS NOT NULL AND s.status='ok'
+            AND json_extract(s.result_summary,'$.query_binding') IS NOT NULL
+            ORDER BY s.seq DESC""",(machine.session_id,PAGE_CHOICE,machine.session_id)).fetchall()
+        shown = [r for r in rows if json.loads(r[2]).get('local_answer','') in r[5]]
+        menus = [r for r in shown if json.loads(r[2]).get('choices')]
+        candidates = menus or shown
+        if len({json.loads(r[2])['query_binding'] for r in candidates}) > 1:
+            return {'expired': True, 'ambiguous': True}
+        row = candidates[0] if candidates else None
         if row and row[0] in READS | {'task.control'} and 'task_window' in (row[2] or ''):
             try:
                 saved = json.loads(row[2])
@@ -50,7 +59,9 @@ def recent(machine):
                     return {'expired': True}
             except (ValueError, TypeError, KeyError):
                 return {'expired': True}
-            if saved.get('local_answer') != row[5]:
+            if row[0]=='task.control' and saved.get('local_answer')!=row[5]:
+                return {'expired': True}
+            if not saved.get('local_answer') or saved['local_answer'] not in row[5]:
                 return {'expired': True}
             if getattr(machine.tools,'request_id',None) and not db.execute("""
                     SELECT 1 FROM agent_session_request r JOIN agent_session_event e USING(session_id,request_id)
@@ -119,6 +130,10 @@ class Inquiry:
         return ANNOTATION
 
     def validate(self, name, arguments, content=''):
+        if self.topic in ('workspace', 'draft', 'inference_draft'):
+            if name != self.required_tool or self.params != arguments:
+                deny('target')
+            return
         if name != self.required_tool:
             deny('target')
         if name == TASKS and (arguments.get('domain','any') not in ('any',self.domain)
@@ -146,7 +161,7 @@ class Inquiry:
 
 
 def resolve(machine, inquiry, facts, names):
-    if inquiry.blocked or inquiry.topic=='session':
+    if inquiry.blocked or inquiry.topic in ('session', 'workspace', 'draft', 'inference_draft'):
         return inquiry
     if inquiry.topic not in ('references','rounds'):
         from .task_query import resolve as resolve_task
@@ -168,6 +183,11 @@ def resolve(machine, inquiry, facts, names):
 
 def verify(machine, inquiry):
     from .session_facts import machine_facts
+    if inquiry.topic in ('session', 'workspace', 'draft', 'inference_draft'):
+        from .task_index import reading
+        with reading(machine.tools):
+            machine.tools.resolve(inquiry.required_tool)
+        return inquiry
     if inquiry.required_tool == ANNOTATION:
         machine.tools.service.require_active(machine.session_id, machine.tools.annotation_epoch)
     names = {t['function']['name'] for t in machine.tools.snapshot()}
@@ -180,32 +200,18 @@ def verify(machine, inquiry):
 
 
 def is_read(name, arguments):
-    if name in (SUMMARY, ANNOTATION, TASKS):
-        return True
-    if name != INFERENCE:
-        return False
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except ValueError:
-            return True
-    # Invalid attempts also narrow the next request, including before schema validation.
-    return arguments not in ({}, {'query': 'draft'})
-
-
-def can_correct(inquiry, rejected):
-    """Only a missing field can be repaired without changing an annotation query."""
-    if len(rejected) != 1:
-        return False
-    name, _, error, _ = rejected[0]
-    if name != ANNOTATION:
-        return True
-    fields = error.payload.context.get('fields') or []
-    return bool(inquiry and inquiry.required_tool == name and fields
-                and all(item.get('rule') == 'missing' for item in fields))
+    return name in READS
 
 
 def allowed(name, args):
+    if name in (WORKSPACE, DRAFT):
+        from .tools.current import CurrentPage
+        from .tools.experiments import DraftGet
+        try:
+            (CurrentPage if name == WORKSPACE else DraftGet).model_validate(args)
+            return True
+        except ValueError:
+            return False
     if name == TASKS:
         from .tools.task_observe import TaskObserve
         try:
@@ -221,14 +227,12 @@ def allowed(name, args):
             return False
         return True
     return (name == SUMMARY and args == {} or
-            name == INFERENCE and args in ({'query': 'current'}, {'query': 'latest'}))
+            name == INFERENCE and args in ({}, {'query': 'draft'}, {'query': 'current'}, {'query': 'latest'}))
 
 
 def check_group(calls, effective, effects):
     if not any(is_read(c['name'], c['arguments']) for c in calls):
         return
-    if len(calls) != 1:
-        deny('mixed')
     for call, args, effect in zip(calls, effective, effects, strict=True):
         if (not allowed(call['name'], call['arguments']) or args != call['arguments']
                 or effect is not Effect.READ):
@@ -237,7 +241,10 @@ def check_group(calls, effective, effects):
 
 def deny(reason):
     route_trace.observation('denied', reason=reason)
-    raise DataError('OPERATION_NOT_AUTHORIZED', LIMIT)
+    detail = {'target': CHANGED, 'scope': UNAVAILABLE, 'unavailable': UNAVAILABLE,
+              'arguments': '请核对查询范围、页码或筛选条件。',
+              'restore': '原审批不能用于新的操作，请重新核对目标和授权。'}
+    raise DataError('OPERATION_NOT_AUTHORIZED', detail.get(reason, '已保留核对结果，尚未授权其他操作。'))
 
 
 def check_resume(batches, steps):
@@ -260,6 +267,12 @@ def check_resume(batches, steps):
     from .preprocess_intent import relevant as image_trial
     from .foreground_intent import trial_request
     for batch in batches:
+        calls = json.loads(batch['calls_json'])
+        # Never resume a read as a write. Completed pure-read rounds need no replay.
+        if (batch['status'] == 'done' and calls and all(c['name'] in READS and allowed(c['name'], c['arguments'])
+                and not (c['name'] == DRAFT and c['arguments'].get('query')) for c in calls)
+                and all(s['tool'] in READS for s in steps[batch['id']])):
+            continue
         text = batch['user_message'] or ''
         if (trial_request(text) or inquiry(text) or image_trial(text) or band_only(text) or sam_read(text) or sam_plan(text) or text.strip(' 。？！!?') in ('下一页', '上一页') or any(
                 restricted(c['name'], c['arguments']) for c in json.loads(batch['calls_json']))):
@@ -299,4 +312,4 @@ def instructions(request, facts, inquiry):
         if inquiry.required_tool == SUMMARY and inquiry.topic == 'task':
             request.add('query.tasks', '训练、寻优或待消歧的进度用 experiments.session_summary 核对，由系统列出选项。')
     request.fact('query.facts', {'session_overview': context})
-    request.add('query.only', '本轮只读，按问题单独选择一次对应查询，服务端按核验回执回答。不能修改、打开或确认。')
+    request.add('query.only', '本轮只读。可组合多个查询，根据已核实结果继续查询，保留指定范围和页码。已有依据就结束，不重复查询。不可修改、打开或确认。')

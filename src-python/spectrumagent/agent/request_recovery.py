@@ -1,0 +1,203 @@
+"""Resume from the original lease and immutable receipts, never from a replayed instruction."""
+from contextlib import nullcontext
+import json
+import re
+
+from backend.database import connect_database
+from spectrumagent import projects
+from spectrumagent.data import DataError
+from . import observations, route_trace, step_plan
+from .task_index import reading
+from .state import _failure, _rows
+
+
+def continuation(body):
+    return 'recover_request_id' in body or ('operator_prompt' not in body and bool(re.fullmatch(
+        r'(?:刚才|刚刚|上次)?(?:断了|断线了?|断流了?|中断了?)?[，, ]*(?:请)?(?:接着做|继续未完成的部分|核对并继续未完成|继续刚才的请求|继续做)',
+        body.get('content','').strip(' 。！!'))))
+
+
+def scope_hash(db,sid,service):
+    scope = service._scope_in(db,sid)
+    project = db.execute('SELECT project_id FROM agent_session WHERE id=?',(sid,)).fetchone()[0]
+    members = db.execute('SELECT ordinal,cube_id,content_hash FROM agent_session_member WHERE session_id=? ORDER BY ordinal',
+                         (sid,)).fetchall()
+    return observations.digest([project,scope,members])
+
+
+def admit(db,sid,rid,body,service):
+    root = rid
+    if continuation(body):
+        target = body.get('recover_request_id')
+        if target:
+            prior = db.execute("""SELECT COALESCE(p.root,r.request_id) FROM agent_session_request r
+                LEFT JOIN agent_request_progress p USING(session_id,request_id)
+                WHERE r.session_id=? AND r.request_id=? AND r.request_id<>? AND r.status<>'running'""",
+                (sid,target,rid)).fetchone()
+            if not prior:
+                raise _failure('REQUEST_NOT_FOUND','请在原会话核对请求。',404)
+            root = prior[0]
+        else:
+            candidates = db.execute("""SELECT DISTINCT COALESCE(p.root,r.request_id)
+                FROM agent_session_request r LEFT JOIN agent_request_progress p USING(session_id,request_id)
+                WHERE r.session_id=? AND r.status IN ('failed','interrupted')
+                AND NOT EXISTS(SELECT 1 FROM agent_request_progress z JOIN agent_session_request a USING(session_id,request_id)
+                    WHERE z.session_id=r.session_id AND z.root=COALESCE(p.root,r.request_id)
+                    AND z.request_id<>z.root AND a.status='completed') LIMIT 2""",(sid,)).fetchall()
+            if len(candidates)==1:
+                root = candidates[0][0]
+    db.execute('INSERT INTO agent_request_progress(session_id,request_id,root,scope_hash) VALUES(?,?,?,?)',
+               (sid,rid,root,scope_hash(db,sid,service)))
+
+
+def checkpoint(machine,phase,*,stamp=None,row=None,bindings=None,facts=None):
+    request = getattr(machine.tools,'request_id',None)
+    if not request:
+        return
+    if row:
+        from .query_plan import version
+        saved = {}
+        for call in json.loads(row['calls_json']):
+            q = bindings[call['id']]
+            if isinstance(q,observations.Inquiry):
+                key = observations.digest([call['name'],call['arguments'],q.target,q.topic,q.detail,version(machine,q,facts)])
+                saved[call['id']] = [q.target,key]
+    with connect_database(machine.store.database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute("""UPDATE agent_request_progress SET phase=?,stamp=COALESCE(?,stamp)
+            WHERE session_id=? AND request_id=? AND phase<>'draft' AND (phase<>'acting' OR ?='acting')""",
+            (phase,stamp,machine.session_id,request,phase))
+        if row:
+            db.execute('INSERT INTO agent_request_read VALUES(?,?,?,?)',(machine.session_id,request,row['id'],json.dumps(saved)))
+
+
+def bound_stream(project,events,request=None):
+    try:
+        while True:
+            with projects.bind(project), request.bind() if request else nullcontext():
+                try:
+                    event = next(events)
+                except StopIteration:
+                    return
+            yield event
+    finally:
+        events.close()
+
+
+def done(text,*,ask=False):
+    route_trace.observation('recovery',conclusion='needs_input' if ask else 'observed')
+    return 'done',dict(content=text,request_status='finished',step_count=0,topic='task_query',
+                       task_result='needs_input' if ask else 'observed',reply_status='needs_input' if ask else 'replied')
+
+
+def respond(machine,history):
+    project = projects.session_project(machine.store.database,machine.session_id)
+    return bound_stream(project,restore(machine,history))
+
+
+def verify_handoff(db,tools,text):
+    """A fresh continuation can release only a checked, never dispatched draft of the same scope."""
+    from .experiment_authorization import require
+    from .training_handoff import intent
+    from spectrumagent.experiments.admission import desktop
+    tools.control.check()
+    tools.service.require_active(tools.session_id,tools.annotation_epoch)
+    require(tools.control.request_id==tools.request_id and intent(text)=='prepare')
+    require(desktop(db)==projects.current(db) and not step_plan.read_in(db,tools.session_id))
+    match = db.execute("""SELECT o.scope_hash,o.stamp FROM agent_request_progress o
+        JOIN agent_session_request r USING(session_id,request_id)
+        JOIN agent_session_event e USING(session_id,request_id)
+        JOIN agent_request_progress p ON p.session_id=o.session_id AND p.root=o.request_id
+        JOIN agent_session_request n ON n.session_id=p.session_id AND n.request_id=p.request_id
+        WHERE o.session_id=? AND o.request_id=? AND o.phase='checked' AND o.stopped=0 AND p.stopped=0
+        AND r.input_kind='content' AND e.kind='user' AND e.origin='live' AND json_extract(e.payload_json,'$.content')=?
+        AND r.status IN ('failed','interrupted') AND r.boot_id=n.boot_id AND n.boot_id=?
+        AND n.status='running' AND n.request_id=? AND (julianday('now')-julianday(r.created_at))*86400 BETWEEN 0 AND 600
+        AND NOT EXISTS(SELECT 1 FROM agent_request_progress x WHERE x.session_id=o.session_id AND x.root=o.request_id
+            AND x.request_id<>n.request_id AND (x.phase IN ('acting','draft') OR x.stopped=1))""",
+        (tools.session_id,tools.recovery_root,text,tools.service.boot_id,tools.request_id)).fetchone()
+    require(match and match[0]==scope_hash(db,tools.session_id,tools.service) and match[1]==tools.handoff_stamp)
+
+
+def restore(machine,history):
+    from .training_handoff import configuration, intent, respond as handoff
+    from .session_facts import machine_facts
+    from .task_query import read
+    from .workflow import generate
+    from .router import inquiry
+    sid,tools = machine.session_id,machine.tools
+    with reading(tools) as (db,project):
+        root = db.execute('SELECT root FROM agent_request_progress WHERE session_id=? AND request_id=?',
+                          (sid,tools.request_id)).fetchone()[0]
+        original = _rows(db,"""SELECT r.*,p.phase,p.scope_hash,p.stopped,p.stamp FROM agent_session_request r
+            LEFT JOIN agent_request_progress p USING(session_id,request_id)
+            WHERE r.session_id=? AND r.request_id=?""",(sid,root))[0]
+        events = [(kind,json.loads(raw)) for kind,raw in db.execute("""SELECT kind,payload_json FROM agent_session_event
+            WHERE session_id=? AND request_id=? AND origin='live' ORDER BY seq""",(sid,root))]
+        changed = original['scope_hash'] and original['scope_hash']!=scope_hash(db,sid,tools.service)
+        draft = db.execute("""SELECT revision FROM agent_request_progress WHERE session_id=? AND root=?
+            AND phase='draft' ORDER BY rowid LIMIT 1""",(sid,root)).fetchone()
+        record = tools.experiment_dialogue._read(sid,db) if draft and not tools.work else None
+        plan = step_plan.read_in(db,sid)
+    if root==tools.request_id or changed:
+        yield done('无法唯一核实原请求或范围已变化。你想继续哪项任务？',ask=True)
+        return
+    tools.recovery_root = root
+    route_trace.observation('restore',reason='restore',conclusion=original['status'])
+    if draft:
+        note = configuration(record) if record and record['revision']==draft[0] else '当前草稿已变化，保留后续修改。'
+        yield done(f'已核实原请求写入第 {draft[0]} 版。'+note+'本次没有再次建稿或启动训练。')
+        return
+    names = {item['function']['name'] for item in tools.snapshot()}
+    if observations.TASKS in names and original['phase'] not in ('admitted','inspected','checked','planning','reading'):
+        query = observations.Inquiry('explicit','task',basis='request',tool=observations.TASKS)
+        q = observations.resolve(machine,query,machine_facts(machine,query=True),names)
+        if q.blocked:
+            yield done(observations.CHANGED,ask=True)
+            return
+        if q.records:
+            result = read(machine,q)
+            row = machine.store.new_round(sid,'',[],'running')
+            step = machine.store.add_step(row,observations.TASKS,{},'ok',result,0)
+            machine.store.save_answer(row['id'],result['local_answer'])
+            machine.store.round_status(row['id'],'done')
+            yield machine._step_event(step)
+            yield done(result['local_answer'])
+            return
+    if original['stopped'] or any(k=='error' and v.get('code')=='REQUEST_STOPPED' for k,v in events):
+        yield done('原请求已主动停止。已完成的结果保留，未继续执行。')
+        return
+    if machine.store.pending(sid) or any(k in ('human_check','plan') for k,_ in events):
+        yield done('原请求有待确认步骤，请先核对原方案和当前待办。未代为确认或提交。',ask=True)
+        return
+    answer = next((v.get('content') or v.get('question') for k,v in reversed(events) if k in ('done','clarify')),None)
+    if answer:
+        yield done('原请求当时的答复如下。\n'+answer+'\n本次没有重复执行。')
+        return
+    content = next((v['content'] for k,v in events if k=='user'),None)
+    if content and original['input_kind']=='content' and original['status'] in ('failed','interrupted'):
+        mode = intent(content)
+        if mode and tools.data_intake and tools.experiment_dialogue:
+            from spectrumagent.experiments.admission import desktop, scope
+            tools.annotation_original = content
+            with reading(tools) as (db,_):
+                request = step_plan.StepRequest(sid,plan,control=tools.control,project=project,desktop=desktop(db),scope=scope(db,sid))
+            release = original['phase']=='checked' and mode=='prepare' and not plan
+            yield from bound_stream(project,handoff(machine,content,mode,recovery=not release),request)
+            return
+        if original['phase'] in ('reading','admitted','planning') and not plan:
+            tools.annotation_original = content
+            primary = inquiry(content,machine)
+            if not primary or isinstance(primary,observations.Inquiry) and not (primary.previous or primary.ordinal or primary.basis=='request'):
+                machine.store.preflight(sid)
+                yield from generate(machine,content=content,inquiry=primary,read_only=True)
+                return
+    # Old leases may have durable task/adoption receipts without a linked step.
+    recovered = list(history.replay(sid,root,original))
+    for kind,payload in reversed(recovered):
+        if kind=='done' and payload.get('content'):
+            yield done(payload['content'])
+            return
+    count = sum(k=='step' and v.get('status')=='ok' for k,v in events)
+    prefix = f'原请求已有 {count} 项成功回执。' if count else ''
+    yield done(prefix+'尚不能核实其余操作的执行结果，未重新提交。请说明要核对的业务对象。',ask=True)

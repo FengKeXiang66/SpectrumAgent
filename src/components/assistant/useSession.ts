@@ -117,7 +117,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const stopRequested = useRef(false);
   const stopInFlight = useRef(false);
   const refreshing = useRef(false);
-  const lastUserMessage = useRef('');
   const currentTicket = (ticket: number) => ticket === epoch.current && callbacks.current.enabled;
   // Reuse the task card's poll. The guide must not keep suggesting a running
   // task after the card has already reached a terminal state.
@@ -209,6 +208,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   };
   const displayEntries = (rows: HistoryEvent[]): ChatEntry[] => {
     const converted=rows.flatMap(row => {
+    if (row.kind==='decision' && row.payload.recover_request_id) return [];
     if (row.kind === 'decision') return [{event: 'user', data: {content: '确认决定：' + String(row.payload.decision ?? row.payload.action ?? '')}} as ChatEntry];
     if (row.kind === 'workspace') return []; // restoration never replays old navigation
     return [{event: row.kind, data: row.payload, requestId: row.request_id} as ChatEntry];
@@ -273,7 +273,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     }});
     const ticket = ++epoch.current;
     inFlight.current=false; creatingSession.current=null;
-    latestRequest.current=null; lastUserMessage.current='';
+    latestRequest.current=null;
     setRecoveryFailed(false); setSyncError(null); setStopError(null); setStopping(false);
     stopRequested.current=false; stopInFlight.current=false; refreshing.current=false;
     sessionId.current=null; activeRef.current=null; setActive(null);
@@ -659,7 +659,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         await new Promise(resolve=>setTimeout(resolve,100));
       }
       if(currentTicket(ticket))setStopping(false);
-    } catch(error){if(currentTicket(ticket)){setStopping(false);setStopError('停止回复尚未确认：'+requestError(error)+'。后台任务状态请单独核实。');}}
+    } catch(error){if(currentTicket(ticket)){setStopping(false);setStopError('停止回复尚未确认：'+requestError(error)+'。请核对会话状态。');}}
     finally{if(currentTicket(ticket))stopInFlight.current=false;}
   };
   const choices = useMemo(() => datasetChoices(state.entries, records), [state.entries, records]);
@@ -720,9 +720,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     inFlight.current = true;
     stopRequested.current=false;setStopping(false);setStopError(null);
     const displayedInput='content' in body ? localInputLabel(body.content) : '';
-    if('content' in body){lastUserMessage.current=displayedInput;if (!options.preserveComposer) setContent('');}
+    if('content' in body && !options.preserveComposer)setContent('');
     if ('ui_action' in body) dispatch({ type: 'send', content: actionLabel(body.ui_action), requestId });
     else if ('content' in body) dispatch({ type: 'send', content: displayedInput, requestId });
+    else if ('recover_request_id' in body) dispatch({type:'recover'});
     else if ('check_id' in body) dispatch({ type: 'decision', decision: body.decision });
     else dispatch({ type: 'plan', ...body });
     try {
@@ -998,6 +999,18 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
     state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
+  const currentId=active?.request?.request_id;
+  const recoveryInput=historyRows.current.find(row=>row.request_id===currentId && row.payload.recover_request_id)?.payload.recover_request_id;
+  const recoveryId=typeof recoveryInput==='string'?recoveryInput:currentId;
+  const related=state.entries.filter(entry=>entry.requestId===recoveryId);
+  const original=related.find(entry=>entry.event==='user');
+  const originalText=original?.event==='user'?original.data.content:'';
+  const waiting=related.some(e=>e.event==='plan'||e.event==='human_check'||e.event==='clarify');
+  const stopped=related.some(e=>e.event==='error' && e.data.code==='REQUEST_STOPPED');
+  const recoveryNotice=waiting?'原请求正在等待确认或补充信息，尚未继续。':
+    stopped?'已停止本次回复。已完成的操作保留。':
+    related.some(e=>e.event==='step'&&e.data.status==='ok')?'已有步骤回执。可核对原请求并继续未完成的查询。':
+    '尚未取得完整答复。可核对原请求，执行结果不明的操作不会重发。';
   const editKey = projectId+':'+active?.id;
   const inferenceEdit = inferenceEdits[editKey];
   const setInferenceEdit = (value?:import('./InferenceAdjustmentForm').InferenceEdit) => setInferenceEdits(current=>{
@@ -1014,8 +1027,9 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     sessionSwitchDisabled:!enabled||loading||!!archivingSessionId||!!sessionOperation.current||!projectId,
     sessionControlsDisabled:!enabled||loading||!!submitted.current.size||sessions.some(row=>row.request?.status==='running')||state.busy||inFlight.current||!!archivingSessionId||active?.request?.status==='running',
     stop, stopping, stopError, syncError, elapsedSeconds, refreshSession,
-    editLastRequest:()=>setContent(lastUserMessage.current||[...state.entries].reverse().find(entry=>entry.event==='user')?.data.content||''),
-    continueRequest:()=>request({content:'请先核对上一请求的真实执行结果，仅继续尚未执行的部分，保留已完成结果，不重复执行已完成操作。'}),
+    recoveryId,recoveryNotice,canEditOriginal:!!originalText&&!content,stopped,
+    editLastRequest:()=>{if(originalText)setContent(draft=>draft||originalText);},
+    continueRequest:()=>recoveryId && request({recover_request_id:recoveryId},{preserveComposer:true}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
     bandApplying, bandRevision, workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
     readAutomatic, openAnnotationOverview:onAnnotationOverview,

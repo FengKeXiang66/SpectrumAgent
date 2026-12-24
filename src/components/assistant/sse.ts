@@ -76,6 +76,7 @@ const TOOL_PHASES:Record<string,string> = {
   'annotations.prepare_batch':'正在提交超像素任务', 'annotations.context':'正在核对标注状态',
 };
 export type ChatAction =
+  | { type: 'recover' }
   | { type: 'send'; content: string; requestId?: string }
   | { type: 'decision'; decision: 'approve' | 'reject' }
   | ({ type: 'plan' } & PlanDecision)
@@ -87,6 +88,7 @@ export type ChatAction =
 
 export function reduceChat(state: ChatState, action: ChatAction): ChatState {
   if (action.type === 'reset') return initialChat;
+  if (action.type==='recover') return {...state,busy:true,phase:'正在核对原请求',error:null,preExecution:false};
   // Display-only recovery: never route these through the live event callbacks.
   if (action.type === 'hydrate') {
     const last=action.entries.at(-1);
@@ -152,9 +154,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   LLM_AUTH: '模型服务鉴权失败，请检查设置中的 API 密钥',
   LLM_RATE_LIMIT: '模型服务请求过于频繁，请稍后重试',
   LLM_UNAVAILABLE: '模型服务暂时不可用，请稍后重试',
-  LLM_PROTOCOL: '模型服务的工具调用格式不兼容，请检查模型与网关配置',
-  LLM_PROTOCOL_ERROR: '模型服务的工具调用格式不兼容，请检查模型与网关配置',
-  LLM_TOOL_PROTOCOL: '模型服务未返回有效工具调用，请检查模型与网关的兼容性',
+  LLM_PROTOCOL: '未收到完整答复，已保留已核实的结果。',
+  LLM_PROTOCOL_ERROR: '未收到完整答复，已保留已核实的结果。',
+  LLM_TOOL_PROTOCOL: '助手未能完成下一步，可核对原请求。',
   LLM_TRUNCATED: '模型回复不完整，请重试或调整回复长度限制',
   LLM_OUTPUT_TRUNCATED: '模型回复达到长度上限，请提高回复长度上限后重试',
   LLM_NOT_CONFIGURED: '请先在设置中配置模型服务',
@@ -164,7 +166,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   TRANSPORT: '无法连接本机引擎，请检查引擎状态后重试',
   AGENT_NO_PROGRESS: '助手重复了相同操作，已停止并保留进度。请查看执行日志后继续。',
   AGENT_BUDGET_EXCEEDED: '本轮已达到连续执行上限，进度已保留，请查看执行日志后继续。',
-  REQUEST_INTERRUPTED: '本次回复已停止，已完成操作保留。后台任务请单独查询进度。',
+  REQUEST_INTERRUPTED: '本次回复中断，已完成操作保留。',
+  REQUEST_STOPPED: '已停止本次回复，已完成操作保留。',
   ASSISTANT_RUNTIME_MISMATCH: '助手前端、桌面程序与 Python 后端版本不匹配。请使用配套更新后的程序重新启动；本次请求未执行。',
   ASSISTANT_RUNTIME_UNAVAILABLE: '无法核对助手运行版本，请检查引擎状态后重试；本次请求尚未发送。',
   ASSISTANT_COMMAND_UNAVAILABLE: '当前桌面程序不支持新版助手接口，请重新构建并启动配套程序；本次请求未执行。',
@@ -173,7 +176,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 // These details are curated by the local backend, not provider response bodies.
 // Preserve their actionable distinction (e.g. HTTP 401 versus a bad response).
-const DETAILED_ERRORS = new Set(['LLM_HTTP', 'http_error', 'LLM_TOOL_PROTOCOL', 'LLM_OUTPUT_TRUNCATED',
+const DETAILED_ERRORS = new Set(['LLM_HTTP', 'http_error', 'LLM_OUTPUT_TRUNCATED',
   'AGENT_NO_PROGRESS', 'AGENT_BUDGET_EXCEEDED']);
 
 export function friendlyError(code: string, detail: string): string {

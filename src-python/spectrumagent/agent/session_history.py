@@ -40,6 +40,8 @@ class SessionHistory:
                 control = self.controls.get((sid, request))
                 if control is None:
                     raise _failure('REQUEST_NOT_CANCELABLE', '请求执行状态未知，请核对执行记录', 409)
+                with connect_database(self.database) as db:
+                    db.execute("UPDATE agent_request_progress SET stopped=1 WHERE session_id=? AND request_id=?",(sid,request))
                 control.cancel()
             return self.request_state(sid, request)
 
@@ -206,6 +208,8 @@ class SessionHistory:
             now = _now()
             db.execute('INSERT INTO agent_session_request(session_id,request_id,payload_hash,input_kind,boot_id,status,created_at) VALUES (?,?,?,?,?,?,?)',
                        (sid,request,hashed,'ui_action' if 'ui_action' in body else 'content' if 'content' in body else 'decision',self.boot_id,'running',now))
+            from .request_recovery import admit
+            admit(db,sid,request,body,self.service)
             db.execute('UPDATE agent_session SET updated_at=? WHERE id=?', (now,sid))
         return request,None
 
@@ -351,7 +355,11 @@ class SessionHistory:
                 with self.lock:
                     self.controls.pop((sid, request), None)
                 return iter([(event, payload)])
-            if 'ui_action' in body:
+            from .request_recovery import continuation, respond, checkpoint
+            restore = continuation(body)
+            if 'recover_request_id' in body:
+                kind,shown = 'decision', {'recover_request_id':body['recover_request_id']}
+            elif 'ui_action' in body:
                 from .ui_actions import label
                 kind, shown = 'user', {'content': label(body['ui_action'])}
             elif 'content' in body:
@@ -359,6 +367,12 @@ class SessionHistory:
             else:
                 kind = 'decision'
                 shown = {k:v for k,v in body.items() if k in {'check_id','decision','plan_id','action','step_ref','reason'}}
+            if restore:
+                with connect_database(self.database) as db:
+                    root = db.execute('SELECT root FROM agent_request_progress WHERE session_id=? AND request_id=?',
+                                      (sid,request)).fetchone()[0]
+                if root!=request:
+                    shown['recover_request_id'] = root
             # Persist admission before the first generator advance: disconnects
             # during setup must not erase the user's interrupted instruction.
             self.append(sid,kind,shown,request,request+':input')
@@ -368,7 +382,12 @@ class SessionHistory:
             if hasattr(machine.tools, 'request_id'):
                 machine.tools.control = control
             # Request-id duplicate lookup above precedes AgentStore.preflight.
-            events=machine.message(**body)
+            if restore:
+                events = respond(machine,self)
+            else:
+                if hasattr(machine.tools,'request_id'):
+                    checkpoint(machine,'dispatch')
+                events=machine.message(**body)
         except BaseException:
             self.finish(sid,request,'failed',False)
             with self.lock:self.controls.pop((sid, request), None)
@@ -404,7 +423,11 @@ class SessionHistory:
                     yield event,payload
                 complete=True
             except RequestCancelled:
-                payload = {'code': 'REQUEST_INTERRUPTED', 'detail': '已停止本次回复。已完成操作保留，后台任务请单独查询进度。'}
+                payload = {'code': 'REQUEST_INTERRUPTED', 'detail': '本次回复已中断。已完成的操作保留，不会自动重发。'}
+                with connect_database(self.database) as db:
+                    stopped = db.execute("SELECT stopped FROM agent_request_progress WHERE session_id=? AND request_id=?",(sid,request)).fetchone()
+                if stopped and stopped[0]:
+                    payload = {'code':'REQUEST_STOPPED','detail':'已停止本次回复。已完成操作保留。'}
                 self.append(sid,'error',payload,request,request+':cancelled')
                 yield 'error',payload
             finally:

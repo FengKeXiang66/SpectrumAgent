@@ -898,17 +898,16 @@ class ScopedToolRegistry:
                     if machine.tools is not self:
                         observations.deny('scope')
                     inquiry.validate(name, args, self.annotation_original or '')
-                    if inquiry.tool and name != observations.TASKS:
-                        # Pinned historical targets cannot go through a latest-only handler.
+                    if inquiry.tool and inquiry.topic not in ('workspace','draft','inference_draft','session') and name != observations.TASKS:
+                        # Resolve historical targets locally, never through latest-only handlers.
                         from .task_query import read
                         result = read(machine, inquiry)
                         if name == observations.ANNOTATION and result.get('query_binding'):
                             result['filter_binding'] = observations.digest(args)
                         return result
-                    if inquiry.topic != 'session' and not inquiry.tool:
-                        observations.verify(machine, inquiry)
+                    observations.verify(machine, inquiry)
                 result = self.base.invoke(name, args)
-                if request and request[1] and inquiry.topic != 'session' and not inquiry.tool:
+                if request and request[1]:
                     observations.verify(machine, inquiry)
         finally:
             preprocess_review.reset(review_token)

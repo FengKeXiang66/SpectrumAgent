@@ -1,0 +1,228 @@
+"""Request-local observation plan. Only individually admitted reads reach a handler."""
+from dataclasses import replace
+import json
+
+from spectrumagent.data import DataError
+from . import observations as obs, route_trace
+from .effects import decide_group
+from .experiment_receipts import observation_reply
+from .tool_policy import validated_arguments
+
+LABELS = {obs.DRAFT:'训练草稿', obs.WORKSPACE:'工作台', obs.TASKS:'任务', obs.ANNOTATION:'标注',
+          obs.INFERENCE:'推理', obs.SUMMARY:'会话'}
+FOLLOW = ('已核实项无需重查。按原目标补充必要查询，纠正缺参。未执行同批其他操作。'
+          '需要编辑时，依据最新结果和原文重新独立提出，不能把查询当授权。完成后结束。')
+
+
+def bind(machine, name, args, content, primary, facts, names):
+    """Keep pinned selectors even if the provider changes its choice of task reader."""
+    if not obs.allowed(name, args):
+        obs.deny('arguments')
+    if name == obs.WORKSPACE or name == obs.DRAFT or name == obs.INFERENCE and args.get('query','draft') == 'draft':
+        topic = {obs.WORKSPACE:'workspace', obs.DRAFT:'draft', obs.INFERENCE:'inference_draft'}[name]
+        q = obs.Inquiry('model', topic, tool=name, params=args)
+    elif primary and name == primary.required_tool and not (
+            name == obs.SUMMARY and primary.tool and primary.topic == 'task'):
+        q = primary
+        if name == obs.TASKS and not (q.previous or q.ordinal or q.revision or q.basis not in ('domain','active')):
+            domain = args.get('domain','any')
+            if domain not in ('any',q.domain) or args.get('detail','progress') not in ('progress',q.detail):
+                q = replace(q, domain=q.domain if domain=='any' else domain, detail=args.get('detail',q.detail),
+                            target='', records=(), options=(), selector='', note='')
+        if name == obs.ANNOTATION and not (q.previous or q.params) and (
+                args.get('topic') != q.topic or args.get('page',1)!=q.page):
+            q = None
+    elif name == obs.SUMMARY:
+        q = obs.Inquiry('model','session')
+    else:
+        q = None
+    if q is None:
+        if name == obs.TASKS:
+            domain = args.get('domain', 'any')
+            q = obs.Inquiry('model','task','' if domain=='any' else domain,
+                            detail=args.get('detail','progress'), tool=name)
+        elif name == obs.INFERENCE:
+            q = obs.Inquiry('model',args['query'])
+        else:
+            topic = args['topic']
+            if args.get('category') and args['category'] not in content:
+                obs.deny('target')
+            q = obs.Inquiry('model', topic, params={k:v for k,v in args.items() if k!='topic'},
+                            page=args.get('page',1), tool=name if topic in obs.AUTOMATIC else '')
+        if primary and (primary.previous or primary.revision or primary.ordinal or
+                        primary.basis in ('original','retry','request','earlier','history')) and (
+                name == obs.TASKS or name == obs.INFERENCE or q.topic in obs.AUTOMATIC):
+            obs.deny('target')
+    if not q.target:
+        q = obs.resolve(machine,q,facts,names)
+    if q.blocked:
+        obs.deny('target')
+    q.validate(name,args,content)
+    return q
+
+
+def version(machine, q, facts):
+    w = facts.workflow
+    if q.topic == 'workspace':
+        from .task_index import reading
+        with reading(machine.tools) as (db,project):
+            return db.execute("""SELECT d.id,a.revision,c.annotation_version_id,c.document_sha256,o.cube_id,
+                (SELECT id FROM preprocess_run WHERE cube_id=d.id AND status='succeeded'
+                 ORDER BY created_at DESC,rowid DESC LIMIT 1)
+                FROM dataset_registry d LEFT JOIN annotation_draft a ON a.cube_id=d.id
+                LEFT JOIN annotation_confirmation_state c ON c.cube_id=d.id
+                LEFT JOIN annotation_review_open o ON o.cube_id=d.id
+                WHERE d.project_id=? ORDER BY d.id""",(project,)).fetchall()
+    if q.records:
+        return [repr(r.fact) for r in q.records]
+    if q.topic in ('references','rounds') or q.topic=='draft' and q.params.get('query'):
+        # External evidence and expiring candidate references must be revalidated after a disconnect.
+        return [q.target, machine.tools.request_id]
+    return [w.training_revision, repr(w.training), repr(w.inference), repr(w.training_task),
+            repr(w.inference_task), repr(w.preview), repr(facts.plan), repr(facts.annotation)]
+
+
+class ReadPlan:
+    def __init__(self, machine):
+        self.machine = machine
+        self.cache = {}
+        self.answers = {}
+        self.issues = {}
+        self.stalls = 0
+        self.primary_done = False
+        self.local = False
+        self.split = False
+
+    def prepare(self, calls, offer, facts, primary, content, single):
+        batch, bindings = [], {}
+        for raw in calls:
+            name = raw.name
+            if name not in obs.READS:
+                self.split = True
+                route_trace.observation('split', reason='mixed')
+                continue
+            args = {}
+            try:
+                if name not in offer.names:
+                    obs.deny('scope')
+                args = validated_arguments(self.machine.tools, name, raw.arguments_json)
+                if name == obs.DRAFT and args.get('query') and single:
+                    from .experiment_arguments import validate_arguments
+                    validate_arguments(single.context, name, args, content)
+                names = {t['function']['name'] for t in self.machine.tools.snapshot()}
+                q = bind(self.machine,name,args,content,primary,facts,names)
+                call = dict(name=name,arguments=args,id=raw.id)
+                decide_group(self.machine.tools,[call],experiment=True)
+                bindings[raw.id] = q
+            except (DataError, ValueError) as error:
+                code = getattr(error, 'code', 'TOOL_ARGS_INVALID')
+                # Never put unvalidated input into model history or executable plans.
+                call = dict(name=name,arguments={},id=raw.id)
+                bindings[raw.id] = code
+            batch.append(call)
+        return batch, bindings
+
+    def restore(self,offer,facts,primary,content,single):
+        """Revalidate the original read list. Only use receipts with the same target and version."""
+        from hashlib import sha256
+        from types import SimpleNamespace
+        from .task_index import reading
+        from .open_access import MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS, MAX_TOOL_CALLS
+        tools = self.machine.tools
+        with reading(tools) as (db,_):
+            rows = db.execute("""SELECT r.id,r.calls_json,p.bindings_json FROM agent_request_read p
+                JOIN agent_round r ON r.id=p.round_id AND r.session_id=p.session_id
+                WHERE p.session_id=? AND p.request_id=? ORDER BY r.seq LIMIT ?""",
+                (tools.session_id,tools.recovery_root,MAX_WORKFLOW_BATCHES)).fetchall()
+        remaining = MAX_WORKFLOW_STEPS
+        for rid,raw,snapshot in rows:
+            saved = json.loads(snapshot)
+            calls = [SimpleNamespace(id=c['id'],name=c['name'],arguments_json=json.dumps(c['arguments']))
+                     for c in json.loads(raw) if c['name'] in obs.READS and c['id'] in saved]
+            if not calls or len(calls)>min(remaining,MAX_TOOL_CALLS):
+                continue
+            remaining -= len(calls)
+            batch,bindings = self.prepare(calls,offer,facts,primary,content,single)
+            steps = {s['tool_call_id']:s for s in self.machine.store.steps(tools.session_id,rid)}
+            for call in batch:
+                cid = call['id']
+                q = bindings[cid]
+                if isinstance(q,str):
+                    continue
+                target,key = saved[cid]
+                if target!=q.target:
+                    bindings[cid]='SESSION_REFERENCE_INVALID'
+                    continue
+                step = steps.get(cid)
+                if (step and step['status']=='ok' and step['tool']==call['name']
+                        and json.loads(step['arguments_json'])==call['arguments']
+                        and sha256(step['result_summary'].encode()).hexdigest()==step['result_digest']):
+                    result = json.loads(step['result_summary'])
+                    if result.get('query_request'):
+                        result['query_request'] = tools.request_id
+                    # Running tasks must be refreshed once for each new request.
+                    if not q.records:
+                        self.cache[key] = result
+            yield batch, bindings
+
+    def run(self, row, calls, bindings, primary, execute, facts):
+        machine = self.machine
+        before = len(self.cache)
+        failed = set()
+        for call in calls:
+            name, args, cid = call['name'], call['arguments'], call['id']
+            q = bindings[cid]
+            if getattr(machine,'control',None):
+                machine.control.check()
+            if isinstance(q,str):
+                failed.add(name)
+                step = machine.store.add_step(row,name,{},'rejected',{'error':q},0,tool_call_id=cid)
+                route_trace.observation('denied',tool=name,reason='arguments' if q=='TOOL_ARGS_INVALID' else 'target')
+                self.issues[name] = LABELS[name]+('的查询条件不完整。' if q=='TOOL_ARGS_INVALID' else '的对象或可用范围需重新核对。')
+                yield machine._step_event(step)
+                continue
+            try:
+                q = obs.verify(machine,q)
+                key = obs.digest([name,args,q.target,q.topic,q.detail,version(machine,q,facts)])
+            except (DataError,ValueError,KeyError):
+                failed.add(name)
+                self.issues[name] = LABELS[name]+'的来源或范围已变化，请重新核对。'
+                step = machine.store.add_step(row,name,args,'error',{'error':'SESSION_REFERENCE_INVALID'},0,tool_call_id=cid)
+                yield machine._step_event(step)
+                continue
+            if key in self.cache:
+                step = machine.store.add_step(row,name,args,'ok',self.cache[key],0,tool_call_id=cid)
+                route_trace.observation('reused',tool=name,topic=q.topic)
+                error = None
+            else:
+                yield 'progress', {'phase':'tool','tool':name}
+                step,error = execute(call, query=q)
+            if error:
+                failed.add(name)
+                self.issues[name] = LABELS[name]+'未核实，请检查原对象及可用范围。'
+                route_trace.observation('error',tool=name,reason='execution')
+            else:
+                result = json.loads(step['result_summary'])
+                self.cache[key] = result
+                self.record(name, result, q, corrected=name not in failed)
+                self.primary_done |= q == primary
+            yield machine._step_event(step)
+        self.stalls = self.stalls+1 if len(self.cache)==before else 0
+
+    def record(self,name,result,q,*,corrected=True):
+        text,outcome,conclusion = observation_reply(name,result)
+        self.local |= bool(q.tool and q.topic not in ('workspace','draft','inference_draft','session'))
+        self.answers[(name,q.topic,q.target,obs.digest(q.params),q.detail)] = (text,outcome)
+        if corrected:
+            self.issues.pop(name,None)
+        route_trace.observation('executed',tool=name,topic=q.topic,conclusion=conclusion)
+
+    def final(self, note=''):
+        lines = list(dict.fromkeys(text for text,_ in self.answers.values() if text))
+        lines.extend(self.issues.values())
+        if note:
+            lines.append(note)
+        if not lines:
+            lines.append('还没有取得可核实的结果，请说明要查看的对象。')
+        needs = note or self.issues or not self.answers or any(o=='needs_input' for _,o in self.answers.values())
+        return '\n'.join(lines), 'needs_input' if needs else 'succeeded', 'needs_input' if needs else 'observed'

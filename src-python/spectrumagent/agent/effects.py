@@ -134,10 +134,9 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=Fa
     from .experiment_arguments import IMAGE_PREVIEW
     for call in calls:
         name, args = call['name'], call['arguments']
-        if (protected(name, args) or name in (IMAGE_PREVIEW, 'experiments.workspace_split')
-                or name == 'experiments.draft_get' and 'query' in args):
+        if protected(name, args) or name in (IMAGE_PREVIEW, 'experiments.workspace_split'):
             if resumed or len(calls) != 1:
-                raise DataError('OPERATION_NOT_AUTHORIZED', '实验编辑、参数查询和预检须分开执行，本组未执行。')
+                raise DataError('OPERATION_NOT_AUTHORIZED', '实验编辑和预检需重新核对独立授权。')
     effective = (list(tools.preflight_group(calls)) if hasattr(tools, "preflight_group")
                  else [c["arguments"] for c in calls])
     effects, bindings = [], {}

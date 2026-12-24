@@ -115,12 +115,6 @@ class ToolOffer:
         for name, tool in self.tools.items():
             if name not in self.names:
                 continue
-            if self.observation and name == 'experiments.inference_get':
-                tool = deepcopy(tool)
-                fn = tool['function']
-                fn['description'] = '只读查推理进度或结果摘要。current 查本次，latest 查上次提交。'
-                fn['parameters']['properties']['query'] = {'type': 'string', 'enum': ['current', 'latest']}
-                fn['parameters']['required'] = ['query']
             if name == ENABLE_KIT:
                 # Narrow only the wire copy. Validation still checks the live policy.
                 tool = deepcopy(tool)

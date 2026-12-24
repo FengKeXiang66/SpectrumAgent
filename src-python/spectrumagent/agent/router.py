@@ -57,7 +57,7 @@ def next_question(content):
 def inquiry(content, machine=None):
     """Negative permission boundary and offline hint. Never issue an online call here."""
     from .authorization import clauses, annotation_intent
-    from .observations import Inquiry, LIMIT
+    from .observations import Inquiry
     text = (content or '').removeprefix('切换到普通对话：').strip()
     if not text or PATHS.search(text) or step_plan.MARKER.search(text):
         return None
@@ -75,8 +75,9 @@ def inquiry(content, machine=None):
                     or part.startswith(('打开', '登记', '关闭', '重试', '重新核验', '使用参考轮次', '提交', '应用'))
                     or any(word in part for word in ('设为', '改为', '保存标注'))
                     or annotation_intent(part)[0]):
-                if any(_read_hint(p, None) for n, p in enumerate(parts) if n != index):
-                    return Inquiry('natural', 'task', blocked=LIMIT)
+                for n, other in enumerate(parts):
+                    if n != index and (read := _read_hint(other, machine)):
+                        return read
     return _read_hint(text, machine)
 
 

@@ -5,7 +5,6 @@ share the same state transitions, including after a session is restored.
 """
 from collections import defaultdict
 import json
-from hashlib import sha256 as content_digest
 import os
 from pathlib import Path
 import re
@@ -109,9 +108,6 @@ class DatasetIntake:
         current = dialogue._read(machine.session_id) if dialogue else None
         if text == OPEN or workspace_training_requested(text, explicit_only=True):
             return self.generate(machine, content, '统一训练', state)
-        if state and state['imported_ids'] and re.fullmatch(
-                r'(?:我)?(?:已经|已)?(?:对(?:这批)?数据)?标(?:注)?(?:完成|完毕|完了|好了|好)(?:了)?', text):
-            return self.generate(machine, content, '标注完成', state)
         if (state and state['imported_ids'] and not (current and current['active'] and current['document'])
                 and re.fullmatch(r'(?:接下来|下一步|然后)?(?:请|帮我)?(?:对(?:这批)?数据)?(?:进行|开始)?预处理', text)):
             return self.generate(machine, content, '统一训练', state)
@@ -500,27 +496,24 @@ class DatasetIntake:
                     with connect_database(self.database) as db:
                         from spectrumagent import projects
                         for cube in targets: projects.require(db, 'cube', cube)
-                        confirmed = set(confirmed_cube_ids(db))
+                        confirmed = set(confirmed_cube_ids(db, only=set(targets)))
                     missing = len(set(targets) - confirmed)
                     if missing:
                         raise DataError('ANNOTATION_REQUIRED', f'本次标注范围仍有 {missing} 张未保存或标注已修改，请保存后再配置预处理。')
                 elif state and state['imported_ids']:
-                    self.refresh_annotations(state)
-                    targets = state['ready_ids']
-                    if not targets:
-                        yield finish('本批还没有已保存的区域标注，请先在画布保存，或接入已有标注。')
-                        return
+                    targets = list(state['imported_ids'])
                 else:
                     with connect_database(self.database) as db:
                         from spectrumagent.projects import current
-                        targets = [r[0] for r in db.execute('SELECT c.cube_id FROM annotation_confirmation_state c JOIN dataset_registry d ON d.id=c.cube_id WHERE d.project_id=? AND NOT EXISTS (SELECT 1 FROM annotation_review_open o WHERE o.cube_id=c.cube_id) ORDER BY d.rowid', (current(db),))]
+                        targets = [r[0] for r in db.execute('SELECT id FROM dataset_registry WHERE project_id=? ORDER BY rowid', (current(db),))]
                 from spectrumagent.agent.authorization import dataset_references
                 if DATASET_REF.search(content):
                     catalog = [{'id': row['id'], 'ref': f'D{index}'}
                                for index, row in enumerate(self.catalog_rows(), 1)]
                     selected = dataset_references(content, catalog)
-                    if selected:
-                        targets = selected
+                    if not selected:
+                        raise DataError('DATASET_SCOPE_REQUIRED','未能核实指定的图片范围，未建立草稿。')
+                    targets = selected
                 from .step_plan import read as read_plan
                 plan = read_plan(self.database, sid)
                 scope_text = content + ('\n'+plan['document']['preamble'] if plan and plan['step'] == 0 else '')
@@ -532,56 +525,31 @@ class DatasetIntake:
                         raise DataError('DATASET_SCOPE_REQUIRED', '当前项目中没有唯一匹配的这批数据，请选择项目或明确样品范围；未建立方案。')
                 dialogue = machine.tools.experiment_dialogue
                 no_defaults = bool(plan and plan['document'].get('no_defaults') or re.search(r'不要.*默认|不用默认|不使用默认', content))
-                reused = False
-                signature = None
-                if action == '标注后配置':
-                    # Annotation-only handoff receipt; the normal training entry remains unchanged.
-                    with connect_database(self.database) as db:
-                        db.execute('''CREATE TABLE IF NOT EXISTS annotation_handoff (
-                            session_id TEXT PRIMARY KEY REFERENCES agent_session(id) ON DELETE CASCADE,
-                            signature TEXT NOT NULL)''')
-                        rows = sorted(db.execute('SELECT cube_id,draft_revision,document_sha256 FROM annotation_confirmation_state WHERE cube_id=?', (cube,)).fetchone() for cube in targets)
-                        signature = content_digest(json.dumps(rows).encode()).hexdigest()
-                        prior = db.execute('SELECT signature FROM annotation_handoff WHERE session_id=?', (sid,)).fetchone()
-                    current = dialogue._read(sid)
-                    reused = bool(prior and prior[0] == signature and current and current['active'] and current['document']
-                                  and {r['cube_id'] for r in current['document'].get('workspace_selection', [])} == set(targets))
-                if not reused:
-                    prepare(dialogue, self.registry, self.sessions, sid, targets, check, no_defaults=no_defaults)
-                    if signature:
-                        with connect_database(self.database) as db:
-                            db.execute('INSERT INTO annotation_handoff VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET signature=excluded.signature', (sid, signature))
+                from .training_handoff import inspect, configuration
+                from .task_index import reading
+                # A deictic batch reference does not authorize a project-wide fallback.
+                selection = targets if (action == '标注后配置' or state and state['imported_ids']
+                                        or DATASET_REF.search(content) or named or '当前项目' in content) else None
+                with reading(machine.tools) as (db,project):
+                    checked = inspect(db,machine.tools,project,content,selected=selection)
+                if not checked.ready:
+                    yield finish(checked.answer,card=False)
+                    return
+                def authorize(db):
+                    from spectrumagent.projects import current
+                    from spectrumagent.experiments.admission import desktop
+                    from .step_plan import read_in
+                    check()
+                    machine.tools.service.require_active(sid,machine.tools.annotation_epoch)
+                    if (desktop(db)!=project or current(db)!=project or machine.tools.service._scope_in(db,sid)!=machine.tools.binding
+                            or read_in(db,sid)!=plan or inspect(db,machine.tools,project,content,selected=selection).stamp!=checked.stamp):
+                        raise DataError('EXPERIMENT_DRAFT_CONFLICT','标注、权限或草稿已变化，请重新核对。')
+                prepare(dialogue,self.registry,self.sessions,sid,checked.ids,check,no_defaults=no_defaults,
+                        authorize=authorize,request_id=machine.tools.request_id)
+                record = dialogue._read(sid)
                 view = dialogue.presented(sid, row['turn_id'], check=check)
-                card = dialogue.draft_presentation(sid, view, check)
-                yield step('experiments.draft_presentation', card)
-                omitted = len(state['imported_ids'])-len(targets) if state and state['imported_ids'] and action != '标注后配置' else 0
-                counts = f"已建立分类草稿：{len(targets)} 张，已保存标注 {len(targets)}/{len(targets)}；类别："+'、'.join(c['name'] for c in dialogue._read(sid)['document']['classes'])+'；尚未确认训练/测试划分。\n'
-                if action == '标注后配置':
-                    counts = f'本次 {len(targets)} 张标注已保存，'+('已恢复当前预处理与训练配置，保留已修改的参数。' if reused else '已打开预处理与训练配置。')+'\n'
-                yield finish(counts+'仅保存方案，没有执行预处理或训练。\n'
-                             + (f'本批 {omitted} 张未保存标注的图片未纳入方案。\n' if omitted else '')
-                             + view['plan']+'\n'+view['question'], card=False)
-                return
-            if action == '标注完成':
-                self.refresh_annotations(state)
-                remaining = len(state['imported_ids'])-len(state['ready_ids'])
-                ready = state['ready_ids']
-                unsaved = f'仍有 {remaining} 张未保存，请先在画布保存。' if remaining else ''
-                guidance = ('' if remaining else
-                            '可点击“配置预处理与训练”，或回复“接下来对数据进行预处理”，在对话中配置方案和Study寻优。')
-                if ready:
-                    with connect_database(self.database) as db:
-                        placeholders = ','.join('?' for _ in ready)
-                        classes = db.execute(
-                            'SELECT COUNT(DISTINCT l.name) FROM annotation_confirmation_state c '
-                            'JOIN annotation a ON a.version_id=c.annotation_version_id '
-                            'JOIN label l ON l.id=a.label_id '
-                            f'WHERE c.cube_id IN ({placeholders}) AND a.pixel_count>0 '
-                            'AND l.is_background=0 AND l.deleted_at IS NULL', ready).fetchone()[0]
-                    if classes < 2:
-                        guidance = ('分类至少需要两个不同的已标注前景类。请在画布补标并保存，'
-                                    '再点击“配置预处理与训练”。')
-                yield finish(f"已核对保存的区域标注：{len(ready)}/{len(state['imported_ids'])} 张。" + unsaved + guidance)
+                yield step('experiments.draft_presentation',dialogue.draft_presentation(sid,view,check))
+                yield finish(configuration(record)+'仅建立方案，未执行训练。\n'+view['question'],card=False)
                 return
             if action == 'list':
                 from . import context as memory

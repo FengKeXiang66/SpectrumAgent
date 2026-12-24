@@ -706,6 +706,11 @@ class ContentMessage(RequestMessage):
     operator_prompt: PromptReference | None = None
 
 
+class RecoveryMessage(AgentInput):
+    request_id: UUIDText
+    recover_request_id: UUIDText
+
+
 class ActionMessage(RequestMessage):
     ui_action: UiAction
     workspace: Workspace | None = None
@@ -1374,7 +1379,7 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
                                                   "experiments.csv_split": CsvSplit.model_json_schema(),
                                                    "experiments.study_prepare": StudySpec.model_json_schema()}},
                  responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}})
-    def message(session_id: str, body: ContentMessage | CheckMessage | PlanMessage | ActionMessage, request: Request, progress: bool = False):
+    def message(session_id: str, body: ContentMessage | CheckMessage | PlanMessage | ActionMessage | RecoveryMessage, request: Request, progress: bool = False):
         queries(request,{'progress'})
         identifier(session_id)
         desktop_action = isinstance(body, ActionMessage)

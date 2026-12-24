@@ -101,17 +101,16 @@ def register_tools(registry, dialogue):
         return {'status': 'draft'}
 
     def workspace_training(args):
-        from spectrumagent.experiments.workspace_training import confirmed_cube_ids, prepare
-        from ..tool_context import request_control
-
+        from spectrumagent.experiments.workspace_training import prepare
+        from ..tool_context import request_control, experiment_inputs
         owner = owner_session.get()
         intake = registry.data_intake
-        with connect_database(dialogue.database) as db:
-            targets = confirmed_cube_ids(db) if args.cube_ids is None else args.cube_ids
         control = request_control.get()
-        prepare(dialogue, intake.registry, intake.sessions, owner, targets,
-                control.check if control else lambda: None, no_defaults=args.no_defaults)
-        return {'status': 'draft'}
+        edit = experiment_inputs.get().edit
+        prepare(dialogue, intake.registry, intake.sessions, owner, args.cube_ids,
+                control.check if control else lambda: None, no_defaults=args.no_defaults,
+                authorize=edit.verify, request_id=edit.tools.request_id)
+        return {'status': 'draft','revision':edit.revision+1}
 
     def split(args):
         owner = owner_session.get()

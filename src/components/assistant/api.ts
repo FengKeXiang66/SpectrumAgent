@@ -137,7 +137,7 @@ export type TaskAccepted = {status:'accepted';task_id:string;task_status:Annotat
 export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch: number; generation: number; key: string; sessionId?: string; requestId?: string };
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
-export type MessageBody = ({ ui_action: UiAction; workspace?: WorkspaceContext } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
+export type MessageBody = ({ recover_request_id: string } | { ui_action: UiAction; workspace?: WorkspaceContext } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
 export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png' | 'processed_mean_curves.png' | 'processed_band_separability.png';
 export type DataProfileMetric = 'sam_deg' | 'cosine' | 'euclidean';
 export type DataProfileDistance = {
@@ -320,7 +320,7 @@ export const requests = {
     ...(page.limit !== undefined ? {limit: page.limit} : {})}),
   selectCube: (id: string, cube_id: string | null): AgentRequest => ({op: 'select_cube', id, cube_id}),
   sendMessage: (id: string, body: MessageBody): AgentRequest => ({ op: 'send_message', id,
-    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('ui_action' in body ? { ui_action: body.ui_action, ...(body.workspace ? {workspace:workspaceContext(body.workspace)} : {}) } : 'content' in body ? { content: body.content, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
+    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('recover_request_id' in body ? {recover_request_id:body.recover_request_id} : 'ui_action' in body ? { ui_action: body.ui_action, ...(body.workspace ? {workspace:workspaceContext(body.workspace)} : {}) } : 'content' in body ? { content: body.content, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
       : body.action === 'approve' ? { plan_id: body.plan_id, action: 'approve' }
         : body.action === 'reject' ? { plan_id: body.plan_id, action: 'reject', reason: body.reason }
           : { plan_id: body.plan_id, action: body.action, step_ref: body.step_ref, reason: body.reason }) } }),

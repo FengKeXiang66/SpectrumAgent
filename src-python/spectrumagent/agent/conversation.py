@@ -18,6 +18,10 @@ ANNOTATION_LOCAL = PLANNING | {'annotation.review', 'references.catalog'}
 
 def model_arguments(call):
     args = call['arguments']
+    if call['name'] == 'annotations.observe':
+        return {k:v for k,v in args.items() if k != 'category'}
+    if call['name'] == 'experiments.draft_get' and args.get('query'):
+        return {'query': {k:v for k,v in args['query'].items() if k != 'plan_ref'}}
     if call['name'] in ('preprocess.preview', 'experiments.inference_foreground_preview'):
         return {k:v for k,v in args.items() if k in ('mode','source','plan','show','prefix','view_step')}
     if call['name'] not in ANNOTATION_LOCAL:
@@ -43,6 +47,19 @@ _SAMPLE_STATUS = {'need_annotation': '待保存标注', 'need_preprocess': '已�
 
 def _workbench_summary(tool, result):
     """Project both live and legacy receipts without rewriting the local approval evidence."""
+    if tool in ('tasks.observe','annotations.observe') or 'task_window' in result:
+        return {k:v for k,v in result.items() if k in {
+            'topic','detail','query_domain','page','pages','conclusion','choices','status','total',
+            'ready','failed','empty','completed','running','error'} and type(v) in (str,int,bool)}
+    if tool in ('experiments.draft_get','experiments.inference_get'):
+        # Local plan text can include sample names, sources and review references.
+        return {k:v for k,v in result.items() if k in {
+            'revision','run_status','state','active','ready','fields_complete','can_run','task_type',
+            'target','status','error','outcome','topic','current_model','field','issue_code',
+            'minimum','maximum','increment','value_type','required','clearable','current','default','choices'}}
+    if tool == 'workspace.current':
+        return {k:v for k,v in result.items() if k in {'sample_count','annotated_count','truncated',
+            'next_offset','offset','current_recipe_result_count','requires_recipe_before_training','error'}}
     if tool in ANNOTATION_LOCAL:
         return {k: v for k, v in result.items() if k in {
             'stage', 'kind', 'total', 'affected', 'target_count', 'purification', 'skipped', 'ready',
@@ -90,6 +107,8 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if tool in ('tasks.observe','annotations.observe','experiments.draft_get','experiments.inference_get') or 'task_window' in raw:
+        return _json(_workbench_summary(tool, json.loads(raw)))
     if tool in TRIAL_READS:
         return _json(_workbench_summary(tool, json.loads(raw)))
     if 'partial_confirmation_token' in raw or 'query_binding' in raw or 'local_answer' in raw:
@@ -134,6 +153,8 @@ def _message(kind, payload):
         return {'role': 'system', 'content': _json({'recorded_tool_result': {
             'tool': payload.get('tool'), 'status': payload.get('status'),
             'summary': _scalar_summary(_workbench_summary(payload.get('tool'), payload.get('result_summary') or {}))}})}
+    elif kind == 'decision' and 'recover_request_id' in payload:
+        return None
     elif kind in {'error', 'decision', 'human_check', 'plan'}:
         summary = _scalar_summary(payload)
         if kind == 'error':
