@@ -114,6 +114,11 @@ def migrate(db):
         if sqlite3.complete_statement(statement):
             db.execute(statement)
             statement = ''
+    # CREATE TABLE IF NOT EXISTS does not extend a table created by an earlier
+    # build. Add the bindings column to any legacy agent_request_read in place.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(agent_request_read)")}
+    if columns and 'bindings_json' not in columns:
+        db.execute("ALTER TABLE agent_request_read ADD COLUMN bindings_json TEXT NOT NULL DEFAULT '{}'")
     for table in ('agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive',
                   'preprocess_adoption', 'foreground_adoption', 'agent_task_control', 'agent_request_read'):
         for action in ('UPDATE', 'DELETE'):
