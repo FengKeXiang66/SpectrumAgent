@@ -300,6 +300,18 @@ class ToolRegistry:
         except (ValueError, TypeError):
             pass  # The strict adapter below reports malformed JSON.
         try:
+            # Keep missing-mode feedback local to the selected schema, including legacy image calls.
+            if name == 'preprocess.preview':
+                from .preprocess_preview import ImageTrial, SpectralTrial
+                try:
+                    raw = json.loads(arguments) if isinstance(arguments, str) else arguments
+                except ValueError:
+                    raw = None
+                if isinstance(raw, dict):
+                    model = SpectralTrial if 'source' in raw else ImageTrial
+                    if isinstance(arguments, str):
+                        return model.model_validate_json(arguments, strict=True)
+                    return model.model_validate(arguments, strict=True)
             if isinstance(arguments, str):
                 return tool.adapter.validate_json(arguments, strict=True)
             return tool.adapter.validate_python(arguments, strict=True)
@@ -440,7 +452,25 @@ def build_registry(*, datasets=None, runner=None, comparison=None, database=None
         registry.register(ENABLE_KIT, EnableKitArguments, "按当前目录展开 kit，experiment 可选 group。下一次请求再调用新工具，不执行或授权业务。",
                           lambda arguments: {"kit": arguments.kit, "enabled": True,
                                              **({"group": arguments.group} if arguments.group else {})})
+        from ..annotation_planner import register_planning
+        register_planning(registry, sessions)
+        from .band_trials import TOOLS as band_tools, run as band_run
+        for name, (model, description) in band_tools.items():
+            registry.register(name, model, description, band_run if sessions is not None else None)
+        from .sam_preview import TOOLS as sam_tools, run as sam_run
+        from .preprocess_preview import TOOLS as preview_tools, run as preview_run
+        registry.preview_runner = runner
+        for name, (model, description) in preview_tools.items():
+            registry.register(name, model, description, preview_run if runner and sessions else None)
+        for name, (model, description) in sam_tools.items():
+            registry.register(name, model, description, sam_run if sessions is not None else None)
         from .annotation_observe import AnnotationObserve, observe
+        from .task_observe import TaskObserve, observe as observe_task
+        registry.register('tasks.observe', TaskObserve,
+                          '只读查本会话长任务、断线受理、历史、算子批处理、预处理或采用。'
+                          '未知领域用空参，哪些失败用 detail=errors，停了吗用 stop，采用后跑了吗用 domain=adoption。'
+                          '序号由服务端按原文核实，歧义时请用户指定领域或序号。不可传标识、停止或重试。',
+                          observe_task if sessions is not None else None)
         registry.register('annotations.observe', AnnotationObserve,
                           '只读核对自动标注进度、结果、失败、未检出或参考区域和轮次。仅 references 可筛选。不会打开卡片。',
                           observe if sessions is not None else None)

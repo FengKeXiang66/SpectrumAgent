@@ -71,7 +71,8 @@ class CsvIntake:
                   invalidate_on=frozenset({'inputs','dependencies'}),priority=4),
         ))
         self.drafts.registry.register(provider)
-        protocol.registry.register(Adapter(OP,'csv_store.intake.publish','1',self.verify_inputs,self.execute,self.verify_result,self.reconcile))
+        protocol.registry.register(Adapter(OP,'csv_store.intake.publish','1',self.verify_inputs,self.execute,
+                                           self.verify_result,self.reconcile,read_result=self.store.result))
         previous=protocol.authorizer
         def policy(db,caller,reference,intent_sha256):
             if not reference.startswith('csv-ui:'):

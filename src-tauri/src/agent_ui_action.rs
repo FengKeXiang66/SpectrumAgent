@@ -81,6 +81,9 @@ pub enum UiAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         test_numbers: Option<Vec<u64>>,
     },
+    BandValidationStart { preparation: String, manual: Vec<u64>, background: Vec<u64> },
+    BandTrialSelect { group: String, letter: String },
+    BandTrialApply { group: String, letter: String, apply_ref: String },
     WorkspaceSplitApply { preview_id: String },
     WorkspaceSplitDiscard { preview_id: String },
     SpatialApply { preview_id: String },
@@ -115,6 +118,8 @@ pub enum UiAction {
     InferenceProbe {
         action: ProbeAction,
         #[serde(skip_serializing_if = "Option::is_none")]
+        probe_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
     },
     InferenceViewLatest {},
@@ -125,6 +130,8 @@ pub enum UiAction {
     },
     InferenceAdjust {
         expected_revision: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        probe_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         quality: Option<QualityAdjustment>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -385,6 +392,21 @@ impl UiAction {
                         _ => false,
                     })
             }
+            Self::BandValidationStart { preparation, manual, background } => {
+                canonical_id(preparation)?;
+                for items in [manual, background] {
+                    boundary(items.len() <= 6 && items.iter().enumerate().all(|(i, n)|
+                        *n > 0 && *n <= MAX_SAFE_INTEGER && !items[..i].contains(n)))?;
+                }
+                Ok(())
+            }
+            Self::BandTrialSelect { group, letter } | Self::BandTrialApply { group, letter, .. } => {
+                canonical_id(group)?;
+                if let Self::BandTrialApply { apply_ref, .. } = self {
+                    canonical_id(apply_ref)?;
+                }
+                boundary(matches!(letter.as_str(), "A" | "B" | "C"))
+            }
             Self::WorkspaceSplitApply { preview_id }
             | Self::WorkspaceSplitDiscard { preview_id }
             | Self::SpatialApply { preview_id } => canonical_id(preview_id),
@@ -455,7 +477,10 @@ impl UiAction {
                 canonical_id(study_id)?;
                 boundary(candidate_id.is_none_or(|id| (1..=MAX_SAFE_INTEGER).contains(&id)))
             }
-            Self::InferenceProbe { revision, .. } => rev(revision.unwrap_or_default()),
+            Self::InferenceProbe { revision, probe_id, .. } => {
+                rev(revision.unwrap_or_default())?;
+                optional_id(probe_id.as_deref())
+            }
             Self::ExperimentCancel { revision } | Self::ExperimentResume { revision }
             | Self::InferenceCancel { revision } => rev(revision.unwrap_or_default()),
             Self::StudyCancel { study_preview_id } => optional_id(study_preview_id.as_deref()),
@@ -464,8 +489,9 @@ impl UiAction {
                 rev(*revision)?;
                 optional_id(token.as_deref())
             }
-            Self::InferenceAdjust { expected_revision, quality, foreground } => {
+            Self::InferenceAdjust { expected_revision, quality, foreground, probe_id } => {
                 rev(*expected_revision)?;
+                optional_id(probe_id.as_deref())?;
                 if let Some(q) = quality {
                     boundary([q.min_mean, q.min_std, q.max_zero_fraction, q.saturation.flatten()]
                         .into_iter().flatten().all(f64::is_finite)

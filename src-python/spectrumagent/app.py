@@ -57,6 +57,8 @@ def publish_agent_workflow(database, registry):
 def create_app(paths, identity):
     app = foundation_app(paths, identity)
     registry = DatasetRegistry(paths.database)
+    from spectrumagent.execution_owner import register_engine
+    exclusive_startup = register_engine(paths.database, identity.boot_id)
     # Upgrading from the retired project recycle bin finishes those deletions
     # before any request can observe a project that was already removed.
     from spectrumagent.projects import purge_trash
@@ -89,7 +91,8 @@ def create_app(paths, identity):
     app.state.preprocess_runner = RunEngine(registry, paths)
     app.state.preprocess_runner.export_sessions = app.state.annotation_sessions
     from spectrumagent.preprocess.submissions import recover_interrupted
-    recover_interrupted(paths.database)
+    if exclusive_startup:
+        recover_interrupted(paths.database)
     app.state.preprocess_compare = CompareEngine(app.state.preprocess_runner)
     from spectrumagent.api.current import make_router as make_current_router
     app.include_router(make_current_router(app.state.annotation_sessions, app.state.preprocess_runner))
@@ -97,18 +100,20 @@ def create_app(paths, identity):
     app.include_router(make_exports_router(paths))
     app.include_router(make_models_router(app.state.annotation_sessions, app.state.preprocess_runner, identity.boot_id))
     app.state.experiments = ExperimentService(paths)
-    app.state.experiments.archive.recover_interrupted()
+    if exclusive_startup:
+        app.state.experiments.archive.recover_interrupted()
     app.include_router(make_experiments_router(app.state.experiments))
     from spectrumagent.annotation.automatic import AutomaticAnnotation
     from spectrumagent.api.annotation_auto import make_router as make_auto_annotation_router
-    app.state.automatic_annotation = AutomaticAnnotation(app.state.sam_engine)
+    app.state.automatic_annotation = AutomaticAnnotation(app.state.sam_engine, recover=exclusive_startup)
     app.include_router(make_auto_annotation_router(app.state.automatic_annotation))
     app.state.dataset_scope = DatasetScope(registry)
     app.state.annotation_batch = BatchPrepareService(app.state.dataset_scope, app.state.superpixel_engine,
                                                     app.state.annotation_sessions)
     from spectrumagent.annotation.preparation import Preparation
     from spectrumagent.api.annotation_preparation import make_router as make_preparation_router
-    app.state.annotation_preparation = Preparation(app.state.annotation_batch, app.state.automatic_annotation)
+    app.state.annotation_preparation = Preparation(app.state.annotation_batch, app.state.automatic_annotation,
+                                                   recover=exclusive_startup)
     app.include_router(make_preparation_router(app.state.annotation_preparation))
     # Keep legacy tables readable for existing records and deletion cleanup.
     from spectrumagent.training_set.migrations import migrate as migrate_legacy_training_sets
@@ -123,11 +128,13 @@ def create_app(paths, identity):
     app.add_middleware(ProjectMiddleware, database=paths.database, token=identity.token,
                        boot_id=identity.boot_id, pid=identity.pid)
     app.state.agent_sessions = SessionService(paths.database, app.state.dataset_scope, identity.boot_id)
+    app.state.agent_sessions.exclusive_startup = exclusive_startup
     app.state.agent_sessions.automatic = app.state.automatic_annotation
     app.state.agent_sessions.preparation = app.state.annotation_preparation
     from spectrumagent.actions.service import OperatorActions
     from spectrumagent.api.operator_actions import make_router as make_operator_actions_router
     app.state.operator_actions = OperatorActions(app.state.preprocess_runner, app.state.annotation_sessions)
+    app.state.agent_sessions.operator_actions = app.state.operator_actions
     from spectrumagent.operator_prompts import OperatorPrompts
     app.state.operator_prompts = OperatorPrompts(app.state.operator_actions)
     app.include_router(make_operator_actions_router(app.state.operator_actions))
@@ -158,6 +165,10 @@ def create_app(paths, identity):
     app.state.task_protocol = TaskProtocol(paths, app.state.agent_tools.clarification_drafts)
     from spectrumagent.csv_store.intake import CsvIntake
     app.state.csv_intake = CsvIntake(paths, app.state.task_protocol)
+    # Chat can edit a verified CSV draft. No native execution adapter or grant.
+    from spectrumagent.csv_preprocessing.service import register_draft_provider
+    register_draft_provider(app.state.csv_intake.drafts)
+    app.state.agent_sessions.csv_draft_protocol = app.state.task_protocol
     from spectrumagent.csv_store.chat_import import ChatCsvImport
     dialogue = app.state.agent_tools.experiment_dialogue
     app.state.agent_sessions.rebuild_dialogue = dialogue
@@ -176,15 +187,18 @@ def create_app(paths, identity):
     app.include_router(make_project_results_router(app.state.project_results))
     app.include_router(make_overview_router(app.state.project_results))
     from spectrumagent import projects
-    with projects.maintenance():
-        app.state.task_protocol.recover()
-        app.state.agent_tools.experiment_dialogue.inference.service.recover()
-        app.state.agent_tools.experiment_dialogue.tasks.recover()
-        app.state.agent_tools.experiment_dialogue.study.recover()
-        for action_id in app.state.operator_actions.recover():
+    if exclusive_startup:
+        with projects.maintenance():
+            app.state.task_protocol.recover()
+            app.state.agent_tools.experiment_dialogue.inference.service.recover()
+            app.state.agent_tools.experiment_dialogue.tasks.recover()
+            app.state.agent_tools.experiment_dialogue.study.recover()
+            queued = app.state.operator_actions.recover()
+        from spectrumagent.storage.recovery import recover_workspace
+        recover_workspace(paths.database)
+        # The broad legacy sweep must finish before any new worker can claim a run.
+        for action_id in queued:
             app.state.operator_actions.start(action_id)
-    from spectrumagent.storage.recovery import recover_workspace
-    recover_workspace(paths.database)
     app.state.agent_llm_factory = lambda session_id: OpenAICompatibleClient(paths.database, session_id=session_id)
     # Startup self-check: publish the built-in v2 skill and rebind sessions that still
     # hold the built-in v1 skill. Without this the upgrade only happens when a new

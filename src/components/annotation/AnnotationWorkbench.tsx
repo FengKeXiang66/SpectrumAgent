@@ -1,6 +1,6 @@
 import SaveDialog, { type Intent } from './SaveDialog.tsx';
 import type { SaveReceipt } from './api.ts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { DatasetRecord, DatasetReference, DatasetTransport, MeanSpectrum, Preview, SpectrumRegion } from '../datasets/types.ts';
 import { displayName } from '../datasets/types.ts';
@@ -46,6 +46,7 @@ type Props = { record: DatasetRecord; records: (DatasetReference & { workflow_st
   api?: AnnotationApi; onNavigate(record: DatasetReference, method?: AnnotationMode): void;
   batch?: { datasetVersionId: string | null; memberCount: number; readyCubeIds: string[]; onDemand?:boolean }; onReturnToAssistant?(completedCubeIds?: string[]): void;
   prepareOnDemand?(id:string):Promise<void>;
+  assistantHidden?:boolean; bandApplying?:boolean; bandRevision?:number;
   onCanvasFocus?(id:string,focused:boolean):Promise<void>;
   onNavigationGuardChange?(blocked:boolean):void;
   reviewQueue?:ReviewQueue;
@@ -71,7 +72,7 @@ function loadPreferences(): Preferences {
 
 export default function AnnotationWorkbench({ record, records, projectRecords, datasets, api = annotations, onNavigate: navigateRecord,
   impactSession, impactEpoch,
-  onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange, onSaved, onOverview, reviewQueue, onReviewChange, onFolderChange, overviewAction, initialMethod = 'automatic' }: Props) {
+  assistantHidden, bandApplying, bandRevision, onWorkspaceChange, refreshVersion = 0, previewCandidateRef, batch, onReturnToAssistant, prepareOnDemand, onCanvasFocus, onNavigationGuardChange, onSaved, onOverview, reviewQueue, onReviewChange, onFolderChange, overviewAction, initialMethod = 'automatic' }: Props) {
   const id = record.id;
   const [working, setWorking] = useState<Working | null>(null);
   const focusCallback=useRef(onCanvasFocus);focusCallback.current=onCanvasFocus;
@@ -247,6 +248,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   const imageLabel = (autoState.cube===id ? autoState.imageLabel : null) ?? working?.image_class?.label_id;
   useEffect(()=>setSelectedId(imageLabel ?? null),[id,imageLabel]);
   const superpixelsReady = ready && !!segments && !!working?.params && !dirty && batchReady;
+  const [bandDrawing, setBandDrawing] = useState(false);
   const bandBrush = selectingBand ? band.recommendation.brush : undefined;
   const baseReady = !!base && base === renderedBase;
   const bandBaseReady = baseReady && base.band === activeBand && !base.bands;
@@ -278,11 +280,23 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
     pointView.current = null;
   }, [id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     workspaceCallback.current?.({ cube_id: id, gesture_ref: tab === 'sam' && !samView ? undefined : lastGestureRef ?? undefined,
+      band_canvas: draftRevision === null ? undefined : {
+        revision: draftRevision, label_id: selectedId ?? undefined,
+        display_index: activeMode === 'single' ? activeBand : undefined,
+        selection: band.request?.params, configuration: band.request?.configuration,
+        strokes: selectingBand && band.request ? {
+          generation: band.recommendation.generation, runs: band.recommendation.runs,
+        } : undefined,
+        unfinished: busy || clicking || !!live || !!sheet || !ready || !!draft || !!selectedKey || !!intent || bandDrawing ||
+          !!targetBrush || preparationActive || (selectingBand && !band.request),
+      },
       candidate_ref: samSelected?.candidate_ref, view_ref: tab === 'sam' ? samView?.view_ref : undefined,
       annotation_method: tab === 'manual' || tab === 'automatic' || tab === 'band' ? undefined : tab === 'sam' ? 'sam' : 'superpixels' });
-  }, [id, lastGestureRef, samSelected?.candidate_ref, samView?.view_ref, tab]);
+  }, [id, lastGestureRef, samSelected?.candidate_ref, samView?.view_ref, tab, activeMode, activeBand,
+    draftRevision, selectedId, band.request, busy, ready, draft, selectedKey, intent, bandDrawing, band.recommendation.generation, band.recommendation.runs, !!targetBrush,
+    preparationActive, selectingBand, clicking, !!live, !!sheet]);
 
   const applyWorking = (next: Working) => {
     if (next.draft_revision !== undefined) setDraftRevision(next.draft_revision);
@@ -536,7 +550,11 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
         if (alive.current) setDraftRevision(current.revision);
       }
       if (alive.current) setQuality(null);
-    }, '已同步助手执行后的标注状态。', true);
+    }, '已同步助手执行后的标注状态。', true, next=>{
+      if (bandRevision===undefined || draftRevision===bandRevision || next.draft_revision!==bandRevision) return;
+      if (selectingBand) closeBand();
+      setReviewEpoch(n=>n+1);
+    });
   }, [refreshVersion, busy, id]);
   const edit = async (action: 'confirm' | 'uncertain' | 'erase', target = geometry, labelId = selectedId) => {
     if (!ready || (!target && !samSelected)) { setError('请先点击物体生成候选，或完成一个手工区域。'); return false; }
@@ -848,7 +866,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target;
-      if (live || intent || sheet || (target instanceof HTMLElement && target.closest('dialog'))) return;
+      if (assistantHidden || bandApplying || bandDrawing || live || intent || sheet || (target instanceof HTMLElement && target.closest('dialog'))) return;
       if (target instanceof HTMLElement && target.closest('button,summary') && ['Enter', ' '].includes(event.key)) return;
       const editing = target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable="true"]');
       const action = resolveShortcut(event, labels, preferences, editing);
@@ -1093,7 +1111,7 @@ export default function AnnotationWorkbench({ record, records, projectRecords, d
             onBaseRendered={setRenderedBase} onBandRendered={selectingBand ? setRenderedBand : undefined}
             manualStretch={displayStretch === 'manual'} lut={displayLut}
             inspection={inspection} onSpectrum={region => { void readSpectrum(region); }}
-            bandBrush={bandBrush} candidatePick={selectingBand && !bandBrush}
+            bandBrush={bandBrush} onBandDrawing={setBandDrawing} candidatePick={selectingBand && !bandBrush}
             onCandidatePick={selectingBand ? band.pick : undefined}
             onRegionClick={automatic && inReview ? editRegion : undefined}
             tool={tool} prompt={prompt} disabled={busy || !canvasReady || (automatic && (!inReview || !eraseReady)) || (erasing && inReview && !eraseReady) || (tab === 'sam' && tool === 'diffuse' && (!samView || samLoading))} panHeld={panHeld} draft={draft} brushPrompt={tab === 'prompt'} samMode={tab === 'sam'}

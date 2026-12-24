@@ -2,8 +2,8 @@ import type { ReactNode } from 'react';
 import { NAV, SCREEN_TITLE, navHighlight, type Screen } from './screens';
 import './theme.css';
 
-export default function AppShell({ screen, onNavigate, topActions, children, assistant }: {
-  screen: Screen; onNavigate(screen: Screen): void; topActions: ReactNode;
+export default function AppShell({ screen, bodyKey, onNavigate, topActions, children, assistant }: {
+  screen: Screen; bodyKey?:Screen; onNavigate(screen: Screen): void; topActions: ReactNode;
   children: ReactNode; assistant: ReactNode;
 }) {
   return <div className="app-main" data-current-screen={screen}>
@@ -26,7 +26,7 @@ export default function AppShell({ screen, onNavigate, topActions, children, ass
         <span className="p-breadcrumb" aria-label="当前位置">光谱数据 AI Agent / {SCREEN_TITLE[screen]}</span>
         {topActions}
       </header>
-      <div className="p-body" key={screen}>{children}</div>
+      <div className="p-body" key={bodyKey??screen}>{children}</div>
       {assistant}
     </main>
   </div>;

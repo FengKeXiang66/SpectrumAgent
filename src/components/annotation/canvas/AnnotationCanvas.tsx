@@ -30,6 +30,7 @@ type Props = {
   onBaseRendered?(base: Preview | null): void;
   onBandRendered?(overlay: Png | null): void;
   bandBrush?: BandBrush;
+  onBandDrawing?(drawing: boolean): void;
   adjusting?: boolean; overview?: boolean; focusRef?: string; focusBounds?: ReviewPreview['focus_bounds'];
   blockClicksEnabled?: boolean; pendingClicks?: readonly PendingBlockEdit[];
   draft: Geometry | null;
@@ -172,7 +173,10 @@ export default function AnnotationCanvas(props: Props) {
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { setPolygon([]); setPoints([]); setCursorPosition(null); drag.current = null; },
+  useEffect(() => {
+    setPolygon([]); setPoints([]); setCursorPosition(null); drag.current = null;
+    return () => props.onBandDrawing?.(false);
+  },
     [tool, props.inspection, props.onBandRendered, props.bandBrush?.mode, props.bandBrush?.radius, props.eraseRadius]);
 
   useEffect(() => {
@@ -359,6 +363,7 @@ export default function AnnotationCanvas(props: Props) {
             event.currentTarget.setPointerCapture(event.pointerId);
             drag.current = { startX: x, startY: y, button: 0, shiftKey: false,
               view: viewport, points: [], pan: false, click: false, stroke };
+            props.onBandDrawing?.(true);
             props.bandBrush.begin();
             stroke.extend(p); setPointer(p);
             return;
@@ -396,6 +401,7 @@ export default function AnnotationCanvas(props: Props) {
         onPointerUp={event => {
           if ((props.bandBrush || erasing || props.onRegionClick) && !event.isPrimary) return;
           const current = drag.current; drag.current = null; setPoints([]);
+          if (current?.stroke) props.onBandDrawing?.(false);
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           if (!current || current.pan || (props.inspection === 'edit' && disabled && !(current.click && props.blockClicksEnabled))) return;
           if (current.eraser) {
@@ -468,9 +474,10 @@ export default function AnnotationCanvas(props: Props) {
           props.onSeed({ point: last }, props.samMode && current.button === 2, current.shiftKey);
         }}
         onLostPointerCapture={() => {
+          if (drag.current?.stroke) props.onBandDrawing?.(false);
           if (drag.current?.stroke || drag.current?.eraser) { drag.current = null; setPoints([]); }
         }}
-        onPointerCancel={() => { drag.current = null; setPoints([]); }}
+        onPointerCancel={() => { props.onBandDrawing?.(false); drag.current = null; setPoints([]); }}
         onPointerLeave={() => { setPointer(null); setCursorPosition(null); }} />
       {!base && <p className="annotation-canvas-empty">正在读取底图…</p>}
     </div>

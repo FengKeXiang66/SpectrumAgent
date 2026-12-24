@@ -20,11 +20,18 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
   useEffect(() => {
     if (kind === 'classification') panel.current?.scrollIntoView({behavior:'smooth',block:'nearest'});
   }, [kind]);
-  const [data, setData] = useState<EditorState | null>(null);
-  const [steps, setSteps] = useState<EditorState['steps']>([]);
-  const [axisId, setAxisId] = useState(''), [recipeId, setRecipeId] = useState(''), [name, setName] = useState('');
+  const bufferKey = JSON.stringify([session.projectId, session.active?.id, kind]);
+  const buffers = session.editorBuffers.current;
+  const saved = buffers.get(bufferKey);
+  const [data, setData] = useState<EditorState | null>(saved?.data ?? null);
+  const [steps, setSteps] = useState<EditorState['steps']>(saved?.steps ?? []);
+  const [axisId, setAxisId] = useState(saved?.axisId ?? ''), [recipeId, setRecipeId] = useState(saved?.recipeId ?? ''), [name, setName] = useState(saved?.name ?? '');
   const [targets, setTargets] = useState<string[]>([]);
-  const [dirty, setDirty] = useState(false), [stale, setStale] = useState(false), [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(!!saved), [stale, setStale] = useState(false), [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (dirty && data) buffers.set(bufferKey, {data, steps, axisId, recipeId, name});
+    else buffers.delete(bufferKey);
+  }, [dirty, data, steps, axisId, recipeId, name, buffers, bufferKey]);
   const [error, setError] = useState(''), [message, setMessage] = useState('');
   const live = useRef(true), serial = useRef(0), owner = useRef(session.active?.id);
   owner.current = session.active?.id;
@@ -57,27 +64,32 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
     if (!live.current || ticket !== serial.current || owner.current && owner.current !== id) return null;
     return next;
   };
-  const reload = async () => {
+  const reload = async (discard = false) => {
     setBusy(true); setError('');
-    try { const next = await read(); if (next) accept(next); }
+    try {
+      const next = await read();
+      if (next && edited.current && !discard) {
+        setStale(data?.draft_id !== next.draft_id || data?.revision !== next.revision);
+      } else if (next) accept(next);
+    }
     catch { if (live.current) setError('无法读取当前草稿，请重试。'); }
     finally { if (live.current) setBusy(false); }
   };
   const reloadCurrent = useRef(reload); reloadCurrent.current = reload;
-  useEffect(() => { live.current = true; void reload(); return () => { live.current = false; serial.current++; }; }, []);
+  useEffect(() => { live.current = true; return () => { live.current = false; serial.current++; }; }, []);
   const journal = session.state.entries.length;
+  const revision = session.active?.workflow_state?.training_draft?.revision;
   useEffect(() => {
-    if (session.state.busy || localBusy.current) return;
-    if (edited.current) { setStale(true); return; }
-    void reload();
-  }, [journal, session.state.busy]);
+    if (!session.state.busy && !localBusy.current) void reloadCurrent.current();
+  }, [journal, session.state.busy, revision]);
   useEffect(() => {
-    const changed = () => { if (edited.current) setStale(true); else if (!localBusy.current) void reloadCurrent.current(); };
+    if (kind !== 'recipe') return;
+    const changed = () => { if (!localBusy.current) void reloadCurrent.current(); };
     draftEvents.addEventListener('change', changed); recipeEvents.addEventListener('change', changed);
     return () => { draftEvents.removeEventListener('change', changed); recipeEvents.removeEventListener('change', changed); };
-  }, []);
+  }, [kind]);
   const submit = async (action: 'open' | 'update' | 'save', selectedRecipe?: string) => {
-    if (disabled || localBusy.current) return;
+    if (disabled || stale || localBusy.current || (action === 'open' && dirty)) return;
     setError(''); setMessage('');
     try {
       let submitted = steps;
@@ -94,7 +106,7 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
       }
       localBusy.current = true; setBusy(true);
       const formId = crypto.randomUUID();
-      const body = { kind, action, form_id: formId, ...(action === 'open' ? { recipe_id: selectedRecipe || null } : {
+      const body = { kind, action, form_id: formId, ...(action === 'open' ? { draft_id: data?.draft_id, expected_revision: data?.revision, recipe_id: selectedRecipe || null } : {
         draft_id: data?.draft_id, expected_revision: data?.revision,
         ...(action === 'update' ? { steps: submitted, ...(kind === 'recipe' ? { ...(axisId ? { axis_cube_id: axisId } : {}), ...(name.trim() ? { name: name.trim() } : {}) } : {}) }
           : { recipe_id: data?.recipe_id, name: name.trim() || data?.name }),
@@ -118,13 +130,13 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
     <header><strong>{kind === 'classification' ? (regression ? '回归训练预处理' : '分类训练预处理') : '工作台高级配方'}</strong><button type="button" onClick={onClose}>关闭表单</button></header>
     {busy && <p role="status">正在同步草稿…</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
-    {stale && <p role="status">方案可能已更新，当前填写内容已保留。提交仍会校验修订号；刷新会载入服务端最新内容。</p>}
-    <button type="button" disabled={busy} onClick={() => void reload()}>刷新最新草稿{dirty ? '（放弃当前填写）' : ''}</button>
+    {stale && <p role="status">草稿版本已变化或提交未能核实。已保留本地填写内容，请核对后再刷新，旧版本不能覆盖新修订。</p>}
+    <button type="button" disabled={busy} onClick={() => void reload(true)}>刷新最新草稿{dirty ? '（放弃当前填写）' : ''}</button>
     {kind === 'recipe' && <fieldset disabled={disabled}><legend>配方与样品</legend>
       <label>已有配方<select value={recipeId} onChange={event => setRecipeId(event.target.value)}><option value="">选择配方</option>
         {data?.recipes.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
-      <button type="button" disabled={!recipeId} onClick={() => void submit('open', recipeId)}>载入配方草稿</button>
-      <button type="button" onClick={() => void submit('open')}>新建空白草稿</button>
+      <button type="button" disabled={dirty || stale || !recipeId} onClick={() => void submit('open', recipeId)}>载入配方草稿</button>
+      <button type="button" disabled={dirty || stale} onClick={() => void submit('open')}>新建空白草稿</button>
       <label>波长轴参考样品<select value={axisId} onChange={event => void changeAxis(event.target.value)}><option value="">请选择</option>
         {session.records.filter(row => !('available' in row) || row.available !== false).map(row => <option key={row.id} value={row.id}>{row.display_name ?? row.id}</option>)}</select></label>
       <p>参考样品用于波段校验；未选择时仅检查参数格式，裁剪和重采样必须选择参考。实际执行时仍逐个校验所选样品。</p>
@@ -137,11 +149,11 @@ export default function PreprocessingEditorCard({ session, kind, taskType, onClo
         <PipelineEditor steps={steps as Step[]} initialAxis={data.axis} bands={axisId ? data.bands : Number.MAX_SAFE_INTEGER} disabled={disabled} operators={data.operators && editorNames(data.operators)}
           onChange={next => { setSteps(next); setDirty(true); }} />
       </>}
-      <button type="submit" disabled={disabled || !dirty || !!data.busy}>提交参数到当前草稿</button>
+      <button type="submit" disabled={disabled || stale || !dirty || !!data.busy}>提交参数到当前草稿</button>
       {kind==='recipe'&&data.recipe_id&&<><button type="button" disabled={disabled||stale||recipeId!==data.recipe_id}
         onClick={()=>void previewImpact()}>预览当前参数的保存影响</button>
         {impact&&<ImpactSummary data={impact} preview/>}</>}
-      {kind === 'recipe' && <button type="button" disabled={disabled || dirty || !name.trim()} onClick={() => void submit('save')}>保存当前配方（不执行）</button>}
+      {kind === 'recipe' && <button type="button" disabled={disabled || stale || dirty || !name.trim()} onClick={() => void submit('save')}>保存当前配方（不执行）</button>}
     </form> : !busy && <p>{kind === 'classification' ? (regression ? '当前还没有训练方案，请先在对话中配置训练来源。' : '当前还没有分类训练方案，请先在对话中选择已标注数据或配置训练来源。') : '请选择已有配方，或新建空白草稿。'}</p>}
     {kind === 'recipe' && <fieldset disabled={disabled}><legend>后续处理范围</legend>
       <p>选择要处理的样品，保存配方后可将请求填入对话；此处不会自动执行。</p>

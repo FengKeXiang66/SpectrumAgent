@@ -22,10 +22,11 @@ INTAKE = """接入数据先区分未标注原图与已有标注。可直接带�
 class RequestMessages:
     """Keep accounting beside the messages, never inside payloads or session state."""
 
-    def __init__(self, offer, previews=(), *, read_only=False):
+    def __init__(self, offer, *, read_only=False):
+        from .tool_policy import PLANNING
         self.offer = offer
-        self.previews = frozenset(previews)
-        self.names = offer.names | self.previews
+        self.names = offer.names
+        self.previews = self.names & PLANNING
         self.read_only = read_only
         self.messages = []
         self.categories = []
@@ -99,8 +100,7 @@ def _task_state(state, request):
             'authorization_cube_id', 'current_datasets', 'catalogs', 'annotation_review'}
     if 'preprocess_recipe' not in request.offer.kits:
         omit.add('recipe_editing')
-    if request.previews:
-        omit.add('automatic_task')
+    omit.add('automatic_task')
     task = {k: v for k, v in state.items() if k not in omit}
     if not request.previews and state.get('annotation_review'):
         task['annotation_review'] = {k: v for k, v in state['annotation_review'].items()

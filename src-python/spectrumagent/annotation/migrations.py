@@ -143,6 +143,8 @@ def migrate(db):
     for statement in DDL.split(";"):
         if statement.strip():
             db.execute(statement)
+    from spectrumagent.experiments.workspace_evidence import initialize as initialize_usage
+    initialize_usage(db)
     db.execute("""CREATE TABLE IF NOT EXISTS annotation_reference_proof(
         cube_id TEXT PRIMARY KEY REFERENCES dataset_registry(id) ON DELETE CASCADE,
         operation TEXT NOT NULL, source_hash TEXT NOT NULL, parts TEXT NOT NULL)""")

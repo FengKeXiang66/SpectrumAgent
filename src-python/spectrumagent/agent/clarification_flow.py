@@ -146,6 +146,10 @@ def route(machine, content):
             _check_binding(machine, service, draft, reply)
             if reply['answer']:
                 text = reply['answer'].strip()
+                if draft.provider_id == 'csv.preprocessing':
+                    from .preprocess_adoption import letters, REFERENCE
+                    if letters(text) or REFERENCE.search(text):
+                        fail('DRAFT_REPLY_BINDING_REQUIRED','请在普通对话中选择试算方案并核对差异。')
         if draft is None:
             return None
         extraction = draft.provider_id.startswith('spectral.extraction.')

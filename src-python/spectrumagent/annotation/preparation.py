@@ -49,7 +49,7 @@ class PrepareRead(Input):
 
 
 class Preparation:
-    def __init__(self, batch, automatic):
+    def __init__(self, batch, automatic, *, recover=True):
         self.batch, self.automatic = batch, automatic
         self.registry, self.paths = batch.registry, automatic.paths
         self.lock = RLock()
@@ -67,7 +67,8 @@ class Preparation:
             db.execute('''CREATE UNIQUE INDEX IF NOT EXISTS preparation_message
                           ON annotation_preparation(owner_session,source_request)
                           WHERE owner_session IS NOT NULL AND source_request IS NOT NULL''')
-            db.execute("UPDATE annotation_preparation SET status='interrupted' WHERE status IN ('queued','running','canceling')")
+            if recover:
+                db.execute("UPDATE annotation_preparation SET status='interrupted' WHERE status IN ('queued','running','canceling')")
 
     def _project(self, cube):
         self.registry.get(cube)
@@ -105,6 +106,8 @@ class Preparation:
     @staticmethod
     def _progress(job):
         scope = set(job.get('execute_ids', job['request']['cube_ids']))
+        processed = [r for r in job['items'] if r['cube_id'] in scope
+                     and r['status'] in ('ready','no_candidates') and 'reused_contours' in r]
         counts = Counter(r['status'] for r in job['items'])
         done = sum(r['cube_id'] in scope and r['status'] in ('ready','failed','no_candidates') for r in job['items'])
         phase = '准备图片' if not job.get('current_auto_ref') else '生成候选及核对证据'
@@ -115,10 +118,14 @@ class Preparation:
             total=len(job['items']),attempt=len(scope),done=done,ready=counts['ready'],failed=counts['failed'],
             empty=counts['no_candidates'],pending=counts['pending']+counts['processing']+counts['not_attempted'],
             untouched=counts['not_attempted'],canceled=counts['canceled'],phase=phase,
+            reused=sum(r['reused_contours'] is True for r in processed),
+            computed=sum(r['reused_contours'] is False for r in processed),
             protected=job.get('protected_count',0),description=job.get('description',''),errors=dict(errors.most_common(4)),
             operation=job.get('operation','start'),updated=job.get('updated_at',job['created_at'])),ensure_ascii=False)
 
     def _insert(self, db, job, owner, source_request):
+        from spectrumagent.execution_owner import EXECUTOR
+        job['_executor'] = EXECUTOR
         db.execute('''INSERT INTO annotation_preparation
             (ref,project_id,request_id,status,payload,owner_session,source_request,progress) VALUES (?,?,?,?,?,?,?,?)''',
             (job['job_ref'],job['project_id'],job['request_id'],job['status'],packed(job),owner,source_request,self._progress(job)))
@@ -132,7 +139,7 @@ class Preparation:
         if not job:
             return {'job_ref': None, 'status': 'empty', 'items': []}
         result = {k: deepcopy(v) for k, v in job.items() if k not in (
-            'project_id', 'request', 'request_id', 'joint_signature','declaration','execute_ids')}
+              'project_id', 'request', 'request_id', 'joint_signature','declaration','execute_ids','_executor')}
         if job['request'].get('inner_dark'):
             result['inner_dark'] = True
         private = ('source_hash', 'source_stamp', 'attempt_ref', 'ready_binding', 'scheme_input', 'binding_input',
@@ -178,6 +185,8 @@ class Preparation:
         if request.scheme is not None and (request.inner_dark or not request.sam or request.sam.resegment):
             raise DataError('SCHEME_INVALID', '请在自动标注中选用一种方案，不能与旧选区开关或重新分割同时使用')
         mapped = request.mode == 'expected'
+        transfer = bool(admission and all('isolation' in m and m['mode']==request.mode
+                        for m in admission['members'].values()))
         if request.resegment_from and (ids != [str(cube)] or not request.sam or not request.sam.resegment
                                        or request.mode or request.sam.reference_id or admission):
             raise DataError('INVALID_REQUEST', '确认重新分割仅适用于当前单张图片的 SAM 搜索')
@@ -185,7 +194,7 @@ class Preparation:
             raise DataError('INVALID_REQUEST', '单目标目录赋类需要已确认的目录关联')
         if request.mode:
             if (mapped == bool(request.folder_batch) or not request.sam
-                    or request.sam.image_label_id or request.sam.resegment):
+                    or request.sam.image_label_id or request.sam.resegment and not (transfer and mapped)):
                 raise DataError('INVALID_REQUEST', '文件夹光谱模式需要目录批次，请使用已确认的目录关联')
         elif request.folder_batch and (not request.sam or request.sam.reference_id or request.sam.image_label_id
                                      or (request.sam.resegment and not request.resegment_from)):
@@ -294,8 +303,9 @@ class Preparation:
                         if not linked:
                             raise DataError('FOLDER_STALE', '图片目录关联已失效')
                         expected = {'label_id': linked[0]}
+                    selected = admission['members'][identifier]['label'] if transfer else request.sam.image_label_id
                     targets[identifier] = image_class.target_for_start(
-                        db, identifier, request.sam.image_label_id, expected, resegment=request.sam.resegment)
+                        db, identifier, selected, expected, resegment=request.sam.resegment)
             names = self.registry.display_names()
             items = [{'cube_id': identifier, 'display_name': names.get(identifier, '样品'), 'status': 'pending',
                       **({'resegment_from': request.resegment_from} if request.resegment_from else {}),
@@ -375,7 +385,10 @@ class Preparation:
             else:
                 project = self._project(cube)
             job = self._load(project, reference)
-            if job['status'] in ACTIVE:
+            if job['status'] in ACTIVE and job['status'] != 'canceling':
+                from spectrumagent.execution_owner import EXECUTOR
+                if job.get('_executor') != EXECUTOR:
+                    raise DataError('PREPARATION_NOT_FOUND','当前引擎未持有这次准备任务，请核实原任务。')
                 job['status'] = 'canceling'; self._store(job)
                 child = job.get('current_auto_ref')
             else:
@@ -642,13 +655,16 @@ class Preparation:
              folder_batch=None, mode=None, single_object=False, inner_dark=False, scheme=None, auto_bands=False):
         cube = row['cube_id']; auto = self.automatic
         dataset = auto.check_size(cube)
-        request = AutoStart.model_validate(configuration)
+        schema = StoredAutoStart if row.get('admission') else AutoStart
+        request = schema.model_validate(configuration)
         if auto_bands and not row.get('view') and not schemes.uses_index(scheme):
             request.view.bands = list(select_feature_bands(dataset, dataset.shape, dataset.wavelengths)[:3])
         if row.get('view'):
             from .engines.sam import SamView
             frozen = row['admission']
-            request = AutoStart.model_validate(dict(configuration,view=SamView.model_validate(row['view']),
+            schema = StoredAutoStart if frozen['cache'] else AutoStart
+            single_object = frozen.get('single', single_object)
+            request = schema.model_validate(dict(configuration,view=SamView.model_validate(row['view']),
                 points_per_side=frozen['density'],edge_trim_radius=frozen['radius'],min_pixels=frozen['minimum']))
         if not row.get('image_label_id'):
             raise DataError('LEGACY_AUTO_JOB', '旧版任务需要重新核对图片类别')
@@ -766,12 +782,15 @@ class Preparation:
                     if job['status'] != 'canceling': job['status'] = 'running'
                     self._store(job)
                 execute = set(job.get('execute_ids',job['request']['cube_ids']))
+                stopped_at_checkpoint = False
                 for index,member in enumerate(job['items']):
                     if member['cube_id'] not in execute:
                         continue
                     with self.lock:
                         job = self._load(project, reference)
-                        if job['status'] == 'canceling': break
+                        if job['status'] == 'canceling':
+                            stopped_at_checkpoint = True
+                            break
                         row = job['items'][index]
                         token = (job['request'].get('sam') or {}).get('reference_id')
                         retained = row['status'] == 'ready' or bool(
@@ -831,7 +850,11 @@ class Preparation:
                         job['items'][index].update(update); self._store(job)
                 with self.lock:
                     job = self._load(project, reference)
-                    canceled = job['status'] == 'canceling'
+                    if job['status'] not in ACTIVE:
+                        return
+                    canceled = job['status'] == 'canceling' and (stopped_at_checkpoint or any(
+                        row['cube_id'] in execute and row['status'] in ('pending','processing','not_attempted')
+                        for row in job['items']))
                     for row in job['items']:
                         if row['cube_id'] in execute and row['status'] in ('pending', 'processing'):
                             row['status'] = 'not_attempted'
@@ -843,6 +866,8 @@ class Preparation:
     def _fail(self, project, reference, error):
         with self.lock:
             job = self._load(project, reference)
+            if job['status'] not in ACTIVE:
+                return
             job.update(status='failed', current_cube_id=None, current_auto_ref=None,
                        error={'code': getattr(error, 'code', 'PREPARE_FAILED'), 'detail': '准备任务中断，已完成结果保留，可重试未就绪项'})
             self._store(job)

@@ -4,7 +4,7 @@ from types import MappingProxyType
 
 from spectrumagent.data import DataError
 from .tool_policy import (CORE_TOOLS, ENABLE_KIT, EXPERIMENT_GROUPS, EXPERIMENT_KITS,
-                          FOCUSED_CORE, KIT_NAMES, V2_POLICIES)
+                          FOCUSED_CORE, KIT_NAMES, PLANNING, V2_POLICIES)
 
 
 KIT_MEMBERS = MappingProxyType({
@@ -22,9 +22,9 @@ GROUP_MEMBERS = MappingProxyType({
 KIT_HELP = {
     'experiment': '分类与回归训练，按 group 展开',
     'results': '查会话待办和下一步、上次实验、比较归档、解释指标或推理结果、实物评价',
-    'inference': '只读查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
-    'annotation': '工作台标注、自动任务进度与结果、参考区域和轮次',
-    'preprocess_recipe': '工作台影像配方和旧处理记录',
+    'inference': 'ENVI 分类前景阈值建议、整图试算与差异图，查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
+    'annotation': '工作台标注、SAM 轮廓对比、内缩和面积试算、带入指定方案并核对范围、波段试算和已保存开发标注资格核验、冻结方案定量验证和误差回看、自动方案与重试预览、标签和映射、任务与参考查询及参考方案',
+    'preprocess_recipe': '工作台单图预处理配对试算、光谱曲线、连续调参、影像配方和旧处理记录',
     'regression': '旧版样品回归和已注册模型',
     'admin': '数据源、导入、删除预览与设置查询',
 }
@@ -51,11 +51,14 @@ def unavailable_analysis_kits(available_names):
 class ToolOffer:
     """One immutable-in-use request view. Never add authority to the scoped snapshot."""
 
-    def __init__(self, tools, active_kits, groups=(), *, blocked=(), only=None, observation=False):
+    def __init__(self, tools, active_kits, groups=(), *, blocked=(), only=None, observation=False,
+                 planning=(), preferred=(), expanded=False):
         self.observation = observation
         self.tools = {t['function']['name']: t for t in tools
                       if (p := V2_POLICIES.get(t['function']['name'])) and not p.hidden}
         self.eligible = self.tools.keys() - set(blocked)
+        # A generic client or restored approval has no live planning request.
+        self.eligible -= PLANNING - set(planning)
         if only is not None:
             self.eligible &= only
         self.allowed = {kit for kit, members in KIT_MEMBERS.items() if members & self.eligible}
@@ -69,8 +72,9 @@ class ToolOffer:
         self.kits = set(active_kits) & self.allowed
         self.groups = set(groups) & self.options if 'experiment' in self.kits else set()
         if only is not None:
-            self.kits = {'experiment'} if self.eligible and not observation else set()
-            self.groups = {'workspace'} if self.eligible and not observation else set()
+            plan_only = bool(self.eligible) and self.eligible <= PLANNING
+            self.kits = ({'annotation'} if plan_only else {'experiment'}) if self.eligible and not observation else set()
+            self.groups = {'workspace'} if 'experiment' in self.kits else set()
             self.allowed.clear()
             self.options.clear()
             self.names = self.eligible
@@ -86,6 +90,9 @@ class ToolOffer:
             names.update(KIT_MEMBERS[kit])
         for group in self.groups:
             names.update(GROUP_MEMBERS[group])
+        if not expanded:
+            names -= PLANNING
+        names.update(preferred)
         self.names = self.eligible & names
         if not self.allowed:
             self.names.discard(ENABLE_KIT)

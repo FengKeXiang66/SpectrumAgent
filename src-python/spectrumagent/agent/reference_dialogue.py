@@ -12,6 +12,7 @@ from spectrumagent.data import DataError
 from .annotation_dialogue import LOCK, TTL, Review, scope_ref, session_state
 from .annotation_selection import invalid, same_selection, resolve_selection
 from .mapping_tools import clean
+from .authorization import annotation_text
 
 
 def allowed(db,sid):
@@ -25,6 +26,16 @@ def allowed(db,sid):
         return {r[0] for r in db.execute("""SELECT m.cube_id FROM agent_session_member m
             JOIN dataset_registry d ON d.id=m.cube_id AND d.project_id=? WHERE m.session_id=?""",(project,sid))}
     return {r[0] for r in db.execute('SELECT id FROM dataset_registry WHERE project_id=?',(project,))}
+
+
+def check_sources(service, db, sid, cubes, check):
+    if service._scope_in(db, sid)['scope_kind'] != 'dataset_version':
+        return
+    bindings = dict(db.execute('SELECT cube_id,content_hash FROM agent_session_member WHERE session_id=?', (sid,)))
+    for cube in cubes:
+        check()
+        if cube not in bindings or service.preparation.batch.engine.source_identity(cube, full=True)[0] != bindings[cube]:
+            raise invalid('参考或目标图片与会话绑定版本不一致，请核对来源。')
 
 
 def read(turn,grouping='object'):
@@ -158,8 +169,49 @@ def region_codes(text):
     return [m.upper()[:1]+m[1:].lower() for m in re.findall(r'(?<![a-z0-9])R[a-f0-9]{10}(?![a-z0-9])',text,re.I)]
 
 
+def round_codes(text):
+    return re.findall(r'(?<![a-z0-9])B([0-9a-f]{10})(?![a-z0-9])', text, re.I)
+
+
+def round_token(db, sid, code):
+    hits = db.execute('SELECT id FROM annotation_reference_round WHERE project_id=? AND id LIKE ? LIMIT 2',
+                      (projects.current(db), code+'%')).fetchall()
+    if len(hits) != 1:
+        raise invalid('请在轮次列表指定一个有效轮次。')
+    token = hits[0][0]
+    prior = refs.load(db, token)
+    if not (set(prior['targets']) | {r['cube_id'] for r in prior['examples']}) <= allowed(db, sid):
+        raise projects.denied()
+    if 'external' in prior:
+        raise invalid('外部标准库请在原参考管理界面核对。')
+    return token, prior
+
+
+def round_available(service, sid, code):
+    try:
+        with connect_database(service.database) as db:
+            db.execute('BEGIN')
+            round_token(db, sid, code)
+        return True
+    except (DataError, ValueError, KeyError):
+        return False
+
+
+def registration_requested(text):
+    return bool(re.search(r'登记|授权|撤销|排除|用作参考|作为参考|设为参考|保留为独立测试|'
+                          r'(?:实物|批次)(?:编号|号)?.{0,4}(?:为|改成|设成|[:：])', text))
+
+
+def use_all(text):
+    return bool(re.fullmatch(r'(?:使用|用)之前的参考样本|使用已授权参考样本', text.strip(' 。！!')))
+
+
+def handles(turn):
+    return turn.ui_action.get('samples', []) if turn.ui_action else region_codes(annotation_text(turn.text))
+
+
 def selected(turn,rows):
-    codes = (turn.ui_action.get('samples',[]) if turn.ui_action else region_codes(turn.text))
+    codes = handles(turn)
     if not codes:
         return []
     if len(codes)>256 or len(set(codes))!=len(codes):
@@ -184,6 +236,9 @@ def stamp(db,project,cubes):
 
 
 def configure(turn,args):
+    if not turn.ui_action and (not registration_requested(annotation_text(turn.text)) or round_codes(turn.text)
+                               or region_codes(turn.text) != handles(turn)):
+        raise invalid('请明确指定要登记的 R 区域和用途。')
     data = read(turn)
     rows = selected(turn,data['rows'])
     if not rows:
@@ -231,10 +286,22 @@ def configure(turn,args):
         db.execute('BEGIN')
         project = projects.current(db)
         fingerprint = stamp(db,project,cubes)
+        proposed = [dict(r, **change.model_dump()) for change in changes if change.purpose == 'test'
+                    for r in rows if r['key'] == change.key]
+        binaries = {}
+        for item in proposed:
+            turn.check()
+            cube = item['cube_id']
+            if cube not in binaries:
+                ds, _ = turn.service.registry.readable(cube, db=db)
+                binaries[cube] = refs.file_digest(ds.data_path)
+            item['binary'] = binaries[cube]
+        use_binding = refs.test_binding(db, proposed, 'object') if proposed else None
     req = refs.ReferenceRequest(action='configure',changes=changes)
     card = dict(title='核对参考用途及实物身份',lines=lines,total=len(lines),
                 note=f'将修改 {len(lines)} 个区域。请逐项核对实物编号、批次及授权。修改后旧轮次需重新核验。')
-    turn.state.publish(Review('permission',dict(cubes=cubes,stamp=fingerprint,project=project,request=req,
+    turn.state.publish(Review('permission',dict(cubes=cubes,handles=handles(turn),stamp=fingerprint,project=project,request=req,
+                                                proposed=proposed,use_binding=use_binding,
                                                 intake=turn.intake.get('id')),card))
     return dict(stage='preview',kind='permission',total=len(lines),message=card['note']+'确认无误后回复“确认参考用途”。')
 
@@ -258,6 +325,7 @@ def validate_round(service,db,sid,token,targets,*,check=lambda:None,preview=Fals
         raise projects.denied()
     if 'external' in data:
         raise invalid('外部标准库请在原参考管理界面核对。')
+    check_sources(service, db, sid, set(targets) | {r['cube_id'] for r in data['examples']}, check)
     if 'dialogue_mapping' not in data:
         refs.dialogue_mapping(db,data,check)
     refs.check_permissions(db,data,targets)
@@ -345,37 +413,37 @@ def round_guard(turn,data):
                 or ref!=data['selection'] and not same_selection(db,turn.service.selections,turn.sid,data['selection'],ref,turn.check)
                 or data['mapping']!=mapping_stamp(db,targets) or turn.intake.get('id')!=data['intake']):
             raise invalid('目标范围、顺序、映射或批次已变化，请重新预览。')
+        check_sources(turn.service, db, turn.sid, set(targets) | data.get('sources', set()), turn.check)
         return allowed(db,turn.sid)
     return guard
 
 
 def round_plan(turn,args):
+    if args.cross_acquisition and not turn.ui_action and not re.search('跨采集|跨批次', turn.text):
+        raise invalid('请明确是否允许跨采集使用参考样本。')
     with connect_database(turn.service.database) as db:
         db.execute('BEGIN')
         ref,targets = scope_ref(db,turn.service,turn.sid,turn.check,required=True)
         if len(targets)>1000:
             raise invalid(f'当前有 {len(targets)} 张目标，单轮最多 1000 张。请缩小范围。')
         project = projects.current(db)
-        data = dict(project=project,selection=ref,targets=targets,mapping=mapping_stamp(db,targets),
+        data = dict(project=project,selection=ref,targets=targets,handles=handles(turn),mapping=mapping_stamp(db,targets),
                     intake=turn.intake.get('id'))
-        code = re.findall(r'(?<![a-z0-9])B([0-9a-f]{10})(?![a-z0-9])',turn.text,re.I)
+        code = round_codes(turn.text)
+        if not turn.ui_action and (code != round_codes(annotation_text(turn.text)) or region_codes(turn.text) != handles(turn)):
+            raise invalid('请在本条指令中直接指定参考对象。')
+        if not turn.ui_action and code and region_codes(turn.text):
+            raise invalid('请分别指定 R 区域或一个 B 轮次。')
         if turn.ui_action:
             code = [turn.ui_action['code'][1:]] if turn.ui_action.get('code') else []
-        if not code and turn.text.strip(' 。！!')=='重新冻结参考轮次' and turn.state.chosen_round:
+        if not code and turn.text.strip(' 。！!') in ('重新冻结参考轮次', '重新预览这个参考轮次') and turn.state.chosen_round:
             code = [turn.state.chosen_round['token'][:10]]
         if code:
-            hits = [r[0] for r in db.execute('SELECT id FROM annotation_reference_round WHERE project_id=? AND id LIKE ?',
-                                             (project,code[0]+'%'))]
-            if len(hits)!=1 or len(code)!=1:
-                raise invalid('请在轮次列表指定一个有效轮次。')
-            token = hits[0]
-            prior = refs.load(db,token)
-            if not (set(prior['targets'])|{r['cube_id'] for r in prior['examples']})<=allowed(db,turn.sid):
-                raise projects.denied()
-            if 'external' in prior:
-                raise invalid('外部标准库请在原参考管理界面核对。')
+            if len(code) != 1:
+                raise invalid('请指定唯一的参考轮次。')
+            token, prior = round_token(db, turn.sid, code[0])
             if args.operation!='reuse' and ((turn.ui_action or {}).get('operation')=='renew' or turn.text.startswith('重新预览参考轮次') or
-                                            turn.text.strip(' 。！!')=='重新冻结参考轮次'):
+                                            turn.text.strip(' 。！!') in ('重新冻结参考轮次', '重新预览这个参考轮次')):
                 args = args.model_copy(update=dict(grouping=prior['params']['grouping'],
                     edge_mode='purify' if prior.get('refinement')==refs.PURIFICATION else 'sam',
                     cross_acquisition=prior.get('cross_acquisition',False)))
@@ -396,7 +464,7 @@ def round_plan(turn,args):
             if len(samples)!=len(keys):
                 raise invalid('原轮次部分参考区域已失效，请重新选择。')
         if not samples and ((turn.ui_action or {}).get('operation')=='use_all' or
-                            re.fullmatch(r'(?:使用|用)之前的参考样本|使用已授权参考样本',turn.text.strip(' 。！!'))):
+                            use_all(turn.text)):
             samples = [r for r in rows if eligible(r)]
         if not samples:
             raise invalid('请在参考样本列表明确选择已授权区域，或指定原轮次重新预览。无参考时仍可使用原始轮廓。')
@@ -406,6 +474,9 @@ def round_plan(turn,args):
             raise invalid('所选区域包含测试、不可用或未授权样本，请先核对用途。')
         req = refs.ReferenceRequest(action='preview',selected=[r['key'] for r in samples],targets=targets,
                 grouping=args.grouping,remaining_only=True,cross_acquisition=args.cross_acquisition,edge_mode=args.edge_mode)
+        data['sources'] = {r['cube_id'] for r in samples}
+        with connect_database(turn.service.database) as db:
+            data['stamp'] = stamp(db, project, data['sources'])
         preview = refs.request(turn.service.automatic,targets[0],req,guard=round_guard(turn,data),check=turn.check)
         if not preview['examples']:
             raise invalid(preview['params']['reason'] or '没有合格参考区域。仍可使用原始轮廓。')
@@ -435,6 +506,9 @@ def apply(turn,review):
             turn.check()
             project = projects.current(db)
             members = allowed(db,turn.sid)
+            check_sources(turn.service, db, turn.sid, data['cubes'], turn.check)
+            if data.get('proposed') and refs.test_binding(db, data['proposed'], 'object') != data['use_binding']:
+                raise invalid('图片用途或关联组已变化，请重新预览独立测试登记。')
             if (data['project']!=project or not data['cubes']<=members or data['intake']!=turn.intake.get('id')
                     or stamp(db,project,data['cubes'])!=data['stamp']):
                 raise invalid('区域内容、登记、批次或权限已改变，请重新预览。')
@@ -468,14 +542,23 @@ def apply(turn,review):
                         +qualification(q)+'未启动自动标注。')
 
 
-def selected_round(service,sid,selection_ref,*,check=lambda:None):
+def selected_round(service,sid,selection_ref,*,check=lambda:None,candidate=None):
     """Revalidate a session choice at point of use. It conveys no permission to start."""
     with LOCK:
         chosen = session_state(service,sid).chosen_round
     with connect_database(service.database) as db:
         db.execute('BEGIN')
-        ref,targets = scope_ref(db,service,sid,check,required=True)
-        if (not chosen or ref!=selection_ref or ref!=chosen['selection'] and
+        if candidate is not None:
+            from .annotation_selection import resolve_selection
+            if not chosen:
+                raise invalid('请先选择适用的参考轮次。')
+            original, _ = resolve_selection(db, service.selections, sid, chosen['selection'], check=check)
+            if candidate.members != original.members:
+                raise invalid('本次可执行范围与参考目标不符，请重新预览轮次。')
+            ref, targets = candidate.ref, [cube for cube, _ in candidate.members]
+        else:
+            ref, targets = scope_ref(db, service, sid, check, required=True)
+        if (not chosen or ref!=selection_ref or not candidate and ref!=chosen['selection'] and
                 not same_selection(db,service.selections,sid,chosen['selection'],ref,check)
                 or mapping_stamp(db,targets)!=chosen['mapping']):
             raise invalid('未选择适用的参考轮次，或目标和映射已变化。')

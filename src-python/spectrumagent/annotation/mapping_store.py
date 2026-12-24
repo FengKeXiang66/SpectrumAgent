@@ -1,5 +1,6 @@
 """Session-owned scope, signed preview and expected-only folder batches."""
 from collections import Counter, OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hmac
 import json
@@ -301,15 +302,36 @@ def _commit(db, scope, batch, request_hash, config, rows, stats):
     return receipt
 
 
-def request_mapping(store, request, *, guard=None, check=lambda: None, renew=False):
+def _install_preview(cache, slot, preview):
+    cache[slot] = preview
+    cache.move_to_end(slot)
+    if len(cache) > 256:
+        cache.popitem(last=False)
+
+
+@contextmanager
+def publish_plan(staged):
+    """Build the replacement before commit, including any eviction. No live mutation on failure."""
+    global _latest_preview
+    with preview_lock:
+        replacement = _latest_preview.copy()
+        (slot, previous, candidate, _), = staged
+        if current_preview(*slot) is not previous:
+            raise stale()
+        _install_preview(replacement, slot, candidate)
+        yield
+        _latest_preview = replacement
+
+
+def request_mapping(store, request, *, guard=None, check=lambda: None, renew=False, staged=None):
     try:
         with preview_lock:
-            return _request(store, request, guard, check, renew)
+            return _request(store, request, guard, check, renew, staged)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         raise DataError('MAPPING_INVALID','来源不可用或规则无效，请刷新或调整分类方式') from error
 
 
-def _request(store, request, guard, check, renew):
+def _request(store, request, guard, check, renew, staged):
     project, session, intake = request.project_id, request.session_id, request.intake_id
     applying = request.action == 'apply'
     slot = (str(store.database), project, session, intake)
@@ -390,15 +412,19 @@ def _request(store, request, guard, check, renew):
         same = not renew and previous and hmac.compare_digest(previous.token, folders.signature(previous.token.split('.')[0],identity))
         token = previous.token if same else folders.signature(uuid4().hex,identity)
         custom = bool(plan.overrides or plan.keep or plan.merge or plan.unresolved=='skip')
-        _latest_preview[slot] = _Preview(token,plan.basis,custom,stats['review_required'],config['plan'],
-                                        previous.expires if same else monotonic()+1800,selection)
-        if len(_latest_preview)>256:
-            _latest_preview.popitem(last=False)
-        return dict(plan=config['plan'], stats=stats, tables=sources, origin=config['origin'],
+        candidate = _Preview(token, plan.basis, custom, stats['review_required'], config['plan'],
+                             previous.expires if same else monotonic()+1800, selection)
+        result = dict(plan=config['plan'], stats=stats, tables=sources, origin=config['origin'],
                     inspection=table.inspect(plan.header,plan.height) if table else None,
                     categories=[dict(name=n,count=v,reuse=n in reused) for n,v in counts.most_common()],
                     rows=detail, row_count=total, by_file=by_file, active=active,
                     preview_token=token)
+        check()
+        if staged is not None:
+            staged.append((slot, previous, candidate, identity))
+        else:
+            _install_preview(_latest_preview, slot, candidate)
+        return result
 
 
 def expectation(db, cube, checked=None):

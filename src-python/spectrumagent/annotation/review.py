@@ -236,7 +236,7 @@ def reconcile(db, cube, job, document, shape):
     job.pop('needs_refresh', None)
 
 
-def record_edit(db, cube, revision, before, document, shape):
+def record_edit(db, cube, revision, before, document, shape, *, protected_add=False):
     """Manual/assisted edits join the same ordered log as review actions."""
     job = latest(db, cube)
     if not job:
@@ -253,6 +253,11 @@ def record_edit(db, cube, revision, before, document, shape):
     while tail < min(len(old), len(new)) - start and old[-1-tail] == new[-1-tail]:
         tail += 1
     step = dict(changes={}, edit=[start, len(new)-tail, old[start:len(old)-tail]])
+    # The protected addition never filtered, accepted or split any auto contour.
+    if protected_add and not step['edit'][2] and start == len(old) and len(new) == start + 1:
+        origin = new[-1].get('provenance') or {}
+        if origin.get('method') == 'band_threshold' and origin.get('choice') == 'band_trial':
+            step['protected_band_add'] = True
     review = job.pop('image_review', None)
     if review and review['revision'] == revision:
         step['review'] = review
@@ -297,7 +302,8 @@ def undo_review(sessions, cube, state):
     if 'binding' in step:
         job.update(step['binding'])
         job['request']['image_label_id'] = job['image_label_id']
-    elif 'edit' in step or (not step.get('erase') and job.get('reused_contours') and len(document['regions']) < old_count):
+    elif not step.get('protected_band_add') and ('edit' in step or (
+            not step.get('erase') and job.get('reused_contours') and len(document['regions']) < old_count)):
         with connect_database(sessions.database) as db:
             reconcile(db, cube, job, document, state.label_map.shape)
     job.pop('image_review', None)

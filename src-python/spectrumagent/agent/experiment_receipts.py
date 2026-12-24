@@ -1,4 +1,5 @@
 """Presentation only. The loop records each display step before requesting the next."""
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -21,9 +22,9 @@ class Reply:
 def observation_reply(name, result):
     """Terminal read receipts carry only facts, never invoke a card presenter."""
     from .observations import ANNOTATION, SUMMARY, INFERENCE
-    if name == ANNOTATION or name == SUMMARY and result.get('topic') == 'task':
+    if name == ANNOTATION or 'local_answer' in result and (result.get('topic') == 'task' or name == INFERENCE):
         conclusion = result.get('conclusion', 'needs_input')
-        outcome = 'needs_input' if conclusion in ('needs_input', 'absent', 'ambiguous', 'changed', 'result_invalid') else 'succeeded'
+        outcome = 'needs_input' if conclusion in ('needs_input', 'absent', 'ambiguous', 'changed', 'result_invalid', 'unverified') else 'succeeded'
         return result['local_answer'], outcome, conclusion
     if name == SUMMARY:
         from .session_summary import next_steps
@@ -136,7 +137,8 @@ class ExperimentReceipts:
         tool, summary, answer, clarify = receipt
         if tool:
             if summary.get('foreground_probe'):
-                yield DisplayStep('experiments.foreground_probe', {'foreground_probe': True})
+                yield DisplayStep('experiments.foreground_probe', {'foreground_probe': True,
+                    'probe_id':json.loads(summary['inference_card_json'])['probe_id']})
             yield DisplayStep(tool, {k:v for k,v in summary.items() if k!='foreground_probe'})
         yield Reply(self.context.redact(answer), clarify)
 

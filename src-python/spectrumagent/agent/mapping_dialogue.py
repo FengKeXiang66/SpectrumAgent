@@ -13,7 +13,7 @@ from spectrumagent.annotation.mapping_store import Scope, current_preview
 from spectrumagent.data import DataError
 from .annotation_dialogue import full_batch, mapping_request
 from .annotation_selection import invalid
-from .mapping_tools import MappingTools, _dialogue, _directory_targets, clean
+from .mapping_tools import _directory_targets, clean
 
 REASONS = dict(unmatched='未匹配', missing='空值或未知', multiple='多值', conflict='冲突',
                invalid='无效', uncertain='待核对', excluded='排除', protected='人工设置失效')
@@ -74,21 +74,17 @@ def choose_basis(turn,scope,old,goal):
         if len(matches)!=1:
             raise invalid('没有唯一匹配的分类字段，请在映射详情中选择列。')
         return selected.model_copy(update={'target':matches[0]})
-    # The general semantic planner has no commit handler or capability. Only
-    # take its basis, never its inferred permissions, skips or overrides.
-    tools = MappingTools(scope)
-    initial = scope.suggest() if goal=='table' else old
-    for _ in _dialogue(turn.machine,tools,turn.text,initial,turn.check,turn.step):
-        pass
-    candidate = tools.selected
-    if not candidate:
-        if goal=='table' and len(scope.tables)==1:
-            candidate = initial
-        else:
-            raise invalid('没有可靠匹配规则。请指定对应表、工作表或名称提取方式。')
-    if goal=='file' and candidate.rule.source!='file' or goal=='table' and not candidate.table:
-        raise invalid('没有找到符合当前要求的匹配规则。请在详情中指定提取方式。')
-    return candidate
+    if goal == 'file':
+        from spectrumagent.annotation.mapping import Rule
+        return MappingPlan(rule=Rule(source='file'))
+    if goal == 'table':
+        matches = [ref for ref, path in scope.tables.items() if path.name in turn.text]
+        if not matches and len(scope.tables) == 1:
+            matches = list(scope.tables)
+        if len(matches) == 1:
+            return scope.suggest(matches[0])
+        raise invalid('请在映射详情中指定唯一的对应表。')
+    raise invalid('请指定按目录名、文件名或对应表的哪个字段设置预期类别。')
 
 
 def view(turn,args,rows):
@@ -239,7 +235,7 @@ def plan(turn,args):
     if turn.machine.tools.work or not turn.intake.get('imported_ids') or turn.intake.get('mode')!='unlabeled':
         raise invalid('批次映射需要全局会话中已导入的未标注批次。手动创建项目标签可单独进行。')
     if args.operation=='clarify':
-        raise invalid(clean(args.question) or '请明确分类依据或需要调整的类别。')
+        raise invalid('请明确分类依据或需要调整的类别。')
     direct = annotation_text(turn.text)
     if args.operation!='view':
         scope_name = explicit_scope(direct)
@@ -299,21 +295,12 @@ def plan(turn,args):
     if (stats['detached'] or stats['basis_changed']) and args.operation not in ('reset','basis'):
         raise invalid('原依据或来源已变化，请重新指定分类依据并核对人工设置。')
     new = MappingPlan.model_validate(edit(turn,scope,old,args,rows).model_dump())
-    tools = MappingTools(scope)
-    def invoke(name,**kwargs):
-        result = tools.registry.invoke(name,kwargs)
-        turn.step(name,{k:v for k,v in result.items() if isinstance(v,int)})
-    invoke('intake.discover')
-    if new.table:
-        invoke('table.inspect',table=new.table,sheet=new.sheet,header=new.header,height=new.height)
-    invoke('rule.test',plan=new.model_dump())
-    invoke('mapping.preview',plan=new.model_dump())
     _,changed,_,_ = scope.run(new)
     affected = sum(any(a[k]!=b[k] for k in ('status','handling','name','manual')) for a,b in zip(rows,changed))
     turn.state.mapping_paused = False
     previous = list(turn.state.previous)
     result = mapping_request(turn.service,store,MappingRequest(project_id=project,session_id=turn.sid,
-        intake_id=intake,action='preview',plan=new.model_dump()),check=turn.check)
+        intake_id=intake,action='preview',plan=new.model_dump()),check=turn.check, staged=turn)
     if args.operation=='undo':
         turn.state.previous = previous[:-1]
     elif turn.state.previous==previous and new!=old:

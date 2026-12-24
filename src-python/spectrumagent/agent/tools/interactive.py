@@ -48,7 +48,7 @@ class OperatorParameters(ToolInput):
 
 class OperatorDiscovery(ToolInput):
     adapter: Literal['preprocess.image_run', 'preprocess.matrix', 'modeling.regression',
-                     'modeling.classification', 'experiments.pipeline',
+                     'modeling.classification', 'experiments.pipeline', 'csv.preprocess',
                      'spectral_tables.preprocess', 'spectral_tables.modeling'] | None = None
     op: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     version: Annotated[int, Field(ge=1)] = 1
@@ -420,7 +420,7 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
 
     entries = [
         ('preprocess.runs',RunPage,'查询固定提交的整批预处理结果并分页；未给提交时只读本会话最近一次实际提交；也可明确 run_ids 或 cube_id，unknown 不算失败，不重跑',runs,runner is not None),
-        ('preprocess.operators',OperatorDiscovery,'分类和回归训练算子用 adapter=experiments.pipeline，指定 op 查参数和适用条件。仅明确查询工作台配方算子时用 adapter=preprocess.image_run。目录支持不代表当前数据满足条件，不授权、不拟合。',lambda a:operator_summary(runner,a),runner is not None),
+        ('preprocess.operators',OperatorDiscovery,'独立项目表用 adapter=csv.preprocess，分类和回归训练算子用 adapter=experiments.pipeline，指定 op 查参数和适用条件。仅明确查询工作台配方算子时用 adapter=preprocess.image_run。目录支持不代表当前数据满足条件，不授权、不拟合。',lambda a:operator_summary(runner,a),runner is not None),
         ('preprocess.recipe_select',RecipeSelect,'项目选用或取消选用明确配方',select,runner is not None),
         ('modeling.targets',TargetQuery,'查询样品连续量目标及字段引用',targets,database is not None),
         ('modeling.target_set',TargetPut,'保存明确样品连续量测量值，复用界面验证',put,database is not None),
@@ -444,6 +444,10 @@ def register_interactive(registry, *, datasets=None, runner=None, sessions=None,
 
 
 def operator_summary(runner, query=None):
+    from ..tool_context import band_request
+    if band_request.get() and query and query.adapter in ('preprocess.image_run','experiments.pipeline','csv.preprocess'):
+        from ..preprocess_intent import catalogue
+        return catalogue(query,band_request.get())
     from spectrumagent.preprocess.capabilities import capabilities
     if query and query.op:
         rows = [describe(query.adapter or 'preprocess.image_run', query.op, query.params.model_dump(exclude_unset=True),

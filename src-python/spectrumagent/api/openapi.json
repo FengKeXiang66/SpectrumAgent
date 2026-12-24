@@ -10240,6 +10240,349 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/preprocess-trials/{group}": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Preprocess Trial",
+        "operationId": "preprocess_trial_api_v1_agent_sessions__session_id__preprocess_trials__group__post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "group",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Group"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreprocessTrialRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreprocessTrialView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/foreground-trials/{group}": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Foreground Layer",
+        "operationId": "foreground_layer_api_v1_agent_sessions__session_id__foreground_trials__group__post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "group",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Group"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForegroundLayerRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForegroundLayerView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/sam-trials/{group}": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Sam Trial",
+        "operationId": "sam_trial_api_v1_agent_sessions__session_id__sam_trials__group__post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "group",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Group"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SamTrialRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SamTrialView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/band-trials/{group}": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Band Trial",
+        "operationId": "band_trial_api_v1_agent_sessions__session_id__band_trials__group__post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "group",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Group"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Workspace"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BandTrialView"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BandApplied"
+                    }
+                  ],
+                  "title": "Response Band Trial Api V1 Agent Sessions  Session Id  Band Trials  Group  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/band-validations/{reference}/{number}": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Band Validation",
+        "operationId": "band_validation_api_v1_agent_sessions__session_id__band_validations__reference___number__post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "reference",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Reference"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidationRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationCard"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ValidationOverlay"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ValidationInterrupted"
+                    }
+                  ],
+                  "title": "Response Band Validation Api V1 Agent Sessions  Session Id  Band Validations  Reference   Number  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/spatial-preview/{preview_id}/{number}": {
       "get": {
         "tags": [
@@ -11857,6 +12200,2117 @@
           }
         },
         "x-agent-tools": {
+          "annotation.guide": {
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "next",
+                  "manual",
+                  "clarify",
+                  "explain"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "question": {
+                "default": "",
+                "maxLength": 150,
+                "title": "Question",
+                "type": "string"
+              },
+              "explanation": {
+                "default": "",
+                "maxLength": 220,
+                "title": "Explanation",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "title": "GuideIntent",
+            "type": "object"
+          },
+          "automatic.plan": {
+            "additionalProperties": false,
+            "properties": {
+              "operation": {
+                "default": "adjust",
+                "enum": [
+                  "start",
+                  "adjust",
+                  "verify",
+                  "resegment",
+                  "defaults",
+                  "capabilities",
+                  "clarify"
+                ],
+                "title": "Operation",
+                "type": "string"
+              },
+              "scope": {
+                "default": "keep",
+                "enum": [
+                  "keep",
+                  "intake",
+                  "project",
+                  "chosen",
+                  "current",
+                  "page",
+                  "matches",
+                  "task",
+                  "trial"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "sam_trial_letter": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "D"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Sam Trial Letter"
+              },
+              "categories": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 100,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Categories"
+              },
+              "images": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1000,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Images"
+              },
+              "directory": {
+                "anyOf": [
+                  {
+                    "maxLength": 512,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Directory"
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "maxLength": 512,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Exclude"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "auto",
+                      "expected",
+                      "directory",
+                      "manual"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Source"
+              },
+              "method": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "sam",
+                      "interior",
+                      "samples",
+                      "brush",
+                      "preset",
+                      "previous"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Method"
+              },
+              "image_class": {
+                "anyOf": [
+                  {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Image Class"
+              },
+              "use_reference": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Use Reference"
+              },
+              "single": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Single"
+              },
+              "radius": {
+                "anyOf": [
+                  {
+                    "maximum": 10,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Radius"
+              },
+              "density": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      8,
+                      16,
+                      24,
+                      48,
+                      64
+                    ],
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Density"
+              },
+              "minimum": {
+                "anyOf": [
+                  {
+                    "maximum": 10000,
+                    "minimum": 4,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Minimum"
+              },
+              "question": {
+                "default": "",
+                "maxLength": 150,
+                "title": "Question",
+                "type": "string"
+              }
+            },
+            "title": "PlanIntent",
+            "type": "object"
+          },
+          "automatic.task": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "retry_failed",
+                  "retry_empty",
+                  "retry_members",
+                  "resume"
+                ],
+                "title": "Action",
+                "type": "string"
+              },
+              "images": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "title": "Images",
+                "type": "array"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "title": "RetryIntent",
+            "type": "object"
+          },
+          "mapping.plan": {
+            "additionalProperties": false,
+            "properties": {
+              "operation": {
+                "enum": [
+                  "basis",
+                  "view",
+                  "keep",
+                  "add",
+                  "merge",
+                  "unmerge",
+                  "all",
+                  "correct",
+                  "exclude",
+                  "restore",
+                  "automatic",
+                  "reset",
+                  "undo",
+                  "skip",
+                  "review",
+                  "clarify"
+                ],
+                "title": "Operation",
+                "type": "string"
+              },
+              "scope": {
+                "default": "intake",
+                "enum": [
+                  "intake",
+                  "subset",
+                  "project",
+                  "selection"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "names": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 256,
+                "title": "Names",
+                "type": "array"
+              },
+              "name": {
+                "default": "",
+                "maxLength": 100,
+                "title": "Name",
+                "type": "string"
+              },
+              "basis": {
+                "default": "other",
+                "enum": [
+                  "material",
+                  "category",
+                  "code",
+                  "directory",
+                  "file",
+                  "table",
+                  "sheet",
+                  "other"
+                ],
+                "title": "Basis",
+                "type": "string"
+              },
+              "status": {
+                "default": "",
+                "enum": [
+                  "",
+                  "missing",
+                  "unmatched",
+                  "multiple",
+                  "conflict",
+                  "issues",
+                  "excluded",
+                  "multiple_conflict"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "maximum": 100000,
+                "minimum": 1,
+                "title": "Page",
+                "type": "integer"
+              },
+              "question": {
+                "default": "",
+                "maxLength": 180,
+                "title": "Question",
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation"
+            ],
+            "title": "MappingIntent",
+            "type": "object"
+          },
+          "labels.plan": {
+            "additionalProperties": false,
+            "properties": {
+              "names": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "title": "Names",
+                "type": "array"
+              },
+              "page": {
+                "default": 1,
+                "minimum": 1,
+                "title": "Page",
+                "type": "integer"
+              }
+            },
+            "title": "LabelIntent",
+            "type": "object"
+          },
+          "references.plan": {
+            "additionalProperties": false,
+            "properties": {
+              "purpose": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "reference",
+                      "exclude",
+                      "test",
+                      "revoke"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Purpose"
+              },
+              "object_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Object Id"
+              },
+              "batch": {
+                "anyOf": [
+                  {
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Batch"
+              }
+            },
+            "title": "PermissionIntent",
+            "type": "object"
+          },
+          "references.round": {
+            "additionalProperties": false,
+            "properties": {
+              "operation": {
+                "default": "new",
+                "enum": [
+                  "new",
+                  "reuse",
+                  "replace"
+                ],
+                "title": "Operation",
+                "type": "string"
+              },
+              "grouping": {
+                "default": "object",
+                "enum": [
+                  "object",
+                  "batch"
+                ],
+                "title": "Grouping",
+                "type": "string"
+              },
+              "edge_mode": {
+                "default": "purify",
+                "enum": [
+                  "purify",
+                  "sam"
+                ],
+                "title": "Edge Mode",
+                "type": "string"
+              },
+              "cross_acquisition": {
+                "default": false,
+                "title": "Cross Acquisition",
+                "type": "boolean"
+              }
+            },
+            "title": "RoundIntent",
+            "type": "object"
+          },
+          "annotations.band_validation": {
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "default": "prepare",
+                "description": "准备开发验证或回看最近报告",
+                "enum": [
+                  "prepare",
+                  "report"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "schemes": {
+                "description": "本轮原文明确的成功方案，按顺序给出，清单消歧时省略",
+                "items": {
+                  "enum": [
+                    "A",
+                    "B",
+                    "C"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "title": "Schemes",
+                "type": "array"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "session",
+                      "workspace",
+                      "intake"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Scope"
+              },
+              "images": {
+                "description": "仅本轮逐个指定的图片号。报告追问省略时查看全部",
+                "items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 6,
+                "title": "Images",
+                "type": "array"
+              },
+              "grouping": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "object",
+                      "batch"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "实物或采集批次隔离。省略为逐图，续问留出可沿用刚展示的分组",
+                "title": "Grouping"
+              },
+              "protocol": {
+                "default": "fixed",
+                "description": "默认固定，明确要求逐组留出才传 leave_one_group_out，至少三组和两个候选",
+                "enum": [
+                  "fixed",
+                  "leave_one_group_out"
+                ],
+                "title": "Protocol",
+                "type": "string"
+              },
+              "objective": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "recall",
+                      "iou",
+                      "miss_rate"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅逐组重选，用户明确指定召回或IoU最大、小区域完全漏选率最小。未指定留给准备卡选择",
+                "title": "Objective"
+              },
+              "group": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "G1",
+                      "G2",
+                      "G3",
+                      "G4",
+                      "G5",
+                      "G6"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅回看最近分组报告的局部组号，如去掉G2传G2",
+                "title": "Group"
+              }
+            },
+            "title": "BandValidation",
+            "type": "object"
+          },
+          "annotations.band_eligibility": {
+            "additionalProperties": false,
+            "properties": {
+              "scheme": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "原文明确的方案字母，续问可省略",
+                "title": "Scheme"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "session",
+                      "workspace",
+                      "intake"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "会话图片、工作台训练清单或本次导入。未指明则由服务端消歧",
+                "title": "Scope"
+              },
+              "images": {
+                "description": "用户本轮逐个指定的图片编号，从1起。省略时只列范围",
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 6,
+                "title": "Images",
+                "type": "array"
+              },
+              "page": {
+                "default": 1,
+                "description": "仅清单，按每页6张列出编号",
+                "minimum": 1,
+                "title": "Page",
+                "type": "integer"
+              }
+            },
+            "title": "BandEligibility",
+            "type": "object"
+          },
+          "annotations.band_options": {
+            "$defs": {
+              "Channel": {
+                "additionalProperties": false,
+                "properties": {
+                  "by": {
+                    "default": "current",
+                    "enum": [
+                      "current",
+                      "ordinal",
+                      "original",
+                      "index",
+                      "valid",
+                      "nm",
+                      "um",
+                      "μm",
+                      "µm"
+                    ],
+                    "title": "By",
+                    "type": "string"
+                  },
+                  "value": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Value"
+                  },
+                  "tolerance_nm": {
+                    "default": 1.0,
+                    "minimum": 0,
+                    "title": "Tolerance Nm",
+                    "type": "number"
+                  }
+                },
+                "title": "Channel",
+                "type": "object"
+              },
+              "StrokeRequest": {
+                "additionalProperties": false,
+                "properties": {
+                  "basis": {
+                    "const": "strokes",
+                    "title": "Basis",
+                    "type": "string"
+                  },
+                  "channel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Channel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "preference": {
+                    "default": "balanced",
+                    "enum": [
+                      "balanced",
+                      "target",
+                      "background",
+                      "gentle_background"
+                    ],
+                    "title": "Preference",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 3,
+                    "description": "候选波段上限，固定通道只返回一项",
+                    "maximum": 3,
+                    "minimum": 1,
+                    "title": "Limit",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "basis"
+                ],
+                "title": "StrokeRequest",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "catalog_only": {
+                "default": false,
+                "description": "仅列目录或查参数时为 true，不读分布",
+                "title": "Catalog Only",
+                "type": "boolean"
+              },
+              "recommend": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StrokeRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "channel": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Channel"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "page": {
+                "default": 1,
+                "description": "有效波段每页 16 个",
+                "maximum": 512,
+                "minimum": 1,
+                "title": "Page",
+                "type": "integer"
+              }
+            },
+            "title": "BandOptions",
+            "type": "object"
+          },
+          "annotations.band_preview": {
+            "$defs": {
+              "BandChanges": {
+                "additionalProperties": false,
+                "properties": {
+                  "stroke_preference": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "balanced",
+                          "target",
+                          "background",
+                          "gentle_background"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "按 L1 笔画重算固定阈值，不能同时指定阈值或调档",
+                    "title": "Stroke Preference"
+                  },
+                  "channel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Channel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "threshold": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "null 恢复 Otsu，数字为固定阈值",
+                    "title": "Threshold"
+                  },
+                  "threshold_step": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "lower",
+                          "higher"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Threshold Step"
+                  },
+                  "polarity": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "bright",
+                          "dark"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Polarity"
+                  },
+                  "min_area": {
+                    "anyOf": [
+                      {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Min Area"
+                  },
+                  "area_step": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "lower",
+                          "higher"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Area Step"
+                  },
+                  "fill": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Fill"
+                  },
+                  "keep_picks": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "false 清空点选，true 使用当前真实点选",
+                    "title": "Keep Picks"
+                  }
+                },
+                "title": "BandChanges",
+                "type": "object"
+              },
+              "Channel": {
+                "additionalProperties": false,
+                "properties": {
+                  "by": {
+                    "default": "current",
+                    "enum": [
+                      "current",
+                      "ordinal",
+                      "original",
+                      "index",
+                      "valid",
+                      "nm",
+                      "um",
+                      "μm",
+                      "µm"
+                    ],
+                    "title": "By",
+                    "type": "string"
+                  },
+                  "value": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Value"
+                  },
+                  "tolerance_nm": {
+                    "default": 1.0,
+                    "minimum": 0,
+                    "title": "Tolerance Nm",
+                    "type": "number"
+                  }
+                },
+                "title": "Channel",
+                "type": "object"
+              },
+              "StrokeComparison": {
+                "additionalProperties": false,
+                "properties": {
+                  "basis": {
+                    "const": "strokes",
+                    "title": "Basis",
+                    "type": "string"
+                  },
+                  "channel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Channel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "preference": {
+                    "default": "balanced",
+                    "enum": [
+                      "balanced",
+                      "target",
+                      "background",
+                      "gentle_background"
+                    ],
+                    "title": "Preference",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 3,
+                    "description": "候选波段上限，固定通道只返回一项",
+                    "maximum": 3,
+                    "minimum": 1,
+                    "title": "Limit",
+                    "type": "integer"
+                  },
+                  "compare": {
+                    "default": "bands",
+                    "enum": [
+                      "bands",
+                      "thresholds"
+                    ],
+                    "title": "Compare",
+                    "type": "string"
+                  },
+                  "alternatives": {
+                    "description": "仅 thresholds，A 为笔画建议，依次指定其对照，数字须为用户明确指定的阈值。默认全图 Otsu、低一档",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "otsu",
+                            "lower",
+                            "higher"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "maxItems": 2,
+                    "minItems": 1,
+                    "title": "Alternatives",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "basis"
+                ],
+                "title": "StrokeComparison",
+                "type": "object"
+              },
+              "Trial": {
+                "additionalProperties": false,
+                "properties": {
+                  "channel": {
+                    "$ref": "#/$defs/Channel"
+                  },
+                  "threshold": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "null 为 Otsu，省略沿用画布阈值或默认 Otsu",
+                    "title": "Threshold"
+                  }
+                },
+                "title": "Trial",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "recommend": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StrokeComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "based_on": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "selected"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Based On"
+              },
+              "changes": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BandChanges"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "只传本次更改，面积、极性、填孔传 null 恢复默认"
+              },
+              "prefer": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "只表达偏好，不应用",
+                "title": "Prefer"
+              },
+              "plans": {
+                "items": {
+                  "$ref": "#/$defs/Trial"
+                },
+                "maxItems": 3,
+                "minItems": 1,
+                "title": "Plans",
+                "type": "array"
+              },
+              "adjacent": {
+                "default": false,
+                "description": "只给一个基准，服务端按有效读数生成上下档",
+                "title": "Adjacent",
+                "type": "boolean"
+              },
+              "polarity": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "bright",
+                      "dark"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Polarity"
+              },
+              "min_area": {
+                "anyOf": [
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Min Area"
+              },
+              "fill": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Fill"
+              },
+              "keep_picks": {
+                "default": false,
+                "title": "Keep Picks",
+                "type": "boolean"
+              },
+              "preserve": {
+                "items": {
+                  "enum": [
+                    "polarity",
+                    "min_area",
+                    "fill",
+                    "threshold"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "title": "Preserve",
+                "type": "array"
+              },
+              "small_limit": {
+                "default": 64,
+                "maximum": 2147483647,
+                "minimum": 1,
+                "title": "Small Limit",
+                "type": "integer"
+              },
+              "inspect": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "只查看本会话最近一组的现有方案或与 A 的差异，不能与试算参数同传",
+                "title": "Inspect"
+              },
+              "compare_goal": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "balanced",
+                      "target",
+                      "background",
+                      "gentle_background"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "比较已有组的目标保留和背景误选，省略字母看全组，可配 inspect",
+                "title": "Compare Goal"
+              }
+            },
+            "title": "BandPreview",
+            "type": "object"
+          },
+          "annotations.sam_preview": {
+            "$defs": {
+              "Settings": {
+                "additionalProperties": false,
+                "properties": {
+                  "radius": {
+                    "default": 1,
+                    "description": "原图内缩像素，0 不内缩。省略继承各图，1 是新建默认",
+                    "maximum": 10,
+                    "minimum": 0,
+                    "title": "Radius",
+                    "type": "integer"
+                  },
+                  "minimum": {
+                    "default": 16,
+                    "description": "最小保留面积，原图像素。省略继承各图，16 是新建默认",
+                    "maximum": 10000,
+                    "minimum": 4,
+                    "title": "Minimum",
+                    "type": "integer"
+                  },
+                  "density": {
+                    "default": 8,
+                    "description": "仅解释生成条件，不可试算。新建 8/16/24/48/64，32 仅历史",
+                    "title": "Density",
+                    "type": "integer"
+                  }
+                },
+                "title": "Settings",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "options",
+                  "compare",
+                  "inspect"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "scope": {
+                "default": "current",
+                "description": "当前图、导入或会话清单。续改及回看省略",
+                "enum": [
+                  "current",
+                  "intake",
+                  "session"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "images": {
+                "description": "仅明确的清单编号，从 1 起，不可重复",
+                "items": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 1,
+                "title": "Images",
+                "type": "array"
+              },
+              "plans": {
+                "description": "只传明确字段，首项为 A。要求原配置对照时首项可传 {}",
+                "items": {
+                  "$ref": "#/$defs/Settings"
+                },
+                "maxItems": 4,
+                "minItems": 1,
+                "title": "Plans",
+                "type": "array"
+              },
+              "based_on": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "A",
+                      "B",
+                      "C",
+                      "D"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Based On"
+              },
+              "changes": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Settings"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "repeat": {
+                "default": false,
+                "description": "仅明确要求把上一轮相同变更用于另列图片",
+                "title": "Repeat",
+                "type": "boolean"
+              },
+              "letters": {
+                "description": "回看字母，省略看全部",
+                "items": {
+                  "enum": [
+                    "A",
+                    "B",
+                    "C",
+                    "D"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "minItems": 1,
+                "title": "Letters",
+                "type": "array"
+              },
+              "density": {
+                "default": 8,
+                "description": "询问改变密度时保留指定值，仅解释需重新搜索",
+                "title": "Density",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "title": "SamPreview",
+            "type": "object"
+          },
+          "preprocess.preview": {
+            "$defs": {
+              "Change": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "sg_smooth",
+                      "sg_derivative",
+                      "snv",
+                      "standardize"
+                    ],
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "step": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "已有步骤位置，从 1 起。同名多步必须指定",
+                    "title": "Step"
+                  },
+                  "append": {
+                    "default": false,
+                    "description": "明确追加同名步骤才传 true",
+                    "title": "Append",
+                    "type": "boolean"
+                  },
+                  "window": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Window"
+                  },
+                  "polyorder": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Polyorder"
+                  },
+                  "order": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Order"
+                  },
+                  "mode": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "interp",
+                          "mirror",
+                          "constant",
+                          "nearest",
+                          "wrap"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Mode"
+                  },
+                  "method": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "standard",
+                          "minmax",
+                          "area",
+                          "vector"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Method"
+                  },
+                  "zero_std": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "zeros",
+                          "nan",
+                          "error"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Zero Std"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "Change",
+                "type": "object"
+              },
+              "ImageTrial": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "compare",
+                      "revise",
+                      "correct",
+                      "inspect",
+                      "prepare",
+                      "clarify"
+                    ],
+                    "title": "Mode",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "default": "current",
+                    "enum": [
+                      "current",
+                      "session",
+                      "intake"
+                    ],
+                    "title": "Scope",
+                    "type": "string"
+                  },
+                  "image": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "所指清单编号，禁止用局部序号代替",
+                    "title": "Image"
+                  },
+                  "region": {
+                    "default": "labeled",
+                    "enum": [
+                      "labeled",
+                      "unlabeled"
+                    ],
+                    "title": "Region",
+                    "type": "string"
+                  },
+                  "baseline": {
+                    "default": "input",
+                    "enum": [
+                      "input",
+                      "draft",
+                      "saved",
+                      "selected"
+                    ],
+                    "title": "Baseline",
+                    "type": "string"
+                  },
+                  "recipe": {
+                    "anyOf": [
+                      {
+                        "maxLength": 100,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "已保存配方的准确名称或代码",
+                    "title": "Recipe"
+                  },
+                  "plans": {
+                    "items": {
+                      "$ref": "#/$defs/Proposal"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "title": "Plans",
+                    "type": "array"
+                  },
+                  "plan": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "A",
+                          "B",
+                          "C"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Plan"
+                  },
+                  "changes": {
+                    "items": {
+                      "$ref": "#/$defs/Change"
+                    },
+                    "maxItems": 12,
+                    "minItems": 1,
+                    "title": "Changes",
+                    "type": "array"
+                  },
+                  "show": {
+                    "default": "summary",
+                    "enum": [
+                      "summary",
+                      "curves",
+                      "details",
+                      "parameters",
+                      "closest"
+                    ],
+                    "title": "Show",
+                    "type": "string"
+                  },
+                  "nm": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Nm"
+                  },
+                  "question": {
+                    "default": "target",
+                    "enum": [
+                      "target",
+                      "image",
+                      "plan",
+                      "baseline",
+                      "region",
+                      "step"
+                    ],
+                    "title": "Question",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "title": "ImageTrial",
+                "type": "object"
+              },
+              "Proposal": {
+                "additionalProperties": false,
+                "properties": {
+                  "changes": {
+                    "description": "按顺序叠加。空列表表示完整原配方",
+                    "items": {
+                      "$ref": "#/$defs/Change"
+                    },
+                    "maxItems": 12,
+                    "title": "Changes",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "changes"
+                ],
+                "title": "Proposal",
+                "type": "object"
+              },
+              "SpectralChange": {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "savgol",
+                      "snv",
+                      "l2",
+                      "center",
+                      "standard_scale",
+                      "msc",
+                      "pca",
+                      "crop",
+                      "resample",
+                      "absorbance",
+                      "continuum"
+                    ],
+                    "title": "Op",
+                    "type": "string"
+                  },
+                  "step": {
+                    "anyOf": [
+                      {
+                        "maximum": 12,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Step"
+                  },
+                  "append": {
+                    "default": false,
+                    "title": "Append",
+                    "type": "boolean"
+                  },
+                  "window": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Window"
+                  },
+                  "polyorder": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Polyorder"
+                  },
+                  "derivative": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Derivative"
+                  },
+                  "delta_nm": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Delta Nm"
+                  },
+                  "mode": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "interp",
+                          "mirror",
+                          "constant",
+                          "nearest",
+                          "wrap"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Mode"
+                  },
+                  "ddof": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Ddof"
+                  },
+                  "epsilon": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Epsilon"
+                  },
+                  "n_components": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "N Components"
+                  },
+                  "range": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Range"
+                  },
+                  "target": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 4096,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Target"
+                  },
+                  "grid_nm": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "等距重采样简写 [起点,终点,间隔]，与 target 互斥",
+                    "title": "Grid Nm"
+                  },
+                  "method": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "linear",
+                          "spline",
+                          "convex_hull",
+                          "endpoints"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Method"
+                  },
+                  "clip": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Clip"
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "title": "SpectralChange",
+                "type": "object"
+              },
+              "SpectralPlan": {
+                "additionalProperties": false,
+                "properties": {
+                  "changes": {
+                    "items": {
+                      "$ref": "#/$defs/SpectralChange"
+                    },
+                    "maxItems": 12,
+                    "title": "Changes",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "changes"
+                ],
+                "title": "SpectralPlan",
+                "type": "object"
+              },
+              "SpectralTrial": {
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "enum": [
+                      "training",
+                      "table",
+                      "native"
+                    ],
+                    "title": "Source",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": [
+                      "compare",
+                      "revise",
+                      "correct",
+                      "inspect",
+                      "prepare",
+                      "clarify"
+                    ],
+                    "title": "Mode",
+                    "type": "string"
+                  },
+                  "table": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "项目表原名或项目 CSV 清单一基编号",
+                    "title": "Table"
+                  },
+                  "candidate": {
+                    "default": false,
+                    "description": "仅用户明确指定当前训练候选",
+                    "title": "Candidate",
+                    "type": "boolean"
+                  },
+                  "prefix": {
+                    "anyOf": [
+                      {
+                        "maximum": 12,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "仅明确只计算训练原链前几步",
+                    "title": "Prefix"
+                  },
+                  "plans": {
+                    "items": {
+                      "$ref": "#/$defs/SpectralPlan"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "title": "Plans",
+                    "type": "array"
+                  },
+                  "plan": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "A",
+                          "B",
+                          "C"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Plan"
+                  },
+                  "changes": {
+                    "items": {
+                      "$ref": "#/$defs/SpectralChange"
+                    },
+                    "maxItems": 12,
+                    "minItems": 1,
+                    "title": "Changes",
+                    "type": "array"
+                  },
+                  "show": {
+                    "default": "summary",
+                    "enum": [
+                      "summary",
+                      "curves",
+                      "details",
+                      "parameters",
+                      "closest",
+                      "fit"
+                    ],
+                    "title": "Show",
+                    "type": "string"
+                  },
+                  "output_name": {
+                    "anyOf": [
+                      {
+                        "maxLength": 100,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "独立表新建配置的明确输出名",
+                    "title": "Output Name"
+                  },
+                  "view_step": {
+                    "anyOf": [
+                      {
+                        "maximum": 12,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "只查看第几步的实际输入输出",
+                    "title": "View Step"
+                  },
+                  "nm": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Nm"
+                  },
+                  "question": {
+                    "default": "target",
+                    "enum": [
+                      "target",
+                      "table",
+                      "plan",
+                      "step",
+                      "position"
+                    ],
+                    "title": "Question",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "mode"
+                ],
+                "title": "SpectralTrial",
+                "type": "object"
+              }
+            },
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ImageTrial"
+              },
+              {
+                "$ref": "#/$defs/SpectralTrial"
+              }
+            ]
+          },
           "annotations.observe": {
             "additionalProperties": false,
             "properties": {
@@ -11915,6 +14369,42 @@
               "topic"
             ],
             "title": "AnnotationObserve",
+            "type": "object"
+          },
+          "tasks.observe": {
+            "additionalProperties": false,
+            "properties": {
+              "domain": {
+                "default": "any",
+                "enum": [
+                  "any",
+                  "training",
+                  "study",
+                  "inference",
+                  "annotation",
+                  "operator",
+                  "preprocess",
+                  "operation",
+                  "adoption"
+                ],
+                "title": "Domain",
+                "type": "string"
+              },
+              "detail": {
+                "default": "progress",
+                "enum": [
+                  "progress",
+                  "errors",
+                  "empty",
+                  "results",
+                  "stop",
+                  "retry"
+                ],
+                "title": "Detail",
+                "type": "string"
+              }
+            },
+            "title": "TaskObserve",
             "type": "object"
           },
           "experiments.csv_probe": {
@@ -12561,6 +15051,259 @@
               }
             },
             "title": "InferenceGet",
+            "type": "object"
+          },
+          "experiments.inference_foreground_preview": {
+            "$defs": {
+              "ForegroundPatch": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "none",
+                          "brightness_edges"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Mode"
+                  },
+                  "wavelengths_nm": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 32,
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Wavelengths Nm"
+                  },
+                  "threshold": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Threshold"
+                  },
+                  "left_min": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Left Min"
+                  },
+                  "right_min": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Right Min"
+                  },
+                  "edge_search_columns": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Edge Search Columns"
+                  },
+                  "edge_bad_fraction": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Edge Bad Fraction"
+                  },
+                  "edge_low": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Edge Low"
+                  },
+                  "edge_high": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Edge High"
+                  }
+                },
+                "title": "ForegroundPatch",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "parameters",
+                  "suggest",
+                  "compare",
+                  "revise",
+                  "correct",
+                  "inspect",
+                  "prepare",
+                  "clarify",
+                  "cancel"
+                ],
+                "title": "Mode",
+                "type": "string"
+              },
+              "images": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "排除后清单的一基图号，未指定时省略",
+                "title": "Images"
+              },
+              "plans": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/ForegroundPatch"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Plans"
+              },
+              "plan": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "current",
+                      "A",
+                      "B",
+                      "C"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Plan"
+              },
+              "suggested_image": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "仅明确指定以上组该图的完整建议为候选起点",
+                "title": "Suggested Image"
+              },
+              "change": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ForegroundPatch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reference": {
+                "default": "current",
+                "enum": [
+                  "current",
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "title": "Reference",
+                "type": "string"
+              },
+              "show": {
+                "default": "summary",
+                "enum": [
+                  "summary",
+                  "details",
+                  "parameters",
+                  "input",
+                  "mask",
+                  "reasons",
+                  "difference"
+                ],
+                "title": "Show",
+                "type": "string"
+              },
+              "question": {
+                "default": "domain",
+                "enum": [
+                  "domain",
+                  "image",
+                  "plan",
+                  "parameter",
+                  "accuracy"
+                ],
+                "title": "Question",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "title": "ForegroundPreview",
             "type": "object"
           },
           "experiments.workspace_split_preview": {
@@ -14834,6 +17577,15 @@
           "ui_action": {
             "oneOf": [
               {
+                "$ref": "#/components/schemas/BandTrialSelect"
+              },
+              {
+                "$ref": "#/components/schemas/BandTrialApply"
+              },
+              {
+                "$ref": "#/components/schemas/BandValidationStart"
+              },
+              {
                 "$ref": "#/components/schemas/AnnotationCardAction"
               },
               {
@@ -14956,6 +17708,9 @@
                 "annotation_round": "#/components/schemas/AnnotationRound",
                 "annotation_task": "#/components/schemas/AnnotationTask",
                 "apply_explicit_bands": "#/components/schemas/ApplyExplicitBandsAction",
+                "band_trial_apply": "#/components/schemas/BandTrialApply",
+                "band_validation_start": "#/components/schemas/BandValidationStart",
+                "band_trial_select": "#/components/schemas/BandTrialSelect",
                 "center_action": "#/components/schemas/CenterAction",
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
@@ -14998,6 +17753,16 @@
                 "workspace_split_discard": "#/components/schemas/ImageSplitAction"
               }
             }
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -16555,6 +19320,219 @@
         ],
         "title": "BandAggregate"
       },
+      "BandApplied": {
+        "properties": {
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "L0",
+              "L1"
+            ],
+            "title": "Evidence",
+            "default": "L0"
+          },
+          "stage": {
+            "type": "string",
+            "const": "applied",
+            "title": "Stage"
+          },
+          "band_group": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Band Group"
+          },
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Letter"
+          },
+          "cube_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Cube Id"
+          },
+          "label_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Label Id"
+          },
+          "image": {
+            "type": "string",
+            "title": "Image"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added"
+          },
+          "before": {
+            "type": "integer",
+            "title": "Before"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "saved_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "band_group",
+          "letter",
+          "cube_id",
+          "label_id",
+          "image",
+          "label",
+          "added",
+          "before",
+          "revision",
+          "saved_version"
+        ],
+        "title": "BandApplied"
+      },
+      "BandCanvas": {
+        "properties": {
+          "strokes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BandStrokes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "display_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Index"
+          },
+          "configuration": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Parameters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Id"
+          },
+          "unfinished": {
+            "type": "boolean",
+            "title": "Unfinished"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "unfinished"
+        ],
+        "title": "BandCanvas"
+      },
+      "BandLocalEvidence": {
+        "properties": {
+          "preference": {
+            "type": "string",
+            "enum": [
+              "balanced",
+              "target",
+              "background",
+              "gentle_background"
+            ],
+            "title": "Preference"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "contrast": {
+            "type": "number",
+            "title": "Contrast"
+          },
+          "neighbors": {
+            "type": "integer",
+            "title": "Neighbors"
+          },
+          "suggested": {
+            "type": "number",
+            "title": "Suggested"
+          },
+          "raw": {
+            "$ref": "#/components/schemas/BandStrokeCounts"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/BandStrokeCounts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "preference",
+          "score",
+          "contrast",
+          "neighbors",
+          "suggested",
+          "raw",
+          "selected"
+        ],
+        "title": "BandLocalEvidence"
+      },
       "BandRequest": {
         "properties": {
           "project_id": {
@@ -16766,6 +19744,1007 @@
           "method"
         ],
         "title": "BandSelect"
+      },
+      "BandStrokeCounts": {
+        "properties": {
+          "target": {
+            "type": "integer",
+            "title": "Target"
+          },
+          "background": {
+            "type": "integer",
+            "title": "Background"
+          },
+          "hits": {
+            "type": "integer",
+            "title": "Hits"
+          },
+          "missed": {
+            "type": "integer",
+            "title": "Missed"
+          },
+          "false_hits": {
+            "type": "integer",
+            "title": "False Hits"
+          },
+          "retention": {
+            "type": "number",
+            "title": "Retention"
+          },
+          "false_rate": {
+            "type": "number",
+            "title": "False Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "background",
+          "hits",
+          "missed",
+          "false_hits",
+          "retention",
+          "false_rate"
+        ],
+        "title": "BandStrokeCounts"
+      },
+      "BandStrokes": {
+        "properties": {
+          "generation": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Generation"
+          },
+          "runs": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array",
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "title": "Runs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "generation",
+          "runs"
+        ],
+        "title": "BandStrokes"
+      },
+      "BandTrialApply": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "band_trial_apply",
+            "title": "Kind"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Group"
+          },
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Letter"
+          },
+          "apply_ref": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Apply Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "group",
+          "letter",
+          "apply_ref"
+        ],
+        "title": "BandTrialApply"
+      },
+      "BandTrialChannel": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "original": {
+            "type": "integer",
+            "title": "Original"
+          },
+          "valid_position": {
+            "type": "integer",
+            "title": "Valid Position"
+          },
+          "wavelength": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "requested": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested"
+          },
+          "requested_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Unit"
+          },
+          "delta_nm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta Nm"
+          },
+          "tolerance_nm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tolerance Nm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "index",
+          "original",
+          "valid_position",
+          "wavelength",
+          "unit"
+        ],
+        "title": "BandTrialChannel"
+      },
+      "BandTrialDistribution": {
+        "properties": {
+          "valid": {
+            "type": "integer",
+            "title": "Valid"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "p05": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P05"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "p95": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P95"
+          },
+          "otsu": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Otsu"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "valid"
+        ],
+        "title": "BandTrialDistribution"
+      },
+      "BandTrialFailure": {
+        "properties": {
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Letter"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BandTrialChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "distribution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BandTrialDistribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "letter",
+          "error"
+        ],
+        "title": "BandTrialFailure"
+      },
+      "BandTrialResult": {
+        "properties": {
+          "threshold_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "otsu",
+                  "manual",
+                  "strokes",
+                  "adjacent"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Mode"
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BandLocalEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shared": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BandStrokeCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hits_delta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hits Delta"
+          },
+          "false_delta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Delta"
+          },
+          "threshold_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Delta"
+          },
+          "changed_fraction": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed Fraction"
+          },
+          "small_delta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Small Delta"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/BandTrialSettings"
+          },
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Letter"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/BandTrialChannel"
+          },
+          "distribution": {
+            "$ref": "#/components/schemas/BandTrialDistribution"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "threshold": {
+            "type": "number",
+            "title": "Threshold"
+          },
+          "low": {
+            "type": "number",
+            "title": "Low"
+          },
+          "high": {
+            "type": "number",
+            "title": "High"
+          },
+          "valid": {
+            "type": "integer",
+            "title": "Valid"
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates"
+          },
+          "components": {
+            "type": "integer",
+            "title": "Components"
+          },
+          "kept": {
+            "type": "integer",
+            "title": "Kept"
+          },
+          "pixels": {
+            "type": "integer",
+            "title": "Pixels"
+          },
+          "missed": {
+            "type": "boolean",
+            "title": "Missed"
+          },
+          "unmatched_picks": {
+            "type": "boolean",
+            "title": "Unmatched Picks"
+          },
+          "coverage": {
+            "type": "number",
+            "title": "Coverage"
+          },
+          "overlap": {
+            "type": "integer",
+            "title": "Overlap"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available"
+          },
+          "small": {
+            "type": "integer",
+            "title": "Small"
+          },
+          "area_min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area Min"
+          },
+          "area_median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area Median"
+          },
+          "area_max": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Area Max"
+          },
+          "common_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common Coverage"
+          },
+          "added": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost"
+          },
+          "small_lost_pixels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Small Lost Pixels"
+          },
+          "small_added_pixels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Small Added Pixels"
+          },
+          "small_lost_at": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Small Lost At"
+          },
+          "small_added_at": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Small Added At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection",
+          "letter",
+          "channel",
+          "distribution",
+          "source",
+          "threshold",
+          "low",
+          "high",
+          "valid",
+          "candidates",
+          "components",
+          "kept",
+          "pixels",
+          "missed",
+          "unmatched_picks",
+          "coverage",
+          "overlap",
+          "available",
+          "small"
+        ],
+        "title": "BandTrialResult"
+      },
+      "BandTrialSelect": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "band_trial_select",
+            "title": "Kind"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Group"
+          },
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Letter"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "group",
+          "letter"
+        ],
+        "title": "BandTrialSelect"
+      },
+      "BandTrialSettings": {
+        "properties": {
+          "polarity": {
+            "type": "string",
+            "enum": [
+              "bright",
+              "dark"
+            ],
+            "title": "Polarity"
+          },
+          "min_area": {
+            "type": "integer",
+            "title": "Min Area"
+          },
+          "fill": {
+            "type": "boolean",
+            "title": "Fill"
+          },
+          "picks": {
+            "type": "integer",
+            "title": "Picks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "polarity",
+          "min_area",
+          "fill",
+          "picks"
+        ],
+        "title": "BandTrialSettings"
+      },
+      "BandTrialView": {
+        "properties": {
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "L0",
+              "L1"
+            ],
+            "title": "Evidence",
+            "default": "L0"
+          },
+          "drawn_target": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drawn Target"
+          },
+          "drawn_background": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drawn Background"
+          },
+          "common_target": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common Target"
+          },
+          "common_background": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common Background"
+          },
+          "inherited_channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "A",
+                  "B",
+                  "C"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inherited Channel"
+          },
+          "image": {
+            "type": "string",
+            "title": "Image"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "blocked": {
+            "type": "string",
+            "title": "Blocked"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "A",
+                  "B",
+                  "C"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "A",
+                  "B",
+                  "C"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changes"
+          },
+          "apply_refs": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "type": "object",
+            "title": "Apply Refs"
+          },
+          "common": {
+            "type": "integer",
+            "title": "Common"
+          },
+          "rows": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BandTrialResult"
+                },
+                {
+                  "$ref": "#/components/schemas/BandTrialFailure"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Rows"
+          },
+          "images": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Images"
+          },
+          "small_limit": {
+            "type": "integer",
+            "title": "Small Limit"
+          },
+          "width": {
+            "type": "integer",
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "title": "Height"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "reading": {
+            "type": "string",
+            "title": "Reading"
+          },
+          "known": {
+            "type": "boolean",
+            "title": "Known"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/BandTrialSettings"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "image",
+          "label",
+          "blocked",
+          "current",
+          "selected",
+          "common",
+          "rows",
+          "images",
+          "small_limit",
+          "width",
+          "height",
+          "notes",
+          "reading",
+          "known",
+          "selection",
+          "expires_in"
+        ],
+        "title": "BandTrialView"
+      },
+      "BandValidationStart": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "band_validation_start",
+            "title": "Kind"
+          },
+          "preparation": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Preparation"
+          },
+          "manual": {
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Manual"
+          },
+          "background": {
+            "items": {
+              "type": "integer",
+              "maximum": 9007199254740991.0,
+              "minimum": 1.0
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Background"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "preparation",
+          "manual",
+          "background"
+        ],
+        "title": "BandValidationStart"
       },
       "BatchDeleteRequest": {
         "properties": {
@@ -20560,6 +24539,84 @@
         ],
         "title": "FolderUndo"
       },
+      "ForegroundLayerRead": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Number"
+          },
+          "plan": {
+            "type": "string",
+            "enum": [
+              "current",
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Plan"
+          },
+          "reference": {
+            "type": "string",
+            "enum": [
+              "current",
+              "A",
+              "B",
+              "C"
+            ],
+            "title": "Reference"
+          },
+          "layer": {
+            "type": "string",
+            "enum": [
+              "input",
+              "mask",
+              "reasons",
+              "difference"
+            ],
+            "title": "Layer"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "plan",
+          "reference",
+          "layer"
+        ],
+        "title": "ForegroundLayerRead"
+      },
+      "ForegroundLayerView": {
+        "properties": {
+          "png_base64": {
+            "type": "string",
+            "title": "Png Base64"
+          },
+          "width": {
+            "type": "integer",
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "title": "Height"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "png_base64",
+          "width",
+          "height",
+          "expires_in"
+        ],
+        "title": "ForegroundLayerView"
+      },
       "GlobalScope": {
         "properties": {
           "kind": {
@@ -21301,6 +25358,18 @@
             "type": "string",
             "const": "inference_adjust",
             "title": "Kind"
+          },
+          "probe_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Id"
           }
         },
         "additionalProperties": false,
@@ -21557,6 +25626,18 @@
               "disable"
             ],
             "title": "Action"
+          },
+          "probe_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Id"
           },
           "revision": {
             "anyOf": [
@@ -24194,6 +28275,110 @@
         ],
         "title": "PreprocessRunRequest"
       },
+      "PreprocessTrialRead": {
+        "properties": {
+          "view_step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 12,
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Step"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PreprocessTrialRead"
+      },
+      "PreprocessTrialView": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "paired": {
+            "type": "integer",
+            "title": "Paired"
+          },
+          "sampled": {
+            "type": "integer",
+            "title": "Sampled"
+          },
+          "axis_unit": {
+            "type": "string",
+            "enum": [
+              "nm",
+              "波段序号"
+            ],
+            "title": "Axis Unit"
+          },
+          "axis": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 4096,
+            "minItems": 1,
+            "title": "Axis"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/SpectrumLine"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 2,
+            "title": "Lines"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "paired",
+          "sampled",
+          "axis_unit",
+          "axis",
+          "lines",
+          "expires_in"
+        ],
+        "title": "PreprocessTrialView"
+      },
       "PreprocessVersionRequest": {
         "properties": {
           "pipeline": {
@@ -25928,6 +30113,481 @@
         "type": "object",
         "title": "SamPrompt"
       },
+      "SamTrialConfig": {
+        "properties": {
+          "radius": {
+            "type": "integer",
+            "title": "Radius"
+          },
+          "minimum": {
+            "type": "integer",
+            "title": "Minimum"
+          },
+          "density": {
+            "type": "integer",
+            "title": "Density"
+          },
+          "actual": {
+            "type": "integer",
+            "title": "Actual"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "expanded": {
+            "type": "boolean",
+            "title": "Expanded"
+          },
+          "single": {
+            "type": "boolean",
+            "title": "Single"
+          },
+          "background": {
+            "type": "boolean",
+            "title": "Background"
+          },
+          "raw": {
+            "type": "integer",
+            "title": "Raw"
+          },
+          "bands": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Bands"
+          },
+          "edited": {
+            "type": "boolean",
+            "title": "Edited"
+          },
+          "saved": {
+            "type": "boolean",
+            "title": "Saved"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "radius",
+          "minimum",
+          "density",
+          "actual",
+          "limit",
+          "expanded",
+          "single",
+          "background",
+          "raw",
+          "bands",
+          "edited",
+          "saved"
+        ],
+        "title": "SamTrialConfig"
+      },
+      "SamTrialFailure": {
+        "properties": {
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C",
+              "D"
+            ],
+            "title": "Letter"
+          },
+          "radius": {
+            "type": "integer",
+            "title": "Radius"
+          },
+          "minimum": {
+            "type": "integer",
+            "title": "Minimum"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "letter",
+          "radius",
+          "minimum",
+          "error"
+        ],
+        "title": "SamTrialFailure"
+      },
+      "SamTrialImage": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "base": {
+            "type": "string",
+            "title": "Base"
+          },
+          "width": {
+            "type": "integer",
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "title": "Height"
+          },
+          "config": {
+            "$ref": "#/components/schemas/SamTrialConfig"
+          },
+          "rows": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SamTrialResult"
+                },
+                {
+                  "$ref": "#/components/schemas/SamTrialFailure"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "name",
+          "base",
+          "width",
+          "height",
+          "config",
+          "rows"
+        ],
+        "title": "SamTrialImage"
+      },
+      "SamTrialRead": {
+        "properties": {
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SamTrialRead"
+      },
+      "SamTrialResult": {
+        "properties": {
+          "letter": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B",
+              "C",
+              "D"
+            ],
+            "title": "Letter"
+          },
+          "radius": {
+            "type": "integer",
+            "title": "Radius"
+          },
+          "minimum": {
+            "type": "integer",
+            "title": "Minimum"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "pixels": {
+            "type": "integer",
+            "title": "Pixels"
+          },
+          "coverage": {
+            "type": "number",
+            "title": "Coverage"
+          },
+          "smallest": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smallest"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "largest": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Largest"
+          },
+          "small": {
+            "type": "integer",
+            "title": "Small"
+          },
+          "overlap": {
+            "type": "integer",
+            "title": "Overlap"
+          },
+          "excess": {
+            "type": "integer",
+            "title": "Excess"
+          },
+          "duplicates": {
+            "type": "integer",
+            "title": "Duplicates"
+          },
+          "at_limit": {
+            "type": "boolean",
+            "title": "At Limit"
+          },
+          "unprocessed": {
+            "type": "integer",
+            "title": "Unprocessed"
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed"
+          },
+          "subject_missing": {
+            "type": "boolean",
+            "title": "Subject Missing"
+          },
+          "overlay": {
+            "type": "string",
+            "title": "Overlay"
+          },
+          "common": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common"
+          },
+          "added": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net"
+          },
+          "retained": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained"
+          },
+          "disappeared": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disappeared"
+          },
+          "delta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta"
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "letter",
+          "radius",
+          "minimum",
+          "count",
+          "pixels",
+          "coverage",
+          "smallest",
+          "median",
+          "largest",
+          "small",
+          "overlap",
+          "excess",
+          "duplicates",
+          "at_limit",
+          "unprocessed",
+          "removed",
+          "subject_missing",
+          "overlay"
+        ],
+        "title": "SamTrialResult"
+      },
+      "SamTrialUnavailable": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "error"
+        ],
+        "title": "SamTrialUnavailable"
+      },
+      "SamTrialView": {
+        "properties": {
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "current",
+              "intake",
+              "session"
+            ],
+            "title": "Scope"
+          },
+          "based_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Based On"
+          },
+          "small_limit": {
+            "type": "integer",
+            "title": "Small Limit"
+          },
+          "images": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SamTrialImage"
+                },
+                {
+                  "$ref": "#/components/schemas/SamTrialUnavailable"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Images"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expires_in",
+          "current",
+          "scope",
+          "based_on",
+          "small_limit",
+          "images"
+        ],
+        "title": "SamTrialView"
+      },
       "SamView": {
         "properties": {
           "bands": {
@@ -27144,6 +31804,56 @@
           "header_path"
         ],
         "title": "SpectrumDataSet"
+      },
+      "SpectrumLine": {
+        "properties": {
+          "axis": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Axis"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "parameters": {
+            "type": "string",
+            "title": "Parameters"
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 4096,
+            "minItems": 1,
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "unit",
+          "parameters",
+          "values"
+        ],
+        "title": "SpectrumLine"
       },
       "SplitAction": {
         "properties": {
@@ -28639,6 +33349,416 @@
         ],
         "title": "Update"
       },
+      "ValidationAcross": {
+        "properties": {
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationGroupMean"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "differences": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationDifference"
+            },
+            "type": "object",
+            "title": "Differences"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "groups",
+          "numbers",
+          "values",
+          "differences"
+        ],
+        "title": "ValidationAcross"
+      },
+      "ValidationAverage": {
+        "properties": {
+          "mean": {
+            "type": "number",
+            "title": "Mean"
+          },
+          "pooled": {
+            "type": "number",
+            "title": "Pooled"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mean",
+          "pooled",
+          "counts"
+        ],
+        "title": "ValidationAverage"
+      },
+      "ValidationCard": {
+        "properties": {
+          "grouping": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidationGrouping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statistics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidationStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "prepare",
+              "report"
+            ],
+            "title": "Stage"
+          },
+          "preparation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preparation"
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationPlan"
+            },
+            "type": "array",
+            "title": "Plans"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationImage"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "rule": {
+            "type": "string",
+            "title": "Rule"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "reading": {
+            "type": "string",
+            "title": "Reading"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "scale": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "level": {
+            "type": "string",
+            "title": "Level"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "scope",
+          "plans",
+          "rows",
+          "rule",
+          "limit",
+          "label",
+          "reading",
+          "mode",
+          "unit",
+          "scale",
+          "origin",
+          "level"
+        ],
+        "title": "ValidationCard"
+      },
+      "ValidationDifference": {
+        "properties": {
+          "min": {
+            "type": "number",
+            "title": "Min"
+          },
+          "max": {
+            "type": "number",
+            "title": "Max"
+          },
+          "sd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sd"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "by_group": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "By Group"
+          },
+          "largest": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Largest"
+          },
+          "better": {
+            "type": "integer",
+            "title": "Better"
+          },
+          "same": {
+            "type": "integer",
+            "title": "Same"
+          },
+          "worse": {
+            "type": "integer",
+            "title": "Worse"
+          },
+          "without": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ValidationOmission"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Without"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "influential": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Influential"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "min",
+          "max",
+          "sd",
+          "mean",
+          "by_group",
+          "largest",
+          "better",
+          "same",
+          "worse"
+        ],
+        "title": "ValidationDifference"
+      },
+      "ValidationEdit": {
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Slot"
+          },
+          "index": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 0.0,
+            "title": "Index"
+          },
+          "object_id": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Object Id",
+            "default": ""
+          },
+          "batch": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Batch",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot",
+          "index"
+        ],
+        "title": "ValidationEdit"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -28678,6 +33798,1247 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ValidationFold": {
+        "properties": {
+          "training": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Training"
+          },
+          "held": {
+            "type": "string",
+            "title": "Held"
+          },
+          "scores": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Scores"
+          },
+          "usable": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Usable"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected"
+          },
+          "tied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tied"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "held_scores": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationHeld"
+            },
+            "type": "object",
+            "title": "Held Scores"
+          },
+          "missing": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Missing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "training",
+          "held",
+          "scores",
+          "usable",
+          "selected",
+          "tied",
+          "held_scores",
+          "missing"
+        ],
+        "title": "ValidationFold"
+      },
+      "ValidationGroup": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "basis": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Basis"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "numbers",
+          "basis"
+        ],
+        "title": "ValidationGroup"
+      },
+      "ValidationGroupMean": {
+        "properties": {
+          "min": {
+            "type": "number",
+            "title": "Min"
+          },
+          "max": {
+            "type": "number",
+            "title": "Max"
+          },
+          "sd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sd"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "pooled": {
+            "type": "number",
+            "title": "Pooled"
+          },
+          "image_mean": {
+            "type": "number",
+            "title": "Image Mean"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "min",
+          "max",
+          "sd",
+          "mean",
+          "pooled",
+          "image_mean"
+        ],
+        "title": "ValidationGroupMean"
+      },
+      "ValidationGroupScore": {
+        "properties": {
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationPaired"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "small": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationSmall"
+            },
+            "type": "object",
+            "title": "Small"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "metrics",
+          "small"
+        ],
+        "title": "ValidationGroupScore"
+      },
+      "ValidationGrouping": {
+        "properties": {
+          "focus": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focus"
+          },
+          "rule": {
+            "type": "string",
+            "title": "Rule"
+          },
+          "grouping": {
+            "type": "string",
+            "enum": [
+              "object",
+              "batch"
+            ],
+            "title": "Grouping"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "leave_one_group_out"
+            ],
+            "title": "Protocol"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "recall",
+                  "iou",
+                  "miss_rate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "folds": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationSplit"
+            },
+            "type": "array",
+            "title": "Folds"
+          },
+          "objects": {
+            "type": "integer",
+            "title": "Objects"
+          },
+          "batches": {
+            "type": "integer",
+            "title": "Batches"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationSource"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "focus",
+          "rule",
+          "grouping",
+          "protocol",
+          "objective",
+          "groups",
+          "folds",
+          "objects",
+          "batches",
+          "inputs",
+          "errors",
+          "warnings"
+        ],
+        "title": "ValidationGrouping"
+      },
+      "ValidationHeld": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "excluded": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Excluded"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "counts": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Counts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "numbers",
+          "excluded",
+          "score",
+          "counts"
+        ],
+        "title": "ValidationHeld"
+      },
+      "ValidationHeldMean": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "n",
+          "mean"
+        ],
+        "title": "ValidationHeldMean"
+      },
+      "ValidationImage": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "declared": {
+            "type": "boolean",
+            "title": "Declared"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "pixels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pixels"
+          },
+          "foreground": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Foreground"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate"
+          },
+          "background_confirmed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background Confirmed"
+          },
+          "reused": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reused"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background"
+          },
+          "ignored": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ignored"
+          },
+          "invalid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invalid"
+          },
+          "lost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost"
+          },
+          "common": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Common"
+          },
+          "evaluated_fg": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated Fg"
+          },
+          "evaluated_bg": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated Bg"
+          },
+          "scores": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ValidationScore"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scores"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "ready",
+          "declared",
+          "reason"
+        ],
+        "title": "ValidationImage"
+      },
+      "ValidationInterrupted": {
+        "properties": {
+          "interrupted": {
+            "type": "string",
+            "title": "Interrupted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "interrupted"
+        ],
+        "title": "ValidationInterrupted"
+      },
+      "ValidationMetric": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationAverage"
+            },
+            "type": "object",
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "numbers",
+          "values"
+        ],
+        "title": "ValidationMetric"
+      },
+      "ValidationOmission": {
+        "properties": {
+          "mean": {
+            "type": "number",
+            "title": "Mean"
+          },
+          "change": {
+            "type": "number",
+            "title": "Change"
+          },
+          "reversed": {
+            "type": "boolean",
+            "title": "Reversed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mean",
+          "change",
+          "reversed"
+        ],
+        "title": "ValidationOmission"
+      },
+      "ValidationOverlay": {
+        "properties": {
+          "images": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Images"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "images"
+        ],
+        "title": "ValidationOverlay"
+      },
+      "ValidationPaired": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Numbers"
+          },
+          "excluded": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Excluded"
+          },
+          "counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "rates": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Rates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "numbers",
+          "excluded",
+          "counts",
+          "rates"
+        ],
+        "title": "ValidationPaired"
+      },
+      "ValidationPlan": {
+        "properties": {
+          "letter": {
+            "type": "string",
+            "title": "Letter"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "band": {
+            "type": "integer",
+            "title": "Band"
+          },
+          "wavelength": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wavelength"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "polarity": {
+            "type": "string",
+            "enum": [
+              "bright",
+              "dark"
+            ],
+            "title": "Polarity"
+          },
+          "min_area": {
+            "type": "integer",
+            "title": "Min Area"
+          },
+          "fill": {
+            "type": "boolean",
+            "title": "Fill"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "letter",
+          "source",
+          "band",
+          "wavelength",
+          "threshold",
+          "polarity",
+          "min_area",
+          "fill"
+        ],
+        "title": "ValidationPlan"
+      },
+      "ValidationRead": {
+        "properties": {
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidationReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ValidationRead"
+      },
+      "ValidationReview": {
+        "properties": {
+          "preparation": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Preparation"
+          },
+          "grouping": {
+            "type": "string",
+            "enum": [
+              "object",
+              "batch"
+            ],
+            "title": "Grouping"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "leave_one_group_out"
+            ],
+            "title": "Protocol"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "recall",
+                  "iou",
+                  "miss_rate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationEdit"
+            },
+            "type": "array",
+            "maxItems": 4096,
+            "title": "Edits"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "preparation",
+          "grouping",
+          "protocol",
+          "edits"
+        ],
+        "title": "ValidationReview"
+      },
+      "ValidationScore": {
+        "properties": {
+          "small": {
+            "type": "integer",
+            "title": "Small"
+          },
+          "missed": {
+            "type": "integer",
+            "title": "Missed"
+          },
+          "partial": {
+            "type": "integer",
+            "title": "Partial"
+          },
+          "unrated": {
+            "type": "integer",
+            "title": "Unrated"
+          },
+          "threshold": {
+            "type": "number",
+            "title": "Threshold"
+          },
+          "predicted": {
+            "type": "integer",
+            "title": "Predicted"
+          },
+          "valid": {
+            "type": "integer",
+            "title": "Valid"
+          },
+          "fn_threshold": {
+            "type": "integer",
+            "title": "Fn Threshold"
+          },
+          "fn_area": {
+            "type": "integer",
+            "title": "Fn Area"
+          },
+          "fp_fill": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fp Fill"
+          },
+          "tp": {
+            "type": "integer",
+            "title": "Tp"
+          },
+          "fn": {
+            "type": "integer",
+            "title": "Fn"
+          },
+          "fp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fp"
+          },
+          "tn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tn"
+          },
+          "recall": {
+            "type": "number",
+            "title": "Recall"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "iou": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iou"
+          },
+          "false_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "small",
+          "missed",
+          "partial",
+          "unrated",
+          "threshold",
+          "predicted",
+          "valid",
+          "fn_threshold",
+          "fn_area",
+          "fp_fill",
+          "tp",
+          "fn",
+          "fp",
+          "tn",
+          "recall",
+          "precision",
+          "iou",
+          "false_rate"
+        ],
+        "title": "ValidationScore"
+      },
+      "ValidationSelection": {
+        "properties": {
+          "wins": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Wins"
+          },
+          "successful": {
+            "type": "integer",
+            "title": "Successful"
+          },
+          "folds": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationFold"
+            },
+            "type": "array",
+            "title": "Folds"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationHeldMean"
+            },
+            "type": "object",
+            "title": "Metrics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "wins",
+          "successful",
+          "folds",
+          "metrics"
+        ],
+        "title": "ValidationSelection"
+      },
+      "ValidationSlot": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "region": {
+            "type": "string",
+            "title": "Region"
+          },
+          "pixels": {
+            "type": "integer",
+            "title": "Pixels"
+          },
+          "object_id": {
+            "type": "boolean",
+            "title": "Object Id"
+          },
+          "batch": {
+            "type": "boolean",
+            "title": "Batch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "index",
+          "region",
+          "pixels",
+          "object_id",
+          "batch"
+        ],
+        "title": "ValidationSlot"
+      },
+      "ValidationSmall": {
+        "properties": {
+          "small": {
+            "type": "integer",
+            "title": "Small"
+          },
+          "missed": {
+            "type": "integer",
+            "title": "Missed"
+          },
+          "partial": {
+            "type": "integer",
+            "title": "Partial"
+          },
+          "unrated": {
+            "type": "integer",
+            "title": "Unrated"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "small",
+          "missed",
+          "partial",
+          "unrated"
+        ],
+        "title": "ValidationSmall"
+      },
+      "ValidationSource": {
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "title": "Slot"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationSlot"
+            },
+            "type": "array",
+            "title": "Slots"
+          },
+          "mapping": {
+            "type": "string",
+            "title": "Mapping"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slot",
+          "title",
+          "number",
+          "version",
+          "sources",
+          "slots",
+          "mapping"
+        ],
+        "title": "ValidationSource"
+      },
+      "ValidationSplit": {
+        "properties": {
+          "training": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Training"
+          },
+          "held": {
+            "type": "string",
+            "title": "Held"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "training",
+          "held"
+        ],
+        "title": "ValidationSplit"
+      },
+      "ValidationStatistics": {
+        "properties": {
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationAcross"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationGroupScore"
+            },
+            "type": "object",
+            "title": "Groups"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidationSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "metrics",
+          "groups"
+        ],
+        "title": "ValidationStatistics"
+      },
+      "ValidationSummary": {
+        "properties": {
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationMetric"
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "small": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValidationSmall"
+            },
+            "type": "object",
+            "title": "Small"
+          },
+          "included": {
+            "type": "integer",
+            "title": "Included"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "metrics",
+          "small",
+          "included"
+        ],
+        "title": "ValidationSummary"
       },
       "ValueSemantics": {
         "properties": {
@@ -29422,6 +35783,27 @@
       },
       "Workspace": {
         "properties": {
+          "band_canvas": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BandCanvas"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "canvas_detached": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canvas Detached"
+          },
           "cube_id": {
             "type": "string",
             "maxLength": 128,

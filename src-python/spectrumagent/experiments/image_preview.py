@@ -41,7 +41,7 @@ def latest(db, owner, preview_id=None):
     return card
 
 
-def _state(dialogue, db, owner, *, inspect=False, querying=False):
+def _state(dialogue, db, owner, *, inspect=False, querying=False, prior_to_preview=None):
     _require_session(db, owner)
     dialogue._check_training_change(db, owner)
     record, claimed, study, _ = dialogue._training_state(owner, db)
@@ -53,12 +53,17 @@ def _state(dialogue, db, owner, *, inspect=False, querying=False):
         raise DataError('EXPERIMENT_DRAFT_REQUIRED' if querying else 'INVALID_SPLIT', REQUIRED)
     annotations = evidence.check_versions(db, record['document'])
     used = evidence.history(db, record['document'])
+    if prior_to_preview:
+        from .source_use import Graph
+        rows = record['document']['workspace_selection']
+        used = evidence.History(Graph(db, rows, prior_to_preview=prior_to_preview),
+                                rows, record['document'].get('isolation_goal', 'object'))
     project = projects.current(db)
     # A second access to an already exposed group must invalidate the old receipt too.
     usage = workspace_plan.digest([list(row) for row in db.execute(
         'SELECT run_id,purpose,accessed_at,tokens_json FROM workspace_data_use '
         'WHERE project_id=? ORDER BY run_id,purpose', (project,))])
-    return record, (project, owner, annotations, used, usage, study and study['id'])
+    return record, (project, owner, annotations, used, used.binding, used.holds, usage, study and study['id'])
 
 
 def _inputs(record, check):
@@ -305,6 +310,8 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
                         group_count=len(report['groups']), missing_objects=len(report['unknown']),
                         missing_batches=len(report['no_batch']), conflict_count=len(report['crossed']),
                         coverage=round(100 * (1 - len(report['unknown']) / len(details['available'])), 1))
+        if mode == 'mapping' and report and report['band_tuned'] and record['document'].get('test_usage') == 'independent_test':
+            reason = report['summary'] + '请先明确改为开发用途或重新划分，再保存映射。'
         if mode == 'mapping':
             card.update(matched=details['mapping']['matched'], mapping_records=details['mapping']['records'],
                         mapping_issues=sum(len(items) for items in details['mapping']['issues'].values()))
@@ -379,7 +386,8 @@ def apply(dialogue, owner, preview_id, check=None):
                 evidence.recheck(db, document)
                 if not details['changes'] or workspace_plan.digest(document) != shown['candidate_digest']:
                     raise DataError('INVALID_SPLIT', STALE)
-            if evidence.history(db, document) != used:
+            fresh = evidence.history(db, {**document, 'isolation_goal': details['audit']['goal']})
+            if fresh != used or fresh.binding != used.binding or fresh.holds != used.holds:
                 raise DataError('INVALID_SPLIT', STALE)
 
         if request['mode'] == 'mapping':

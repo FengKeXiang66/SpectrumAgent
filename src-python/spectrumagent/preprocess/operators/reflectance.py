@@ -5,9 +5,9 @@ from spectrumagent.data.readers.header import CODES, key_name
 from ..registry import PreprocessError, invalid
 
 
-def reflectance(spectra, params):
-    x = np.asarray(spectra, dtype=np.float64)
-    hdr = {key_name(key): value for key, value in params["hdr"].items()}
+def resolve_branch(header, chunks):
+    """The float passthrough criterion applies to the entire logical block."""
+    hdr = {key_name(key): value for key, value in header.items()}
     matches = []
     if hdr.get("whitereference") and hdr.get("darkreference"):
         matches.append("reference")
@@ -18,12 +18,18 @@ def reflectance(spectra, params):
         dtype = np.dtype(CODES.get(int(dtype), "?")) if str(dtype).isdigit() else np.dtype(dtype) if dtype is not None else None
     except (ValueError, TypeError):
         dtype = None
-    if dtype is not None and dtype.kind == "f" and np.all(np.isfinite(x) & (x >= 0) & (x <= 1)):
+    if dtype is not None and dtype.kind == "f" and all(
+            np.all(np.isfinite(x) & (x >= 0) & (x <= 1)) for x in chunks):
         matches.append("passthrough")
     if len(matches) != 1:
         code = "AMBIGUOUS_REFLECTANCE_INPUT" if matches else "UNKNOWN_REFLECTANCE_INPUT"
         raise PreprocessError(code, "反射率判据命中：" + (", ".join(matches) if matches else "无"), matched_criteria=matches)
-    branch = matches[0]
+    return hdr, matches[0]
+
+
+def reflectance(spectra, params):
+    x = np.asarray(spectra, dtype=np.float64)
+    hdr, branch = resolve_branch(params["hdr"], (x,))
     if params["branch"] is not None and params["branch"] != branch:
         raise invalid("branch", "请求分支与 hdr 判据不一致")
     bad_input = ~np.isfinite(x)
@@ -59,5 +65,5 @@ def reflectance(spectra, params):
             clipped = int(np.count_nonzero(negative & ~invalid_input))
             output[negative] = 0.
         output[invalid_input] = np.nan
-    return output, {"branch": branch, "matched_criteria": matches, "guard": guard,
+    return output, {"branch": branch, "matched_criteria": [branch], "guard": guard,
                     "negative_clipped": clipped, "nan_bands": int(np.count_nonzero(np.isnan(output)))}

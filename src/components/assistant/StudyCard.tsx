@@ -130,9 +130,11 @@ export default function StudyCard({sessionId,id,enabled,send,onView,onStatus,can
       {state.file_total!==undefined&&` · 第 ${state.file_index}／${state.file_total} 幅`}
       {state.rows_total!=null&&` · ${state.rows_done}／${state.rows_total} 行`}</p>}
     {state?.status==='running'&&state.phase==='evaluating'&&<p role="status">候选 {state.candidate}／{state.total}{state.model_label? ` · ${state.model_label}`:state.component!=null? ` · 潜变量 ${state.component}`:''} · 第 {state.fold}／{state.folds} 折</p>}
-    {(state?.status==='queued'||state?.status==='running')&&<button disabled={!enabled} onClick={()=>{
-      void agent.study(sessionId,id,'cancel').catch(()=>setError('取消请求失败，请重试。'));
-    }}>取消寻优</button>}
+    {(state?.status==='queued'||state?.status==='running')&&(state.cancel_requested ? <p role="status">已请求停止，等待寻优到达检查点。</p> : <button disabled={!enabled} onClick={()=>{
+      void agent.study(sessionId,id,'cancel').then(receipt=>{
+        if(receipt.study_id===id)setRevision(v=>v+1);
+      }).catch(()=>setError('停止回执尚未核实，请重新读取。'));
+    }}>停止寻优</button>)}
     {(state?.error||error)&&<p role="alert">{state?.error||error}</p>}
     {error&&<button disabled={!enabled} onClick={()=>setRevision(v=>v+1)}>重新读取</button>}
     {result&&<>

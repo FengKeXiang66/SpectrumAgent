@@ -7,7 +7,7 @@ type Identity = {object_id?:string;batch?:string;single?:boolean;regions?:Record
 type ImageRow = {number:number;identity:Identity;previous:Identity;regions:{region_id:string;index:number}[]};
 type Count = {images:number;objects:number;batches:number;groups:number;unknown:number[];no_batch:number[];covered:string[]};
 type Audit = {level:string;goal:'object'|'batch';groups:number[][];crossed:number[][];unknown:number[];no_batch:number[];
-  counts:{train:Count;test:Count};missing:Sides<string>;exposed:number[];mapping_version:number;
+  counts:{train:Count;test:Count};missing:Sides<string>;exposed:number[];band_tuned?:number[];mapping_version:number;
   conflicts:{kind:string;numbers:number[]}[]};
 type Change = {field:string;before:unknown;after:unknown};
 type ParameterIssue = {
@@ -210,6 +210,7 @@ export default function ImageSplitCard({card, current, disabled, send}:{
       })}
       {audit.unknown.length>0 && <p>缺实物编号　{list(audit.unknown)}</p>}
       {audit.no_batch.length>0 && <p>缺批次编号　{list(audit.no_batch)}</p>}
+      {!!audit.band_tuned?.length && <p>波段调参或开发验证已读取或可能已读取的留出图及关联组　{list(audit.band_tuned)}。仅可开发验证，请另选盲测组。</p>}
       {audit.exposed.length>0 && <p>已使用的测试图　{list(audit.exposed)}</p>}
       {audit.crossed.length>0 && <p className="image-split-warning">跨侧关联组　{audit.crossed.map(list).join(' / ')}</p>}
       {mapping && <>

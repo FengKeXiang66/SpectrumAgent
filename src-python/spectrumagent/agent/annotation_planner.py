@@ -12,6 +12,9 @@ from .annotation_selection import invalid
 from .llm import ABSOLUTE_FRAGMENT, OpenAICompatibleClient, read_settings
 from .mapping_tools import clean, encode
 from .tools import ToolInput
+from .tool_policy import PLANNING
+from .tool_context import annotation_request, owner_session
+from . import reference_dialogue
 
 
 class GuideIntent(ToolInput):
@@ -20,7 +23,33 @@ class GuideIntent(ToolInput):
     explanation: str = Field(default='',max_length=220)
 
 
-POLICY = """仅标注请求可用附加预览工具，每次单独调用一个。只查询或制卡，真实确认由用户完成。项目标签、映射、参考授权和选中轮次不代表核验通过，不猜材质。参考样本用于轮廓提纯，不代填独立性声明。"""
+class RetryIntent(ToolInput):
+    action: Literal['retry_failed', 'retry_empty', 'retry_members', 'resume']
+    images: list[str] = Field(default_factory=list, max_length=1000)
+
+
+# One source for both native tools and the local controller. Only bound controls
+# can use the broader TaskIntent and the interactive reference directory.
+TOOLS = {
+    'annotation.guide': (GuideIntent, '解释标注流程、澄清范围或提供明确要求的人工入口。待办用会话摘要。'),
+    'automatic.plan': (automatic.PlanIntent, '批量自动标注方案。只预览或调整，不启动。sam_trial_letter 仅指定最新 SAM 试算方案。'),
+    'automatic.task': (RetryIntent, '仅预览失败、未检出、指定成员重试或继续未尝试项。查询用 annotations.observe。'),
+    'mapping.plan': (dialogue.MappingIntent, '查看或增量预览整个导入批次的预期类别映射。'),
+    'labels.plan': (dialogue.LabelIntent, '无 names 查看项目标签，有 names 仅预览明确指定的新增或复用。'),
+    'references.plan': (dialogue.PermissionIntent, '仅按本条用户指定的 R 区域预览参考登记。不能划分训练图片。'),
+    'references.round': (dialogue.RoundIntent, '为已选目标预览冻结或复用参考轮次。引用由服务端核验。'),
+}
+
+
+def register_planning(registry, sessions):
+    if TOOLS.keys() != PLANNING:
+        raise ValueError('annotation tool policy mismatch')
+    for name, (model, description) in TOOLS.items():
+        registry.register(name, model, description,
+                          (lambda args, name=name: dispatch(name, args)) if sessions is not None else None)
+
+
+POLICY = """仅标注请求可用标注规划工具，每次单独调用一个。只查询或制卡，真实确认由用户完成。项目标签、映射、参考授权和选中轮次不代表核验通过，不猜材质。参考样本用于轮廓提纯，不代填独立性声明。"""
 
 
 def brief(service, sid, state, memory, *, session=None):
@@ -86,7 +115,11 @@ def hints(turn, *, session=None, memory=None):
     if not facts:
         raise projects.denied()
     config = (state.auto_draft or {}).get('config',{})
-    facts['config'] = {k:config[k] for k in automatic.DEFAULTS if k in config}
+    facts['config'] = {k:config[k] for k in automatic.DEFAULTS if k in config} if state.peek() else {}
+    if state.peek() and state.peek().data.get('sam'):
+        facts['config'] = dict(operation=config['operation'],sam_trial_letter=state.peek().data['sam']['source']['letter'])
+    if facts['pending'] == 'automatic' and state.auto_draft:
+        facts['last_parameter'] = state.auto_draft.get('last_parameter')
     if state.view:
         args = state.view.get('args',{})
         facts['view'] = dict(tool=state.view.get('tool'),page=args.get('page',1),
@@ -101,27 +134,36 @@ def hints(turn, *, session=None, memory=None):
     return facts
 
 
+CLAIM = re.compile(r'已(?:经|为你|成功|经为你)?(?:完成|提交|保存|启动|创建|开始|确认|应用|生成|处理|调整|更新|修改|登记|冻结|预览)|正在(?:运行|标注|执行)')
+
+
+def unverified_answer(turn, text):
+    return (turn.relevant and CLAIM.search(text) and
+            (re.search('标注|分割|映射|类别|标签|参考|最小面积|轮廓|重试', text + turn.text)
+             or turn.before and not re.search('训练|推理|实验|划分|寻优|预处理', turn.text)))
+
+
 def guide(turn,args):
     facts = turn.facts
     question = args.question.strip()
-    explanation = args.explanation.strip()
     # Model prose is display-only. Keep counts, execution state and all control
     # instructions in locally generated receipts.
-    prose = question if args.mode=='clarify' else explanation
-    allowed = bool(prose and not re.search(
+    prose = question
+    allowed = bool(prose and not CLAIM.search(prose) and not re.search(
         r'[\r\n#<>\[\]]|://|\b[0-9a-f]{16,}\b|\d+\s*(?:张|个|%|％)|'
-        r'已(?:经|为你|成功|经为你)?(?:完成|提交|保存|启动|创建|开始|确认|应用|生成|处理)|'
-        r'确认(?:开始|创建|映射|保存|重试)|正在(?:运行|标注|执行)',prose,re.I))
-    if args.mode=='clarify' and allowed and question.endswith(('？','?')):
-        note = question
-    elif args.mode=='explain' and allowed:
-        note = explanation
+        r'确认(?:开始|创建|映射|保存|重试)',prose,re.I))
+    if args.mode=='clarify':
+        note = (question if allowed and question.endswith(('？','?')) else
+                '请说明要修改哪个设置？' if facts.get('pending') else '请说明要处理哪些图片？')
+    elif args.mode=='explain':
+        note = ('轮廓分割用于定位物体，预期类别用于核对图片类别。'
+                '参考样本可用于轮廓提纯，仍需单独核对授权和实物独立性。候选需人工核查后保存。')
     elif args.mode=='manual':
         note = '可以进入工作台逐张点选区域、核对类别并保存。'
     elif facts.get('pending'):
-        note = '当前有待核对的方案。可以继续调整，核对后再用卡片确认。'
+        note = '当前有待核对的方案。可继续调整，核对后明确说明要执行的操作。'
     elif (facts.get('task') or {}).get('status') in ('queued','running','canceling'):
-        note = '自动标注任务尚未结束，可在任务卡中查看进度。'
+        note = '自动标注任务尚未结束，可以直接问当前进度。'
     elif facts.get('expired') or facts.get('browsed') is not None and not facts.get('selected'):
         note = '请明确选择当前页、全部匹配结果或当前导入批次，再预览自动标注。'
     elif facts.get('remaining') or facts.get('selected'):
@@ -129,7 +171,7 @@ def guide(turn,args):
                  f"本批 {facts['imported']} 张，尚未保存标注 {facts['remaining']} 张。")
         note = scope+'可以先在对话里预览自动标注，确认方案后再启动。也可以进入工作台人工点选。'
         if not facts['mapping_record'] and not facts['round_selected']:
-            note += '仅凭标签名无法确定材质，可先生成轮廓再核对类别。'
+            note += '仅凭标签名无法确定材质，请先核对每张图片的预期类别。'
     else:
         note = '请先查看并选择待处理图片，或导入一批原图。'
     if turn.fallback:
@@ -177,132 +219,230 @@ class PreviewContext:
     """Read the existing dialogue without creating, expiring or resetting it."""
     def __init__(self, machine, text):
         self.machine, self.text = machine, text
+        self.sam_transfer = automatic.sam_transfer.requested(text,machine.tools)
         self.service, self.sid = machine.tools.service, machine.session_id
         self.epoch = machine.tools.annotation_epoch
         self.memory = machine.store.context(self.sid)
+        self.members = dialogue.membership(machine)
         self.intake = machine.tools.data_intake.read(self.sid) or {}
         self.identity = (self.intake['id'], self.intake.get('stage') == 'cancelled') if self.intake else None
         self.original = self.service.annotation_dialogue.get(self.sid)
         self.state = (self.original if self.original and self.original.intake_identity == self.identity
                       else dialogue.Dialogue(intake_identity=self.identity))
         self.facts = {}
+        self.before = self.state.peek()
+        self.anchor = dialogue.anchor(self.state)
+        self.target = None
+        self.correction = None
+        self.prepared = None
+        self.task = None
+        self.previous_query = None
+        self.relevant = bool(self.before or self.state.card or self.state.view or self.state.auto_draft
+            or self.state.chosen_round or self.state.mapping_paused or self.memory.get('annotation_selection')
+            or self.memory.get('annotation_chosen') or self.memory.get('automatic_task')
+            or re.search('标注|标签|映射|参考|轮廓|材质|核验|分割|最小面积|重试|未尝试|未检出', text))
 
     def check(self):
         self.service.require_active(self.sid, self.epoch)
-        if self.service.annotation_dialogue.get(self.sid) is not self.original:
-            raise invalid()
+        current = self.service.annotation_dialogue.get(self.sid)
+        if (current is not self.original and not (self.original is None and current and
+                current.intake_identity == self.identity and dialogue.anchor(current) == self.anchor)
+                or dialogue.anchor(self.state) != self.anchor or self.state.peek() is not self.before):
+            raise invalid('规划期间方案或目录已变化，请核对最新卡片。')
         if control := getattr(self.machine, 'control', None):
             control.check()
 
-    def writable(self):
+    def bind_task(self, facts, names):
+        """A prior observation can veto a stale retry, never authorize it."""
+        from . import observations
+        self.task = facts.annotation
+        if not self.task:
+            return
+        prior = observations.recent(self.machine)
+        if (prior.get('expired') or prior.get('query_domain') == 'annotation'
+                and (prior.get('task_window') or prior.get('topic') in observations.AUTOMATIC)):
+            self.previous_query = observations.resolve(self.machine, observations.Inquiry(
+                'automatic.task', 'progress', domain='annotation', previous=prior), facts, names)
+            if (len(self.previous_query.options)!=1 or self.previous_query.options[0][1]!=self.task['job_ref']):
+                from dataclasses import replace
+                self.previous_query = replace(self.previous_query, blocked=observations.CHANGED)
+
+    def candidates(self, session):
+        """Intersect the live scoped registry with this original request's prerequisites."""
+        from .authorization import annotation_text
+        from .mapping_tools import INTENT
+        from time import monotonic
+
         with dialogue.LOCK:
             self.check()
+            text = annotation_text(self.text)
+            state = self.state
+            eligible = {'annotation.guide', 'labels.plan', 'automatic.plan'}
+            preferred = set()
+            if self.relevant:
+                preferred.update(('annotations.observe', 'annotation.guide'))
+            kind = self.before.kind if self.before else None
+            if kind == 'automatic' or self.memory.get('annotation_chosen') or re.search(
+                    '标注|分割|轮廓|核验|最小面积', text):
+                preferred.add('automatic.plan')
+            if '标签' in text or kind == 'labels':
+                preferred.add('labels.plan')
+            if (self.intake.get('stage') == 'imported' and self.intake.get('mode') == 'unlabeled'
+                    and self.intake.get('imported_ids') and not self.machine.tools.work):
+                eligible.add('mapping.plan')
+                if kind == 'mapping' or state.mapping_paused or INTENT.search(text) or '预期类别' in text:
+                    preferred.add('mapping.plan')
+            if (session.annotation and session.annotation == self.task and
+                    not (self.previous_query and self.previous_query.blocked)):
+                eligible.add('automatic.task')
+                if self.relevant or re.search('重试|未尝试|未检出', text):
+                    preferred.add('automatic.task')
+            codes = reference_dialogue.region_codes(text)
+            rounds = reference_dialogue.round_codes(text)
+            valid = bool(codes and len(set(codes)) == len(codes) and all(
+                code in state.samples and state.samples[code][2] > monotonic() for code in codes))
+            if valid and not rounds and reference_dialogue.registration_requested(text):
+                eligible.add('references.plan')
+                preferred.add('references.plan')
+            round_ready = (len(rounds) == 1 and reference_dialogue.round_available(
+                self.service, self.sid, rounds[0]))
+            if ((self.memory.get('annotation_chosen') or (self.memory.get('annotation_selection') or {}).get('choice'))
+                    and not self.memory.get('annotation_scope_expired') and (
+                        valid and not rounds and not reference_dialogue.registration_requested(text)
+                        or not codes and (round_ready or not rounds and (
+                            state.chosen_round or reference_dialogue.use_all(text))))):
+                eligible.add('references.round')
+                if codes or rounds or '轮次' in text or '参考' in text:
+                    preferred.add('references.round')
+            if state.editing:
+                eligible &= {'annotation.guide'}
+            if self.target:
+                eligible &= {self.target}
+                preferred = {self.target}
+            if self.sam_transfer:
+                eligible &= {'automatic.plan'}
+                preferred = eligible
+            return eligible, preferred
+
+    def validate(self, call):
+        from spectrumagent.data import DataError
+        raw = call.arguments_json
+        try:
+            args = json.loads(raw) if len(raw.encode()) <= 4096 else None
+        except ValueError:
+            args = None
+        if not isinstance(args, dict) or ABSOLUTE_FRAGMENT.search(encode(args)):
+            raise DataError('TOOL_ARGS_INVALID', '标注规划只接受有限的对象参数，不接受路径。')
+        if self.correction is not None:
+            prior, missing = self.correction
+            if (set(args) != set(prior) | missing or
+                    any(encode(args[k]) != encode(v) for k, v in prior.items())):
+                raise invalid('纠错仅允许补齐原调用缺少的字段。')
+        if call.name == 'automatic.plan':
+            from .sam_intent import relevant as sam_read
+            if sam_read(self.text, self.machine.tools):
+                raise invalid('缓存比较仅供试算，不调整正式方案。')
+            self.issues = [] if self.sam_transfer else automatic.parameter_issues(self, args)
+            if self.issues:
+                raise DataError('TOOL_ARGS_INVALID', '请核对自动标注参数。')
+        return args
+
+    def writable(self, *, online=False):
+        with dialogue.LOCK:
+            self.check()
+            if (self.machine.tools.data_intake.read(self.sid) or {}) != self.intake:
+                raise invalid('导入批次已变化，请重新核对。')
             turn = dialogue.Turn(self.machine, self.text)
-            if turn.state.intake_identity != self.identity:
+            if (turn.state.intake_identity != self.identity or turn.intake != self.intake
+                    or turn.memory != self.memory or turn.members != self.members or turn.state.peek() is not self.before
+                    or dialogue.anchor(turn.state) != self.anchor):
                 raise invalid()
             turn.facts = self.facts
+            if online:
+                turn.expected_task = self.task
             return turn
 
 
-def plan_or_delegate(machine,content,delegate):
+def route_request(machine,content,delegate):
     """The general agent gets the original user turn, never model-generated text or arguments."""
     from .authorization import annotation_mode, annotation_text, operations, canvas_requested as direct_canvas
     from .data_intake import IMPORT_REQUEST, PATHS
     text = content.strip()
     direct = annotation_text(text)
+    transfer = automatic.sam_transfer.requested(text,machine.tools)
+    batch = transfer or bool(re.search(r'自动标注|自动分割|批量|提纯|映射|参考轮次|整批|剩余图片|重新分割',direct))
     if (operations(text) and (direct_canvas(text) or re.search(r'接受候选|拒绝候选|保存标注|撤销标注|删除区域|擦除|标为不确定',direct))
-            and not re.search(r'自动标注|自动分割|批量|提纯|映射|参考轮次|整批|剩余图片',direct)):
+            and not batch):
         machine.tools.annotation_delegate = 'canvas'
         try:
             yield from delegate()
         finally:
             machine.tools.annotation_delegate = None
         return
-    if (not text or PATHS.search(text) or IMPORT_REQUEST.search(text) or annotation_mode(text)
+    if (not text or PATHS.search(text) or not transfer and (IMPORT_REQUEST.search(text) or annotation_mode(text))
             or machine.tools.service.active_session!=machine.session_id):
         yield from delegate()
         return
-    turn = PreviewContext(machine, text)
-    state = turn.state
-    before = state.peek()
-    # Do not require an annotation keyword to understand a follow-up after import.
-    if not (turn.intake.get('stage')=='imported' or before or state.card or state.view or state.receipt
-            or state.auto_draft or state.chosen_round or state.mapping_paused
-            or turn.memory.get('annotation_selection') or turn.memory.get('annotation_chosen')
-            or turn.memory.get('automatic_task') or re.search('标注|标签|映射|参考|轮廓|材质|核验|分割',text)):
-        yield from delegate()
-        return
+    with dialogue.LOCK:
+        turn = PreviewContext(machine, text)
+        before = turn.before
     if enabled(machine.llm):
-        # Preview tools share the first main-model request. Never let a preview
-        # grant canvas writes or authorize another operation in the same call.
-        machine.tools.annotation_delegate = 'canvas' if canvas_requested(text) else 'other'
+        if batch or turn.relevant or turn.intake.get('stage') == 'imported':
+            machine.tools.annotation_delegate = 'canvas' if canvas_requested(text) and not batch else 'other'
         try:
-            yield from delegate(annotation_preview=(turn, before))
+            yield from delegate(planning=turn)
         finally:
             machine.tools.annotation_delegate = None
         return
+    if not transfer and not turn.relevant and turn.intake.get('stage') != 'imported':
+        yield from delegate()
+        return
+    context = turn
     turn = turn.writable()
     with dialogue.LOCK:
         turn.check()
         turn.facts = hints(turn)
     turn.fallback = '当前使用本地操作。'
-    choice = offline(turn)
+    choice = ('automatic.plan',{}) if transfer else offline(turn)
+    if choice[0] == 'automatic.task' and choice[1].get('action') in automatic.RETRY:
+        from .session_facts import machine_facts
+        context.bind_task(machine_facts(machine), {tool['function']['name'] for tool in machine.tools.snapshot()})
+        if context.previous_query and context.previous_query.blocked:
+            raise invalid('上次查询已过期或目标变化，请重新查询原任务。')
+        turn.expected_task = context.task
     turn.check()
     if choice[0]=='annotation.guide' and choice[1].get('mode')=='manual' and not canvas_requested(text):
         choice = 'annotation.guide',dict(mode='next')
     yield from dialogue.generate(machine,text,turn=turn,planned=(before,choice))
 
 
-def preview_tools(turn):
-    from .reference_dialogue import region_codes
-    schemas = dialogue.registry_for(turn).snapshot()
-    # configure() requires explicit R handles in this turn. An image number in a
-    # training list is never a reference region, even with a catalog open.
-    has_regions = bool(region_codes(turn.text))
-    # Keep the full internal actions for bound cards only.
-    for schema in schemas:
-        fn = schema['function']
-        if fn['name'] == 'automatic.task':
-            action = fn['parameters']['properties']['action']
-            action['enum'] = [name for name in action['enum'] if name.startswith('retry_') or name == 'resume']
-    return [tool for tool in schemas
-            if tool['function']['name'] != 'references.catalog'
-            and (tool['function']['name'] != 'references.plan' or has_regions)
-            and (tool['function']['name'] != 'annotation.guide' or
-                 re.search('标注|标签|映射|轮廓|分割', turn.text))]
-
-
-def preview_messages(request, turn, state, session):
+def instructions(request, turn, state, session):
     names, add = request.previews, request.add
     add('annotation.preview', POLICY)
     with dialogue.LOCK:
         turn.check()
         pending = turn.state.peek()
         kind = pending.kind if pending else None
-        mapping_paused = turn.state.mapping_paused
         view = (turn.state.view or {}).get('tool')
-        # The registry also offers previews after an unrelated import. Schema
-        # descriptions suffice for discovery until there is an annotation object.
-        relevant = (kind or view or turn.state.auto_draft or turn.state.chosen_round
-                    or mapping_paused or session.annotation or state.get('annotation_chosen')
-                    or state.get('annotation_selection') or state.get('automatic_task')
-                    or names & {'annotation.guide', 'references.plan'})
-        if relevant:
-            turn.facts = hints(turn, session=session, memory=state)
+        turn.facts = hints(turn, session=session, memory=state)
     facts = turn.facts
-    if not relevant and request.offer.groups:
-        return
     if 'annotation.guide' in names:
         add('annotation.guide', 'annotation.guide 用 next 引导下一步，clarify 只问一个必要问题，explain 简述差异，整批手动点选用 manual。')
     if 'automatic.plan' in names:
-        add('automatic.plan', '开始或继续待标注批次用 automatic.plan 预览，operation=start，scope=keep，默认 source=auto，无映射也可预览轮廓。')
-        if kind == 'automatic' or facts.get('config'):
+        if turn.sam_transfer:
+            add('automatic.sam_transfer', '本轮只用 automatic.plan。带入 SAM 最新组，operation=verify。'
+                '只传原文明示的 sam_trial_letter，序号和续问省略字母由服务端解析。'
+                '代表图 scope=trial，已选 chosen，当前图 current，导入批次 intake，其他 keep。'
+                '只复用 verify，仅首次生成 start，明确重新分割 resegment。不得补写配置、凭据或授权。'
+                '追问成员、明细、选择范围传空对象，查可用参数用 capabilities。')
+        else:
+            add('automatic.plan', '缓存效果对比用 annotations.sam_preview。开始或继续待标注批次用 automatic.plan 预览，operation=start，续改用 adjust，省略参数名时核对 last_parameter，scope=keep，省略未改字段，null 仅在明确清空时恢复该项默认。缺少唯一图片类别时先核对映射。')
             add('automatic.adjust', automatic.PLAN_PROMPT)
     if 'automatic.task' in names:
         add('automatic.task', 'automatic.task 仅预览重试或继续未尝试图片，不用于查询、执行或停止。')
         if facts.get('task') or view == 'automatic.task' or state.get('automatic_task'):
             add('automatic.retry', automatic.TASK_PROMPT)
-    if 'mapping.plan' in names and (kind == 'mapping' or view == 'mapping.plan' or mapping_paused):
+    if 'mapping.plan' in names:
         add('mapping', dialogue.MAPPING_PROMPT)
     if 'labels.plan' in names and ('annotation.guide' in names or kind == 'labels' or view == 'labels.plan'):
         add('labels', 'labels.plan 仅按明确名称预览新增标签或复用同名标签。导入、分割或默认参数不授权创建，不按目录或 ROI 猜标签。')
@@ -317,7 +457,7 @@ def preview_messages(request, turn, state, session):
     if 'automatic.task' in names:
         keys.add('task')
     if 'automatic.plan' in names:
-        keys.update(('config', 'mapping_record', 'reference_authorized', 'round_selected'))
+        keys.update(('config', 'last_parameter', 'mapping_record', 'reference_authorized', 'round_selected', 'selected', 'browsed'))
     if 'mapping.plan' in names:
         keys.add('mapping')
     if not request.has_fact('experiment_inputs', 'workspace'):
@@ -330,20 +470,25 @@ def preview_messages(request, turn, state, session):
     request.fact('annotation.facts', {'annotation_summary': summary})
 
 
-def execute_preview(turn, before, calls, commit_context):
-    turn.check()
-    if len(calls) != 1 or len(calls[0].arguments_json.encode()) > 4096:
-        raise invalid()
-    call = calls[0]
-    args = json.loads(call.arguments_json)
-    if not isinstance(args, dict) or ABSOLUTE_FRAGMENT.search(encode(args)):
-        raise invalid()
-    if call.name == 'references.catalog' or (call.name == 'automatic.task' and
-            args.get('action') in ('progress', 'results', 'errors', 'empty')):
-        raise invalid()
-    dialogue.registry_for(turn).validate(call.name, args)
-    if call.name == 'annotation.guide' and args.get('mode') == 'manual' and not canvas_requested(turn.text):
-        args = dict(mode='next')
-    commit_context()
-    turn = turn.writable()
-    yield from dialogue.generate(turn.machine, turn.text, turn=turn, planned=(before, (call.name, args)))
+def dispatch(name, args):
+    """Invoked only through the single loop's scoped native call."""
+    request = annotation_request.get()
+    if not request or request.target != name or request.sid != owner_session.get() or request.prepared:
+        raise invalid('请在当前对话中重新提出标注规划。')
+    turn = request.writable(online=True)
+    turn.require_user()
+    if name == 'annotation.guide' and args.mode == 'manual' and not canvas_requested(turn.text):
+        raise invalid('请明确是否要进入工作台手动标注。')
+    if name == 'automatic.task' and request.previous_query:
+        from .observations import verify
+        verify(request.machine, request.previous_query)
+    request.prepared = turn
+    from spectrumagent.data import DataError
+    try:
+        result = turn.prepare(name, args, request.before)
+    except DataError as exc:
+        request.failure = exc.payload.detail
+        raise
+    request.answer = result['message']
+    return {k: v for k, v in result.items() if k in {
+        'stage', 'kind', 'total', 'matched', 'pending', 'affected', 'target_count', 'purification', 'skipped'}}

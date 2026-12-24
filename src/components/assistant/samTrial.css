@@ -1,0 +1,15 @@
+.sam-card .sam-table {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+.sam-card button { padding: 4px 8px; height: auto; white-space: normal; }
+.sam-card .sam-table button { display: grid; text-align: left; font-variant-numeric: tabular-nums; }
+.sam-card .sam-detail { border-block: 1px solid #d2dee9; padding-block: 6px; }
+.sam-card .sam-open { width: 100%; padding: 0; overflow: hidden; }
+.sam-key { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 5px; }
+.sam-key span::before { content: ''; display: inline-block; width: .8em; height: .8em; margin-right: .3em; background: #14ced9; }
+.sam-key span:nth-child(2)::before { background: #5fff53; }
+.sam-key span:nth-child(3)::before { background: #ff4866; }
+.sam-card .band-layers img { max-height: none; }

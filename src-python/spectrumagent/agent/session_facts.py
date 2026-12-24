@@ -233,12 +233,23 @@ def read_session_in(db, store, sid, *, drafts=None, plans=None, include_document
                         request=request, answer_result=result, watermark=watermark)
 
 
-def machine_facts(machine, *, include_document=False):
+def machine_facts(machine, *, include_document=False, query=False):
     """Use only for read-side advice. Claims reread narrow facts in their own transaction."""
     from backend.database import connect_database
     tools = machine.tools
     with connect_database(machine.store.database) as db:
+        if query:
+            db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')
+        if query:
+            # No approval reconstruction, input verification or numerical plan recovery.
+            import sqlite3
+            try:
+                workflow = read_workflow_in(db, machine.session_id)
+            except (sqlite3.OperationalError, ValueError, TypeError, KeyError):
+                projects.require(db, 'session', machine.session_id)
+                workflow = WorkflowFacts(projects.current(db), machine.session_id, set())
+            return SessionFacts(workflow, (), None, None, None, (), None, None, None, None, 0)
         return read_session_in(db, machine.store, machine.session_id,
             drafts=getattr(tools, 'clarification_drafts', None),
             plans=getattr(getattr(tools, 'base', tools), 'regression_plans', None),

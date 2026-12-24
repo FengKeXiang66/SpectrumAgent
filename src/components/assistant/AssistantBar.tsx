@@ -26,11 +26,17 @@ import InferenceTaskCard from './InferenceTaskCard';
 import type { OpenInferenceView } from './InferenceResultsView';
 import StudyCard from './StudyCard';
 import ForegroundProbeCard from './ForegroundProbeCard';
+import InferenceAdjustmentForm from './InferenceAdjustmentForm';
 import DataIntakeCard from './DataIntakeCard';
 import AnnotationReviewCard from './AnnotationReviewCard';
 import AutomaticTaskCard from './AutomaticTaskCard';
 import SpatialSplitCard from './SpatialSplitCard';
 import StudyPreview from './StudyPreview';
+import BandValidationCard from './BandValidationCard';
+import BandTrialCard, { BandEligibilityChoices } from './BandTrialCard';
+import ForegroundLayers from './ForegroundLayers';
+import SamTrialCard from './SamTrialCard';
+import SpectrumCurves from './SpectrumCurves';
 import ImageSplitCard from './ImageSplitCard';
 import DataProfileCard from './DataProfileCard';
 import CsvImportCard from './CsvImportCard';
@@ -152,7 +158,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const { enabled, state, content, setContent, request, choices, records } = session;
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
-  const [editorOpen,setEditorOpen] = useState<string|null>(null);
+  const [editorOpen,setEditorOpen] = useState<{owner:string; regression:boolean}|null>(null);
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
@@ -355,6 +361,12 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
       const legacy=(session.batchCards??[]).map(card=>({card,start:state.entries.findIndex(entry=>!!card.requestId&&entry.requestId===card.requestId)}))
         .filter(item=>item.start>=0).map(item=>({...item,anchor:replyPosition(state.entries,item.start)}));
       const { latestIntake, latestTrainingDraft, latestInferenceDraft, latestStudyPreview } = guideCards(state.entries);
+      const edit=session.inferenceEdit;
+      const currentInference=session.active?.workflow_state?.inference;
+      const latest=state.entries[latestInferenceDraft];
+      const latestCard=latest?.event==='step'?inferenceDraft(latest.data.result_summary):undefined;
+      const conflict=!!edit && (!currentInference?.active || currentInference.revision!==edit.revision ||
+        !!latestCard && latestCard.probe_id!==edit.probeId);
       const owner = session.active?.project_id===session.projectId && session.active?.id===session.activeSessionId
         ? session.active : undefined;
       const review=owner?.annotation_card;
@@ -504,18 +516,17 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             const outcome = entryBusiness(state.entries,state.entries.indexOf(entry));
             const actualText = entry.event==='done'&&outcome.hasTask?'超像素任务已受理，请查看任务卡片中的实时状态。':entry.event === 'done' && outcome.hasBatch
               ? outcome.batch ? batchExplanation(outcome.batch) : '本轮批量结果无法核验，未开启批量操作。' : entryText(entry);
-            const editorKey = editorOwner+':'+(entry.requestId??revision);
             const draftContent = inference
               ? <InferenceDraftCard card={inference} active={currentDraft} canAct={currentDraft&&draftEnabled}
+                  editing={!!edit} onEdit={()=>{if(!edit)session.setInferenceEdit({
+                    revision:inference.revision,probeId:inference.probe_id,values:{}});}}
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
               : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={readableText(actualText, choices, records)} active={currentDraft}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
                       : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
                     canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
-                    onPreprocess={() => {pinned.current=false;setEditorOpen(editorKey);}}/>
-                  {currentDraft&&editorOpen===editorKey&&<PreprocessingEditorCard key={editorKey} session={session}
-                    kind="classification" taskType={(card.task_type??workflow?.training_draft?.task_type)==='regression'?'regression':'classification'}
-                    onClose={()=>setEditorOpen(null)}/>}
+                    onPreprocess={() => {pinned.current=false;setEditorOpen({owner:editorOwner,
+                      regression:(card.task_type??workflow?.training_draft?.task_type)==='regression'});}}/>
                 </> : null;
             const candidate=visible&&reply?deriveActiveDock(workflow,{
               train:currentDraft?card:undefined,infer:currentDraft?inference:undefined,
@@ -541,7 +552,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                       {studyActive&&<div className="work-actions">
                         {access.confirm&&<button className="draft-primary" disabled={!draftEnabled||typeof study.study_preview_id!=='string'}
                           onClick={()=>typeof study.study_preview_id==='string'&&sendAction({kind:'study_confirm',study_preview_id:study.study_preview_id})}>{String(study.study_confirm)}</button>}
-                        <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>取消寻优</button>
+                        <button type="button" disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_cancel',study_preview_id:String(study.study_preview_id)})}>取消寻优预览</button>
                         {study.task_type!=='regression'&&<>
                         <button disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'sample',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为实物评分（需已声明定义）</button>
                         <button disabled={!draftEnabled} onClick={()=>sendAction({kind:'study_switch_target',evaluation_target:'pixel',study_preview_id:typeof study.study_preview_id==='string'?study.study_preview_id:undefined})}>改为观测评分</button>
@@ -564,6 +575,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                 entry.data.data_intake.id===intake?.id && review?.kind!=='mapping' ? liveIntake :
                 entry.data.data_intake.imported_count>0 && entry.data.data_intake.id!==intake?.id &&
                   <small>接入记录 · 导入 {entry.data.data_intake.imported_count} 张</small>)}
+              {index===lastReply && <BandEligibilityChoices session={session}/>}
               {index===lastReply && !inlineNext && nextActions && <div className="work-actions intake-actions">{nextActions}</div>}
               {preview&&<div className="work-actions">{Object.entries(pairingSections).map(([key,title])=>
                 <button key={key} onClick={()=>onViewer({kind:'pairing',previewId:preview,section:key as keyof typeof pairingSections})}>{title}</button>)}</div>}
@@ -581,6 +593,34 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
               <button disabled={!enabled||state.busy||session.loading} onClick={()=>void session.openAnnotation([String(entry.data.result_summary.cube_id)], entry.data.result_summary.annotation_method==='superpixels'?'superpixels':'sam')}>进入{entry.data.result_summary.annotation_method==='superpixels'?'超像素':'SAM 智能选物'}标注</button>
             </div></li>,entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.view_kind==='string'&&
             <li key={`result:${index}`} className="agent-msg agent-msg-ai" data-event="local-result"><ResultCard summary={entry.data.result_summary}/></li>,
+            entry.event==='step' && entry.data.status==='ok' && ['annotations.band_validation','band_validation_start'].includes(entry.data.tool) &&
+            typeof entry.data.result_summary.validation_id==='string' && session.active &&
+            <li key={'validation:'+index+entry.data.result_summary.validation_id} className="agent-msg agent-msg-ai">
+              <BandValidationCard session={session} reference={entry.data.result_summary.validation_id} initial={index>=requestStart}/>
+            </li>,
+            entry.event==='step' && entry.data.status==='ok' && entry.data.tool==='experiments.inference_foreground_preview' &&
+            typeof entry.data.result_summary.layer==='string' && session.active && index>=requestStart &&
+            state.entries.slice(index+1).some(e=>e.event==='done' && e.data.topic==='foreground_trial') &&
+            <li key={'foreground:'+index} className="agent-msg agent-msg-ai">
+              <ForegroundLayers session={session} summary={entry.data.result_summary}/>
+            </li>,
+            entry.event==='step' && entry.data.status==='ok' && entry.data.tool==='preprocess.preview' &&
+            entry.data.result_summary.show_curves===true && session.active && index>=requestStart &&
+            <li key={'spectra:'+index} className="agent-msg agent-msg-ai">
+              <SpectrumCurves session={session} summary={entry.data.result_summary}/>
+            </li>,
+            entry.event==='step' && entry.data.status==='ok' && entry.data.tool==='annotations.sam_preview' &&
+            typeof entry.data.result_summary.sam_group==='string' && session.active &&
+            <li key={'sam:'+index+entry.data.result_summary.sam_group} className="agent-msg agent-msg-ai">
+              <SamTrialCard session={session} group={entry.data.result_summary.sam_group}
+                inspected={entry.data.result_summary.inspected} initial={index>=requestStart && entry.data.result_summary.show_image===true}/>
+            </li>,
+            entry.event==='step' && entry.data.status==='ok' && ['annotations.band_preview','band_trial_select','band_trial_apply'].includes(entry.data.tool) &&
+            typeof entry.data.result_summary.band_group==='string' && session.active &&
+            <li key={'band:'+index+entry.data.result_summary.band_group} className="agent-msg agent-msg-ai">
+              <BandTrialCard session={session} group={entry.data.result_summary.band_group} level={entry.data.result_summary.evidence}
+                initial={index>=requestStart}/>
+            </li>,
             entry.event==='step'&&entry.data.status==='ok'&&entry.data.tool==='experiments.workspace_split_preview'&&
             typeof entry.data.result_summary.split_details_json==='string'&&session.active&&
             <li key={String(entry.data.result_summary.split_preview_id)} className="agent-msg agent-msg-ai">
@@ -629,7 +669,8 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             entry.event==='step'&&entry.data.result_summary.foreground_probe===true&&session.active&&
               !state.entries.slice(index+1).some(next=>next.event==='step'&&next.data.result_summary.foreground_probe===true)&&
               <li key={`probe:${index}`} className="agent-msg agent-msg-ai"><div className="agent-bubble">
-                <ForegroundProbeCard key={`${index}:${requestStart}`} sessionId={session.active.id} enabled={enabled} canAct={canAct} send={sendAction}/>
+                <ForegroundProbeCard key={`${index}:${requestStart}`} sessionId={session.active.id} enabled={enabled} canAct={canAct}
+                  probeId={typeof entry.data.result_summary.probe_id==='string'?entry.data.result_summary.probe_id:undefined} send={sendAction}/>
               </div></li>,
             entry.event==='step'&&entry.data.status==='ok'&&typeof entry.data.result_summary.inference_run_id==='string'&&
               typeof entry.data.result_summary.model_id==='string'&&session.active&&
@@ -679,14 +720,28 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
           {owner?.automatic_task && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
+            <details><summary>自动标注任务详情</summary>
             <AutomaticTaskCard key={[owner.id,owner.boot_id,owner.automatic_task.job_ref,owner.automatic_task.control_ref].join('-')}
               id={owner.id} initial={owner.automatic_task} session={session}/>
+            </details>
           </div></li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {review.kind==='mapping' ? liveIntake :
+              review.kind==='automatic' ? <details key={review.review_ref}><summary>查看自动标注方案</summary>
+                <AnnotationReviewCard session={session} card={review}/>
+              </details> :
               <AnnotationReviewCard key={JSON.stringify([owner?.id,review.review_ref,review.view_ref,review.kind,review.page,review.samples])}
                 session={session} card={review}/>}
           </div></li>}
+          {edit&&owner&&<li key={'infer-editor:'+owner.id+':'+edit.revision} className="agent-msg agent-msg-ai">
+            <div className="agent-bubble"><InferenceAdjustmentForm edit={edit} save={session.setInferenceEdit}
+              conflict={conflict} canAct={!conflict&&session.canSend&&!state.busy&&!state.pending}
+              send={sendAction} onCancel={()=>session.setInferenceEdit()}/></div>
+          </li>}
+          {editorOpen?.owner===editorOwner && <li key={'training-editor:'+editorOwner} className="agent-msg agent-msg-ai">
+            <div className="agent-bubble"><PreprocessingEditorCard session={session} kind="classification"
+              taskType={editorOpen.regression?'regression':'classification'} onClose={()=>setEditorOpen(null)}/></div>
+          </li>}
         </ol>
         {logs.length > 0 && <details className="assistant-logs" aria-label="执行日志">
           <summary>执行日志（{logs.length}）</summary>
@@ -739,7 +794,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         <button type="button" className="welcome-add" disabled={welcome ? !session.canSend : !enabled} popoverTarget={pickerId}>
           <SidebarIcon name="plus"/>添加数据</button>
         <span className="welcome-project" title={'当前操作项目：'+currentProjectName(session)}>项目 · {currentProjectName(session)}</span>
-      {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止…':'停止'}</button>
+      {state.busy?<button type="button" className="agent-stop" disabled={!enabled||session.stopping} onClick={()=>void session.stop()}>{session.stopping?'正在停止回复…':'停止回复'}</button>
         :<button type="submit" form="assistant-compose-form" disabled={!session.canSend || (!content.trim()&&!pendingAttachments.length)} title={session.sendBlockedReason??(!content.trim()&&!pendingAttachments.length?'请输入补充信息，或在对话卡片中接受参数更新':undefined)}>发送</button>}
       </div>
     </form>

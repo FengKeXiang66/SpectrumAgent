@@ -63,10 +63,53 @@ class SessionHistory:
 
     def startup(self):
         """Old running requests are unknown, not rolled back or re-executed."""
+        if not getattr(self.service, 'exclusive_startup', True):
+            return
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("UPDATE agent_session_request SET status='interrupted',finished_at=?,events_complete=0 WHERE status='running' AND boot_id<>?",(_now(),self.boot_id))
-            db.execute("UPDATE agent_round SET status='error' WHERE status='running'")
+            db.execute("""UPDATE agent_round SET status='error' WHERE status='running' AND NOT EXISTS
+                       (SELECT 1 FROM agent_session_request r WHERE r.session_id=agent_round.session_id
+                        AND r.status='running')""")
+            # Project a missing receipt after a crash. Never recreate a trial or consent.
+            missing_controls = db.execute("""SELECT c.session_id,c.request_id,c.action,
+                    MAX(c.phase='signal'),MAX(c.phase='checked')
+                FROM agent_task_control c JOIN agent_session_request r USING(session_id,request_id)
+                JOIN agent_session s ON s.id=c.session_id AND s.project_id=c.project_id
+                WHERE r.status!='running' AND NOT EXISTS (
+                    SELECT 1 FROM agent_session_event e WHERE e.session_id=c.session_id
+                    AND e.request_id=c.request_id AND e.kind='step'
+                    AND json_extract(e.payload_json,'$.tool')='task.control')
+                GROUP BY c.session_id,c.request_id,c.action""").fetchall()
+            for sid, request, action, signal, checked in missing_controls:
+                payload = dict(seq=1,tool='task.control',status='ok',operation_receipt=True,
+                    result_summary=dict(action=action,recovered=True,
+                        conclusion='signal' if signal else 'checked' if checked else 'accepted'))
+                self._append(db,sid,'step',payload,request,origin='business_receipt',
+                             source_key='task.control:'+request)
+            missing_adoptions = db.execute("""SELECT a.session_id,a.request_id,a.source,a.revision,a.plan
+                FROM preprocess_adoption a JOIN agent_session_request r USING(session_id,request_id)
+                JOIN agent_session s ON s.id=a.session_id AND s.project_id=a.project_id
+                WHERE r.status!='running' AND NOT EXISTS (
+                    SELECT 1 FROM agent_session_event e WHERE e.session_id=a.session_id
+                    AND e.request_id=a.request_id AND e.kind='step'
+                    AND json_extract(e.payload_json,'$.tool')='preprocess.adoption')""").fetchall()
+            for sid, request, source, revision, plan in missing_adoptions:
+                payload = dict(seq=1, tool='preprocess.adoption', status='ok', operation_receipt=True,
+                    result_summary=dict(preview_source=source,revision=revision,adoption_plan=plan,recovered=True))
+                self._append(db,sid,'step',payload,request,origin='business_receipt',
+                             source_key='preprocess.adoption:'+request)
+            for sid, request, revision, plan in db.execute("""SELECT a.session_id,a.request_id,a.revision,a.plan
+                FROM foreground_adoption a JOIN agent_session_request r USING(session_id,request_id)
+                JOIN agent_session s ON s.id=a.session_id AND s.project_id=a.project_id
+                WHERE r.status!='running' AND NOT EXISTS (
+                    SELECT 1 FROM agent_session_event e WHERE e.session_id=a.session_id
+                    AND e.request_id=a.request_id AND e.kind='step'
+                    AND json_extract(e.payload_json,'$.tool')='foreground.adoption')""").fetchall():
+                payload = dict(seq=1,tool='foreground.adoption',status='ok',operation_receipt=True,
+                    result_summary=dict(revision=revision,adoption_plan=plan,recovered=True))
+                self._append(db,sid,'step',payload,request,origin='business_receipt',
+                             source_key='foreground.adoption:'+request)
         # Best-effort legacy projection: only actual user/answer/status/step
         # fields; never provider responses, arguments or invented old events.
         with connect_database(self.database) as db:
@@ -174,6 +217,36 @@ class SessionHistory:
     def replay(self, sid, request, old):
         # start() already compared the original payload hash. The numerical
         # claim may have committed before the first step reached the stream.
+        if old['input_kind'] == 'ui_action':
+            from .band_application import committed
+            if events := committed(self.database, sid, request):
+                return iter(events)
+        if old['input_kind'] == 'content' and old['status'] != 'running':
+            with connect_database(self.database) as db:
+                phases = set(db.execute("""SELECT c.action,c.phase FROM agent_task_control c
+                    JOIN agent_session s ON s.id=c.session_id AND s.project_id=c.project_id
+                    WHERE c.session_id=? AND c.request_id=?""",(sid,request)))
+                original = db.execute("""SELECT json_extract(payload_json,'$.content') FROM agent_session_event
+                    WHERE session_id=? AND request_id=? AND kind='done' AND origin='live'
+                    AND json_extract(payload_json,'$.topic')='task_control'""",(sid,request)).fetchone()
+            if phases:
+                if original and original[0]:
+                    answer = '原请求回执（当时状态）　'+original[0]+' 如需最新状态，请重新查询。'
+                elif ('stop','signal') in phases:
+                    answer = '原请求已发出停止信号，最终状态请重新查询。'
+                elif ('stop','accepted') in phases:
+                    answer = '原停止请求已接收，信号是否送达及任务终态请重新核实。'
+                else:
+                    answer = ('原对账请求已处理。' if ('reconcile','checked') in phases else '原对账结果尚待核实。')
+                    answer += '请查询原记录，未重新执行。'
+                return iter([('done',dict(content=answer,topic='task_control',step_count=0,
+                     request_status='finished',reply_status='replied',task_result='observed'))])
+            from .foreground_adoption import recovered as foreground_receipt
+            if receipt := foreground_receipt(self.service, sid, request):
+                return iter(receipt)
+            from .preprocess_adoption import recovered
+            if receipt := recovered(self.database, sid, request):
+                return iter(receipt)
         if receipt := self.inference_receipt(sid, request):
             return iter(receipt)
         if old['status'] not in {'completed','failed'} or not old['events_complete']:
@@ -218,6 +291,7 @@ class SessionHistory:
                 task = preparation.read(None,owner=sid,source_request=request)
             if task:
                 from .automatic_dialogue import summary
+                from .annotation_dialogue import reply_state
                 result = summary(task)
                 answer = result.pop('message')
                 payload = dict(seq=1,tool='automatic.task',status='ok',operation_receipt=True,
@@ -227,7 +301,7 @@ class SessionHistory:
                     self._append(db,sid,'step',payload,request,origin='business_receipt',
                                  source_key='preparation:'+task['job_ref'])
                 return [('step',payload),('done',dict(content='已恢复自动标注任务回执。'+answer,
-                    step_count=1,request_status='finished',reply_status='replied'))]
+                    step_count=1,request_status='finished',**reply_state(result)))]
         with connect_database(self.database) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='business_submission'").fetchone():
                 return []
@@ -301,6 +375,8 @@ class SessionHistory:
             raise
         def stream():
             complete=False;failed=False
+            foreground_group = band_group = sam_group = preprocess_group = None
+            answered = False
             try:
                 control.check()
                 for index,(event,payload) in enumerate(events):
@@ -313,17 +389,45 @@ class SessionHistory:
                         return
                     if event != 'progress':
                         self.append(sid,event,payload,request,request+':'+str(index))
+                    if event == 'step' and payload.get('status') == 'ok' and payload.get('tool') in (
+                            'annotations.band_preview', 'band_trial_select'):
+                        band_group = payload['result_summary'].get('band_group')
+                    if event == 'step' and payload.get('status') == 'ok' and payload.get('tool') == 'annotations.sam_preview':
+                        sam_group = payload['result_summary'].get('sam_group')
+                    if event == 'step' and payload.get('status') == 'ok' and payload.get('tool') == 'preprocess.preview':
+                        preprocess_group = payload['result_summary'].get('preprocess_group')
+                    if event == 'step' and payload.get('status') == 'ok' and payload.get('tool') == 'experiments.inference_foreground_preview':
+                        foreground_group = payload['result_summary'].get('foreground_group')
+                    if event == 'done' and payload.get('task_result') == 'observed':
+                        answered = True
                     failed=failed or event=='error'
                     yield event,payload
                 complete=True
             except RequestCancelled:
-                payload = {'code': 'REQUEST_INTERRUPTED', 'detail': '请求已停止；已完成操作保留，后台任务请在任务卡片中单独核对。'}
+                payload = {'code': 'REQUEST_INTERRUPTED', 'detail': '已停止本次回复。已完成操作保留，后台任务请单独查询进度。'}
                 self.append(sid,'error',payload,request,request+':cancelled')
                 yield 'error',payload
             finally:
                 events.close()
-                self.finish(sid,request,'failed' if failed else 'completed' if complete else 'interrupted',complete)
-                with self.lock:self.controls.pop((sid, request), None)
+                with self.lock:
+                    self.finish(sid,request,'failed' if failed else 'completed' if complete else 'interrupted',complete)
+                    self.controls.pop((sid, request), None)
+                    if complete and not failed and foreground_group and not control.cancelled.is_set():
+                        self.service.foreground_trials.publish(machine.tools, foreground_group, answered)
+                        if answered:
+                            from .foreground_adoption import publish
+                            publish(machine.tools)
+                    if complete and not failed and answered and band_group and not control.cancelled.is_set():
+                        self.service.band_trials.publish(machine.tools, band_group)
+                    if complete and not failed and answered and sam_group and not control.cancelled.is_set():
+                        self.service.sam_trials.publish(machine.tools, sam_group)
+                    if complete and not failed and preprocess_group and not control.cancelled.is_set():
+                        trial = getattr(machine.tools, 'pending_preprocess', None)
+                        if trial and (answered or 'outputs' not in trial):
+                            self.service.preprocess_trials.publish(machine.tools, preprocess_group)
+                    if complete and not failed and preprocess_group and answered and not control.cancelled.is_set():
+                        from .preprocess_adoption import publish
+                        publish(machine.tools)
         iterator=stream()
         outer=self
         class LeasedStream:

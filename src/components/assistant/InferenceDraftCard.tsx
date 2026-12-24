@@ -1,9 +1,8 @@
 import type { SendAction } from './ui-actions';
-import { useState } from 'react';
-import InferenceAdjustmentForm from './InferenceAdjustmentForm';
 export { inferenceDraft } from './workflow-guide';
 
 export type InferenceDraft = {
+  probe_id?: string;
   revision: number;
   ready: boolean;
   envi: boolean;
@@ -25,14 +24,14 @@ export type InferenceDraft = {
   excluded_files?: number;
 };
 
-export default function InferenceDraftCard({card, active, canAct, canConfirm, note, send}:{
+export default function InferenceDraftCard({card, active, canAct, canConfirm, note, send, onEdit, editing}:{
+  onEdit:()=>void; editing:boolean;
   canConfirm?:boolean; note?:string;
   card: InferenceDraft;
   active: boolean;
   canAct: boolean;
   send: SendAction;
 }) {
-  const [editing,setEditing]=useState(false);
   const editable = card.editable === true;
   const changed = new Set(card.changes.map(change => change.label));
   return <section className="draft-review inference-draft" aria-label="推理方案">
@@ -61,8 +60,6 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     {!editable && <p className="draft-readonly">{card.state === 'submitted'
       ? '该方案已执行，如需修改请新建推理方案。' : card.state === 'closed'
         ? '该方案已关闭，如需修改请新建推理方案。' : '历史方案为只读，请重新打开当前推理方案。'}</p>}
-    {active && editable && editing && card.envi && <InferenceAdjustmentForm key={card.revision} revision={card.revision}
-      canAct={canAct} send={send} onCancel={()=>setEditing(false)}/>}
     {active && !editable && <div className="work-actions">
       {card.restart_command && <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_restart',revision:card.revision,token:card.restart_token??card.restart_command?.split(' ')[2]??null})}>新建推理方案</button>}
       {card.run_id && <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_view_latest'})}>查看上次推理结果</button>}
@@ -70,7 +67,7 @@ export default function InferenceDraftCard({card, active, canAct, canConfirm, no
     {active && editable && !editing && <div className="work-actions">
       {canConfirm && card.ready && card.review_token && <button type="button" className="draft-primary" disabled={!canAct} onClick={() => send({kind:'inference_confirm',revision:card.revision,review_token:card.review_token!})}>确认推理</button>}
       <button type="button" disabled={!canAct} onClick={()=>send({kind:'inference_cancel',revision:card.revision})}>取消推理草稿</button>
-      {card.envi&&<button type="button" disabled={!canAct} onClick={()=>setEditing(true)}>微调参数</button>}
+      {card.envi&&<button type="button" disabled={!canAct} onClick={onEdit}>微调参数</button>}
       {card.envi && (card.ready || card.checked_files !== undefined) && <>
         {card.foreground_enabled && <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'disable',revision:card.revision})}>关闭前景筛选</button>}
         <button type="button" disabled={!canAct} onClick={() => send({kind:'inference_probe',action:'probe',revision:card.revision})}>重新探查前景</button>

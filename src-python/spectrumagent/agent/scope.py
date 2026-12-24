@@ -182,6 +182,22 @@ class ScopedToolRegistry:
     def allowed(self, name):
         if local_hint(name) or name not in POLICIES:
             return False
+        from .tool_policy import PLANNING
+        from .tool_policy import TRIAL_READS
+        if name == 'annotations.sam_preview' and not getattr(self.annotations, 'sam_engine', None):
+            return False
+        if name == 'experiments.inference_foreground_preview' and (self.work or not self.experiment_dialogue):
+            return False
+        if name in TRIAL_READS:
+            return bool(self.annotations and self.service.registry and self.service.active_session == self.session_id
+                        and self.service.annotation_epoch == self.annotation_epoch)
+        if name in PLANNING:
+            if not self.data_intake or self.service.active_session != self.session_id:
+                return False
+            if name.startswith(('automatic.', 'references.')) and not getattr(self.service, 'automatic', None):
+                return False
+            if name.startswith('automatic.') and not getattr(self.service, 'preparation', None):
+                return False
         if name == 'annotations.observe' and not (
                 getattr(self.service, 'preparation', None) and getattr(self.service, 'automatic', None)):
             return False
@@ -306,7 +322,9 @@ class ScopedToolRegistry:
     def _check_in(self, db, name, args):
         from .step_plan import validate_tool_in
         from .observations import is_read
-        if is_read(name, args) and self.service._scope_in(db, self.session_id) != self.binding:
+        from .tool_policy import PLANNING
+        from .tool_policy import TRIAL_READS
+        if (name in PLANNING | TRIAL_READS or is_read(name, args)) and self.service._scope_in(db, self.session_id) != self.binding:
             raise DataError('SESSION_SCOPE_MISMATCH', '会话范围已变化，请重新核对。')
         from spectrumagent.projects import check_document, require
         if regression.numerical_flow(name, args):
@@ -323,6 +341,8 @@ class ScopedToolRegistry:
 
     def _check(self, name, args, *, scientific=False, live_references=True):
         self.resolve(name)
+        if name in ('annotations.task','modeling.training_task','modeling.classification_task') and args.get('action')=='cancel':
+            raise DataError('OPERATION_NOT_AUTHORIZED','请单独说明要停止的任务，不能用模型参数代替停止指令。')
         from spectrumagent.projects import bind, session_project
         with bind(session_project(self.service.database, self.session_id)), connect_database(self.service.database) as db:
             db.execute('BEGIN')
@@ -873,14 +893,18 @@ class ScopedToolRegistry:
                     if machine.tools is not self:
                         observations.deny('scope')
                     inquiry.validate(name, args, self.annotation_original or '')
-                    if inquiry.topic != 'session':
+                    if inquiry.tool and name != observations.TASKS:
+                        # Pinned historical targets cannot go through a latest-only handler.
+                        from .task_query import read
+                        result = read(machine, inquiry)
+                        if name == observations.ANNOTATION and result.get('query_binding'):
+                            result['filter_binding'] = observations.digest(args)
+                        return result
+                    if inquiry.topic != 'session' and not inquiry.tool:
                         observations.verify(machine, inquiry)
                 result = self.base.invoke(name, args)
-                if request and request[1] and inquiry.topic != 'session':
-                    if name == observations.ANNOTATION:
-                        observations.verify(machine, inquiry)
-                    else:
-                        result = observations.task_receipt(machine, inquiry, result)
+                if request and request[1] and inquiry.topic != 'session' and not inquiry.tool:
+                    observations.verify(machine, inquiry)
         finally:
             preprocess_review.reset(review_token)
             selection_store.reset(selection_token)

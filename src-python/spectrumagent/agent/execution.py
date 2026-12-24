@@ -31,7 +31,8 @@ def display_only(step, native_names):
 def public_summary(summary):
     if isinstance(summary, dict):
         return {k: v for k, v in summary.items() if k not in {
-            'partial_confirmation_token', 'local_answer', 'query_binding', 'filter_binding', 'page_binding', 'source_binding'}}
+            'partial_confirmation_token', 'local_answer', 'query_binding', 'filter_binding', 'page_binding',
+            'source_binding', 'task_window', 'query_request', 'pending_control', 'control_proof'}}
     return summary
 
 

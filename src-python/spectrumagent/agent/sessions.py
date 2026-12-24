@@ -49,6 +49,14 @@ class SessionService:
         self.selections = SelectionStore(boot_id, clock)
         self.flow_requests = {}
         self.active_session = None
+        from .band_trials import Cache
+        self.band_trials = Cache()
+        from .sam_trials import Cache as SamCache
+        self.sam_trials = SamCache()
+        from .foreground_trials import Cache as ForegroundCache
+        self.foreground_trials = ForegroundCache()
+        from .preprocess_trials import Cache as PreprocessCache
+        self.preprocess_trials = PreprocessCache()
         self.annotation_epoch = 0
         self.annotation_dialogue = {}
 

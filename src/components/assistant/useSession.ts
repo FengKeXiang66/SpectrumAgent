@@ -60,6 +60,12 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   onCatalogChanged?(projectChanged?: boolean): Promise<void>;
 }) {
   const [state, dispatch] = useReducer(reduceChat, initialChat);
+  // Unsaved form values are local to this app instance. Do not send them with chat turns.
+  type Editor = import('./preprocessing-form').EditorState;
+  const editorBuffers = useRef(new Map<string, {
+    data: Editor; steps: Editor['steps']; name: string; axisId: string; recipeId: string;
+  }>());
+  const [inferenceEdits,setInferenceEdits] = useState<Record<string,import('./InferenceAdjustmentForm').InferenceEdit>>({});
   const [content, updateContent] = useState('');
   // Suggestions, retry drafts and history edits never arm a local command.
   // Clear a prefilled draft before typing a command from scratch.
@@ -216,7 +222,30 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     }
     return converted;
   };
+  const hasRunningRequest = () => activeRef.current?.request?.status==='running';
+  const pendingBand = useRef<{id:string; request:string; group:string} | null>(null);
+  const [bandApplying,setBandApplying] = useState(false);
+  const [bandRevision,setBandRevision] = useState<{cube:string;revision:number}>();
+  const reconcileBand = (id:string,request:string|null|undefined,events:AgentEvent[]) => {
+    const pending = pendingBand.current;
+    if (!pending || pending.id!==id || pending.request!==request) return;
+    for (const event of events) {
+      if (event.event!=='step' || event.data.tool!=='band_trial_apply'
+          || event.data.result_summary.band_group!==pending.group) continue;
+      const [cube]=changedCubes([event]);
+      if (!cube) continue;
+      pendingBand.current=null;
+      setBandRevision({cube,revision:Number(event.data.result_summary.revision)});
+      onDataChanged?.([cube]);
+      break;
+    }
+  };
   const hydrate = (detail: SessionDetail, rows: HistoryEvent[]) => {
+    if (pendingBand.current) {
+      for (const row of rows) if (row.kind==='step' && row.request_id===pendingBand.current?.request)
+        reconcileBand(detail.id,row.request_id,[{event:'step',data:row.payload} as AgentEvent]);
+    }
+    if (detail.request?.status!=='running') setBandApplying(false);
     const pending = detail.pending;
     dispatch({ type: 'hydrate', entries: displayEntries(rows), busy:detail.request?.status==='running', pending: pending ?
       ('check_id' in pending ? {check_id: pending.check_id, tool: pending.tool, summary: pending.summary, reason: pending.reason, blocked:pending.blocked}
@@ -485,6 +514,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   useEffect(() => {
     ++epoch.current;
     localEntries.current=[];
+    pendingBand.current=null;setBandApplying(false);setBandRevision(undefined);
     latestRequest.current = null;
     inFlight.current=false; activeRef.current=null;sessionId.current=null;setActive(null);
     stopRequested.current=false;stopInFlight.current=false;refreshing.current=false;setStopping(false);setStopError(null);setSyncError(null);
@@ -629,7 +659,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         await new Promise(resolve=>setTimeout(resolve,100));
       }
       if(currentTicket(ticket))setStopping(false);
-    } catch(error){if(currentTicket(ticket)){setStopping(false);setStopError('停止请求未确认：'+requestError(error)+'。可再次停止或核对会话状态。');}}
+    } catch(error){if(currentTicket(ticket)){setStopping(false);setStopError('停止回复尚未确认：'+requestError(error)+'。后台任务状态请单独核实。');}}
     finally{if(currentTicket(ticket))stopInFlight.current=false;}
   };
   const choices = useMemo(() => datasetChoices(state.entries, records), [state.entries, records]);
@@ -671,12 +701,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const a=body.ui_action;
       const addressed=('revision' in a && a.revision!==undefined) || ('study_preview_id' in a && !!a.study_preview_id)
         || 'study_id' in a || 'table_id' in a || 'source_ref' in a || 'operation_ref' in a
-        || 'expected_revision' in a || a.kind==='inference_view_latest';
+        || 'expected_revision' in a || a.kind==='inference_view_latest' || a.kind==='band_validation_start';
       if (!activeRef.current?.workflow_actions || !addressed) return;
     }
     if ('check_id' in body && (!state.pending || !('check_id' in state.pending) || state.pending.check_id !== body.check_id)) return;
     if ('plan_id' in body && (!state.pending || !('plan_id' in state.pending) || state.pending.plan_id !== body.plan_id)) return;
     const requestWorkspace = 'content' in body ? body.workspace ?? workspace : workspace;
+    const bandAction = 'ui_action' in body && (body.ui_action.kind==='band_validation_start'||body.ui_action.kind==='band_trial_apply'||body.ui_action.kind==='band_trial_select')
+      ? body.ui_action : null;
+    if (bandAction && (!requestWorkspace.band_canvas || requestWorkspace.band_canvas.unfinished || !sessionId.current)) return;
     if(sessionId.current && submitted.current.has(sessionId.current))return;
     let submittedId:string|undefined;
     const requestEpoch = epoch.current;
@@ -736,10 +769,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       submittedId=requestSessionId;
       const pending={requestId,stopped:false};
       submitted.current.set(requestSessionId,pending);
+      if (bandAction?.kind==='band_validation_start') setBandApplying(true);
+      if (bandAction?.kind==='band_trial_apply') {
+        pendingBand.current={id:requestSessionId,request:requestId,group:bandAction.group};
+        setBandApplying(true);
+      }
       const streamed:AgentEvent[]=[];
       let catalogRefresh: Promise<void> | undefined;
       const result = await agent.sendMessage(requestSessionId, 'content' in body
-        ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId}, event=>{
+        ? { content: body.content, request_id: requestId, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:(requestWorkspace.cube_id ? { workspace: requestWorkspace } : {})) } : {...body,request_id:requestId,...(bandAction?{workspace:requestWorkspace}:{})}, event=>{
           if(epoch.current!==requestEpoch||callbacks.current.generation!==requestGeneration)return;
           if(event.event==='workspace')validateWorkspaceEvent(event.data);
           streamed.push(event);
@@ -777,6 +815,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       for (const event of result.events) if(event.event==='step'&&event.data.status==='ok') {
         if(event.data.tool.startsWith('preprocess.draft_')) draftsChanged();
         if(event.data.tool === 'preprocess.form_update') { draftsChanged(); recipesChanged(); }
+        if(event.data.tool === 'preprocess.adoption' && event.data.result_summary.preview_source === 'image') draftsChanged();
         if(['preprocess.recipe_create','preprocess.recipe_version_add','preprocess.draft_save','preprocess.recipe_delete','preprocess.recipe_restore'].includes(event.data.tool)) recipesChanged();
       }
       const batchSteps = result.events.filter(event => event.event === 'step' && event.data.tool === 'annotations.prepare_batch');
@@ -809,7 +848,8 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         }
       }
       for (const preview of proposedCandidates(result.events)) onPreviewCandidate?.(preview.cube_id, preview.candidate_ref);
-      const changed = changedCubes(result.events, requestWorkspace);
+      if (bandAction) reconcileBand(requestSessionId,requestId,result.events);
+      const changed = bandAction ? [] : changedCubes(result.events, requestWorkspace);
       if (changed.length) onDataChanged?.(changed);
       // The intake button resolves its exact scope on the server, then opens
       // the workbench directly. Opening never starts segmentation or a task.
@@ -823,6 +863,10 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         if (currentTicket(requestEpoch) && sessionId.current===id) {
           if(detail.id!==id||page.session_id!==id||!detail.boot_id||detail.project_id&&detail.project_id!==requestProject
             ||callbacks.current.bootId&&detail.boot_id!==callbacks.current.bootId)throw {error:'SESSION_IDENTITY_MISMATCH'};
+          if('ui_action' in body && body.ui_action.kind==='inference_adjust' &&
+              detail.workflow_state?.inference?.revision===body.ui_action.expected_revision+1 &&
+              result.events.some(event=>event.event==='step' && event.data.tool==='experiments.inference_presentation' &&
+                event.data.status==='ok' && event.data.result_summary.adjustment_saved===true))setInferenceEdit();
           setSessionDetail(detail);historyRows.current=page.events;setHistoryBefore(page.next_before);
           hydrate(detail,page.events);setRecoveryFailed(false);setSyncError(null);
         }
@@ -875,6 +919,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         submitted.current.delete(submittedId);
         if(epoch.current!==requestEpoch)void refreshBackground(submittedId);
       }
+      if (epoch.current===requestEpoch && bandAction && !hasRunningRequest()) setBandApplying(false);
       if (epoch.current === requestEpoch) {inFlight.current = false;setStopping(false);}
     }
   };
@@ -953,7 +998,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
   const sendBlockedReason=!projectId?'请先创建或选择项目。':!enabled?'本机引擎尚未就绪，请稍后再发送。':loading?'正在载入会话，请稍后再发送。':
     archivingSessionId?'正在移除会话，请稍后再发送。':recoveryFailed?'会话状态尚未确认，请点击“核对会话状态”，不会自动重发原请求。':
     state.busy||active?.request?.status==='running'?'上一条请求仍在处理，请等待完成或停止后核对状态。':null;
-  return { projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
+  const editKey = projectId+':'+active?.id;
+  const inferenceEdit = inferenceEdits[editKey];
+  const setInferenceEdit = (value?:import('./InferenceAdjustmentForm').InferenceEdit) => setInferenceEdits(current=>{
+    const next={...current};
+    if(value)next[editKey]=value;
+    else delete next[editKey];
+    return next;
+  });
+  return { inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
     editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
@@ -964,7 +1017,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     editLastRequest:()=>setContent(lastUserMessage.current||[...state.entries].reverse().find(entry=>entry.event==='user')?.data.content||''),
     continueRequest:()=>request({content:'请先核对上一请求的真实执行结果，仅继续尚未执行的部分，保留已完成结果，不重复执行已完成操作。'}),
     switchSession, selectCube, loadOlder, selectionEpoch: epoch.current, isCurrentEpoch: currentTicket, currentEpoch: () => epoch.current,
-    workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
+    bandApplying, bandRevision, workspace, records, catalogPhase, displayName, onWorkspaceChange, batchCards, isBatchActive, openBatch, retryBatch,
     readAutomatic, openAnnotationOverview:onAnnotationOverview,
     taskCards, taskActive, openTask, retriedTask, startAnnotation, prepareCube, focusCanvas, bootId, ensureSession, openAnnotation };
 }

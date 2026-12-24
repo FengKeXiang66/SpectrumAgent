@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import type {AssistantSession} from './useSession';
 import {objectFor,showInteraction} from './workflow-actions';
-import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
+import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 
 export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction[];onSampling?():void;disabled:boolean;fill(prompt:string):void}){
  return <div className="guide-actions">{items.map(item=><button type="button" key={item.label} disabled={disabled} onClick={()=>fill(item.prompt)}><span>{item.label}</span>{item.badge&&<small>{item.badge}</small>}</button>)}
@@ -66,7 +66,7 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
  if(train?.active&&train.run_status==='idle')pending.push({label:`训练 · 修订 ${train.revision} · ${train.experiment_id?'已训练，等待修改':status(train.ready)}`,buttons:[
   {text:'回到编辑',click:()=>session.sendAction({kind:'experiment_resume'})},
   {text:'取消',click:()=>session.sendAction({kind:'experiment_cancel'})}]});
- if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优',click:()=>session.sendAction({kind:'study_cancel'})}]});
+ if(workflow?.study?.preview_pending)pending.push({label:'寻优 · 待确认',buttons:[{text:'取消寻优预览',click:()=>session.sendAction({kind:'study_cancel'})}]});
  if(infer?.active)pending.push({label:`推理 · 修订 ${infer.revision} · ${status(infer.ready)}`,buttons:[
   {text:'查看推理方案',click:()=>fill('查看推理方案')},
   {text:'取消推理草稿',click:()=>session.sendAction({kind:'inference_cancel'})}]});
@@ -96,7 +96,29 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
       {buttons&&<span>{buttons.map(({text,click})=><button key={text} type="button" disabled={disabled} onClick={click}>{text}</button>)}</span>}
     </div>)}
   </section>}
-  {editing?<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>
-    :<details className="guide-operators"><summary>全部已支持算子与模型速查</summary><p className="guide-note">{hasInput?'点击即可填入输入框，直接编辑或续改方案。':'导入数据或建立训练方案后可一键填入。'}</p>{groups}</details>}
+  {editing&&<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>}
+  <details className="guide-operators"><summary>全部已支持算子与模型速查</summary>
+    <section className="guide-group"><h4>任务进度与断线核实</h4>
+      {taskQueryGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
+    </section>
+    <section className="guide-group"><h4>ENVI 分类推理 · 前景试算与整批采用</h4>
+      {foregroundGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
+    </section>
+    <section className="guide-group"><h4>工作台单图 · 预处理试算与配方草稿</h4>
+      {imagePreviewGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
+    </section>
+    <section className="guide-group"><h4>训练草稿与项目 CSV · 预处理试算与采用</h4>
+      {spectralPreviewGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
+    </section>
+    <section className="guide-group"><h4>SAM 自动标注</h4>
+      <p className="guide-note">需要已授权的原图和本地 SAM 权重。有原始轮廓时可只读比较内缩 0–10 像素、最小面积 4–10000 平方像素，每次最多 3 张图、4 个方案。</p>
+      <p className="guide-note">可以说“把 SAM 的 B 带入已选图片，先看方案”。正式处理需核对类别、范围并单独确认。改密度需新搜索，可用 8、16、24、48、64。可直接询问进度、停止或重试失败项。</p>
+    </section>
+    {editing ? [...operatorGroups, ...regressionGroups.slice(3)].map(group=>
+      <section className="guide-group" key={group.title}><h4>{group.title}</h4>
+        <p className="guide-note">{group.actions.map(item=>item.label).join('、')}</p>
+      </section>) :
+      <><p className="guide-note">{hasInput?'可直接提问，也可将示例填入输入框编辑。':'导入数据或建立训练方案后可填入示例。'}</p>{groups}</>}
+  </details>
  </div>;
 }

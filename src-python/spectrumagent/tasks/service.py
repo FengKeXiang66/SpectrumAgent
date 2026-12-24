@@ -14,7 +14,6 @@ from uuid import uuid4
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.actions import evidence
-from spectrumagent.actions.service import process_alive
 from spectrumagent.clarification.engine import configuration_values
 from spectrumagent.clarification.schema import Scope
 from spectrumagent.contracts.schema_v2 import OperationIdentity
@@ -43,6 +42,9 @@ class Adapter:
     execute: Callable
     verify_result: Callable
     reconcile: Callable
+    # Optional read of an already registered, fully checked original result.
+    # Never substitute a publishing recovery hook when this is absent.
+    read_result: Callable | None = None
 
 
 class Registry:
@@ -312,7 +314,7 @@ class TaskProtocol:
                            (submissions.now(),identifier))
                 ledger.event(db,identifier,'uncertain',error=error.as_dict() if isinstance(error,DataError) else dict(type=type(error).__name__,detail=str(error)))
 
-    def _complete(self, caller, identifier, resolution):
+    def _complete(self, caller, identifier, resolution, *, guard=None):
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
             record = self._record(db,caller,identifier)
@@ -320,6 +322,8 @@ class TaskProtocol:
                 return
             if record['status'] not in ('running','needs_reconciliation'):
                 reject('TASK_STATE_CONFLICT', '未开始任务不能直接写入终态。',identifier)
+            if guard:
+                guard(db, record)
             payload = resolution.model_dump(mode='json')
             submissions.finish(db,identifier,resolution.state,payload)
             if (resolution.state == 'succeeded' and resolution.result and resolution.result.outputs
@@ -328,36 +332,84 @@ class TaskProtocol:
                 complete(db, caller, identifier, resolution.result)
             ledger.event(db,identifier,'completed',resolution=payload)
 
-    def reconcile(self, caller, identifier):
+    def reconcile(self, caller, identifier, *, guard=None, inspection=False):
         """Inspect original evidence; never call execute or generate a replacement task."""
         with connect_database(self.database) as db:
             record = self._record(db,caller,identifier)
             history = ledger.events(db,identifier)
-        if record['status'] in ('registered','succeeded','failed') or (record['status']=='running' and process_alive(record['executor_id'])):
+            if guard:
+                guard(db,record)
+        from spectrumagent.execution_owner import may_be_active
+        # Some legacy adapter recovery hooks also register artifacts.
+        if (record['status'] not in ('running','needs_reconciliation') or not record['executor_id']
+                or may_be_active(record['executor_id'])):
             return self.query(caller,identifier)
-        started = any(e['stage']=='execution_started' for e in history)
+        executor = record['executor_id']
+        admitted = [e for e in history if e['stage']=='admitted']
+        claims = [e for e in history if e['stage']=='claimed']
+        started = [e for e in history if e['stage']=='execution_started']
+        document = json.loads(record['document_json'])
+        intent = document['intent']
+        if (len(admitted)!=1 or admitted[0]['detail'].get('intent_sha256')!=record['intent_sha256']
+                or document['authorization']['source']!=record['authorization_source']
+                or admitted[0]['detail'].get('authorization_source')!=record['authorization_source']
+                or record['payload_sha256']!=digest(document) or record['action_ref']!='0'
+                or record['submission_ref']!=digest([caller.project_id,caller.session_id,record['execution_ref']])
+                or digest(intent)!=record['intent_sha256'] or record['owner_session_id']!=caller.session_id
+                or record['kind']!='stage.'+intent['operation']['canonical_id']
+                or record['receipt_json'] or any(e['stage']=='completed' for e in history)
+                or not claims or claims[0]['seq']<=admitted[0]['seq'] or claims[-1]['detail'].get('executor')!=executor
+                or len(started)>1 or started and (started[0]['detail'].get('executor')!=executor
+                or started[0]['seq']<=claims[-1]['seq'])):
+            return self.query(caller,identifier)
         if not started:
+            if not inspection or guard or any(e['stage'] not in (
+                    'admitted','claimed','claim_released_proven_unstarted','pre_execution_rejected') for e in history):
+                return self.query(caller,identifier)
+            # Only startup may release a fenced claim that never started.
             with connect_database(self.database,timeout=30) as db:
                 db.execute('BEGIN IMMEDIATE')
                 current = self._record(db,caller,identifier)
-                if current['status'] == 'running' and current['executor_id'] == record['executor_id']:
+                if (current==record and ledger.events(db,identifier)==history and not may_be_active(executor)
+                        and current['status'] == 'running'
+                        and not db.execute("""SELECT 1 FROM business_operation_event
+                            WHERE operation_id=? AND stage IN ('execution_started','result_verified','completed')""",
+                            (identifier,)).fetchone()):
                     db.execute("UPDATE business_operation SET status='registered',executor_id=NULL,updated_at=? WHERE operation_id=?",(submissions.now(),identifier))
                     ledger.event(db,identifier,'claim_released_proven_unstarted',previous_executor=record['executor_id'])
             return self.query(caller,identifier)
-        self._uncertain(caller,identifier,DataError('TASK_INTERRUPTED','原执行者已停止；先核对原业务证据，禁止自动重算。'))
-        try:
-            intent,adapter = self._fixed(record)
-            context = self._context(record,intent)
-            candidates = [e['detail']['result'] for e in history if e['stage']=='result_verified']
-            resolution = (Resolution(state='succeeded',evidence='durable verified result rechecked',result=Result.model_validate(candidates[-1]))
-                          if candidates else Resolution.model_validate(adapter.reconcile(deepcopy(context))))
-            if resolution.state == 'succeeded' and adapter.verify_result(deepcopy(context),resolution.result) is not True:
-                reject('TASK_RESULT_UNVERIFIED', '核对未能证明原任务结果。',identifier)
-            if resolution.state != 'unknown':
-                self._complete(caller,identifier,resolution)
-        except Exception as error:
-            self._uncertain(caller,identifier,error)
-        return self.query(caller,identifier)
+        else:
+            if record['status']=='running':
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    current=self._record(db,caller,identifier)
+                    if guard:
+                        guard(db,current)
+                    if db.execute("""UPDATE business_operation SET status='needs_reconciliation',updated_at=?
+                            WHERE operation_id=? AND status='running' AND executor_id=?""",
+                            (submissions.now(),identifier,executor)).rowcount:
+                        ledger.event(db,identifier,'uncertain',reason='executor_exited')
+            verified = [e for e in history if e['stage']=='result_verified']
+            if not verified or len(verified)==1 and verified[0]['seq']>started[0]['seq']:
+                try:
+                    intent,adapter = self._fixed(record)
+                    if not verified and not adapter.read_result:
+                        return self.query(caller,identifier)
+                    candidate = Result.model_validate(verified[0]['detail']['result'] if verified else
+                                                       adapter.read_result(self._context(record,intent)))
+                    if (digest(intent)==record['intent_sha256'] and
+                            adapter.verify_result(self._context(record,intent),candidate) is True):
+                        def recheck(db,current):
+                            if (current['executor_id']!=executor or current['intent_sha256']!=record['intent_sha256']
+                                    or current['status']!='needs_reconciliation' or may_be_active(executor)):
+                                reject('TASK_STATE_CONFLICT','原执行状态已变化。',identifier)
+                            if guard:
+                                guard(db,current)
+                        self._complete(caller,identifier,Resolution(state='succeeded',
+                            evidence='verified original result',result=candidate),guard=recheck)
+                except (DataError,ValueError,KeyError,OSError,TypeError):
+                    pass
+            return self.query(caller,identifier)
 
     def abandon(self, caller, identifier, reason=''):
         """Retire an unrecoverable task after explicit user confirmation.
@@ -390,7 +442,10 @@ class TaskProtocol:
         for identifier in ids:
             with connect_database(self.database) as db:
                 record = ledger.row(db,identifier)
-            caller = Caller.model_validate(json.loads(record['document_json'])['intent']['caller'])
-            with projects.bind(caller.project_id):
-                recovered.append(self.reconcile(caller,identifier))
+            try:
+                caller = Caller.model_validate(json.loads(record['document_json'])['intent']['caller'])
+                with projects.bind(caller.project_id):
+                    recovered.append(self.reconcile(caller,identifier,inspection=True))
+            except (DataError,ValueError,TypeError,KeyError,OSError):
+                continue
         return recovered

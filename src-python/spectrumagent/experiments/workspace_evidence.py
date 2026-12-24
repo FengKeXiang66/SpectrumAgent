@@ -8,12 +8,14 @@ from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
 from .inputs import file_snapshot, sha256
-from .workspace_audit import identities, members, refresh
+from . import source_use
+from .workspace_audit import members, refresh
 
 CHANGED = '来源、标注版本或区域副本已变化，请从已保存标注重新建立工作台方案。'
 
 
 def initialize(db):
+    source_use.initialize(db)
     db.execute("""CREATE TABLE IF NOT EXISTS workspace_data_use (
         project_id TEXT NOT NULL, run_id TEXT NOT NULL, purpose TEXT NOT NULL,
         accessed_at TEXT NOT NULL, tokens_json TEXT NOT NULL,
@@ -116,23 +118,36 @@ def legacy_sources(document, sources, files=None):
     return copy
 
 
-def _tokens(row):
-    values = identities(row)
-    keys = {'source:' + (row.get('source_hash') or row['cube_id']), 'cube:' + row['cube_id']}
-    for field in ('object_id', 'batch'):
-        for value in values[field]:
-            keys.add(field + ':' + hashlib.sha256(value.encode()).hexdigest())
-    return keys
+_tokens = source_use.tokens
+
+
+class History(list):
+    """Sequence compatibility with 2B, plus scoped evidence for preview and review."""
+    def __init__(self, graph, rows, goal):
+        super().__init__()
+        self.tuned, self.conflicts, self.groups = [], [], {}
+        self.sealed = set()
+        relevant = set()
+        for row in rows:
+            group = graph.group(row, goal)
+            relevant.update(group)
+            number = row['number']
+            if group & graph.sealed:
+                self.sealed.add(number)
+            if group & graph.used:
+                self.append(number)
+            if group & graph.developed:
+                self.tuned.append(number)
+            if group & graph.conflicts:
+                self.conflicts.append(number)
+            self.groups.setdefault(min(group), []).append(number)
+        self.binding = graph.binding(relevant)
+        self.holds = source_use.digest(sorted(relevant & graph.held))
 
 
 def history(db, document):
-    used = set()
-    for (raw,) in db.execute('SELECT tokens_json FROM workspace_data_use WHERE project_id=?',
-                             (projects.current(db),)):
-        used.update(json.loads(raw))
-    if document.get('isolation_goal') != 'batch':
-        used = {key for key in used if not key.startswith('batch:')}
-    return [r['number'] for r in document['workspace_selection'] if _tokens(r) & used]
+    rows = document['workspace_selection']
+    return History(source_use.Graph(db, rows), rows, document.get('isolation_goal', 'object'))
 
 
 def history_for_goal(database, document, goal):
@@ -142,7 +157,10 @@ def history_for_goal(database, document, goal):
 
 def recheck(db, document):
     check_versions(db, document)
+    independent = document.get('test_usage') == 'independent_test'
     report = refresh(document, exposed=history(db, document))
+    if independent and not report['eligible']:
+        raise DataError('INVALID_SPLIT', report['summary'] + '原独立用途未改变，请重新预览并确认。')
     if report['blocked']:
         raise DataError('INVALID_SPLIT', report['summary'])
     return report
@@ -174,6 +192,12 @@ def restore(document, sources):
 
 def record_profile(database, identifier, cubes, hashes):
     with connect_database(database) as db:
+        db.execute('BEGIN IMMEDIATE')
+        rows = [source_use.image(c, h) for c, h in zip(cubes, hashes, strict=True)]
+        graph = source_use.Graph(db, rows)
+        for row in rows:
+            graph.protect(row)
+            source_use.insert(db, graph.project, identifier, row, 'profile', source_use.digest(row), _tokens(row))
         db.execute('INSERT INTO workspace_data_use VALUES (?,?,?,?,?)',
                    (projects.current(db), identifier, 'profile', now(), json.dumps(['cube:' + cube for cube in cubes] + ['source:' + value for value in hashes])))
 
@@ -181,6 +205,8 @@ def record_profile(database, identifier, cubes, hashes):
 def record_access(database, evidence, identifier, purpose):
     if not evidence:
         return
+    if purpose not in ('study', 'fit', 'profile', 'independent_test', 'development_regression'):
+        raise DataError('INVALID_SPLIT', '用途未识别，请重新审阅。')
     rows = evidence['selection']
     refs = set(evidence['sides']['train' if purpose in ('study', 'fit', 'profile') else 'test'])
     touched = [row for row in rows if row['roi_ref'] in refs]
@@ -190,9 +216,20 @@ def record_access(database, evidence, identifier, purpose):
         db.execute('BEGIN IMMEDIATE')
         doc = dict(workspace_selection=rows, isolation_goal=evidence['audit']['goal'])
         check_versions(db, doc)
+        graph = source_use.Graph(db, rows)
+        current = History(graph, rows, doc['isolation_goal'])
+        if current.binding != evidence['audit'].get('use_binding'):
+            raise DataError('INVALID_SPLIT', source_use.CHANGED)
         if purpose == 'independent_test' and (not evidence['audit']['eligible'] or
-                set(history(db, doc)).intersection(r['number'] for r in touched)):
+                set(current).intersection(r['number'] for r in touched)):
             raise DataError('INVALID_SPLIT', '该测试组已使用或独立性未验证，请重新审阅并另留测试组。')
+        for row in touched:
+            if purpose in ('fit', 'study', 'profile', 'development_regression'):
+                # A sealed group cannot be used for development in another session.
+                if graph.group(row, doc['isolation_goal']) & graph.held:
+                    raise DataError('INVALID_SPLIT', source_use.RESERVED)
+            if row.get('source_hash'):
+                source_use.insert(db, graph.project, identifier, row, purpose, source_use.digest(row), _tokens(row))
         db.execute('INSERT INTO workspace_data_use VALUES (?,?,?,?,?)',
                    (projects.current(db), identifier, purpose, stamp, json.dumps(sorted(tokens))))
     return dict(purpose=purpose, accessed_at=stamp, numbers=[r['number'] for r in touched])

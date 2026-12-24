@@ -38,32 +38,57 @@ def mark(route):
         trace.route = route
 
 
-def observation(stage, *, origin=None, reason=None, tool=None, conclusion=None, topic=None):
+def observation(stage, *, origin=None, reason=None, tool=None, conclusion=None, topic=None, count=None, basis=None):
     """Only fixed categories. Never accept raw model names, arguments or error text."""
     if trace := _current.get():
         from .observations import READS
+        from .tool_policy import TRIAL_READS
         states = {'pending', 'idle', 'working', 'absent', 'unsubmitted', 'unverified', 'changed',
                   'ambiguous', 'queued', 'registered', 'running', 'cancel_requested', 'cancelled',
                   'failed', 'interrupted', 'completed', 'needs_reconciliation', 'succeeded',
                   'result_invalid', 'unavailable', 'blocked', 'needs_input', 'observed', 'canceled', 'canceling'}
         origins = {'next_answer', 'inference_view_latest', 'natural', 'model', 'automatic.task',
                    'references.catalog', 'task', 'followup', 'explicit'}
-        topics = {'task', 'session', 'current', 'latest', 'progress', 'results', 'errors', 'empty', 'references', 'rounds'}
+        topics = {'foreground', 'preprocess', 'sam', 'bands', 'task', 'session', 'current', 'latest', 'progress', 'results', 'errors', 'empty', 'references', 'rounds'}
         reasons = {'scope', 'unavailable', 'mixed', 'restore', 'arguments', 'workspace_boundary', 'target',
                    'multiple', 'unique', 'absent', 'changed', 'page', 'explicit',
                    'prior_operation', 'execution', 'no_model', 'unconfigured', 'egress_disabled',
                    'model_error', 'no_evidence'}
         trace.emit('agent_route_query', stage=stage, origin=origin if origin in origins else None,
+                   candidate_count=count if type(count) is int and count >= 0 else None,
+                   basis=basis if basis in {'domain','current','latest','prior','ordinal','revision',
+                         'earlier','retry','original','history','request','adoption','active','clarify'} else None,
                    topic=topic if topic in topics else None,
                    reason=reason if reason in reasons else None,
-                   tool=tool if tool in READS else None,
+                   tool=tool if tool in READS | TRIAL_READS | {'preprocess.operators'} else None,
                    conclusion=conclusion if conclusion in states else None)
 
 
+def task_control(action,domain,basis,outcome):
+    if trace := _current.get():
+        trace.emit('agent_task_control',action=action if action in ('stop','reconcile') else None,
+                   domain=domain if domain in ('training','study','inference','annotation','operation',
+                                               'preprocess','operator','adoption') else None,
+                   basis=basis if basis in ('active','domain','prior','revision','ordinal','latest','retry','current') else None,
+                   outcome=outcome if outcome in ('changed','unavailable','absent','terminal','unverified',
+                                                 'duplicate','signal','preview','ambiguous') else None)
+
+
+def planning(stage, outcome=None):
+    if trace := _current.get():
+        trace.emit('agent_route_annotation', stage=stage, outcome=outcome if outcome in {
+            'mixed', 'prior_operation', 'arguments', 'unavailable', 'changed', 'preview', 'blocked',
+            'catalog', 'view', 'guide', 'needs_input', 'needs_confirmation', 'replied', 'error',
+            'submitted', 'queued', 'running', 'canceling', 'canceled', 'completed', 'failed',
+            'partial', 'interrupted', 'cancelled'} else None)
+
+
 def offered(tools, *, offer=None, reasons=()):
+    from .tool_policy import PLANNING
     if trace := _current.get():
         trace.round_number += 1
         trace.emit('agent_route_offer', visible=sorted(t['function']['name'] for t in tools),
+                   planning_candidates=sorted(offer.eligible & PLANNING) if offer else [],
                    visible_count=len(tools), kits=sorted(offer.kits) if offer else [],
                    groups=sorted(offer.groups) if offer else [], reasons=sorted(reasons))
 

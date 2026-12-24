@@ -95,7 +95,67 @@ where
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct BandSelection {
+    band: u32,
+    polarity: String,
+    threshold: Option<f64>,
+    min_area: i32,
+    fill: bool,
+    picks: Vec<[u32; 2]>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BandStrokes {
+    generation: String,
+    runs: Vec<(u32, u32, i32)>,
+}
+
+impl BandStrokes {
+    fn validate(&self) -> Result<(), ForwardError> {
+        uuid(&self.generation)?;
+        if self.runs.len() > 2000 {
+            return Err(invalid_request());
+        }
+        let mut previous = (0, 0);
+        let mut total = 0;
+        for &(y, x, length) in &self.runs {
+            let width = length.unsigned_abs();
+            if width == 0 || width > 32768 - total || y >= 16_777_216 || x >= 16_777_216
+                || (y, x) < previous {
+                return Err(invalid_request());
+            }
+            total += width;
+            previous = (y, x + width);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BandCanvas {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strokes: Option<BandStrokes>,
+    revision: u64,
+    unfinished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configuration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<BandSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    band_canvas: Option<BandCanvas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canvas_detached: Option<bool>,
     #[serde(
         default,
         deserialize_with = "present_value",
@@ -127,6 +187,24 @@ fn gesture_reference(value: &str) -> bool {
 
 impl WorkspaceContext {
     fn validate(&self) -> Result<(), ForwardError> {
+        if let Some(canvas) = &self.band_canvas {
+            if self.cube_id.is_none()
+                || canvas.configuration.as_ref().is_some_and(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+                || canvas.selection.as_ref().is_some_and(|s| canvas.configuration.is_none()
+                    || s.picks.len() > 512 || s.min_area < 1 || !matches!(s.polarity.as_str(), "bright" | "dark")
+                    || s.threshold.is_some_and(|v| !v.is_finite())) {
+                return Err(invalid_request());
+            }
+            if let Some(strokes) = &canvas.strokes {
+                if canvas.selection.is_none() || self.canvas_detached == Some(true) {
+                    return Err(invalid_request());
+                }
+                strokes.validate()?;
+            }
+            if let Some(label) = &canvas.label_id {
+                uuid(label)?;
+            }
+        }
         if self.candidate_ref.as_ref().is_some_and(|v| self.cube_id.is_none() || v.len()!=34 || !v.starts_with("c-") || !v[2..].bytes().all(|b| b.is_ascii_hexdigit()))
             || self.view_ref.as_ref().is_some_and(|v| self.cube_id.is_none() || v.len()!=66 || !v.starts_with("v-") || !v[2..].bytes().all(|b| b.is_ascii_hexdigit()))
             || self.annotation_method.as_ref().is_some_and(|v| v!="sam" && v!="superpixels") {
@@ -153,6 +231,8 @@ pub enum MessageBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         ui_action: UiAction,
+        #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
+        workspace: Option<WorkspaceContext>,
     },
     Content {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,6 +294,27 @@ pub struct SessionQuery {
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValidationEdit {
+    slot: u32,
+    index: u32,
+    #[serde(default)]
+    object_id: String,
+    #[serde(default)]
+    batch: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValidationReview {
+    preparation: String,
+    grouping: String,
+    protocol: String,
+    objective: Option<String>,
+    edits: Vec<ValidationEdit>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
@@ -248,6 +349,11 @@ pub enum AgentRequest {
     CompareExperiments { id: String, first_id: String, second_id: String },
     ArchivedExperimentResult { id: String, experiment_id: String },
     ArchivedExperimentPlot { id: String, experiment_id: String, name: String },
+    BandValidation { id: String, reference: String, number: u64, workspace: Option<WorkspaceContext>, review: Option<ValidationReview> },
+    BandTrial { id: String, group: String, workspace: WorkspaceContext },
+    ForegroundLayer { id: String, group: String, number: u32, plan: String, reference: String, layer: String },
+    SamTrial { id: String, group: String, workspace: Option<WorkspaceContext> },
+    PreprocessTrial { id: String, group: String, workspace: Option<WorkspaceContext>, nm: Option<[f64; 2]>, view_step: Option<u8> },
     SpatialPreview { id: String, preview_id: String, number: u32 },
     DataProfile { id: String, profile_id: String },
     DataProfilePlot { id: String, profile_id: String, name: String },
@@ -479,6 +585,53 @@ impl AgentRequest {
                 uuid(id)?; uuid(experiment_id)
             }
             Self::CompareExperiments { id, first_id, second_id } => { uuid(id)?; uuid(first_id)?; uuid(second_id) }
+            Self::BandValidation { id, reference, number, workspace, review } => {
+                if let Some(item) = review {
+                    uuid(&item.preparation)?;
+                    if *number != 0 || workspace.is_none() || item.edits.len() > 4096
+                        || !matches!(item.grouping.as_str(), "object" | "batch")
+                        || !matches!(item.protocol.as_str(), "fixed" | "leave_one_group_out")
+                        || !matches!(item.objective.as_deref(), None | Some("recall" | "iou" | "miss_rate"))
+                        || item.edits.iter().any(|e| e.slot > 4096 || e.index > 65536
+                            || e.object_id.chars().count() > 128 || e.batch.chars().count() > 128)
+                    { return Err(invalid_request()); }
+                }
+                uuid(id)?;
+                uuid(reference)?;
+                if *number > 9_007_199_254_740_991 { return Err(invalid_request()); }
+                workspace.as_ref().map_or(Ok(()), WorkspaceContext::validate)
+            }
+            Self::PreprocessTrial { id, group, workspace, nm, view_step } => {
+                if view_step.is_some_and(|step| !(1..=12).contains(&step)) { return Err(invalid_request()); }
+                uuid(id)?;
+                uuid(group)?;
+                if let Some([lo, hi]) = nm {
+                    if !lo.is_finite() || !hi.is_finite() || lo >= hi { return Err(invalid_request()); }
+                }
+                workspace.as_ref().map_or(Ok(()), WorkspaceContext::validate)
+            }
+            Self::ForegroundLayer { id, group, number, plan, reference, layer } => {
+                uuid(id)?;
+                uuid(group)?;
+                if !(1..=2_147_483_647).contains(number)
+                    || !matches!(plan.as_str(), "current" | "A" | "B" | "C")
+                    || !matches!(reference.as_str(), "current" | "A" | "B" | "C")
+                    || !matches!(layer.as_str(), "input" | "mask" | "reasons" | "difference") {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
+            Self::SamTrial { id, group, workspace } => {
+                uuid(id)?;
+                uuid(group)?;
+                workspace.as_ref().map_or(Ok(()), WorkspaceContext::validate)
+            }
+            Self::BandTrial { id, group, workspace } => {
+                uuid(id)?;
+                uuid(group)?;
+                if workspace.cube_id.is_none() { return Err(invalid_request()); }
+                workspace.validate()
+            }
             Self::SpatialPreview { id, preview_id, number } => {
                 uuid(id)?;
                 uuid(preview_id)?;
@@ -650,7 +803,16 @@ impl AgentRequest {
                         ..
                     } => workspace.validate(),
                     MessageBody::Answer { check_id, .. } => uuid(check_id),
-                    MessageBody::UiAction { ui_action, .. } => ui_action.validate(),
+                    MessageBody::UiAction { ui_action, workspace, request_id } => {
+                        ui_action.validate()?;
+                        match (ui_action, workspace) {
+                            (UiAction::BandTrialApply { .. } | UiAction::BandTrialSelect { .. } | UiAction::BandValidationStart { .. }, Some(w))
+                                if request_id.is_some() && w.band_canvas.is_some() && w.canvas_detached != Some(true) => w.validate(),
+                            (UiAction::BandTrialApply { .. } | UiAction::BandTrialSelect { .. } | UiAction::BandValidationStart { .. }, _) | (_, Some(_)) =>
+                                Err(invalid_request()),
+                            _ => Ok(()),
+                        }
+                    }
                     MessageBody::Plan {
                         plan_id,
                         action,
@@ -745,6 +907,17 @@ impl AgentRequest {
             Self::ArchivedExperimentResult { id, experiment_id } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/result"), Method::GET, None),
             Self::ArchivedExperimentPlot { id, experiment_id, name } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/plots/{name}"), Method::GET, None),
             Self::ArchivedExperimentExport { id, experiment_id, kind, .. } => (format!("/api/v1/agent/sessions/{id}/experiment-history/{experiment_id}/export/{kind}"), Method::GET, None),
+            Self::BandValidation { id, reference, number, workspace, review } =>
+                (format!("/api/v1/agent/sessions/{id}/band-validations/{reference}/{number}"), Method::POST, Some(json!({"workspace":workspace,"review":review}))),
+            Self::PreprocessTrial { id, group, workspace, nm, view_step } =>
+                (format!("/api/v1/agent/sessions/{id}/preprocess-trials/{group}"), Method::POST, Some(json!({"workspace":workspace,"nm":nm,"view_step":view_step}))),
+            Self::ForegroundLayer { id, group, number, plan, reference, layer } =>
+                (format!("/api/v1/agent/sessions/{id}/foreground-trials/{group}"), Method::POST,
+                 Some(json!({"number":number,"plan":plan,"reference":reference,"layer":layer}))),
+            Self::SamTrial { id, group, workspace } =>
+                (format!("/api/v1/agent/sessions/{id}/sam-trials/{group}"), Method::POST, Some(json!({"workspace":workspace}))),
+            Self::BandTrial { id, group, workspace } =>
+                (format!("/api/v1/agent/sessions/{id}/band-trials/{group}"), Method::POST, Some(json!(workspace))),
             Self::SpatialPreview { id, preview_id, number } =>
                 (format!("/api/v1/agent/sessions/{id}/spatial-preview/{preview_id}/{number}"), Method::GET, None),
             Self::DataProfile { id, profile_id } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}"), Method::GET, None),

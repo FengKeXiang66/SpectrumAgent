@@ -434,7 +434,10 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         for row in document['workspace_selection']:
             row['touching_edges'] = _touching_edges(snapshot_regions(record, row), plans[row['roi_ref']]['test_ids'])
     else:
-        document, details, reason = image_plan(source_doc, selected, goal=goal)
+        used = workspace_evidence.history_for_goal(dialogue.database, source_doc, goal)
+        document, details, reason = image_plan(source_doc, selected, goal=goal, exposed=used)
+        if document and details['audit']['band_tuned'] and not document.get('development_only'):
+            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '请在预览中明确确认开发用途。')
         if reason:
             if details.get('alternatives'):
                 reason += '请先预览，核对冲突组和可选的测试图片。'
@@ -468,7 +471,14 @@ def save_split(dialogue, owner, original, record, document, *, verify=None):
         if dialogue._read(owner, db) != original:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请重新预览。')
         workspace_evidence.check_versions(db, document)
+        expected = document.get('workspace_audit') or {}
+        independent = document.get('test_usage') == 'independent_test'
         report = workspace_audit.refresh(document, exposed=workspace_evidence.history(db, document))
+        if (independent and report['band_tuned'] or
+                expected.get('use_binding') and expected['use_binding'] != report['use_binding']
+                and document.get('mapping_version') == record['document'].get('mapping_version')
+                and not report['shared']):
+            raise DataError('INVALID_SPLIT', '用途或分组已变化，原方案未修改，请重新预览。' + report['summary'])
         if report['blocked'] and document.get('mapping_version') == record['document'].get('mapping_version'):
             raise DataError('INVALID_SPLIT', report['summary'])
         if record is original and document == original['document']:
@@ -476,16 +486,22 @@ def save_split(dialogue, owner, original, record, document, *, verify=None):
         document.pop('resume_pending_revision', None)
         if record is not original:
             dialogue._save_resumed_training(db, owner, original, record)
-        updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
-            "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1,run_status='idle',experiment_id=NULL "
-            "WHERE session_id=? AND revision=?",
-            (json.dumps(document, ensure_ascii=False), json.dumps(record['document'], ensure_ascii=False),
-             owner, record['revision']))
-        if not updated.rowcount:
-            raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
-        dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
-        dialogue.study.discard_preview(db, owner)
+        persist_edit(dialogue, db, owner, record, document)
+
         return dialogue._read(owner, db)
+
+
+def persist_edit(dialogue, db, owner, record, document):
+    """Persist one preflighted revision, keeping the original for draft recovery."""
+    updated = db.execute("UPDATE experiment_dialogue SET document_json=?,revision=revision+1,reviewed_revision=NULL,"
+        "review_turn=NULL,review_sources_json=NULL,previous_document_json=?,active=1,run_status='idle',experiment_id=NULL "
+        "WHERE session_id=? AND revision=?",
+        (json.dumps(document, ensure_ascii=False), json.dumps(record['document'], ensure_ascii=False),
+         owner, record['revision']))
+    if not updated.rowcount:
+        raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请读取当前方案后再划分。')
+    dialogue.clear_confirmation(db, owner, ('experiment', 'study'))
+    dialogue.study.discard_preview(db, owner)
 
 
 def sides(document, sources):

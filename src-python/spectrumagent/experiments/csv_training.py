@@ -250,6 +250,8 @@ def _save(dialogue, owner, previous, document, sources, *, base_experiment_id=No
         current = dialogue._read(owner, db)
         if current != previous:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '方案已更新，请查看最新方案再操作。')
+        from .csv_usage import check_experiment
+        check_experiment(db, dialogue, dict(document=document, sources=sources))
         db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)', (owner,))
         db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,active=1,"
                    "reviewed_revision=NULL,review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,"
@@ -275,6 +277,14 @@ def _mark_study_overlap(dialogue, document, *, test_table_id=None, partition=Non
     selection = document['csv_selection']
     selection.pop('holdout_study_overlap', None)
     selection['test_partition_sha256'] = partition
+    selection['test_table_id'] = test_table_id
+    if test_table_id:
+        selection.pop('test_mask_hex', None)
+    from . import csv_usage
+    with connect_database(dialogue.database) as db:
+        if csv_usage.exposed(db, lambda: csv_usage.test_scope(dialogue.data_profiles.csv_store, document, test_table_id)):
+            document['test_usage'] = 'development_regression'
+            document['notes'] += ' ' + csv_usage.USED + ' 本次仅作开发复现。'
     for status_path in dialogue.study.root.glob('*/status.json'):
         try:
             folder = dialogue.study.folder(status_path.parent.name)
@@ -430,6 +440,7 @@ def split_csv(dialogue, paths, owner, *, test_numbers=None, test_fraction=None, 
         manifest.update(test_numbers=test_numbers, test_fraction=test_fraction, seed=seed)
         if kind == 'row':
             document['notes'] = ('按行分层划分' if classes else '按行随机划分')+'，实物独立性未知。'
+        selection['test_mask_hex'] = np.packbits(mask).tobytes().hex()
         _mark_study_overlap(dialogue, document, partition=digest(mask.tobytes()).hexdigest())
     if (document.get('resume_pending_revision') == record['revision']
             and test_table_id == previous_table and selection.get('test_partition_sha256') == previous_partition):

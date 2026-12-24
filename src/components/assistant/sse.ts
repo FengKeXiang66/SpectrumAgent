@@ -9,11 +9,11 @@ export type WorkspaceEventData = { cube_id: string; gesture_ref?: string; displa
 export type AgentEvent =
   | { event: 'progress'; data: {phase:'model'|'tool';tool?:string} }
   | { event: 'step'; data: { seq: number; tool: string; status: string; result_summary: Scalars } }
-  | { event: 'clarify'; data: { question: string; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
+  | { event: 'clarify'; data: { question: string; topic?: 'band_trial'|'sam_trial'|'preprocess_trial'|'foreground_trial'; keep_pending?: boolean; request_status?:'finished'; reply_status?:'needs_input' } }
   | { event: 'human_check'; data: { blocked?: boolean; check_id: string; tool: string; summary: Scalars; reason: string } }
   | { event: 'plan'; data: PlanEventData }
   | { event: 'workspace'; data: WorkspaceEventData }
-  | { event: 'done'; data: { content: string; step_count: number; task_result?: string;
+  | { event: 'done'; data: { content: string; step_count: number; task_result?: string; topic?:'sam_trial'|'preprocess_trial'|'foreground_trial'|'task_query'|'task_control';
       request_status?:'finished'; reply_status?:'replied'|'needs_input'|'needs_confirmation';
       annotation_task_id?:string;annotation_flow_id?:string;annotation_mode?:'per_image'|'all';annotation_member_count?:number;
       annotation_target_cube_ids?:string[]; data_intake?: DataIntake } }
@@ -130,7 +130,8 @@ export function reduceChat(state: ChatState, action: ChatAction): ChatState {
 
 export function scalarText(summary: Scalars): string {
   const truncate = (value: string) => value.length > 50 ? value.slice(0, 47) + '…' : value;
-  return Object.entries(summary).filter(([, value]) => value === null || ['string', 'number', 'boolean'].includes(typeof value))
+  return Object.entries(summary).filter(([key, value]) => !['band_group','sam_group','preprocess_group','apply_ref','apply_refs'].includes(key)
+    && (value === null || ['string', 'number', 'boolean'].includes(typeof value)))
     .map(([key, value]) => `${key}: ${typeof value === 'string' ? truncate(value) : String(value)}`).join(' · ');
 }
 
@@ -163,7 +164,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   TRANSPORT: '无法连接本机引擎，请检查引擎状态后重试',
   AGENT_NO_PROGRESS: '助手重复了相同操作，已停止并保留进度。请查看执行日志后继续。',
   AGENT_BUDGET_EXCEEDED: '本轮已达到连续执行上限，进度已保留，请查看执行日志后继续。',
-  REQUEST_INTERRUPTED: '请求已停止。已完成操作保留，后台任务请在任务卡片中单独核对。',
+  REQUEST_INTERRUPTED: '本次回复已停止，已完成操作保留。后台任务请单独查询进度。',
   ASSISTANT_RUNTIME_MISMATCH: '助手前端、桌面程序与 Python 后端版本不匹配。请使用配套更新后的程序重新启动；本次请求未执行。',
   ASSISTANT_RUNTIME_UNAVAILABLE: '无法核对助手运行版本，请检查引擎状态后重试；本次请求尚未发送。',
   ASSISTANT_COMMAND_UNAVAILABLE: '当前桌面程序不支持新版助手接口，请重新构建并启动配套程序；本次请求未执行。',

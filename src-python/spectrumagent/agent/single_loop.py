@@ -18,15 +18,18 @@ def _draft_write(name):
 
 
 class SingleLoop:
-    def __init__(self, machine, tools, content, workflow, *, observation=False):
-        self.context = ExperimentContext(machine, tools, content, workflow, observation=observation)
+    def __init__(self, machine, tools, content, workflow, *, observation=False, annotation_followup=False):
+        self.context = ExperimentContext(machine, tools, content, workflow, observation=observation,
+                                         annotation_followup=annotation_followup)
         self.receipts = ExperimentReceipts(self.context)
 
     def prepare(self, name, arguments, content, offer):
         if self.context.image_read_only and name not in IMAGE_READS:
             raise DataError('TOOL_ARGS_INVALID', '本轮只允许查询草稿或预检工作台训练方案。')
-        if name == 'preprocess.operators' and not arguments.get('adapter') and 'experiment' in offer.allowed:
-            arguments['adapter'] = 'experiments.pipeline'
+        if name == 'preprocess.operators' and not arguments.get('adapter'):
+            from .preprocess_intent import adapter
+            arguments['adapter'] = adapter(content) or (
+                'experiments.pipeline' if 'experiment' in offer.allowed else 'preprocess.image_run')
         if experiment_tool(name):
             validate_arguments(self.context, name, arguments, content)
             if name in {'experiments.inference_update', 'experiments.inference_inspect'}:

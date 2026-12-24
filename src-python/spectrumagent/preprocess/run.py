@@ -118,6 +118,11 @@ class BoundedInput:
             del block, dataset, line
 
 
+def read_hdr(dataset):
+    text = read_text(dataset.header_path)
+    return json_object(text) if text.lstrip().startswith("{") else classic(text, magic=text.lstrip().startswith("ENVI"))
+
+
 def fit_standard(factory, params):
     total = squares = low = high = None
     standard = params["method"] == "standard"
@@ -165,7 +170,8 @@ class RunEngine:
         self.recipes = RecipeStore(self.database, self.operators)
         from .current import initialize
         initialize(self.database)
-        self.executor_id = str(uuid4())
+        from spectrumagent.execution_owner import EXECUTOR
+        self.executor_id = EXECUTOR
         from .drafts import RecipeDrafts
         self.drafts = RecipeDrafts(self.recipes,self)
 
@@ -221,8 +227,7 @@ class RunEngine:
                     or annotation_snapshot.label_index != label_index):
                 raise snapshots.changed()
             label_map, label_index = annotation_snapshot.label_map, annotation_snapshot.label_index
-        text = read_text(dataset.header_path)
-        hdr = json_object(text) if text.lstrip().startswith("{") else classic(text, magic=text.lstrip().startswith("ENVI"))
+        hdr = read_hdr(dataset)
         first = dataset.read_region(0, min(block_size, dataset.shape[0]), 0, dataset.shape[1])
         branch = self.operators.run(first.reshape(-1, dataset.shape[2]), {"steps": [{"op": "reflectance", "version": 1,
             "params": {"hdr": hdr, "guard": guard}}]}).steps[0]["meta"]["branch"]

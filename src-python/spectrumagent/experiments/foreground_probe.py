@@ -10,12 +10,18 @@ from spectrumagent.data import DataError
 from .inference import BrightnessEdges, envi_mapping, filtered_files
 
 
-def suggest(spec, wavelengths, sample=None):
+def suggest(spec, wavelengths, sample=None, *, check=None, prepared=None, render=True):
+    if prepared is not None:
+        return _sample(*prepared, spec, wavelengths, check, render)
     files, excluded = filtered_files(spec)
     path = sample.resolve() if sample else files[0]
     if path not in files:
         raise DataError('INFERENCE_PROBE_SOURCE','样本图必须在本次待推理原图清单内')
     dataset, _ = envi_mapping(path,spec,wavelengths)
+    return _sample(dataset, path, excluded, spec, wavelengths, check, render)
+
+
+def _sample(dataset, path, excluded, spec, wavelengths, check, render):
     height,width,_ = dataset.shape
     source = np.asarray(dataset.wavelengths)*(1000 if spec.wavelength_unit=='um' else 1)
     target = np.asarray(wavelengths)
@@ -31,8 +37,11 @@ def suggest(spec, wavelengths, sample=None):
     indices = np.unique(np.abs(source[:,None]-target[positions]).argmin(axis=0))
     probe_waves = source[indices]
     rows = np.unique(np.linspace(0,height-1,min(128,height)).round().astype(int))
-    samples = np.stack([dataset.read_region(int(row),int(row)+1,0,width)[0][:,indices]
-                        for row in rows]).astype(float) / float(dataset.metadata['scale_factor'])
+    def sample(row):
+        if check:
+            check()
+        return dataset.read_region(int(row), int(row)+1, 0, width)[0][:,indices]
+    samples = np.stack([sample(row) for row in rows]).astype(float) / float(dataset.metadata['scale_factor'])
     levels = np.median(samples,axis=2)
     search = int(min(128,width//5))
     inner = levels[:,search:width-search or width]
@@ -40,8 +49,12 @@ def suggest(spec, wavelengths, sample=None):
     if len(values) < 2:
         raise DataError('INFERENCE_PROBE_EMPTY','探查样本有效亮度不足')
     q = np.quantile(values,[.02,.05,.25,.5,.95,.995])
+    facts = dict(rows=len(rows), width=width, probe_nm=probe_waves.tolist(),
+                 brightness_quantiles=dict(zip(('p02','p05','p25','p50','p95','p995'),map(float,q))))
     low, high = float(q[0]),float(q[-1])
     if math.isclose(low,high,abs_tol=1e-12,rel_tol=1e-8):
+        if not render:
+            return dict(facts, suggestion={'mode':'none'}, note='采样亮度近乎均匀，建议关闭亮度和边缘筛选。')
         return {'sample':path.name,'rows':len(rows),'width':width,'suggestion':{'mode':'none'},
                 'note':'采样亮度近乎均匀，建议先关闭亮度／边缘筛选。','excluded_files':excluded}
     hist, bins = np.histogram(np.clip(values,low,high),bins=64,range=(low,high))
@@ -65,6 +78,9 @@ def suggest(spec, wavelengths, sample=None):
     allowed[:,:left] = False
     if right:
         allowed[:,-right:] = False
+    if not render:
+        return dict(facts, suggestion=suggestion.model_dump(), estimated_left=left,
+                    estimated_right=right, sample_retained=float(allowed.mean()))
     gray = np.uint8(np.nan_to_num(np.clip((levels-low)/(high-low),0,1))*220)
     rgb = np.repeat(gray[:,:,None],3,axis=2)
     rgb[~allowed] = [0,0,0]

@@ -4,7 +4,7 @@ from collections import Counter
 from spectrumagent.data import DataError
 from spectrumagent.display.falsecolor import select_feature_bands
 from . import contours, image_class, class_binding, references, review, schemes
-from .automatic import AutoStart, GENERATOR_VERSION
+from .automatic import StoredAutoStart, GENERATOR_VERSION
 from .engines.sam import SamView
 
 
@@ -59,14 +59,30 @@ def view_for(ds, profile, previous=None, cached=None):
     return view
 
 
-def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
+def isolation(db, cube, binary, graph=None):
+    from spectrumagent.experiments import source_use
+    graph = graph or source_use.Graph(db)
+    image = source_use.image(cube, binary)
+    graph.protect(image)
+    keys = graph.group(image)
+    if keys & graph.conflicts:
+        raise error('实物或批次身份冲突，请先核实来源')
+    return graph.association_binding(keys)
+
+
+def check_isolation(db, cube, frozen, graph=None):
+    if 'isolation' in frozen and isolation(db, cube, frozen['binary'], graph) != frozen['isolation']:
+        raise error('实物、批次或原始数据关联已变化，请重新核对。')
+
+
+def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None,weights=None):
     """Classify every requested member once. Freeze the exact executable subset."""
     auto = preparation.automatic
     indexed = schemes.uses_index(scheme)
     strict = config['operation']=='verify'
     if not indexed and not auto.sam.status()['available']:
         raise error('本地 SAM 运行库或模型权重不可用，请检查工作台。')
-    weights = None if indexed else auto._weights()
+    weights = None if indexed else weights or auto._weights()
     if not indexed and not weights:
         raise error('无法核实 SAM 模型权重。')
     members,skips,checked = {},Counter(),{}
@@ -88,7 +104,7 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
             state = eligible(auto,db,cube)
             mapping = class_binding.mapping(db,cube,checked)
             proof = fingerprint(db,cube,checked)
-            if config['source'] in ('auto', 'expected') and config['operation']!='resegment':
+            if config['source'] in ('auto', 'expected') and (config['operation']!='resegment' or config.get('transfer')):
                 if not mapping or not mapping.get('label_id'):
                     raise error('缺少唯一图片类别，请确认映射或明确指定整批类别')
                 image_class.target_for_start(db,cube,None,mapping)
@@ -111,7 +127,7 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
                 raise error('来源已变化或存在待核查风险')
             reuse = bool(prev and not indexed and config['operation']!='resegment')
             key = (cube,baseline,profile_hash)
-            view = view_for(ds,profile,prev if reuse else None,(views or {}).get(key))
+            view = view_for(ds,profile,prev if reuse or config.get('transfer') else None,(views or {}).get(key))
             if not reuse and views is not None and len(views)<1000:
                 views[key] = view.model_dump()
             density = prev['request']['points_per_side'] if reuse else config['density']
@@ -124,11 +140,15 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
             if reuse:
                 if config.get('density_set') and density!=config['density']:
                     raise error('搜索密度已改变，需要单独确认重新分割')
-                trial = AutoStart(view=view,revision=0,points_per_side=density)
+                trial = StoredAutoStart(view=view,revision=0,points_per_side=density)
                 key = contours.key(baseline,trial,weights,GENERATOR_VERSION)
                 if not key or prev.get('search_key')!=key or schemes.uses_index(prev.get('scheme')):
                     raise error('原始轮廓依据不兼容，需要单独确认重新分割')
-                contours.load_bound(db,cube,prev,ds.shape[:2])
+                raw = contours.load_bound(db,cube,prev,ds.shape[:2])
+                if config.get('transfer') and (raw['density'] != prev['statistics']['density']
+                        or prev['generator_version'] != schemes.generator(scheme,GENERATOR_VERSION,False)
+                        or prev['segmentation_model']['weight_hash'] != weights):
+                    raise error('原轮廓的密度、生成器或权重已变化')
             if config['source']=='directory':
                 from .folders import spectral_hint
                 image_class.target_for_start(db,cube,None,spectral_hint(db,cube,config['folder_batch'],baseline))
@@ -155,6 +175,15 @@ def collect(preparation,db,rows,config,scheme,check,*,views=None,bindings=None):
 def check_worker(db,auto,row,request,scheme,*,weights=None):
     cube = row['cube_id']
     frozen = row['admission']
+    check_isolation(db,cube,frozen)
+    if 'weight_stamp' in frozen:
+        from .sam_replay import weight_stamp
+        if tuple(frozen['weight_stamp']) != weight_stamp(auto.sam):
+            raise error('SAM 权重文件已变化，请重新预览。')
+    if 'isolation' in frozen and (row['image_label_id'] != frozen['label'] or
+            (frozen['operation']=='verify') != bool(frozen['cache']) or
+            request.resegment != (frozen['operation']=='resegment')):
+        raise error('处理方式、类别或缓存依据已变化。')
     retry = 'attempt_guard' in row
     state = eligible(auto,db,cube,retry=retry,token=request.reference_id,attempt=row.get('attempt_ref'))
     if fingerprint(db,cube)!=row.get('attempt_guard',frozen['proof']):

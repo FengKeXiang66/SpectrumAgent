@@ -219,10 +219,11 @@ def filtered_files(spec, check=None):
     return included,excluded
 
 
-def envi_mapping(path, spec, target):
-    dataset = open_envi(path, raw=True)
+def envi_mapping(path, spec, target, *, dataset=None):
+    if dataset is None:
+        dataset = open_envi(path, raw=True)
     declared = str(dataset.metadata.get('wavelength units', '')).lower()
-    units = {'nm': {'nm', 'nanometers', 'nanometres'}, 'um': {'um', 'μm', 'micrometers', 'microns'}}
+    from .inputs import WAVELENGTH_UNITS as units
     if declared and declared not in units[spec.wavelength_unit]:
         raise DataError('INFERENCE_AXIS_INVALID', '声明的波长单位与HDR记录不一致')
     source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == 'um' else 1)
@@ -252,6 +253,64 @@ def _status_files(model):
     for path in storage.io_path(root).glob('*/status.json'):
         # Never pass a filesystem-only namespace to the JSON lock or audit.
         yield root / path.parent.name / path.name
+
+
+def probe_channels(wave, foreground, tolerance):
+    ids = np.abs(wave[:, None] - np.asarray(foreground.wavelengths_nm)).argmin(axis=0)
+    if np.any(np.abs(wave[ids] - foreground.wavelengths_nm) > tolerance):
+        raise DataError('INFERENCE_AXIS_INVALID', '亮度探测波长附近没有足够接近的原始通道')
+    return ids
+
+
+def brightness(raw, ids, dataset):
+    return np.median(raw[:, :, ids].astype(np.float32) / float(dataset.metadata['scale_factor']), axis=2)
+
+
+def side_widths(level, foreground, width):
+    left,right=0,0
+    if level is not None:
+        abnormal=((level<foreground.edge_low)|(level>foreground.edge_high)).mean(axis=0)>=foreground.edge_bad_fraction
+        search=min(width,foreground.edge_search_columns)
+        left=max(foreground.left_min,int(np.flatnonzero(abnormal[:search]).max(initial=-1))+1)
+        right=max(foreground.right_min,int(np.flatnonzero(abnormal[::-1][:search]).max(initial=-1))+1)
+        if left+right>=width:
+            raise DataError('INFERENCE_FOREGROUND_INVALID','声明的边缘屏蔽没有留下有效图像列，请核对尺寸和参数')
+    return left, right
+
+
+def exclusion_map(height, width, radius, level, foreground, left, right):
+    reasons=np.full((height,width),3,np.uint8)
+    reasons[:radius]=4
+    if radius:
+        reasons[-radius:]=4;reasons[:,:radius]=4;reasons[:,-radius:]=4
+    if level is not None:
+        reasons[np.isfinite(level)&(level<=foreground.threshold)]=1
+    reasons[:,:left]=2
+    if right:reasons[:,-right:]=2
+    return reasons
+
+
+def quality_block(dataset, weights, q, low, high, width):
+    raw = dataset.read_region(low, high, 0, width)
+    if np.iscomplexobj(raw):
+        raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱')
+    raw = raw.astype(np.float64)
+    mapped = (raw / float(dataset.metadata['scale_factor'])) @ weights
+    used = raw[:, :, weights.sum(axis=1) > 0]
+    from .inputs import quality_mask
+    return mapped, quality_mask(mapped, used, q)
+
+
+def valid_centers(valid, k, low, first, last, level, foreground, left, right):
+    from scipy.ndimage import minimum_filter
+
+    valid = valid.copy()
+    valid[:,:left]=False
+    if right:valid[:,-right:]=False
+    safe = minimum_filter(valid.astype(np.uint8), k, mode='constant', cval=0)[first-low:last-low] > 0
+    if level is not None:
+        safe &= np.isfinite(level[first:last])&(level[first:last]>foreground.threshold)
+    return safe
 
 
 class InferenceService:
@@ -461,7 +520,10 @@ class InferenceService:
     def _state(self, model_id, run_id, *, recovering=False, observing_owner=None):
         folder = storage.resolved_path(self.folder(model_id, run_id))
         try:
-            disk = read_json(inference_report.archive_path(folder, 'status.json'))
+            status_path = inference_report.archive_path(folder, 'status.json')
+            if observing_owner is not None and storage.io_path(status_path).stat().st_size > 256*1024:
+                raise ValueError()
+            disk = read_json(status_path)
         except (DataError, OSError, ValueError):
             disk = None
         if not isinstance(disk, dict) or disk.get('run_id') != run_id or disk.get('model_id') != model_id:
@@ -564,8 +626,8 @@ class InferenceService:
             # Do not report the public API's compatibility defaults as observed progress.
             if phase != state['phase']:
                 state.pop('phase')
-            state['cancel_requested'] = live and bool(
-                saved and saved.get('cancel_requested') is True or source.get('cancel_requested') is True)
+        state['cancel_requested'] = live and bool(
+            saved and saved.get('cancel_requested') is True or source.get('cancel_requested') is True)
         if status == 'succeeded' and source.get('result_sha256'):
             state['result_sha256'] = source['result_sha256']
         if status == 'succeeded' and row and observing_owner is None:
@@ -580,7 +642,7 @@ class InferenceService:
             state['revision'] = row[6]
         return state
 
-    def observe(self, owner, model_id, run_id):
+    def observe(self, owner, model_id, run_id, *, bounded=False):
         """Session-only observation. No report generation, recovery or focus change."""
         from spectrumagent.agent.workflow_rules import task_phase
         with self.lock:
@@ -591,6 +653,8 @@ class InferenceService:
             cancel = state['cancel_requested'] or bool(active and active[1].is_set())
             status = task_phase(state['status'], cancel)
         summary = dict(status=status)
+        if bounded:
+            summary['worker'] = bool(active and (not cancel or active[1].is_set()))
         if status in ('queued', 'running', 'cancel_requested'):
             if 'phase' in state:
                 summary['phase'] = state['phase']
@@ -601,8 +665,13 @@ class InferenceService:
         elif status == 'succeeded':
             try:
                 folder = storage.resolved_path(self.folder(model_id, run_id))
+                if bounded and (not state.get('result_sha256') or storage.io_path(
+                        inference_report.archive_path(folder, 'result.json')).stat().st_size > 8*1024*1024):
+                    raise ValueError()
                 result = self._checked_result(folder, model_id, run_id, state)
                 rows = result['files']
+                if bounded and len(rows)>1024:
+                    raise ValueError()
                 for index, item in enumerate(rows):
                     if (item['file_index'] != index or
                             any(type(item[k]) is not int or item[k] < 0 for k in ('classified', 'excluded', 'total'))
@@ -631,7 +700,8 @@ class InferenceService:
             value.pop('result_sha256', None)
             active = self.active.get((model_id,run_id))
             live = bool(active and active[0] == sid and value['status'] in ('queued','running'))
-            value['cancel_requested'] = live and active[1].is_set()
+            value['cancel_requested'] = (value['status'] in ('queued','running')
+                                         and bool(value.get('cancel_requested') or live and active[1].is_set()))
             value['can_cancel'] = live and sid == owner and not value['cancel_requested']
         end = value['finished_at'] or (time() if live else value['started_at'])
         value['elapsed_seconds'] = max(0, end - value['started_at']) if value['started_at'] else 0
@@ -641,21 +711,25 @@ class InferenceService:
         with self.lock:
             return any(session_id == owner for session_id, _ in self.active.values())
 
-    def cancel(self, owner, model_id, run_id):
+    def cancel(self, owner, model_id, run_id, *, guard=None):
         with self.lock:
             state = self._state(model_id, run_id)
             active = self.active.get((model_id, run_id))
             if state['owner_session_id'] != owner or active and active[0] != owner:
                 raise DataError('INFERENCE_OWNER_MISMATCH', '只能取消本会话提交的推理任务')
-            if active and state['status'] in ('queued','running'):
+            if active and not active[1].is_set() and state['status'] in ('queued','running'):
                 with connect_database(self.experiments.paths.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if guard:
+                        guard(db, state)
                     changed = db.execute("""UPDATE experiment_inference_task
                         SET state_json=json_set(state_json,'$.cancel_requested',json('true'))
                         WHERE run_id=? AND model_id=? AND session_id=? AND project_id=? AND started_at=?
+                        AND json_valid(state_json) AND coalesce(json_extract(state_json,'$.cancel_requested'),0)=0
                         AND status IN ('queued','running')""",
                         (run_id, model_id, owner, projects.current(db), state['started_at']))
-                    if changed.rowcount:
-                        active[1].set()
+                if changed.rowcount:
+                    active[1].set()
             return self.status(model_id, run_id, owner)
 
     def recover(self):
@@ -681,6 +755,12 @@ class InferenceService:
                         try:
                             with self.lock:
                                 if (model_id, run_id) in self.active:
+                                    continue
+                                from spectrumagent.execution_owner import may_be_active
+                                with connect_database(database) as db:
+                                    saved = db.execute('SELECT executor FROM experiment_inference_task WHERE run_id=?',
+                                                       (run_id,)).fetchone()
+                                if saved and may_be_active(saved[0]):
                                     continue
                                 state = self._state(model_id, run_id, recovering=True)
                                 if state and run_id in restore_tasks(database, [state]) and state['status']=='interrupted':
@@ -901,8 +981,8 @@ class InferenceService:
                 with self.lock:
                     if state['status'] in ('running','queued'):
                         state.update(status='interrupted', error='INFERENCE_INTERRUPTED', finished_at=time())
-                    elif state['status'] == 'succeeded' and cancel.is_set():
-                        state.update(status='cancelled', error='INFERENCE_CANCELLED')
+                    # Only check() can acknowledge cancellation. A late event after
+                    # the last checkpoint cannot replace the computed verdict.
                     self._finish(claim, state, folder, evidence)
             finally:
                 with self.lock:
@@ -917,24 +997,15 @@ class InferenceService:
         foreground=spec.foreground
         level=np.empty((height,width),np.float32) if foreground.mode!='none' else None
         if level is not None:
-            ids=np.abs(wave[:,None]-np.asarray(foreground.wavelengths_nm)).argmin(axis=0)
-            if np.any(np.abs(wave[ids]-foreground.wavelengths_nm)>spec.nearest_tolerance_nm):
-                raise DataError('INFERENCE_AXIS_INVALID','亮度探测波长附近没有足够接近的原始通道')
+            ids = probe_channels(wave, foreground, spec.nearest_tolerance_nm)
         for first in range(0,height,32):
             last=min(first+32,height)
             progress(phase='preparing',completed_rows=first,total_rows=height)
             raw=dataset.read_region(first,last,0,width)
             preview[first:last]=raw[:,:,preview_ids].astype(np.float32)
             if level is not None:
-                level[first:last]=np.median(raw[:,:,ids].astype(np.float32)/float(dataset.metadata['scale_factor']),axis=2)
-        left,right=0,0
-        if level is not None:
-            abnormal=((level<foreground.edge_low)|(level>foreground.edge_high)).mean(axis=0)>=foreground.edge_bad_fraction
-            search=min(width,foreground.edge_search_columns)
-            left=max(foreground.left_min,int(np.flatnonzero(abnormal[:search]).max(initial=-1))+1)
-            right=max(foreground.right_min,int(np.flatnonzero(abnormal[::-1][:search]).max(initial=-1))+1)
-            if left+right>=width:
-                raise DataError('INFERENCE_FOREGROUND_INVALID','声明的边缘屏蔽没有留下有效图像列，请核对尺寸和参数')
+                level[first:last] = brightness(raw, ids, dataset)
+        left, right = side_widths(level, foreground, width)
         # Display-only stretch; these values never enter classifier or mask decisions.
         display=preview[:,left:width-right if right else width]
         low,high=np.nanpercentile(display,[2,99.7],axis=(0,1))
@@ -942,8 +1013,6 @@ class InferenceService:
         return level,left,right,rgb,wave[preview_ids].tolist()
 
     def _image(self, path, spec, model, folder, index, progress, check):
-        from scipy.ndimage import minimum_filter
-
         dataset, weights = envi_mapping(path, spec, model.config.wavelengths_nm)
         height, width = dataset.shape[:2]
         k, q = model.config.train.neighborhood, spec.quality
@@ -953,34 +1022,14 @@ class InferenceService:
         preview_image.thumbnail((1200,1200),Image.Resampling.NEAREST)
         with storage.atomic_output(folder/f'{index}_input.png',kind='INFERENCE_PREVIEW') as stream:
             preview_image.save(CheckedStream(stream,check),format='PNG')
-        reasons=np.full((height,width),3,np.uint8)
-        reasons[:radius]=4
-        if radius:
-            reasons[-radius:]=4;reasons[:,:radius]=4;reasons[:,-radius:]=4
-        if level is not None:
-            reasons[np.isfinite(level)&(level<=spec.foreground.threshold)]=1
-        reasons[:,:left]=2
-        if right:reasons[:,-right:]=2
+        reasons = exclusion_map(height, width, radius, level, spec.foreground, left, right)
         progress(phase='predicting',completed_rows=0,total_rows=height)
         labels, accepted = np.zeros((height, width), np.int64), np.zeros((height, width), bool)
         for first in range(0, height, 32):
             last = min(first+32, height)
             low, high = max(0, first-radius), min(height, last+radius)
-            raw = dataset.read_region(low, high, 0, width)
-            if np.iscomplexobj(raw):
-                raise DataError('INFERENCE_INPUT_INVALID', '不支持复数光谱')
-            raw = raw.astype(np.float64)
-            mapped = (raw / float(dataset.metadata['scale_factor'])) @ weights
-            used = raw[:, :, weights.sum(axis=1) > 0]
-            valid = (np.isfinite(mapped).all(axis=2) & (mapped.mean(axis=2) > q.min_mean)
-                     & (mapped.std(axis=2) > q.min_std) & ((used == 0).mean(axis=2) <= q.max_zero_fraction))
-            if q.saturation is not None:
-                valid &= (used < q.saturation).all(axis=2)
-            valid[:,:left]=False
-            if right:valid[:,-right:]=False
-            safe = minimum_filter(valid.astype(np.uint8), k, mode='constant', cval=0)[first-low:last-low] > 0
-            if level is not None:
-                safe &= np.isfinite(level[first:last])&(level[first:last]>spec.foreground.threshold)
+            mapped, valid = quality_block(dataset, weights, q, low, high, width)
+            safe = valid_centers(valid, k, low, first, last, level, spec.foreground, left, right)
             if not safe.any():
                 progress(completed_rows=last, total_rows=height)
                 continue

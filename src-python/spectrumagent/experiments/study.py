@@ -1120,6 +1120,8 @@ class StudyService:
             try:
                 with connect_database(self.dialogue.database) as db:
                     db.execute('BEGIN IMMEDIATE')
+                    if current['document'].get('workspace_selection') and recheck(db, deepcopy(current['document'])) != report:
+                        raise DataError('STUDY_CONFIRMATION_REQUIRED', '用途或映射变化，请重新预览寻优。')
                     if review(db, submission) != (draft, current):
                         raise DataError('EXPERIMENT_DRAFT_CONFLICT', '寻优方案已变化，请重新核对。')
                     folder = self.folder(identifier)
@@ -1131,6 +1133,9 @@ class StudyService:
                     state['plan_sha256'] = sha256(folder/'plan.json')
                     write_json(folder/'status.json',state)
                     record_task(db, state)
+                    from spectrumagent.execution_owner import EXECUTOR
+                    db.execute('UPDATE study_task SET executor=? WHERE study_id=? AND session_id=? AND started_at=?',
+                               (EXECUTOR, identifier, owner, state['started_at']))
                     from spectrumagent.provenance import Sources, ref
                     Sources(db, owner=owner).record(ref('study_task', identifier),
                         dict(revision=state['revision'], plan_sha256=state['plan_sha256']), private=True)
@@ -1248,25 +1253,54 @@ class StudyService:
             error = DataError('STUDY_NOT_FOUND','当前会话没有该寻优任务')
             error.status_code = 404
             raise error
+        with connect_database(self.dialogue.database) as db:
+            row = db.execute("""SELECT status,cancel_requested FROM study_task
+                WHERE study_id=? AND session_id=? AND started_at=? AND revision IS ?""",
+                (identifier,owner,state['started_at'],state.get('revision'))).fetchone()
+        if row:
+            if state['status'] != row[0]:
+                raise DataError('STUDY_STATE_CONFLICT','寻优归档与任务记录不一致，请重新核实。')
+            state['cancel_requested'] = bool(row[1])
         return state
 
     def has_active(self, owner):
         with self.lock:
             return any(session_id == owner for session_id, _ in self.active.values())
 
-    def cancel(self, owner, identifier):
-        state = self.status(owner,identifier)
+    def cancel(self, owner, identifier, *, guard=None):
+        from spectrumagent.execution_owner import EXECUTOR
         with self.lock:
+            state = self.status(owner,identifier)
             active = self.active.get(identifier)
-            if active and active[0]==owner:
-                active[1].set()
-        return state
+            if (active and active[0]==owner and not active[1].is_set()
+                    and state['status'] in ('queued','running')):
+                with connect_database(self.dialogue.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    projects.require(db,'study',identifier)
+                    if guard:
+                        guard(db,state)
+                    changed = db.execute("""UPDATE study_task SET cancel_requested=1
+                        WHERE study_id=? AND session_id=? AND started_at=? AND revision=?
+                        AND status IN ('queued','running') AND executor=? AND cancel_requested=0""",
+                        (identifier, owner, state['started_at'], state['revision'], EXECUTOR))
+                if changed.rowcount:
+                    active[1].set()
+            return self.status(owner,identifier)
 
     def recover(self):
         recovered = []
         for path in (path for root in self.service.archive_roots() for path in (root / 'studies').glob('*/status.json')):
             try:
                 state = read_json(path)
+                from spectrumagent.execution_owner import may_be_active
+                if state.get('study_id')!=path.parent.name or state['study_id'] in self.active:
+                    continue
+                with connect_database(self.dialogue.database) as db:
+                    saved = db.execute("""SELECT session_id,started_at,revision,status,executor FROM study_task
+                        WHERE study_id=?""",(state['study_id'],)).fetchone()
+                if saved and (saved[:3] != (state.get('session_id'),state.get('started_at'),state.get('revision'))
+                              or saved[3] in TERMINAL or may_be_active(saved[4])):
+                    continue
                 if state['status'] not in TERMINAL:
                     state.update(status='interrupted',finished_at=time(),error='引擎退出时寻优尚未完成')
                     write_json(path,state)

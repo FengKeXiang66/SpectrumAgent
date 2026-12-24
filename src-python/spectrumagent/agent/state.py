@@ -177,12 +177,16 @@ class AgentStore:
         return json.loads(self.session(session_id)["context_json"])
 
     def save_context(self, session_id, context):
+        with connect_database(self.database) as db, _write(db):
+            self.save_context_in(db, session_id, context)
+
+    @staticmethod
+    def save_context_in(db, session_id, context):
         require_safe_record(context)
         value = _json(context)
         if len(value.encode("utf-8")) > memory.CONTEXT_BYTES:
             raise _failure("AGENT_CONTEXT_LIMIT", "任务上下文过大，请缩小数据范围")
-        with connect_database(self.database) as db, _write(db):
-            db.execute("UPDATE agent_session SET context_json=? WHERE id=?", (value, session_id))
+        db.execute("UPDATE agent_session SET context_json=? WHERE id=?", (value, session_id))
 
     def save_answer(self, round_id, content):
         require_safe_record(content)
@@ -394,22 +398,26 @@ class AgentStore:
                 db.execute("UPDATE agent_session SET updated_at=? WHERE id=(SELECT session_id FROM agent_round WHERE id=?)", (_now(), round_id))
 
     def add_step(self, round_, tool, arguments, status, summary, latency, *, tool_call_id=None):
-        require_safe_record([tool, arguments, summary, tool_call_id])
         with connect_database(self.database) as db, _write(db):
-            seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM agent_step WHERE session_id=?", (round_["session_id"],)).fetchone()[0]
-            identifier = str(uuid4())
-            text = _json(summary)
-            digest = None if status == "rejected" else sha256(text.encode("utf-8")).hexdigest()
-            db.execute("INSERT INTO agent_step (id,session_id,round_id,seq,tool,arguments_json,result_digest,result_summary,status,latency_ms,created_at,tool_call_id) "
-                           "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (identifier, round_["session_id"], round_["id"], seq, tool,
-                        _json(arguments), digest, text, status, latency, _now(), tool_call_id))
-            if status == "human_check_pending":
-                if tool in ('modeling.regress','modeling.infer'):
-                    from spectrumagent.review_sources import numerical_current
-                    numerical_current(db,round_['session_id'],identifier,tool,arguments,issue=True)
-                db.execute("UPDATE agent_round SET status='human_check' WHERE id=?", (round_["id"],))
-                db.execute("UPDATE agent_session SET updated_at=? WHERE id=?", (_now(), round_["session_id"]))
-            return _rows(db, "SELECT * FROM agent_step WHERE id=?", (identifier,))[0]
+            return self.add_step_in(db, round_, tool, arguments, status, summary, latency, tool_call_id)
+
+    @staticmethod
+    def add_step_in(db, round_, tool, arguments, status, summary, latency, tool_call_id):
+        require_safe_record([tool, arguments, summary, tool_call_id])
+        seq = db.execute("SELECT COALESCE(MAX(seq),0)+1 FROM agent_step WHERE session_id=?", (round_["session_id"],)).fetchone()[0]
+        identifier = str(uuid4())
+        text = _json(summary)
+        digest = None if status == "rejected" else sha256(text.encode("utf-8")).hexdigest()
+        db.execute("INSERT INTO agent_step (id,session_id,round_id,seq,tool,arguments_json,result_digest,result_summary,status,latency_ms,created_at,tool_call_id) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (identifier, round_["session_id"], round_["id"], seq, tool,
+                    _json(arguments), digest, text, status, latency, _now(), tool_call_id))
+        if status == "human_check_pending":
+            if tool in ('modeling.regress','modeling.infer'):
+                from spectrumagent.review_sources import numerical_current
+                numerical_current(db,round_['session_id'],identifier,tool,arguments,issue=True)
+            db.execute("UPDATE agent_round SET status='human_check' WHERE id=?", (round_["id"],))
+            db.execute("UPDATE agent_session SET updated_at=? WHERE id=?", (_now(), round_["session_id"]))
+        return _rows(db, "SELECT * FROM agent_step WHERE id=?", (identifier,))[0]
 
     def finish_step(self, step, status, summary, latency):
         with connect_database(self.database) as db, _write(db):
@@ -515,9 +523,60 @@ class StateMachine:
             if hasattr(self.tools, 'annotation_original'):
                 self.tools.annotation_original = original.removeprefix('切换到普通对话：') if original else original
                 self.tools.annotation_workspace = dict(kwargs.get('workspace') or {})
+                if self.tools.annotation_workspace.keys() & {'band_canvas', 'canvas_detached'}:
+                    # Coordinates and configuration stay request-local, outside shared canvas memory.
+                    kwargs['workspace'] = {k: v for k, v in self.tools.annotation_workspace.items()
+                                           if k not in ('band_canvas', 'canvas_detached')}
             text = (original or '').strip().strip("。！! ")
+            from .task_intent import hint as task_hint
+            from .task_commands import Command, command
+            from .clarification_flow import bound_reply
+            task_read = ((command(original,self) or task_hint(original, self)) if original and not bound_reply(original)
+                         and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
+            if isinstance(task_read,Command):
+                from .task_control import pin
+                task_read = pin(self,original,task_read)
+            from . import preprocess_adoption
+            from . import foreground_intent
+            foreground = not task_read and not kwargs.get('ui_action') and (
+                foreground_intent.admit(self,original) or foreground_intent.relevant(original, self.tools))
+            self.tools.foreground_turn = foreground
+            adoption = not task_read and not foreground and preprocess_adoption.admit(self, original)
+            from . import automatic_dialogue as automatic
+            from .annotation_dialogue import LOCK as annotation_lock
+            with annotation_lock:
+                state = self.tools.service.annotation_dialogue.get(self.session_id)
+                auto_control = not task_read and original and automatic.decision(original.strip(),state)
+                pending_auto = state and state.peek() and state.peek().kind=='automatic'
+                if (not task_read and original and state and state.control and not busy and not pending_auto
+                        and not (dialogue and dialogue.inference.service.has_active(self.session_id))
+                        and text in ('停下','停下来','先停下','先停下来','停止','停止当前任务','停一下','停止这个任务')):
+                    auto_control = ('automatic','stop',state.control[1],False)
+            if adoption or foreground:
+                auto_control = pending_auto = None
+            if auto_control and auto_control[1] not in ('stop','cancel') and busy:
+                return _choose_card(note='另有待办或运行中的任务，请先核对要处理的对象。')
+            if pending_auto and text in ('好','好的','可以','就这样','同意','是','确认','别启动','先别启动','不要启动','先不跑'):
+                return iter([('clarify',dict(topic='sam_trial',request_status='finished',reply_status='needs_input',
+                    task_result='needs_input',question='尚未执行，已保留方案。可以先问范围和参数，或明确说明要开始的操作。'))])
             approve = _APPROVE.fullmatch(text)
-            if ((approve or _REJECT.fullmatch(text))
+            from .band_trials import restricted
+            if not foreground and not adoption and text in ('好', '好的', '可以', '就这样') and getattr(self.tools, 'service', None):
+                from .band_eligibility import previous
+                if previous(self.tools, 'preprocess.preview'):
+                    self.store.preflight(self.session_id)
+                    return iter([('clarify', dict(topic='preprocess_trial', request_status='finished',
+                        reply_status='needs_input', task_result='needs_input', question='预处理试算未写入配方或草稿，也未启动训练。'))])
+                if previous(self.tools, 'annotations.sam_preview'):
+                    self.store.preflight(self.session_id)
+                    return iter([('clarify', dict(topic='sam_trial', request_status='finished', reply_status='needs_input',
+                        task_result='needs_input', question='本轮 SAM 仅供试算。若要继续，请指定字母和要改的数值。'))])
+            if not foreground and not adoption and text in ('好', '好的', '可以', '就这样') and restricted(text, self):
+                self.store.preflight(self.session_id)
+                return iter([('clarify', dict(topic='band_trial', request_status='finished',
+                    reply_status='needs_input', task_result='needs_input',
+                    question='草稿未变。验证请在准备卡核对声明并点击“开始开发验证”。应用请在原对比卡点击“应用到当前草稿”。'))])
+            if (not task_read and not foreground and not adoption and not auto_control and (approve or _REJECT.fullmatch(text))
                     and all(v is None for k, v in kwargs.items() if k not in ('content', 'workspace'))):
                 self.store.preflight(self.session_id)
                 try:
@@ -545,16 +604,30 @@ class StateMachine:
                         kwargs.update(check_id=check, decision=action)
                     else:
                         kwargs.update(plan_id=rid, action=action, reason=None if approve else original)
-            before = dialogue._read(self.session_id) if dialogue else None
+            before = dialogue._read(self.session_id) if dialogue and not task_read else None
             from .annotation_dialogue import route as annotation_route
             from .clarification_flow import active as active_configuration, bound_reply
             # Even a replaced or cancelled draft owns its revision-bound reply.
             bound = bound_reply(kwargs.get('content') or '')
             from .router import inquiry
-            query = None if bound else inquiry(kwargs.get('content'), self)
-            annotation = None if bound or query else annotation_route(self, kwargs.get('content'))
-            _, configuration = active_configuration(self)
-            direct_turn = configuration is not None or bound is not None or annotation is not None
+            from .band_eligibility import relevant
+            from .sam_intent import relevant as sam_read
+            from .sam_transfer import requested
+            from .preprocess_intent import relevant as image_read
+            image = foreground or not task_read and not bound and image_read(kwargs.get('content'), self.tools)
+            transfer = not task_read and not bound and not image and requested(kwargs.get('content'),self.tools)
+            sam = not task_read and not bound and not image and sam_read(kwargs.get('content'), self.tools)
+            eligibility = not task_read and not bound and not sam and not transfer and relevant(kwargs.get('content'), self)
+            query = task_read or (None if bound or eligibility or sam or transfer or image else inquiry(kwargs.get('content'), self))
+            trial = image or sam or not (bound or query or transfer) and restricted(kwargs.get('content'), self)
+            if auto_control and not image:
+                from .annotation_dialogue import generate as control_events
+                annotation = control_events(self,original.strip(),auto_control)
+                trial,query = False,None
+            else:
+                annotation = None if bound or query or eligibility or sam or image else annotation_route(self, kwargs.get('content'))
+            configuration = None if query else active_configuration(self)[1]
+            direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
             content, record = ((kwargs.get('content'), None) if direct_turn else
                                step_plan.prepare(self.store.database, self.session_id, kwargs.get('content'), plan_busy))
@@ -584,6 +657,15 @@ class StateMachine:
                 route_trace.mark("annotation_control")
                 self.store.preflight(self.session_id)
                 events = annotation
+            elif transfer:
+                self.store.preflight(self.session_id)
+                if not self.allow_annotation_planning:
+                    return _choose_card(note='请先核对当前待办，再单独预览 SAM 方案。')
+                self.tools.check_workspace(kwargs.get('workspace'),bind=False)
+                from .annotation_planner import route_request
+                from .workflow import generate
+                events = route_request(self, content, lambda **extra: generate(
+                    self,content=content,workspace=kwargs.get('workspace'),**extra))
             else:
                 try:
                     with request.bind():
@@ -597,7 +679,8 @@ class StateMachine:
                         raise
         def stream():
             from .router import inquiry
-            receipt_only = bool(query or content and inquiry(content))
+            receipt_only = bool(trial or query or content and inquiry(content) or
+                                (kwargs.get('ui_action') or {}).get('kind') in ('band_trial_apply', 'band_trial_select', 'band_validation_start'))
             # An unrelated follow-up or an ordinary chat answer is not evidence
             # that the current instruction was handled.
             step_answer = bool(record and content and (content != original or
@@ -614,7 +697,8 @@ class StateMachine:
                     return
                 if record and item[0] == 'step':
                     result = item[1].get('result_summary', {})
-                    if item[1].get('tool') in ('experiments.session_summary', 'annotations.observe') or (
+                    if item[1].get('tool') in ('tasks.observe', 'experiments.session_summary', 'annotations.observe',
+                                               'experiments.inference_foreground_preview', 'preprocess.preview', 'annotations.sam_preview', 'annotations.band_options', 'annotations.band_preview', 'annotations.band_eligibility', 'annotations.band_validation') or (
                             item[1].get('tool') == 'experiments.inference_get' and result.get('query')):
                         receipt_only = True
                     if item[1].get('status') == 'ok' and (kwargs.get('action') == 'approve'
@@ -677,14 +761,32 @@ class StateMachine:
         if content is not None and all(v is None for v in (ui_action, check_id, decision, plan_id, action, step_ref, reason)):
             from .router import inquiry
             from .clarification_flow import bound_reply
-            if not bound_reply(content) and (query := admitted_query or inquiry(content, self)):
+            from .band_eligibility import relevant
+            from .sam_intent import relevant as sam_read
+            from .preprocess_intent import relevant as image_read
+            foreground = getattr(self.tools, "foreground_turn", False)
+            image = foreground or not admitted_query and image_read(content, self.tools)
+            sam = not admitted_query and not image and sam_read(content, self.tools)
+            if query := admitted_query or (not image and not sam and not bound_reply(content) and not relevant(content, self) and inquiry(content, self)):
                 self.store.preflight(self.session_id)
-                route_trace.mark('workflow_query')
+                from .task_commands import Command
+                route_trace.mark('workflow_control' if isinstance(query,Command) else 'workflow_query')
                 route_trace.observation('admitted', origin=query.origin, topic=query.topic)
                 from .workflow import generate
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
-        if hasattr(self.tools, 'check_workspace'):
-            self.tools.check_workspace(workspace, bind=not self.tools.defer_context(content))
+            from .band_trials import restricted
+            plain = content.removeprefix('切换到普通对话：')
+            if not bound_reply(content) and plain == self.tools.annotation_original and (image or sam or restricted(plain, self)):
+                self.store.preflight(self.session_id)
+                route_trace.mark('workflow_query')
+                route_trace.observation('admitted', origin='natural', topic='foreground' if foreground else 'preprocess' if image else 'sam' if sam else 'bands')
+                from .workflow import generate
+                return generate(self, content=plain, workspace=workspace, trial_only=True)
+        if hasattr(self.tools, 'check_workspace') and (ui_action or {}).get('kind') not in (
+                'band_trial_apply', 'band_trial_select', 'band_validation_start'):
+            # The workflow will bind on the first non-observation operation.
+            defer = getattr(self, 'allow_annotation_planning', False) or self.tools.defer_context(content)
+            self.tools.check_workspace(workspace, bind=not defer)
         if ui_action is not None:
             from .ui_actions import dispatch
             self.store.preflight(self.session_id)
@@ -775,8 +877,8 @@ class StateMachine:
             finally:
                 events.close()
         if kwargs.get('content') and getattr(self, 'allow_annotation_planning', False):
-            from .annotation_planner import plan_or_delegate
-            return plan_or_delegate(self, kwargs['content'], with_reply_state)
+            from .annotation_planner import route_request
+            return route_request(self, kwargs['content'], with_reply_state)
         return with_reply_state()
 
     @staticmethod
@@ -787,9 +889,10 @@ class StateMachine:
 
     @staticmethod
     def _assistant_tool_message(calls, reasoning_content=None):
+        from .conversation import model_arguments
         message = {"role": "assistant", "content": None, "tool_calls": [
             {"id": call["id"], "type": "function", "function": {"name": call["name"],
-             "arguments": _json(call["arguments"])}} for call in calls]}
+             "arguments": _json(model_arguments(call))}} for call in calls]}
         if reasoning_content is not None:
             message["reasoning_content"] = redact_reasoning(reasoning_content)
         return message
@@ -827,7 +930,7 @@ class StateMachine:
 
     def _history_messages(self, version, *, exclude_round_id=None, exclude_turn_id=None, limit=10):
         """Replay actual answers and only complete call/result pairs."""
-        from .conversation import journal_messages
+        from .conversation import ANNOTATION_LOCAL, TRIAL_READS, journal_messages, reference_message
         journal = journal_messages(self.store.database, self.session_id, getattr(self, 'request_id', None), machine=self)
         if journal is not None:
             return self._pairing_history(journal)
@@ -839,10 +942,12 @@ class StateMachine:
             if turn_id == exclude_turn_id:
                 continue
             if turn_id not in seen_turns:
-                messages.append({"role": "user", "content": prior_round["user_message"]})
+                messages.append({"role": "user", "content": reference_message(prior_round["user_message"])})
                 seen_turns.add(turn_id)
             messages.extend(self._round_messages(prior_round))
-            if prior_round.get("assistant_content"):
+            if prior_round.get("assistant_content") and not any(
+                    step['tool'] in ANNOTATION_LOCAL | TRIAL_READS or 'task_window' in step['result_summary']
+                    for step in self.store.steps(self.session_id, prior_round['id'])):
                 messages.append({"role": "assistant", "content": prior_round["assistant_content"]})
             if prior_round['status'] == 'error':
                 messages.append({'role': 'system', 'content': '该轮失败或中断；已记录的工具结果保留，未记录的结果未知。重试前须核对真实状态，不得自动重复写操作。'})
@@ -912,6 +1017,13 @@ class StateMachine:
                 summary = self.tools.invoke(call["name"], call["arguments"])
             finally:
                 draft_binding.reset(token)
+            from .tool_context import annotation_request
+            planning = annotation_request.get()
+            if planning:
+                from .annotation_publication import publish
+                step = publish(planning.prepared, round_, call['name'], call['arguments'], summary,
+                               planning.answer, (perf_counter_ns() - started) // 1_000_000, call['id'])
+                return step, None
             status, error = "ok", None
         except Exception as exc:
             error = exc if isinstance(exc, DataError) else DataError("TOOL_FAILED", "工具执行失败")

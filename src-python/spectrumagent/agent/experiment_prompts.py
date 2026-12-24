@@ -23,7 +23,7 @@ DRAFT_ROI = """原图用 roi_images，逐项核对 header_ref、roi_ref、sample
 
 INFERENCE_PROMPT = """推理只用归档模型完整 UUID，按用户指定或已选模型，不按准确率猜。沿用 model_neighborhood 和 model_evaluation_unit。入口波长须逐项匹配，完整复用模型内部预处理，不重复处理、拟合或调参。无真值不报准确率或回归误差，PLS 响应不是概率。回归仅 CSV、MAT、NPZ 无标签推理，不做整图染色。"""
 
-INFERENCE_EDIT = """用 experiments.inference_update 增量保存已知项，expected_revision 用最新 revision。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。仅新数据或明确新建才 reset=true，重置输入和任务，默认保留模型，换模型传真实 model_id。提交须用户独立确认推理。
+INFERENCE_EDIT = """仅用户明确要编辑正式推理草稿时用 experiments.inference_update 增量保存已知项。试算、比较、选字母、未要求生效均不得更新或应用旧建议，expected_revision 用最新 revision。input 合并，source_refs 整组替换。调整阈值、前景、容差、质量或单位不重复检查旧输入。未提字段省略，仅明确关闭饱和筛选才传 quality.saturation=null。仅新数据或明确新建才 reset=true，重置输入和任务，默认保留模型，换模型传真实 model_id。提交须用户独立确认推理。
 NPZ/MAT 均用 kind=npz，核对 spectra_key、wavelengths_key，MAT 须明确波长单位，input_stage 由用户明确原始谱 spectra 或已完成邻域均值 neighborhood_mean。CSV 项目表用 table_ids，外部用 path_refs，无可核验 SA-CSV-3 元数据须明确 spectral_columns 与 wavelengths_nm，不能按列号猜或假设已做邻域均值。
 ENVI 用 HDR 或目录，无需 ROI。继承训练记录，否则追问 wavelength_unit、mapping_window_nm、nearest_tolerance_nm 和 quality（min_mean、min_std、max_zero_fraction、saturation）。前景独立，未指定省略 foreground，明确关闭 mode=none，微调用 brightness_edges 及指定项。排除规则用 exclusions_ref 或 exclusions.name_fragments、prefixes。亮度是最近通道缩放中位数，中心严格大于 threshold，边缘要求全邻域满足。边界及质量筛除记未分类，无 ROI 隔离，未实现未知类拒识，不能声称识别背景或看过原图。"""
 
@@ -103,7 +103,7 @@ def _sampling(request):
 
 def _study(request):
     names, add = request.names, request.add
-    add('study', '只用训练侧交叉验证，按实物、批次或区域保持组内不拆分。分折核对类别和组数，实物排序须有明确映射，不能从 NPZ groups 推断实物。不可用独立测试集选参。回归按验证 RMSE 最小和 1-SE 推荐。寻优与正式训练分别确认，运行中只能在任务卡请求取消。')
+    add('study', '只用训练侧交叉验证，按实物、批次或区域保持组内不拆分。分折核对类别和组数，实物排序须有明确映射，不能从 NPZ groups 推断实物。不可用独立测试集选参。回归按验证 RMSE 最小和 1-SE 推荐。寻优与正式训练分别确认，运行中可单独说“停止后台寻优”。')
     if 'experiments.study_prepare' in names:
         add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC，二者组合时保留用户要求的未归一化候选。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
     if 'experiments.study_result' in names:
@@ -154,6 +154,8 @@ def rules(request, context, facts):
         add('workspace.read_only', '本轮只读，仅查询或预检，不修改正式草稿。不可用时说明缺少清单、权限或任务占用，禁止改走其他入口。')
         _workspace(request, context, facts)
         return
+    if 'tasks.observe' in names:
+        add('tasks', '查任务、断线核实、停止是否生效或历史进度时单独用 tasks.observe。采用和执行分开。后台停止和原记录对账由服务端按本轮原文独立核验，不能用工具参数代发。多项时请用户说清类型或序号。')
     if 'experiments.session_summary' in names:
         add('session', '查待办、下一步和关闭状态单独用 experiments.session_summary。以本轮建议和阻断为准，运行中单列，空列表仅限查询范围。')
     if 'experiments.history_list' in names:

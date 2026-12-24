@@ -148,8 +148,18 @@ class AutoPick(Input):
     point: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=2, max_length=2)]
 
 
+def sam_search_key(baseline, request, plan, weights):
+    # The v1 SAM pipeline is the original implementation. Preserve those
+    # cache keys, but namespace any changed step or parameter explicitly.
+    version = GENERATOR_VERSION
+    # Purification runs on decoded masks. Share the raw SAM cache, not the result.
+    if not schemes.purification(plan) and plan['steps'][:3] != schemes.template('manual')['steps'][:3]:
+        version = schemes.digest([version, plan['version'], plan['steps'][:3]])
+    return contours.key(baseline, request, weights, version)
+
+
 class AutomaticAnnotation:
-    def __init__(self, sam):
+    def __init__(self, sam, *, recover=True):
         self.sam, self.sessions, self.registry = sam, sam.sessions, sam.registry
         self.paths = sam.paths
         self.lock = RLock()
@@ -162,6 +172,8 @@ class AutomaticAnnotation:
                 status TEXT NOT NULL, payload BLOB NOT NULL)''')
             db.execute('CREATE INDEX IF NOT EXISTS annotation_auto_by_cube ON annotation_auto_job(cube_id)')
             contours.initialize(db)
+            if not recover:
+                return
             for ref, payload in db.execute("SELECT ref,payload FROM annotation_auto_job WHERE status IN ('queued','running','canceling')").fetchall():
                 job = unpacked(payload)
                 if _abort_refresh(job):
@@ -258,7 +270,7 @@ class AutomaticAnnotation:
             _, job['region_legend'] = region_legend(shape, document, job, job, labels)
         if 'statistics' in job:
             job['statistics'].pop('background_indices', None)
-        return {k: v for k, v in job.items() if k not in ('baseline', 'request', 'model', 'material_check', 'sample_binding', 'mapping_binding', 'baseline_doc', 'history', 'restore_labels', 'restore_binding', 'restore_ref', 'prior_open', 'refresh', 'search_key', 'cache_key', 'reuse_raw', 'mask_refs', 'configuration_id', 'reference_attempt', 'retry_digest')} | {
+        return {k: v for k, v in job.items() if k not in ('baseline', 'request', 'model', 'material_check', 'sample_binding', 'mapping_binding', 'baseline_doc', 'history', 'restore_labels', 'restore_binding', 'restore_ref', 'prior_open', 'refresh', 'search_key', 'cache_key', 'reuse_raw', 'mask_refs', 'configuration_id', 'reference_attempt', 'retry_digest', 'isolation_guard')} | {
             'current_revision': (draft or {}).get('revision', 0),
             'candidates': [{k: v for k, v in c.items() if k not in ('rows', 'original_rows', 'check_rows',
                             'spectral_excluded', 'recommendation', 'material_masks', 'proposed_rows', 'origin', 'mask_index', 'spectral_key')}
@@ -290,13 +302,7 @@ class AutomaticAnnotation:
         if schemes.uses_index(plan):
             return schemes.digest([baseline, schemes.geometry(plan), binding]), None
         weights = self._weights()
-        # The v1 SAM pipeline is the original implementation. Preserve those
-        # cache keys, but namespace any changed step or parameter explicitly.
-        version = GENERATOR_VERSION
-        # Purification runs on decoded masks. Share the raw SAM cache, not the result.
-        if not schemes.purification(plan) and plan['steps'][:3] != schemes.template('manual')['steps'][:3]:
-            version = schemes.digest([version, plan['version'], plan['steps'][:3]])
-        return contours.key(baseline, request, weights, version), weights
+        return sam_search_key(baseline, request, plan, weights), weights
 
     def start(self, cube, request, *, enqueue=True, retry_empty=False, preparation=None, retry_of=None,
               folder_check=None, single_object=False, inner_dark=False,
@@ -349,7 +355,8 @@ class AutomaticAnnotation:
                 if previous and previous.get('image_label_id') != target:
                     raise DataError('IMAGE_CLASS_CONFLICT', '已有候选，请先整图改类或放弃本轮')
             switching = bool(ready and preparation and not enqueue and not retry_empty and (
-                schemes.geometry(previous.get('scheme')) != schemes.geometry(plan)
+                admission and admission.get('operation')=='resegment' and request.resegment
+                or schemes.geometry(previous.get('scheme')) != schemes.geometry(plan)
                 or previous.get('scheme_input') != scheme_input
                 or (directory and not indexed and not purify and
                     previous['request']['points_per_side'] != request.points_per_side)
@@ -490,7 +497,8 @@ class AutomaticAnnotation:
                 if rescan:
                     require_rescan(self, db, cube, rescan, (folder_check or {}).get('batch_id'), target)
                 if admission:
-                    from .automatic_preflight import fingerprint as admission_fingerprint
+                    from .automatic_preflight import fingerprint as admission_fingerprint, check_isolation
+                    check_isolation(db,cube,admission)
                     if admission_fingerprint(db,cube)!=admission['proof']:
                         raise DataError('AUTO_RISK','预览后候选、映射或人工进度发生变化')
                 job['prior_open'] = previous['prior_open'] if retry else bool(db.execute(
@@ -502,6 +510,8 @@ class AutomaticAnnotation:
                 elif refresh:
                     previous.pop('reference_attempt', None)
                     previous.pop('retry_digest', None)
+                if admission and 'isolation' in admission:
+                    job['isolation_guard'] = {k: admission[k] for k in ('binary','isolation')}
                 if refresh:
                     # Preserve the original ref, review log and draft. Only an
                     # atomic successful refresh can replace pending contours.
@@ -513,6 +523,7 @@ class AutomaticAnnotation:
                                                  folder_check=folder_check, single_object=single_object,
                                                  inner_dark=inner_dark, switching=switching, reuse_raw=bool(compatible),
                                                  scheme=plan, scheme_input=binding,
+                                                 isolation_guard=job.get('isolation_guard'),
                                                  required_cache=job.get('required_cache')))
                     db.execute("UPDATE annotation_auto_job SET status='queued',payload=? WHERE ref=?",
                                (packed(previous), reference))
@@ -594,6 +605,11 @@ class AutomaticAnnotation:
             job = self._load(cube, reference)
             refresh = job.get('refresh')
             settings = refresh or job
+            isolation_guard = settings.get('isolation_guard')
+            if isolation_guard:
+                from .automatic_preflight import check_isolation
+                with connect_database(self.paths.database) as db:
+                    check_isolation(db, cube, isolation_guard)
             expected = settings.get('folder_check')
             from . import folders, references
             single_object = settings.get('single_object', False)
@@ -779,6 +795,7 @@ class AutomaticAnnotation:
                 if binding:
                     result['scheme_input'] = binding
                 result.pop('refresh', None)
+                result.pop('isolation_guard', None)
                 result.pop('refresh_invalid', None)
                 result.pop('folder_check', None)
                 result.pop('mode', None)
@@ -809,6 +826,8 @@ class AutomaticAnnotation:
                     seal_retry(result)
                 def commit(db, *_):
                     from .review import latest
+                    if isolation_guard:
+                        check_isolation(db, cube, isolation_guard)
                     if latest(db, cube) != current:
                         raise conflict()
                     if binding and schemes.revisions(db, cube) != binding['revisions']:

@@ -1,7 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type { AgentEvent, PlanDecision } from './sse.ts';
 
-export type StudyStatus = {study_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
+export type StudyStatus = {study_id:string;cancel_requested?:boolean;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
   phase:string;candidate?:number;total?:number;component?:number|null;model_label?:string;fold?:number;folds?:number;
   file_index?:number;file_total?:number;rows_done?:number;rows_total?:number;error?:string};
 export type StudyCandidate = {id:number;name:string;n_components?:number|null;preprocessing:{op:string;[key:string]:unknown}[];
@@ -22,7 +22,7 @@ export type StudyResult = {task_type?:'classification'|'regression';study_id:str
   classes?:Record<string,string>;
   grouping:string;group_count:number|null;samples:number;evaluation_unit:string;candidates:StudyCandidate[];
   component_upper?:number|null;component_upper_reached?:boolean};
-export type ForegroundProbe = {revision?:number;sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
+export type ForegroundProbe = {revision?:number;probe_id?:string;sample:string;rows:number;suggestion:Record<string,unknown>;png_base64?:string;
   note:string;estimated_left?:number;estimated_right?:number;sample_retained?:number;current:boolean};
 
 export type ExperimentTask = {task_id:string;session_id:string;status:'queued'|'running'|'succeeded'|'failed'|'cancelled'|'interrupted';
@@ -69,7 +69,53 @@ export type InferenceResult = {distribution?:Record<string,number>;task_type?:'c
   files:{file_index:number;name:string;relative_path?:string;classified:number;excluded:number;total:number;counts:Record<string,number>;
     shape?:number[];edges?:{left:number;right:number};exclusion_counts?:Record<string,number>;preview_wavelengths_nm?:number[]}[]};
 
-export type WorkspaceContext = { cube_id?: string; gesture_ref?: string; candidate_ref?: string; view_ref?: string; annotation_method?: 'sam' | 'superpixels' };
+export type BandCanvas = {
+  strokes?: {generation:string; runs:import('../annotation/types').SampleRun[]};
+  revision: number; display_index?: number; configuration?: string;
+  selection?: import('../annotation/types').BandParameters; label_id?: string; unfinished: boolean;
+};
+type BandChannel = { index:number; original:number; valid_position:number; wavelength:number|null; unit:string|null;
+    requested?:number; requested_unit?:string; delta_nm?:number; tolerance_nm?:number };
+type BandDistribution = {valid:number;low:number;high:number;median:number;p05:number;p95:number;otsu:number};
+export type BandLetter = 'A'|'B'|'C';
+type BandCounts = {
+  target:number; background:number; hits:number; missed:number; false_hits:number; retention:number; false_rate:number;
+};
+type LocalEvidence = {
+  score:number; contrast:number; neighbors:number; suggested:number;
+  preference:'balanced'|'target'|'background'|'gentle_background'; raw:BandCounts; selected:BandCounts;
+};
+export type BandApplied = {
+  evidence?:'L0'|'L1';
+  stage:'applied'; band_group:string; letter:BandLetter; cube_id:string; image:string; label:string;
+  label_id:string; added:number; before:number; revision:number; saved_version:number|null;
+};
+type BandOutcome = {
+  threshold_mode?:'otsu'|'manual'|'strokes'|'adjacent'; local?:LocalEvidence; shared?:BandCounts;
+  hits_delta?:number; false_delta?:number; threshold_delta?:number; changed_fraction?:number; small_delta?:number;
+  selection:BandTrialView['selection'];
+  letter: 'A'|'B'|'C'; error?: never;
+  channel:BandChannel; distribution:BandDistribution;
+  low:number; high:number; source:string; threshold:number; valid:number; pixels:number; coverage:number; common_coverage?:number;
+  candidates:number; components:number; kept:number; overlap:number; available:number|null;
+  area_min?:number; area_median?:number; area_max?:number; small:number; missed:boolean; unmatched_picks:boolean;
+  small_added_at?:[number,number]; small_lost_at?:[number,number];
+  added?:number; lost?:number; small_lost_pixels?:number; small_added_pixels?:number;
+};
+export type BandRow = BandOutcome | {
+  letter:'A'|'B'|'C'; error:string; source?:string;
+  channel?:BandChannel; distribution?:Partial<BandDistribution>;
+};
+export type BandTrialView = {
+  evidence?:'L0'|'L1'; inherited_channel?:BandLetter;
+  drawn_target?:number; drawn_background?:number; common_target?:number; common_background?:number;
+  image:string; label:string|null; current:boolean; blocked:string; selected:BandLetter|null;
+  parent?:BandLetter; changes?:string[]; apply_refs?:Partial<Record<BandLetter,string>>;
+  common:number; width:number; height:number; expires_in:number; small_limit:number;
+  selection:{polarity:'bright'|'dark';fill:boolean;min_area:number;picks:number};
+  known:boolean; notes:string[]; reading:string; rows:BandRow[]; images: Record<string,string>;
+};
+export type WorkspaceContext = { canvas_detached?: boolean; band_canvas?: BandCanvas; cube_id?: string; gesture_ref?: string; candidate_ref?: string; view_ref?: string; annotation_method?: 'sam' | 'superpixels' };
 // Local validated batch models only; AgentRequest/MessageBody wire stays unchanged.
 export type BatchMember = { cubeId: string; displayName: string; status: 'ready' | 'failed' | 'conflict' | 'not_attempted';
   action: 'generated' | 'reused' | 'restored' | 'retained' | 'none'; superpixelCount: number | null; errorCode: string | null; detail: string | null };
@@ -91,7 +137,7 @@ export type TaskAccepted = {status:'accepted';task_id:string;task_status:Annotat
 export type BatchCard = { result: BatchResult | null; stepStatus: string; epoch: number; generation: number; key: string; sessionId?: string; requestId?: string };
 import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
-export type MessageBody = ({ ui_action: UiAction } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
+export type MessageBody = ({ ui_action: UiAction; workspace?: WorkspaceContext } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
 export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png' | 'processed_mean_curves.png' | 'processed_band_separability.png';
 export type DataProfileMetric = 'sam_deg' | 'cosine' | 'euclidean';
 export type DataProfileDistance = {
@@ -151,6 +197,11 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | {op:'pairing_file';id:string;preview_id:string;index:number;kind:'hdr'|'annotation'}
   | {op:'select_experiment';id:string;experiment_id:string}
   | {op:'compare_experiments';id:string;first_id:string;second_id:string}
+  | {op:'band_validation';id:string;reference:string;number:number;workspace?:WorkspaceContext;review?:import('./BandValidationCard').ValidationReview}
+  | {op:'band_trial';id:string;group:string;workspace:WorkspaceContext}
+  | {op:'foreground_layer';id:string;group:string;number:number;plan:string;reference:string;layer:string}
+  | {op:'sam_trial';id:string;group:string;workspace?:WorkspaceContext}
+  | {op:'preprocess_trial';id:string;group:string;workspace?:WorkspaceContext;nm?:[number,number];view_step?:number}
   | {op:'spatial_preview';id:string;preview_id:string;number:number}
   | {op:'data_profile';id:string;profile_id:string}
   | {op:'data_profile_plot';id:string;profile_id:string;name:DataProfilePlotName}
@@ -208,6 +259,7 @@ export type AutomaticProgress = {
   status:'queued'|'running'|'canceling'|'completed'|'failed'|'canceled'|'interrupted';
   total:number; attempt:number; done:number; ready:number; empty:number; failed:number; pending:number;
   protected:number; untouched:number; canceled:number; phase:string; errors:Record<string,number>; updated:string;
+  reused?:number; computed?:number;
 };
 export type AnnotationCard = {
   workbench?:{id:string;name:string}[];
@@ -268,7 +320,7 @@ export const requests = {
     ...(page.limit !== undefined ? {limit: page.limit} : {})}),
   selectCube: (id: string, cube_id: string | null): AgentRequest => ({op: 'select_cube', id, cube_id}),
   sendMessage: (id: string, body: MessageBody): AgentRequest => ({ op: 'send_message', id,
-    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('ui_action' in body ? { ui_action: body.ui_action } : 'content' in body ? { content: body.content, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
+    body: { ...(body.request_id ? {request_id: body.request_id} : {}), ...('ui_action' in body ? { ui_action: body.ui_action, ...(body.workspace ? {workspace:workspaceContext(body.workspace)} : {}) } : 'content' in body ? { content: body.content, ...(body.operator_prompt?{operator_prompt:body.operator_prompt}:{}), ...(body.workspace ? { workspace: workspaceContext(body.workspace) } : {}) } : 'check_id' in body ? { check_id: body.check_id, decision: body.decision }
       : body.action === 'approve' ? { plan_id: body.plan_id, action: 'approve' }
         : body.action === 'reject' ? { plan_id: body.plan_id, action: 'reject', reason: body.reason }
           : { plan_id: body.plan_id, action: body.action, step_ref: body.step_ref, reason: body.reason }) } }),
@@ -276,13 +328,13 @@ export const requests = {
   getRuntime: (): AgentRequest => ({ op: 'get_runtime' }),
 };
 
-// Names, paths, geometry and component state stay local. Only opaque references
-// may accompany a normal message; confirmation continuations retain their IDs.
+// The local service extracts band_canvas before generic workspace binding or model projection.
 export function workspaceContext(value: WorkspaceContext): WorkspaceContext {
   return { ...(typeof value.cube_id === 'string' && value.cube_id ? { cube_id: value.cube_id } : {}),
     ...(typeof value.gesture_ref === 'string' && value.gesture_ref ? { gesture_ref: value.gesture_ref } : {}),
     ...(typeof value.candidate_ref === 'string' && value.candidate_ref ? { candidate_ref: value.candidate_ref } : {}),
     ...(typeof value.view_ref === 'string' && value.view_ref ? { view_ref: value.view_ref } : {}),
+    ...(value.band_canvas ? { band_canvas: value.band_canvas } : {canvas_detached:true}),
     ...(value.annotation_method ? { annotation_method: value.annotation_method } : {}) };
 }
 
@@ -315,6 +367,22 @@ export function agentClient(send: InvokeAgent = invoke) {
     experimentHistory:(id:string,offset=0)=>forward<ExperimentHistory>({op:'experiment_history',id,offset,limit:20}),
     selectExperiment:(id:string,experiment_id:string)=>forward<{archived_experiment_id:string;status:string}>({op:'select_experiment',id,experiment_id}),
     compareExperiments:(id:string,first_id:string,second_id:string)=>forward<ExperimentComparison>({op:'compare_experiments',id,first_id,second_id}),
+    bandValidation:(id:string, reference:string, workspace:WorkspaceContext, number=0, review?:import('./BandValidationCard').ValidationReview) =>
+      forward<import('./BandValidationCard').ValidationView>({op:'band_validation',id,reference,number,review,workspace:workspace.cube_id?workspaceContext(workspace):undefined}),
+    preprocessTrial:(id:string,group:string,workspace:WorkspaceContext,nm?:[number,number],view_step?:number) =>
+      forward<import('./SpectrumCurves').TrialView>({op:'preprocess_trial',id,group,nm,view_step,
+        workspace:workspace.cube_id ? {cube_id:workspace.cube_id,
+          canvas_detached:!workspace.band_canvas || !!workspace.canvas_detached,
+          band_canvas:workspace.band_canvas && {revision:workspace.band_canvas.revision,
+            unfinished:workspace.band_canvas.unfinished}} : undefined}),
+    foregroundLayer:(id:string,group:string,number:number,plan:string,reference:string,layer:string)=>
+      forward<{png_base64:string;width:number;height:number;expires_in:number}>(
+        {op:'foreground_layer',id,group,number,plan,reference,layer}),
+    samTrial:(id:string,group:string,workspace:WorkspaceContext) =>
+      forward<import('./SamTrialCard').SamTrialView>({op:'sam_trial',id,group,
+        workspace:workspace.cube_id ? {cube_id:workspace.cube_id,canvas_detached:!workspace.band_canvas || !!workspace.canvas_detached} : undefined}),
+    bandTrial:(id:string,group:string,workspace:WorkspaceContext) =>
+      forward<BandTrialView | BandApplied>({op:'band_trial',id,group,workspace:workspaceContext(workspace)}),
     spatialPreview:(id:string,preview_id:string,number:number)=>forward<{
       cube_id:string;width:number;height:number;low:number;high:number;mask:string;regions:number[][];
     }>({op:'spatial_preview',id,preview_id,number}),

@@ -47,6 +47,14 @@ def mask_diagnostics(mask):
             'image_fraction': float(pixels / mask.size) if mask.size else 0.}
 
 
+def view_rgb(values, view):
+    rgb = map_values(values, view.stretch)
+    if view.stretch == 'none':
+        lut = np.floor(np.clip((np.arange(256)-view.black)/(view.white-view.black), 0, 1)**(1/view.gamma)*255+.5).astype(np.uint8)
+        rgb = lut[rgb]
+    return rgb
+
+
 class SamView(Input):
     bands: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=3, max_length=3)]
     stretch: Literal['auto', 'none'] = 'auto'
@@ -205,10 +213,7 @@ class SamEngine:
         if h*w > 16_000_000:
             raise DataError('SAM_IMAGE_TOO_LARGE', '当前 SAM 支持最多1600万像素的图像，请先裁剪')
         values = dataset.read_subimage(list(range(h)), list(range(w)), view.bands)
-        rgb = map_values(values, view.stretch)
-        if view.stretch == 'none':
-            lut = np.floor(np.clip((np.arange(256)-view.black)/(view.white-view.black), 0, 1)**(1/view.gamma)*255+.5).astype(np.uint8)
-            rgb = lut[rgb]
+        rgb = view_rgb(values, view)
         if for_segmentation:
             # A flat stretch/LUT or sentinel-only contrast cannot support a mask.
             # Keep the original rendering available for inspecting historical results.

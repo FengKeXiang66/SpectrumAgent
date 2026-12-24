@@ -76,6 +76,34 @@ const action = (label: string, prompt = label): GuideAction => ({ label, prompt 
 const operator = (label: string, prompt: string, asks = false): GuideAction =>
   ({ label, prompt, badge: asks ? '可追问参数' : '即填即用' });
 
+export const foregroundGuide = [
+  '需要活动、未提交的 ENVI 整图推理草稿和按中心像元评价的归档分类模型。CSV、NPZ、MAT 和回归不能做整图前景试算。使用开发图，抽样与比较会登记调参用途，独立测试图及关联组不可用。',
+  '可问“推理前景能调什么”“分别给第 1、2 张估个阈值”。建议最多均匀抽 128 行。整图比较按排除后序号，最多 3 张、3 个候选加当前设置，逐图统计有效中心。',
+  '原始探测通道按 nm 就近匹配，除以原图缩放因子后取中位数，中心亮度须严格大于有限阈值。左右最少列数和搜索列数可为 0，异常比例大于 0 且不超过 1，下界须低于上界。关闭前景仍检查质量、邻域与边界。',
+  '可以说“第 2 张推理前景阈值 0.10 和 0.15 比一下”“B 换成 0.13”“看 B 比 A 多过滤的区域”“同一组换第 3 张”。仅试算，未改草稿或启动推理，保留率不能说明准确率。',
+  '说“按第 2 张建议统一比较”可先固定一套参数。说“就用前景 B”会核对排除后整批输入，分列整图试算、仅核验兼容性和排除范围。已知失败不能采用，零保留须明确知情。未试算图的动态边缘和保留率未知。',
+  '可以追问“第 3 张也试过吗”，改选或说“取消采用”。核对后可说“确认把这套前景参数写进当前推理草稿，先不执行”。可问“前景参数生效了吗”。正式执行还要另行查看推理方案并确认推理。',
+];
+
+export const spectralPreviewGuide = [
+  '实验训练草稿 · 只取工作台训练区域或 CSV 冻结训练快照，保留原链和取谱规则。SG、SNV、L2 逐谱处理。中心化、标准化、MSC、PCA 只在同一训练子集上分别拟合。PCA 分量受列数、训练条数减一和中心化秩限制。',
+  '可以说“训练草稿只用训练集对比第一步 SG 窗口 9 和 11，后面照旧”，再说“第二个改为 13，看第一步曲线”“标准化用了哪些数据”。最多三个方案、2048 条，抽样变化不能预测精度。',
+  '项目 CSV 开发表 · 仅限已授权、历史可核验且没有封存关联或既有拟合的 V3 表。整表读取会记为开发用途。除 SG、SNV、L2 外可用吸光度（未缩放反射率）、连续统去除、裁剪和重采样（线性或样条，不外推）。已处理表需明确再次试算。',
+  '可以说“咖啡开发表先裁到 700–850 纳米，再比较二阶多项式 SG 9 和 11”。SG 须等距，按当前 nm 间距求导，阶数 0–2 且不高于多项式阶，窗口取大于多项式阶的奇数。SNV 的 ddof 可为 0 或 1，零方差停止。',
+  '仅试算，不改表或草稿，不训练。含留出行的混合表请指定实验草稿训练侧。原生 CSV 建模冻结计划须整表核验，不能当作训练快照。历史 NPZ 不走表格试算。',
+  '选定方案后可以说“就用第二个，先看草稿差异”“后面的标准化还在吗”。核对后说“确认写入训练草稿，先别训练”。只改预处理，原划分和模型保留，正式运行会重新拟合。P 候选的其他修改不会一并采用。',
+  '独立表只写同一张表的预处理配置。可以说“采用 B，新建配置，输出名叫咖啡平滑”，核对后说“确认新建 CSV 配置草稿并带入”。有其他活动配置时先处理原配置。再次处理需另作声明，不生成新表。',
+];
+
+export const imagePreviewGuide = [
+  '用一张有权限、标注已保存的开发图做配对试算。已标区域按类别抽样，无标签图需明确指定有效区域，不确定像素不参与。最多 2048 条、3 个方案。',
+  'SG 平滑可调奇数窗口（试算最多 513）、多项式阶数（0–32 且小于窗口）和边界模式。默认 interp 要求窗口不超过波段数。导数另选一阶或二阶，按波段序号求导，训练侧另用 delta_nm。',
+  'SNV 按每条谱的均值和标准差校正。标准化可按面积或向量长度逐谱处理，也可用同一批样本分别拟合标准分数或最小最大值。零分母默认置零，可改为缺失值或报错。',
+  '可以说“对这张图已标区域，用二阶多项式比较 SG 窗口 9 和 11”，再说“第二个换成 13”“看 700 到 850 nm 的曲线”。仅试算，不写配方，不代表训练精度。',
+  '可以说“把 B 带到配方草稿”，核对差异后说“确认更新配方草稿”。没有草稿时说“确认新建配方草稿并带入”。原草稿与基线不一致时先按草稿重算，正式保存和执行另行确认。',
+  '也可以说“换 A”“取消这次采用，保留对比结果”或“刚才写入的预处理现在生效了吗”。试算过期、来源变化或换会话后需重新核实。',
+];
+
 export const operatorGroups = [
   { title: '波段与取谱', actions: [
     operator('波段聚合', '添加波段聚合，按宽度 20 nm 取均值'),
@@ -150,7 +178,7 @@ function annotationGuide(facts:AnnotationBrief):Guide {
     return guide('awaiting_annotation',1,note);
   }
   if (facts.task && ['queued','running','canceling'].includes(facts.task.status))
-    return guide('awaiting_annotation',1,'请在自动标注任务卡查看实时进度。',action('查看任务进度'));
+    return guide('awaiting_annotation',1,'可直接问自动标注进度，或要求停止当前自动标注。',action('查看任务进度'));
   const scope = facts.expired || !facts.selected && facts.browsed!=null
     ? '请重新指定范围，或明确选择整个导入批次。'
     : facts.selected ? `已选 ${facts.selected} 张，预览时会核实可处理范围。`
@@ -269,7 +297,7 @@ function snapshotGuide(snapshot: WorkflowState, records: readonly GuideRecord[],
     case 'study_running':
       return guide('ready_for_training', 3, stage === 'study_running' ? '正在寻优，请在任务卡查看进度。' : '正在训练，请在任务卡查看进度。');
     case 'inference_running':
-      return guide('inference_draft', 4, inference?.cancel_requested ? '已请求取消推理，请等待任务卡确认停止。' : '正在推理，请在任务卡查看进度。');
+      return guide('inference_draft', 4, inference?.cancel_requested ? '已请求停止推理，可追问“停下来了吗？”' : '正在推理，可直接查询进度或要求停止这次推理。');
     case 'study_preview':
       return guide('study_preview', 3, '请审阅当前寻优方案。' + (study?.candidate_count ? '共 ' + study.candidate_count + ' 个候选。' : ''),
         action('调整折数与潜变量', '调整寻优，折数 3，潜变量 2–8'), train?.task_type==='regression'?regressionStudy:multistudy, backToTraining, action('取消寻优'));
@@ -398,3 +426,13 @@ export function guideFill(current: string, prompt: string, last: GuideFill | nul
 export function guideUndo(current: string, last: GuideFill | null): string | undefined {
   return current === last?.prompt ? last.previous : undefined;
 }
+export const taskQueryGuide = [
+  '在原项目和会话中问“刚才断线了，跑到哪了？”或“列出历史任务”。按上次列出的顺序说“第二个任务”“早一点那个”或“任务下一页”。切换会话、重启或编号过期后请重新查询。',
+  '训练可查修订和阶段，寻优可查候选与折次，推理可查文件检查、预测和报告进度。可以问“第 8 版训练完成了吗？”或“刚才那次推理成功了吗？”',
+  'SAM、算子批处理和光谱预处理可按已有成员回执追问“哪些失败了？”“原批次呢？”“查询下一页”。未检出单列。其他业务操作需有本会话的受理记录。',
+  '“停止成功了吗？”只核对请求和最终回执。“刚才采用的方案执行了吗？”会分开说明草稿和执行记录。查询不会停止、重发或修复任务，缺少依据时无法确认剩余时间或结果。',
+  '要停止后台任务可说“训练继续，只停止寻优”“停第二个任务”。停止回复只中断当前请求。任务编号按上次展示页定位，单说序号只选中或查看。',
+  '实验训练、寻优、正式推理、SAM 和超像素准备按原执行检查点停止。分类训练仅在可取消阶段接受请求。已发出信号仍可能正常完成，可追问“停下来了吗？”',
+  '独立预测需原预测服务和本会话控制权，当前桌面应用未接入该服务。算子批处理、光谱预处理和其他无停止协议的操作无法强制停止。停止不保证能续跑。',
+  '可说“帮我核对原来的执行记录，别重新运行”。可对账时会先说明目标，明确确认后才更新原操作或成员状态。执行者仍活跃或证据不足时不结算，不重算。'
+];

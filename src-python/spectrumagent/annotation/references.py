@@ -418,6 +418,22 @@ def permissions(db, project):
                 'annotation_reference_identity USING(identity) WHERE project_id=?', (project,))}
 
 
+def test_binding(db, rows, grouping):
+    """Validate all proposed region assignments together, including multi-object bridges."""
+    from spectrumagent.experiments import source_use
+    images = [source_use.image(r['cube_id'], r.get('binary'), r) for r in rows]
+    graph = source_use.Graph(db, images)
+    relevant = set()
+    for row, image in zip(rows, images):
+        group = graph.group(image, grouping)
+        if row['purpose'] == 'test' and group & graph.developed:
+            fail(source_use.TUNED)
+        if row['purpose'] == 'test' and group & graph.conflicts:
+            fail('实物编号或来源冲突，请先核对历史映射，再登记独立测试。')
+        relevant.update(group)
+    return graph.binding(relevant)
+
+
 def replace_usage(db, project, old, successor):
     db.execute('INSERT INTO annotation_reference_audit VALUES (?,?,?,?,?)',
                (project, old['key'], json.dumps(old, ensure_ascii=False), successor, now()))
@@ -432,9 +448,9 @@ def _file_stamp(dataset):
     return stamp(dataset.header_path), stamp(dataset.data_path)
 
 
-def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, browse=False):
-    operation, source, parts = proof
-    snap = snapshots.capture(service.sessions, cube)
+def confirmed_snapshot(sessions, db, cube, proof):
+    operation, _, parts = proof
+    snap = snapshots.capture(sessions, cube)
     doc = snap.document
     row = db.execute("""SELECT c.annotation_version_id,c.document_sha256,d.document_json,i.result
         FROM annotation_confirmation_state c JOIN annotation_draft d USING(cube_id)
@@ -444,6 +460,13 @@ def capture(service, db, cube, proof, labels, usage, extract=False, *, instances
             or (json.loads(row[3] or '{}').get('saved') or {}).get('id') != row[0]
             or digest(snap.parts) != parts or doc['cube_id'] != cube):
         fail('正式快照、保存回执与确认草稿不一致')
+    return snap
+
+
+def capture(service, db, cube, proof, labels, usage, extract=False, *, instances=False, browse=False):
+    operation, source, parts = proof
+    snap = confirmed_snapshot(service.sessions, db, cube, proof)
+    doc = snap.document
     ds, _ = service.registry.readable(cube, db=db)
     # Only the read-only listing can reuse display rows. Configure, freeze,
     # extraction and save never consume this cache.
@@ -1010,6 +1033,8 @@ def request(service, cube, req, *, guard=None, check=lambda: None):
                             change.purpose,change.allowed,r['revision']+1))
                 db.execute('INSERT INTO annotation_reference_identity VALUES (?,?,?,?)',
                            (change.key,r['fingerprint'],r['region_id'],r['image']))
+            updated = permissions(db, project)
+            test_binding(db, [updated[c.key] for c in req.changes if c.purpose == 'test'], req.grouping)
             rows, skipped, _ = catalog(service,db,project,allowed_cubes=allowed_cubes,check=check)
             check()
         usage = permissions(db, project)

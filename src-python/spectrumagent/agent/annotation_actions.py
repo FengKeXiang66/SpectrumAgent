@@ -68,7 +68,7 @@ LABELS = {
     'verify_task': '重新核验本次自动标注结果',
 }
 ADJUST = {
-    'single': dict(single=True), 'multiple': dict(single=False), 'interior': dict(method='interior'),
+    'single': dict(single=True), 'multiple': dict(single=False), 'interior': dict(method='interior', use_reference=False),
     'samples': dict(method='samples', use_reference=True), 'expected': dict(source='expected'),
     'defaults': dict(operation='defaults'),
 }

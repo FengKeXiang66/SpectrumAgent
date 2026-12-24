@@ -4,7 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from threading import RLock, Thread, Event, current_thread
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from spectrumagent.data import DataError
@@ -71,7 +71,8 @@ class AnnotationTasks:
                     'items': [{'cube_id': c, 'display_name': names.get(c, '缺失样品'),
                                'status': 'pending', 'action': 'none', 'superpixel_count': None,
                                'error_code': None, 'detail': None} for c in ids],
-                    'retry_of': retry_of, 'started': monotonic(), 'error': None}
+                    'retry_of': retry_of, 'started': monotonic(), 'error': None,
+                    'accepted_at': time(), 'source_request': request_id}
             self.receipts[task_id] = task
             self.requests[key] = fingerprint, task_id
             self.queue.append(task_id)
@@ -225,7 +226,8 @@ class AnnotationTasks:
             with self.lock:
                 self._item(task, index, **result)
         with self.lock:
-            self._finish(task, 'canceled' if task['cancel_requested'] else 'completed')
+            # The last safe boundary was passed and every member has a result.
+            self._finish(task, 'completed')
 
     def context(self, sid):
         """Small, owned, scalar summaries for model context; no item geometry."""
@@ -257,10 +259,12 @@ class AnnotationTasks:
                 result['next_after'] = after+limit if after+limit < len(task['items']) else None
             return result
 
-    def cancel(self, sid, task_id):
+    def cancel(self, sid, task_id, *, guard=None):
         with self.lock:
             task = self._owned(sid, task_id)
-            if task['task_status'] not in TERMINAL:
+            if guard:
+                guard(task)
+            if task['task_status'] not in TERMINAL and not task['cancel_requested']:
                 self._change(task, cancel_requested=True)
                 if task['task_status'] == 'queued':
                     self._finish(task, 'canceled')

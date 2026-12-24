@@ -10,6 +10,21 @@ import re
 from backend.database import connect_database
 from .llm import _egress_blocked, _json
 from .local_admin import private_history
+from .tool_policy import TRIAL_READS, PLANNING
+
+
+ANNOTATION_LOCAL = PLANNING | {'annotation.review', 'references.catalog'}
+
+
+def model_arguments(call):
+    args = call['arguments']
+    if call['name'] in ('preprocess.preview', 'experiments.inference_foreground_preview'):
+        return {k:v for k,v in args.items() if k in ('mode','source','plan','show','prefix','view_step')}
+    if call['name'] not in ANNOTATION_LOCAL:
+        return args
+    return {k: v for k, v in args.items() if k in {
+        'action', 'mode', 'operation', 'scope', 'source', 'method', 'use_reference', 'single',
+        'minimum', 'radius', 'density', 'sam_trial_letter', 'page', 'status', 'grouping', 'purpose', 'edge_mode'}}
 
 
 HISTORY_CHAR_BUDGET = 48000
@@ -17,6 +32,7 @@ HISTORY_CHAR_BUDGET = 48000
 
 def reference_message(text):
     # Only the deterministic resolver needs the exact sample handles.
+    text = re.sub(r'(?<![a-z0-9])B[a-f0-9]{10}(?![a-z0-9])', '指定参考轮次', text, flags=re.I)
     return re.sub(r'(?<![a-z0-9])R[a-f0-9]{10}(?:[、,，\s]+R[a-f0-9]{10})*(?![a-z0-9])',
                   '所选参考区域', text, flags=re.I)
 
@@ -27,6 +43,21 @@ _SAMPLE_STATUS = {'need_annotation': '待保存标注', 'need_preprocess': '已�
 
 def _workbench_summary(tool, result):
     """Project both live and legacy receipts without rewriting the local approval evidence."""
+    if tool in ANNOTATION_LOCAL:
+        return {k: v for k, v in result.items() if k in {
+            'stage', 'kind', 'total', 'affected', 'target_count', 'purification', 'skipped', 'ready',
+            'failed', 'empty', 'error', 'issue_field', 'issue_code', 'outcome', 'recovered'}}
+    if tool in ('band_trial_apply', 'band_trial_select'):
+        return {k: v for k, v in result.items() if k in ('letter', 'revision', 'added', 'before', 'stage', 'evidence')}
+    if tool in ('annotations.band_validation', 'band_validation_start'):
+        return {k: v for k, v in result.items() if k in {
+            'stage', 'schemes', 'scope', 'total', 'included', 'issue_field', 'issue_code', 'comparison',
+            'grouping', 'protocol', 'objective', 'group_count'}}
+    if tool == 'annotations.band_eligibility':
+        return {k: v for k, v in result.items() if k in {
+            'scheme', 'scope', 'total', 'page', 'pages', 'eligible', 'missing', 'excluded', 'issue_code', 'issue_field'}}
+    if tool in TRIAL_READS:
+        return {k: v for k, v in result.items() if k not in {'foreground_group', 'preprocess_group', 'sam_group', 'band_group', 'local_answer', 'channels'}}
     if tool == 'annotations.observe' or result.get('query_binding') or 'local_answer' in result:
         from .execution import public_summary
         result = public_summary(result)
@@ -59,6 +90,8 @@ def _workbench_summary(tool, result):
 
 
 def model_tool_content(tool, raw):
+    if tool in TRIAL_READS:
+        return _json(_workbench_summary(tool, json.loads(raw)))
     if 'partial_confirmation_token' in raw or 'query_binding' in raw or 'local_answer' in raw:
         from .execution import public_summary
         raw = _json(public_summary(json.loads(raw)))
@@ -67,7 +100,7 @@ def model_tool_content(tool, raw):
     if tool == 'experiments.study_prepare':
         return _json({key:value for key,value in json.loads(raw).items()
                       if key in ('training_revision','task_type','study_overview','study_fold_note','error')})
-    if tool not in {'workspace.current', 'datasets.list', 'preprocess.recipes', 'experiments.workspace_split_preview',
+    if tool not in ANNOTATION_LOCAL and tool not in {'workspace.current', 'datasets.list', 'preprocess.recipes', 'experiments.workspace_split_preview',
                     'experiments.session_summary'}:
         return raw
     return _json(_workbench_summary(tool, json.loads(raw)))
@@ -81,9 +114,9 @@ def _scalar_summary(value):
             'page','page_count','page_size','has_more','empty','expires_at'}}
     return {key: item for key, item in value.items()
             if (item is None or type(item) in (str, int, float, bool))
-            and key not in {'review_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename',
+            and key not in {'apply_ref', 'apply_refs', 'preprocess_group', 'sam_group', 'band_group', 'review_ref', 'receipt_ref', 'control_ref', 'preview_token', 'draft_images', 'draft_summary', 'path', 'filename',
                             'partial_confirmation_token', 'review_token', 'draft_review_token', 'operation_ref',
-                            'draft_token', 'expected_sha256', 'geometry', 'spectra', 'study_preview_id',
+                            'draft_token', 'expected_sha256', 'geometry', 'spectra', 'study_preview_id','probe_id','foreground_group',
                             'retained_study_preview_id', 'inference_card_json', 'restart_token'}
             and not _egress_blocked({key: item})}
 
@@ -112,6 +145,8 @@ def _message(kind, payload):
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
     groups, group, key, size, found, truncated = [], [], None, 0, False, False
     included_rounds = set()
+    local_adoptions = set()
+    local_queries = set()
     with connect_database(database) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session_event'").fetchone():
             return None
@@ -135,6 +170,22 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                 size += len(_json(note))
             key = identity
             payload = json.loads(raw)
+            if request and (kind == 'done' and payload.get('topic') in ('task_query','task_control')
+                            or kind=='step' and payload.get('tool')=='task.control'):
+                local_queries.add(request)
+            if request in local_queries:
+                continue
+            if kind=='step' and request and payload.get('tool')=='foreground.adoption':
+                local_adoptions.add(request)
+            if kind=='user' and request in local_adoptions:
+                # The journal keeps exact consent for audit. It cannot prime a later model call.
+                continue
+            if kind == 'step' and payload.get('tool') in ANNOTATION_LOCAL | TRIAL_READS | {
+                    'tasks.observe', 'annotations.observe',
+                    'band_trial_apply', 'band_trial_select', 'band_validation_start','foreground.adoption',
+                    'experiments.foreground_probe'} and request:
+                # Events arrive in descending order. Keep the paired receipt, omit the local card text.
+                group[:] = [msg for msg in group if msg['role'] != 'assistant' or msg.get('tool_calls')]
             projected = None
             if kind == 'step' and machine is not None and not payload.get('operation_receipt'):
                 row = db.execute('SELECT r.id FROM agent_step s JOIN agent_round r ON r.id=s.round_id '

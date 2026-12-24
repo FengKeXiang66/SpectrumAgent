@@ -42,7 +42,8 @@ class OperatorActions:
         with connect_database(self.database) as db:
             ledger.migrate(db)
 
-    def _scope(self,db,owner, *, writing=True):
+    @staticmethod
+    def _scope(db,owner, *, writing=True):
         project=projects.current(db)
         projects.require_project(db,project)
         if not db.execute('SELECT 1 FROM agent_session WHERE id=? AND project_id=?',(owner,project)).fetchone():
@@ -51,7 +52,8 @@ class OperatorActions:
             image.reject('会话已归档，不能受理动作','ACTION_SCOPE_MISMATCH')
         return project
 
-    def _input_scope(self,db,owner,inputs):
+    @staticmethod
+    def _input_scope(db,owner,inputs):
         scope=db.execute('SELECT scope_kind FROM agent_session_scope WHERE session_id=?',(owner,)).fetchone()
         if scope is None:
             image.reject('会话范围未初始化','ACTION_SCOPE_MISMATCH')
@@ -310,12 +312,18 @@ class OperatorActions:
                 ledger.event(db,identifier,'member_bound',member_id=str(ordinal),variant_id=variant['variant_id'],
                     resource_id=item['cube_id'],recipe_version_id=version,confirmation_id=confirmation)
 
+    @classmethod
+    def read_in(cls, db, owner, identifier):
+        """Ownership and committed row only. No executor, reconciliation or publication."""
+        project = cls._scope(db, owner, writing=False)
+        record = ledger.row(db, identifier)
+        if not record or record['project_id'] != project or record['session_id'] != owner:
+            image.reject('回执不属于当前项目会话','ACTION_SCOPE_MISMATCH')
+        return record
+
     def query(self,owner,identifier):
         with connect_database(self.database) as db:
-            project=self._scope(db,owner,writing=False)
-            record=ledger.row(db,identifier)
-            if record is None or record['project_id']!=project or record['session_id']!=owner:
-                image.reject('回执不属于当前项目会话','ACTION_SCOPE_MISMATCH')
+            self.read_in(db, owner, identifier)
         self.reconcile(identifier)
         return evidence.publish(self.paths,identifier)
 
@@ -348,14 +356,18 @@ class OperatorActions:
 
     def dispatch(self,identifier):
         self.fault('before_dispatch')
+        with connect_database(self.database) as db:
+            if not self._unclaimed(db, ledger.row(db,identifier)):
+                return
         # Publication is a barrier before the atomic claim, not an afterthought.
         evidence.publish(self.paths,identifier)
         with connect_database(self.database,timeout=30) as db:
             db.execute('BEGIN IMMEDIATE')
             record=ledger.row(db,identifier)
             self._scope(db,record['session_id'])
-            if record['status']!='accepted':
+            if not self._unclaimed(db,record):
                 return
+            self._input_scope(db,record['session_id'],json.loads(record['binding_json'])['inputs'])
             if not submissions.claim_in_transaction(db,record['operation_id'],self.executor):
                 return
             db.execute("UPDATE operator_action SET status='running',executor=?,updated_at=? WHERE action_id=?",
@@ -365,7 +377,7 @@ class OperatorActions:
         try:
             with self._locks():
                 self._execute_members(identifier)
-            self.reconcile(identifier)
+            self.reconcile(identifier,_worker=True)
         except BaseException:
             # A call may have committed business success. Never classify the
             # action as unexecuted or fabricate failure/repeat after this point.
@@ -429,12 +441,71 @@ class OperatorActions:
                     ledger.event(db,identifier,'member_'+status,member_id=member['member_id'],error=error.code)
             self.fault('after_member_record')
 
-    def _reconcile_member(self,identifier,member,record):
+    @staticmethod
+    def _linked(db, record):
+        from hashlib import sha256
+        binding = json.loads(record['binding_json'])
+        intent = json.loads(record['intent_json'])
+        action = parse(ACTION,intent['action'])
+        if (intent['binding']!=binding or action.intent_sha256()!=record['intent_sha256']
+                or binding['session_id']!=record['session_id'] or binding['project_id']!=record['project_id']
+                or record['kind']!=action.kind or record['card_id']!=action.card_id):
+            return False
+        expected = [(v['variant_id'], i['cube_id']) for v in binding['variants'] for i in binding['inputs']]
+        members = ledger.members(db,record['action_id'])
+        if (not expected or [(m['variant_id'],m['resource_id']) for m in members]!=expected
+                or any(m['ordinal']!=n or m['member_id']!=str(n) for n,m in enumerate(members,1))):
+            return False
+        bound = [json.loads(r[0]) for r in db.execute("""SELECT detail_json FROM operator_action_event
+            WHERE action_id=? AND stage='member_bound' ORDER BY seq""",(record['action_id'],))]
+        fields = ('member_id','variant_id','resource_id','recipe_version_id','confirmation_id')
+        if bound != [{k:m[k] for k in fields} for m in members]:
+            return False
+        events = [json.loads(r[0]) for r in db.execute("""SELECT detail_json FROM operator_action_event
+            WHERE action_id=? AND stage='accepted'""",(record['action_id'],))]
+        if events != [dict(operation_id=record['operation_id'])]:
+            return False
+        row = db.execute("""SELECT status,executor_id,payload_sha256 FROM business_operation WHERE operation_id=?
+            AND owner_session_id=? AND submission_ref=? AND action_ref='0' AND kind=?
+            AND authorization_source='ui_operator_action'""",
+            (record['operation_id'],record['session_id'],record['action_id'],
+             'operator.'+action.kind.removeprefix('operator_'))).fetchone()
+        return row == ('registered' if record['status']=='accepted' else record['status'], record['executor'],
+                       sha256(submissions.encode(intent['action']).encode()).hexdigest())
+
+    @classmethod
+    def _unclaimed(cls,db,record):
+        if not record or record['status']!='accepted' or record['executor'] or not cls._linked(db,record):
+            return False
+        ref = record['action_id']
+        events = [e[0] for e in db.execute('SELECT stage FROM operator_action_event WHERE action_id=?',(ref,))]
+        members = ledger.members(db,ref)
+        return (events.count('accepted')==1 and events.count('member_bound')==len(members)
+                and set(events)=={'accepted','member_bound'}
+                and all(m['status']=='pending' and not any(m[k] for k in
+                    ('operation_id','run_id','result_json','error_json')) for m in members)
+                and not db.execute("""SELECT 1 FROM business_operation WHERE submission_ref=?
+                    AND (operation_id<>? OR run_id IS NOT NULL OR receipt_json IS NOT NULL)""",
+                    (ref,record['operation_id'])).fetchone())
+
+    def _reconcile_member(self,identifier,member,record,*,guard=None,verify_only=False):
         with connect_database(self.database) as db:
             op=db.execute('SELECT operation_id,run_id,status FROM business_operation WHERE submission_ref=? AND action_ref=? AND owner_session_id=? AND kind=?',
                           (identifier,'0.member:'+member['member_id'],record['session_id'],'preprocess.run')).fetchone()
-        if op is None:
+            if verify_only and op is None and member['status']=='failed' and not member['operation_id'] and not member['run_id']:
+                return bool(member['error_json'] and db.execute("""SELECT 1 FROM operator_action_event
+                    WHERE action_id=? AND stage='member_failed' AND json_extract(detail_json,'$.member_id')=?
+                    AND json_extract(detail_json,'$.error')=?""",
+                    (identifier,member['member_id'],json.loads(member['error_json']).get('error'))).fetchone())
+        if (op is None or not op[1] or member['operation_id'] not in (None,op[0])
+                or member['run_id'] not in (None,op[1])):
             return
+        with connect_database(self.database) as db:
+            child = db.execute("""SELECT r.cube_id,r.recipe_version_id,r.status,o.authorization_source
+                FROM preprocess_run r JOIN business_operation o ON r.id=o.run_id
+                WHERE o.operation_id=? AND r.id=?""",(op[0],op[1])).fetchone()
+            if child!=(member['resource_id'],member['recipe_version_id'],op[2],'ui_operator_action'):
+                return
         status='needs_reconciliation'
         result=error=None
         if op[2]=='succeeded':
@@ -461,8 +532,17 @@ class OperatorActions:
             run=self.runner.get(op[1])
             result=dict(run_id=run['id'],operation_id=op[0],artifacts=run['artifacts'])
             error=run['error'] or dict(error='ACTION_EXECUTION_FAILED')
+        if verify_only:
+            return (member['status']==status and member['operation_id']==op[0] and member['run_id']==op[1]
+                    and (status=='failed' or json.loads(member['result_json'])==result))
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            if guard:
+                guard(db,ledger.row(db,identifier))
+            if not db.execute("""SELECT 1 FROM business_operation WHERE operation_id=? AND run_id=?
+                    AND status=? AND owner_session_id=? AND submission_ref=? AND action_ref=?""",
+                    (*op[:2],op[2],record['session_id'],identifier,'0.member:'+member['member_id'])).fetchone():
+                return
             current=db.execute('SELECT status,operation_id,run_id,result_json,error_json FROM operator_action_member WHERE action_id=? AND member_id=?',(identifier,member['member_id'])).fetchone()
             if current[0] in ('succeeded','failed'):
                 return
@@ -473,20 +553,42 @@ class OperatorActions:
                        (*payload,identifier,member['member_id']))
             ledger.event(db,identifier,'member_'+status,member_id=member['member_id'],operation_id=op[0],run_id=op[1])
 
-    def reconcile(self,identifier, *, interrupted=False):
+    def reconcile(self,identifier, *, interrupted=False, guard=None, _worker=False):
+        from spectrumagent.execution_owner import may_be_active
         with connect_database(self.database) as db:
             record=ledger.row(db,identifier)
-            if record is None or record['kind']=='operator_add_to_plan':
+            if (record is None or record['kind']=='operator_add_to_plan'
+                    or record['status'] not in ('running','needs_reconciliation') or not self._linked(db,record)):
                 return
-            self._scope(db,record['session_id'],writing=False)
+            if (not record['executor'] or (_worker and record['executor']!=self.executor)
+                    or (not _worker and may_be_active(record['executor']))):
+                return
+            dispatched = [json.loads(r[0]) for r in db.execute("""SELECT detail_json FROM operator_action_event
+                WHERE action_id=? AND stage='dispatched'""",(identifier,))]
+            if dispatched != [dict(executor=record['executor'],task_id=record['operation_id'])]:
+                return
+            if guard:
+                guard(db,record)
+            if self._scope(db,record['session_id'],writing=bool(guard))!=record['project_id']:
+                return
+            self._input_scope(db,record['session_id'],json.loads(record['binding_json'])['inputs'])
             members=ledger.members(db,identifier)
+        if not _worker:
+            for member in members:
+                if (member['status'] in ('succeeded','failed') and
+                        not self._reconcile_member(identifier,member,record,verify_only=True)):
+                    return
         for member in members:
             if member['status'] in ('calling','needs_reconciliation'):
-                self._reconcile_member(identifier,member,record)
+                self._reconcile_member(identifier,member,record,guard=guard)
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             record=ledger.row(db,identifier)
             members=ledger.members(db,identifier)
+            if guard:
+                guard(db,record)
+            if not members or not self._linked(db,record):
+                return
             statuses={m['status'] for m in members}
             if record['status'] in ('succeeded','failed'):
                 return
@@ -496,7 +598,7 @@ class OperatorActions:
                 result=ledger.receipt(db,ledger.row(db,identifier))
                 submissions.finish(db,record['operation_id'],status,result)
                 ledger.event(db,identifier,'completed',status=status)
-            elif interrupted or 'needs_reconciliation' in statuses or record['status']=='needs_reconciliation':
+            elif record['status']!='needs_reconciliation' and (interrupted or 'needs_reconciliation' in statuses):
                 db.execute("UPDATE operator_action SET status='needs_reconciliation',updated_at=? WHERE action_id=?",(submissions.now(),identifier))
                 db.execute("UPDATE business_operation SET status='needs_reconciliation' WHERE operation_id=? AND status NOT IN ('succeeded','failed')",(record['operation_id'],))
                 if record['status']!='needs_reconciliation':
@@ -509,10 +611,16 @@ class OperatorActions:
         queued=[]
         for record in records:
             with projects.bind(record['project_id']):
-                if record['status']=='accepted':
-                    queued.append(record['action_id'])
-                else:
-                    self.reconcile(record['action_id'],interrupted=not process_alive(record['executor']))
+                from spectrumagent.execution_owner import may_be_active
+                try:
+                    if record['status']=='accepted':
+                        with connect_database(self.database) as db:
+                            if self._unclaimed(db,record):
+                                queued.append(record['action_id'])
+                    elif record['executor'] and not may_be_active(record['executor']):
+                        self.reconcile(record['action_id'],interrupted=True)
+                except (DataError,ValueError,KeyError,TypeError,OSError,StopIteration):
+                    continue
         return queued
 
 
@@ -527,13 +635,15 @@ def process_alive(executor):
             kernel.OpenProcess.restype=ctypes.c_void_p
             handle=kernel.OpenProcess(0x1000,False,pid)
             if not handle:
-                return ctypes.get_last_error()==5  # Access denied is uncertainty.
+                return ctypes.get_last_error()!=87  # Only ERROR_INVALID_PARAMETER proves a missing PID.
             try:
                 code=ctypes.c_ulong()
                 return not kernel.GetExitCodeProcess(ctypes.c_void_p(handle),ctypes.byref(code)) or code.value==259
             finally:
                 kernel.CloseHandle(ctypes.c_void_p(handle))
         os.kill(pid,0)
+        return True
+    except PermissionError:
         return True
     except (ValueError,OSError):
         return False

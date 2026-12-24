@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from backend.database import connect_database
 from spectrumagent import projects
+from spectrumagent.execution_owner import EXECUTOR, may_be_active
 from spectrumagent.agent.workflow_rules import review_issue
 from spectrumagent.data import DataError
 from .admission import Submission, TaskClaim
@@ -73,8 +74,15 @@ class ExperimentTasks:
     def recover(self):
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
-            for saved, in db.execute("SELECT snapshot FROM experiment_task WHERE status IN ('queued','running')").fetchall():
+            for ref, owner, revision, saved, project in db.execute("""SELECT t.task_id,t.session_id,t.revision,
+                    t.snapshot,s.project_id FROM experiment_task t JOIN agent_session s ON t.session_id=s.id
+                    WHERE t.status IN ('queued','running')""").fetchall():
                 row = json.loads(saved)
+                if (ref in self.rows or may_be_active(row.get('_executor'))
+                        or (row.get('task_id'),row.get('session_id'),row.get('revision')) != (ref,owner,revision)
+                        or row.get('_project',project)!=project or row.get('status') not in ('queued','running')
+                        or not projects._maintenance.get() and project!=projects.current(db)):
+                    continue
                 row.update(status='interrupted', finished_at=time(), failed_phase=row['phase'],
                            error='EXPERIMENT_INTERRUPTED', subprogress=None)
                 self._save(db, row)
@@ -105,14 +113,30 @@ class ExperimentTasks:
             row = db.execute('SELECT task_id FROM experiment_task WHERE session_id=? ORDER BY rowid DESC LIMIT 1', (owner,)).fetchone()
         return row[0] if row else None
 
-    def cancel(self, owner, task_id):
+    def cancel(self, owner, task_id, *, guard=None):
         with self.lock:
             self.view(owner, task_id)
             row = self.rows.get(task_id)
-            if row and row['status'] not in TERMINAL:
+            if row and row['status'] not in TERMINAL and not row['cancel_requested']:
+                with connect_database(self.dialogue.database) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    projects.require(db, 'session', owner)
+                    if guard:
+                        guard(db, row)
+                    saved = db.execute("""SELECT snapshot,status FROM experiment_task
+                        WHERE session_id=? AND task_id=? AND revision=?""",
+                        (owner,task_id,row['revision'])).fetchone()
+                    state = json.loads(saved[0]) if saved else {}
+                    if (not saved or saved[1] not in ('queued','running')
+                            or state.get('_executor')!=EXECUTOR or state.get('_project')!=projects.current(db)
+                            or any(state.get(k)!=row[k] for k in ('task_id','session_id','started_at','revision','status'))):
+                        raise DataError('EXPERIMENT_TASK_NOT_FOUND','原训练状态已变化，请重新核对。')
+                    if not state.get('cancel_requested'):
+                        self._save(db, dict(row,cancel_requested=True))
+                    else:
+                        return self.view(owner,task_id)
                 row['cancel_requested'] = True
                 row['cancel'].set()
-                self._persist(row)
         return self.view(owner, task_id)
 
     def submit(self, owner, content, turn, *, confirmation=UNBOUND):
@@ -190,10 +214,16 @@ class ExperimentTasks:
                        status='queued', phase=None, completed_phases=[], started_at=time(), finished_at=None,
                        cancel_requested=False, cancel=Event(), experiment_id=None, error=None, failed_phase=None,
                        train_accuracy=None, test_accuracy=None, subprogress=None,
-                       _review_turn=target[2], _project=submission.project)
+                       _review_turn=target[2], _project=submission.project, _executor=EXECUTOR,
+                       _request_id=(submission.request.control.request_id
+                                    if submission.request and submission.request.control else None))
             claim = TaskClaim(submission, task_id, record['revision'], row['started_at'])
             with connect_database(self.dialogue.database) as db:
                 db.execute('BEGIN IMMEDIATE')
+                if record['document'].get('workspace_selection') and recheck(db, deepcopy(record['document'])) != report:
+                    raise DataError('EXPERIMENT_INPUT_CHANGED', '用途或映射已变化，请重新审阅。')
+                from .csv_usage import check_experiment
+                check_experiment(db, self.dialogue, record)
                 if review(db, submission) != (record, target, None):
                     raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验方案已变更，请重新审阅后确认。')
                 if db.execute("SELECT 1 FROM experiment_task WHERE status IN ('queued','running')").fetchone():

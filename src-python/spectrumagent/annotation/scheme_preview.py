@@ -12,7 +12,9 @@ from PIL import Image
 from backend.database import connect_database
 from spectrumagent import projects
 from spectrumagent.data import DataError
-from . import contours, purification, review, schemes
+from spectrumagent.experiments import source_use
+from spectrumagent.exports.common import digest as file_digest
+from . import contours, purification, sam_replay, schemes
 from .automatic import MAX_AUTO_PIXELS
 from .band_recommendation import sample_rows
 from .band_selection import reading_limits
@@ -23,15 +25,40 @@ def _fail(detail):
     raise DataError('SCHEME_PREVIEW', detail)
 
 
-def _protect_holdout(db, project, cube, ds):
-    # Reuse the project's existing test reservations. No class data is needed.
-    from . import references
-    usage = references.permissions(db, project)
-    if not any(row['purpose'] == 'test' for row in usage.values()):
-        return
-    record = dict(cube_id=cube, binary=references.file_digest(ds.data_path), object_id='')
-    if references.reserved(usage, record, 'object'):
-        _fail('代表图与已登记的测试图片或实物重叠，请换用校准图片')
+def _access(registry, project, cube, ds, source, info, purpose, parameters, *, replay=None, library=None, stamp=None):
+    row = dict(source_use.image(cube, file_digest(ds.data_path)), source=source,
+               profile=schemes.digest(info.model_dump(mode='json')))
+
+    from spectrumagent.agent.authorization import source_baseline
+    original = source_baseline(registry, cube)
+    if stamp and tuple(map(tuple, original)) != tuple(map(tuple, stamp)):
+        _fail('比较期间图片发生变化，请重新选择。')
+    rows = [row]
+    if library:
+        from . import references
+        with connect_database(registry.database) as db:
+            usage = references.permissions(db, project)
+            seen = set()
+            for item in library['examples']:
+                live = usage.get(item['key'])
+                if not live or not live['binary'] or live['cube_id'] != item['cube_id']:
+                    _fail('参考来源无法核对，请重新冻结参考谱')
+                if live['cube_id'] not in seen:
+                    rows.append(source_use.image(live['cube_id'], live['binary']))
+                    seen.add(live['cube_id'])
+
+    def verify(db):
+        projects.require(db, 'cube', cube)
+        if replay:
+            sam_replay.verify(db, project, cube, *replay)
+        if library:
+            references.check_permissions(db, library, [cube])
+            references.check_band_versions(db, library)
+        if (source_baseline(registry, cube) != original or
+                schemes.revisions(db, cube) != [info.measurement_revision, info.selection_revision]):
+            _fail('预览期间图片或有效波段已变化，请重试')
+
+    return source_use.Exposure(registry.database, project, purpose, parameters, rows, verify)
 
 
 def _samples(db, cube, ds, source, runs):
@@ -69,7 +96,7 @@ def _samples(db, cube, ds, source, runs):
     return np.flatnonzero(target), np.flatnonzero(background)
 
 
-def _read_samples(db, cube, ds, source, runs, indices):
+def _read_samples(db, cube, ds, source, runs, indices, access):
     target, background = _samples(db, cube, ds, source, runs)
     if min(len(target), len(background)) < 4:
         _fail('每张代表图需要至少 4 个目标和 4 个背景像素，请补充笔画或换图')
@@ -79,6 +106,7 @@ def _read_samples(db, cube, ds, source, runs, indices):
     pixels = np.concatenate([target, background])
     y, x = np.unravel_index(pixels, ds.shape[:2])
     data = np.empty((len(pixels), len(indices)), dtype=float)
+    access.start()
     for row in np.unique(y):
         positions = y == row
         data[positions] = ds.read_subimage([int(row)], x[positions].tolist(), indices)[0]
@@ -160,47 +188,55 @@ def _render(ds, band, mask):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-def _compare(db, cube, ds, source, request, plan, indices, sessions):
+def _compare(db, cube, ds, source, request, plan, indices, sessions, cache, info, accesses):
     t = perf_counter()
     shape = ds.shape[:2]
     indexed = schemes.uses_index(plan)
+    library = None
+    params = schemes.purification(plan)
     if indexed:
+        from types import SimpleNamespace
         masks = schemes.generate(plan, ds, indices, lambda: None)
-        options = dict(subject=schemes.subject(masks, request.single_object))
+        config = SimpleNamespace(points_per_side=0, edge_trim_radius=request.edge_trim_radius,
+                                 min_pixels=request.min_pixels)
+        candidates, stats = contours.filter_masks(masks, np.ones(shape, bool), config, lambda: None,
+                                                  subject=schemes.subject(masks, request.single_object))
         band = indices[0]
     else:
-        previous = review.latest(db, cube)
-        if (not previous or previous.get('baseline') != source or previous.get('inner_dark')
-                or schemes.uses_index(previous.get('scheme')) or previous['status'] != 'ready'):
-            _fail('本图没有同源 SAM 缓存，试运行不会启动模型或重建任务')
-        masks = contours.load_bound(db, cube, previous, shape)['items']
-        bands = previous['request']['view']['bands']
-        band = bands[0]
-        rgb = ds.read_subimage(range(shape[0]), range(shape[1]), bands)
-        edge = np.concatenate((rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]))
-        options = dict(single_object=request.single_object, background_view=(rgb, np.median(edge, axis=0))
-                       if request.single_object or request.class_source == 'folder_spectral' else None)
-    from types import SimpleNamespace
-    config = SimpleNamespace(points_per_side=0, edge_trim_radius=request.edge_trim_radius,
-                             min_pixels=request.min_pixels)
-    candidates, stats = contours.filter_masks(masks, np.ones(shape, bool), config, lambda: None,
-                                               target=schemes.target_mask(plan, shape), **options)
+        project, sam = str(request.project_id), sessions.sam_engine
+        if 'snapshot' not in cache:
+            cache['snapshot'] = sam_replay.inspect(db, project, cube, ds, source, info, sam,
+                                                  lambda: None, manual=True)
+        snapshot = cache['snapshot']
+        if params and params['source'] == 'samples':
+            from . import references
+            if not request.reference_id:
+                _fail('请先冻结本轮人工前景参考谱')
+            library, spectral = references.verify(sessions, db, cube, request.reference_id, with_reader=True)
+            if library.get('refinement') != purification.VERSION:
+                _fail('请重新选择光谱提纯的人工参考谱')
+        options = dict(single=request.single_object, radius=request.edge_trim_radius, minimum=request.min_pixels,
+                       background=request.single_object or request.class_source == 'folder_spectral')
+        evidence = {k: snapshot[k] for k in ('binding', 'weight', 'stamp')}
+        access = _access(sessions.registry, project, cube, ds, source, info, 'sam_preview',
+                         ['manual', plan, options, evidence, request.reference_id],
+                         replay=(sam, evidence), library=library, stamp=cache['stamp'])
+        accesses.append(access)
+        access.start()
+        if 'view' not in cache:
+            cache['view'] = sam_replay.read_view(snapshot, ds, lambda: None)
+        candidates, stats = sam_replay.replay(snapshot, cache['view'], options, lambda: None,
+                                               target=schemes.target_mask(plan, shape))
+        band = snapshot['config']['bands'][0]
     if not candidates and stats.get('outside_brush'):
         _fail('没有候选覆盖目标笔画，请在目标内部重新取样')
     overlay = np.zeros(shape, bool)
     extra = {}
-    library = None
-    params = schemes.purification(plan)
     if params:
         before = np.zeros(shape, bool)
         examples, reader, reflectance = (), ds, False
-        if params['source'] == 'samples':
-            from . import references
-            if not request.reference_id:
-                _fail('请先冻结本轮人工前景参考谱')
-            library, reader = references.verify(sessions, db, cube, request.reference_id, with_reader=True)
-            if library.get('refinement') != purification.VERSION:
-                _fail('请重新选择光谱提纯的人工参考谱')
+        if library:
+            reader = spectral
             examples = purification.foreground(library, indices)
             reflectance = references.is_reflectance(library, reader)
         for c in candidates:
@@ -214,7 +250,7 @@ def _compare(db, cube, ds, source, request, plan, indices, sessions):
         overlay |= decode_rle(c['rows'], shape)
     return dict(**extra, count=len(candidates), pixels=int(overlay.sum()), fraction=float(overlay.mean()),
                 cached=not indexed, elapsed_ms=round((perf_counter()-t)*1000, 1),
-                threshold=masks[0]['evidence']['threshold'] if masks and indexed else None,
+                threshold=masks[0]['evidence']['threshold'] if indexed and masks else None,
                 png_base64=_render(ds, band, overlay)), library
 
 
@@ -239,6 +275,7 @@ def preview(sessions, identifier, request):
         checks = [dict(index=i, compatible=True, failed=0, issues=[]) for i in range(len(plans))]
         results, images, contexts = [], [], []
         used_library = None
+        accesses = []
         condition_sets = [set() for _ in plans]
         def issue(i, cube, error):
             reason = error.payload.detail
@@ -267,30 +304,41 @@ def preview(sessions, identifier, request):
                     issue(i, cube, exc)
                 continue
             if action != 'check':
-                _protect_holdout(db, str(request.project_id), cube, ds)
+                source_use.Graph(db).protect(source_use.image(cube, file_digest(ds.data_path)))
                 images.append(dict(cube_id=cube, source_hash=source,
                                    profile_hash=schemes.digest(info.model_dump(mode='json'))))
                 contexts.append((cube, ds, info, source, stamp))
+            cache = {'stamp': stamp} if action == 'compare' else {}
             for i, plan in enumerate(plans):
                 try:
                     params = schemes.purification(plan)
                     schemes.check_brush(params, cube, ds.shape)
                     schemes.check_brush_context(db, sessions, request.project_id, cube, params)
-                    indices = schemes.check(plan, info, ds, sam_available=available,
+                    indices = schemes.check(plan, info, ds, sam_available=available or action == 'compare',
                                             references_available=request.references_available)
                     if schemes.uses_index(plan):
                         condition_sets[i].add(schemes.conditions(info, plan['steps'][0]['params']['unit']))
                     if action == 'compare':
-                        budget = size * (96 + (128 if schemes.uses_index(plan) else 0)) + 32*1024**2
+                        budget = (size*224 + 32*1024**2 if schemes.uses_index(plan)
+                                  else size*96 + 80*1024**2)
                         if params:
                             budget += purification.memory_budget(size)
                         with (sessions.resources.temporary(budget) if sessions.resources else nullcontext()):
-                            result, library = _compare(db, cube, ds, source, request, plan, indices, sessions)
+                            if schemes.uses_index(plan):
+                                access = _access(registry, str(request.project_id), cube, ds, source, info,
+                                                 'index_compare', [plan, ids])
+                                accesses.append(access)
+                                access.start()
+                            result, library = _compare(db, cube, ds, source, request, plan, indices, sessions,
+                                                       cache, info, accesses)
                         if library is not None:
                             used_library = library
                         results.append(dict(index=i, cube_id=cube, **result))
                 except DataError as exc:
+                    if exc.payload.detail in (source_use.RESERVED, source_use.UNRECORDED, source_use.CHANGED):
+                        raise
                     issue(i, cube, exc)
+            cache.clear()
         if action == 'check':
             for entry, values in zip(checks, condition_sets):
                 if entry['compatible'] and len(values) == 1:
@@ -312,8 +360,12 @@ def preview(sessions, identifier, request):
             if brushes and set(brushes) != set(ids):
                 _fail('笔画与代表图不一致')
             with (sessions.resources.temporary(48*1024**2) if sessions.resources else nullcontext()):
-                samples = [_read_samples(db, cube, ds, src, brushes.get(cube), common)
-                           for cube, ds, _, src, _ in contexts]
+                samples = []
+                for cube, ds, profile, src, _ in contexts:
+                    access = _access(registry, str(request.project_id), cube, ds, src, profile,
+                                     'index_probe', [ids, brushes, common])
+                    accesses.append(access)
+                    samples.append(_read_samples(db, cube, ds, src, brushes.get(cube), common, access))
                 candidates = _probe(samples, common)
             basis = '目标和背景笔画' if brushes else '手绘区域与附近未标注像素（假定为背景）'
             calibration.update(basis=basis+'，按中位数差与 MAD 评估')
@@ -335,4 +387,6 @@ def preview(sessions, identifier, request):
             # All sample-based comparisons in this request share one frozen round.
             from . import references
             references.check_band_versions(db, used_library)
+        for access in accesses:
+            access.finish()
         return dict(result, calibration=calibration)

@@ -81,7 +81,8 @@ class ExtractionService(CsvIntake):
         for method in METHODS:
             self.drafts.registry.register(Provider(PROVIDER+method,1,fields(method)))
             self.drafts.registry.register(Provider(PROVIDER+method,2,fields(method,include_method=True)))
-            self.protocol.registry.register(Adapter(identity(method),'extraction.service.execute','1',self.verify_inputs,self.execute,self.verify_result,self.reconcile))
+            self.protocol.registry.register(Adapter(identity(method),'extraction.service.execute','1',self.verify_inputs,
+                self.execute,self.verify_result,self.reconcile,read_result=self.store.result))
 
     def _binding(self,caller,identifier):
         with connect_database(self.database) as db:

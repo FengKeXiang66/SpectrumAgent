@@ -87,6 +87,7 @@ export default function App() {
   const [workspaceName, setWorkspaceName] = useState('');
   const [previewCandidates, setPreviewCandidates] = useState<Record<string, string>>({});
   const [screen, setScreen] = useState<Screen>('s02');
+  const [assistantCanvas,setAssistantCanvas]=useState<string>();
   const [focusDatasetSearch, setFocusDatasetSearch] = useState(false);
   const clearDatasetSearchFocus = useCallback(() => setFocusDatasetSearch(false), []);
   const [assistantTab, setAssistantTab] = useState<'guide' | 'tables'>('guide');
@@ -95,6 +96,7 @@ export default function App() {
   const workbenchOpening=useRef(false);
   const workbenchTicket=useRef(0);
   const [selected, setSelected] = useState<DatasetRecord | null>(null);
+  const canvasAttached=screen==='s05' || (screen==='s01' && !!assistantCanvas && assistantCanvas===selected?.id);
   const [resultSelection, setResultSelection] = useState<ResultRef | null>(null);
   const [rebuildReturn,setRebuildReturn]=useState<{session:string;project:string;cube:string;run:string}|null>(null);
   const [navigationError, setNavigationError] = useState('');
@@ -110,7 +112,9 @@ export default function App() {
   }, [catalogController]);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const session = useSession({ enabled: status.phase === 'Ready', generation: status.generation_id, bootId: status.boot_id,
-    workspace, records, catalogPhase: catalog.phase, displayName: workspaceName, onWorkspaceChange: changeWorkspace,
+    workspace: selected?.id === workspace.cube_id && canvasAttached
+      ? workspace : { ...workspace, band_canvas: undefined },
+    records, catalogPhase: catalog.phase, displayName: workspaceName, onWorkspaceChange: changeWorkspace,
     onSessionReset: () => {
       setAnnotationTargets(null);
       openingTicket.current++; setOpening(false); setSelected(null); setPreviewCandidates({});
@@ -158,6 +162,8 @@ export default function App() {
       for (const cubeId of cubeIds) next[cubeId] = (next[cubeId] ?? 0) + 1;
       return next;
     }) });
+  // Keep a submitted stroke snapshot fixed until its response arrives.
+  const bandLocked = session.bandApplying || (!!workspace.band_canvas?.strokes?.runs.length && session.state.busy);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const projectName=session.projects.find(project=>project.id===session.projectId)?.name??'当前项目';
@@ -210,7 +216,9 @@ export default function App() {
   statusRef.current = status;
   const openDataset = useCallback(async (id: string, nextScreen: Screen) => {
     if (statusRef.current.phase !== 'Ready') return;
+    if (sessionRef.current.bandApplying) return;
     if(annotationNavigationBlocked.current){setNavigationError('请等待标注提交完成，并确认或清除未提交的区域后再切换。');return;}
+    setAssistantCanvas(undefined);
     const startingSession = sessionRef.current.active?.id;
     const selectionEpoch = sessionRef.current.selectionEpoch;
     if (sessionRef.current.state.busy || sessionRef.current.loading) return;
@@ -363,7 +371,15 @@ export default function App() {
   };
   const openScreen = (next: Screen, record?: DatasetReference, run?: string, tab: 'guide' | 'tables' = 'guide') => {
     if (!navigationCurrent()) return;
+    if (session.bandApplying) { setNavigationError('请等待波段操作回执。'); return; }
+    if (next==='s01' && screen==='s05' && selected && workspace.band_canvas && !workspace.band_canvas.unfinished) {
+      setAssistantCanvas(selected.id); setAssistantTab(tab); setNavigationError(''); setScreen(next); return;
+    }
+    if (screen==='s01' && canvasAttached && next==='s05' && !record) {
+      setScreen('s05');setAssistantCanvas(undefined);setNavigationError('');return;
+    }
     if(annotationNavigationBlocked.current){setNavigationError('请等待标注提交完成，并确认或清除未提交的区域后再切换。');return;}
+    setAssistantCanvas(undefined);
     if (screen === 's05' && next === 's05' && !record && selected && returnToOverview.current) {
       returnToOverview.current();
       return;
@@ -389,8 +405,8 @@ export default function App() {
     if (session.state.busy && (next === 's04' || next === 's05')) return;
     setScreen(next);
   };
-  const renderScreen = () => {
-    switch (screen) {
+  const renderScreen = (destination=screen) => {
+    switch (destination) {
       case 's01': return <S01 session={session} initialTab={assistantTab} onResults={run=>openScreen('s08',undefined,run)} />;
       case 's03': return <>
         {!session.projectId ? <section className="model-panel" aria-label="项目数据">
@@ -439,6 +455,8 @@ export default function App() {
             void openDataset(id,'s05');
           }}/>
         {selected && <AnnotationWorkbench key={selected.id} record={selected}
+        assistantHidden={screen==='s01'} bandApplying={bandLocked}
+        bandRevision={session.bandRevision?.cube===selected.id?session.bandRevision.revision:undefined}
         impactSession={navigationSession} impactEpoch={session.selectionEpoch}
         overviewAction={returnToOverview} reviewQueue={reviewQueue}
         onReviewChange={id=>setOverviewVersions(old=>({...old,[id]:(old[id]??0)+1}))}
@@ -505,7 +523,7 @@ export default function App() {
     }
   };
   return <div className="app" data-phase={status.phase}>
-    <AppShell screen={screen} onNavigate={next => openScreen(next)} topActions={<>
+    <AppShell screen={screen} bodyKey={canvasAttached?'s05':screen} onNavigate={next => openScreen(next)} topActions={<>
       <span aria-label="产品版本">版本 {__SPECTRUM_PRODUCT_VERSION__}</span>
       <TrainingTaskDock ready={status.phase === 'Ready'} bootId={status.boot_id} projectId={session.projectId}
         generation={status.generation_id} onResult={result => {
@@ -516,7 +534,12 @@ export default function App() {
     </>} assistant={screen === 's01' ? null : <Composer session={session} screen={screen} inputRef={composerInput} onExpand={() => openScreen('s01')} />}>
       {(navigationError || shellError) && <pre role="alert">{navigationError || shellError}</pre>}
       {opening && <p role="status">正在核验源文件并读取数据详情…</p>}
-      <Suspense fallback={<p role="status">正在加载{SCREEN_TITLE[screen]}…</p>}>{renderScreen()}</Suspense>
+      <Suspense fallback={<p role="status">正在加载{SCREEN_TITLE[screen]}…</p>}>
+        {canvasAttached && <div style={{display:screen==='s05'?'contents':'none'}} inert={screen!=='s05'||bandLocked}>
+          {renderScreen('s05')}
+        </div>}
+        {screen!=='s05' && renderScreen()}
+      </Suspense>
     </AppShell>
   </div>;
 }

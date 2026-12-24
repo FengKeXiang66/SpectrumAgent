@@ -11,6 +11,9 @@ from spectrumagent.data import DataError
 from .spectral_quality import reading_limits
 
 
+MAX_PIXELS = 16_777_216
+
+
 class Parameters(BaseModel):
     model_config = ConfigDict(extra='forbid')
     band: Annotated[StrictInt, Field(ge=0)]
@@ -22,12 +25,16 @@ class Parameters(BaseModel):
     picks: list[tuple[StrictInt, StrictInt]] = Field(max_length=512)
 
 
-def read_plane(ds, band):
+def read_plane(ds, band, *, check=None, before_read=None):
     ignore, limit = reading_limits(ds)
     height, width = ds.shape[:2]
     plane = np.empty((height, width), dtype=np.float64)
     step = max(1, 262144 // width)
     for y in range(0, height, step):
+        if check:
+            check()
+        if not y and before_read:
+            before_read()
         rows = range(y, min(y + step, height))
         with np.errstate(over='ignore', invalid='ignore'):
             block = ds.read_subimage(rows, range(width), [band])[:, :, 0]
@@ -57,7 +64,7 @@ def otsu(values, low, high):
     return float(values[bins <= cut].max())
 
 
-def segment(plane, params):
+def components_at_threshold(plane, params):
     valid = np.isfinite(plane)
     values = plane[valid]
     if not values.size:
@@ -73,7 +80,12 @@ def segment(plane, params):
     if params.fill:
         mask = ndimage.binary_fill_holes(mask) & valid
     labels, count = ndimage.label(mask, structure=np.ones((3, 3), bool))
-    keep = np.bincount(labels.ravel(), minlength=count+1) >= params.min_area
+    return valid, low, high, threshold, labels, np.bincount(labels.ravel(), minlength=count+1)
+
+
+def segment(plane, params):
+    valid, low, high, threshold, labels, sizes = components_at_threshold(plane, params)
+    keep = sizes >= params.min_area
     keep[0] = False
     components = int(keep.sum())
     candidates = keep[labels]
@@ -95,8 +107,21 @@ def segment(plane, params):
             keep[list(chosen)] = True
     selected = keep[labels]
     return candidates, selected, dict(low=low, high=high, threshold=threshold,
-        valid=int(values.size), components=components, kept=int(keep.sum()),
+        valid=int(valid.sum()), components=components, kept=int(keep.sum()),
         pixels=int(selected.sum()), missed=bool(missed))
+
+
+def provenance(project, cube, revision, label, ds, info, source, params, stats):
+    return dict(method='band_threshold', choice='band_manual', reviewed_label_id=label,
+        project_id=project, cube_id=cube, source_hash=source, revision=revision,
+        **params.model_dump(mode='json', exclude={'threshold'}), connectivity=8, protect_existing=True,
+        threshold=stats['threshold'], threshold_method='otsu_256' if params.threshold is None else 'manual',
+        threshold_unit=info['mode'], scale_factor=info['scale'], reading=info['reading'],
+        wavelength=ds.wavelengths[params.band] if ds.wavelengths else None, wavelength_unit=info['unit'],
+        measurement_revision=ds.metadata['measurement']['revision'],
+        setting={k: info[k] for k in ('indices', 'revision', 'axis_hash', 'configuration')},
+        selected_pixels=stats['pixels'], overlap=stats['overlap'], applied_pixels=stats['available'])
+
 
 
 def overlay(candidates, selected, available):

@@ -62,7 +62,12 @@ export function readableText(text: string, choices: DatasetChoice[], records: Da
 
 export function changedCubes(events: AgentEvent[], workspace: WorkspaceContext = {}): string[] {
   const cubes = events.flatMap(event => {
-    if (event.event === 'step' && event.data.tool === 'annotations.status_batch') return [];
+    if (event.event === 'step' && event.data.tool === 'band_trial_apply') {
+      const {stage, cube_id, added, before, revision} = event.data.result_summary;
+      return event.data.status === 'ok' && stage === 'applied' && typeof cube_id === 'string' && uuid.test(cube_id)
+        && typeof added === 'number' && added > 0 && typeof before === 'number' && revision === before + 1 ? [cube_id] : [];
+    }
+    if (event.event === 'step' && ['annotations.status_batch','annotations.sam_preview','preprocess.preview','foreground.adoption','experiments.inference_foreground_preview','annotations.band_options','annotations.band_preview','annotations.band_eligibility','annotations.band_validation'].includes(event.data.tool)) return [];
     if (event.event !== 'step' || event.data.status !== 'ok' || !/^(annotations\.|preprocess\.|workspace\.)/.test(event.data.tool)) return [];
     if (event.data.tool === 'workspace.preprocess') {
       return Object.entries(event.data.result_summary).flatMap(([key,value]) => /^item_\d+_cube_id$/.test(key) && typeof value === 'string' && uuid.test(value) ? [value] : []);

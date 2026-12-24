@@ -36,6 +36,8 @@ def is_retired(name: str) -> bool:
 class Effect(str, Enum):
     READ = "read"
     GUIDE = "guide"
+    PREVIEW = "preview"
+    BROWSE = "browse"
     WRITE = "write"
     CONTROL = "control"
 
@@ -44,7 +46,7 @@ class Effect(str, Enum):
         return self in (Effect.WRITE, Effect.CONTROL)
 
 
-Rule = Literal["read", "guide", "write", "task", "draft", "edit_recipe", "save_recipe"]
+Rule = Literal["planning", "browse", "read", "guide", "write", "task", "draft", "edit_recipe", "save_recipe"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,15 @@ class ToolPolicy:
 
     def effect(self, arguments, current: DraftFact | None = None) -> Effect:
         """Use validated arguments only. Missing draft facts never imply reuse."""
+        if self.count_as == 'planning':
+            if self.name == 'annotation.guide' or arguments.get('operation') == 'clarify':
+                return Effect.GUIDE
+            if self.name == 'automatic.plan' and arguments.get('operation') == 'capabilities':
+                return Effect.READ
+            if (self.name == 'labels.plan' and not arguments.get('names')
+                    or self.name == 'mapping.plan' and arguments.get('operation') == 'view'):
+                return Effect.BROWSE
+            return Effect.PREVIEW
         if self.count_as == "task":
             return Effect.READ if arguments["action"] in ("get", "events") else Effect.CONTROL
         if self.count_as == "draft":
@@ -143,6 +154,8 @@ V2_POLICIES = index_policies((
                groups=("inputs", "sampling")),
     ToolPolicy(ENABLE_KIT, "public", "read", core="focused", arguments="patch"),
     ToolPolicy("workspace.current", "global", "read", core="focused"),
+    ToolPolicy("tasks.observe", "nested", "read", ("preprocess_recipe", "results", "regression"),
+               core="standard", arguments="patch"),
 
     # Shared display
     ToolPolicy("ui.show", "public", "read", ("annotation", "preprocess_recipe", "regression"), addition=True),
@@ -156,6 +169,13 @@ V2_POLICIES = index_policies((
     ToolPolicy("sources.scan", "public", "read", ("admin",), addition=True),
 
     # annotation
+    ToolPolicy("annotation.guide", "nested", "planning", ("annotation",), arguments="patch"),
+    ToolPolicy("automatic.plan", "nested", "planning", ("annotation",), arguments="patch"),
+    ToolPolicy("automatic.task", "nested", "planning", ("annotation",), arguments="patch"),
+    ToolPolicy("mapping.plan", "global", "planning", ("annotation",), arguments="patch"),
+    ToolPolicy("labels.plan", "nested", "planning", ("annotation",), arguments="patch"),
+    ToolPolicy("references.plan", "nested", "planning", ("annotation",), arguments="patch"),
+    ToolPolicy("references.round", "nested", "planning", ("annotation",), arguments="patch"),
     ToolPolicy("annotations.apply_candidate", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.configure", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.context", "cube", "read", ("annotation",)),
@@ -170,13 +190,19 @@ V2_POLICIES = index_policies((
     ToolPolicy("annotations.propose", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.reject_candidate", "cube", "write", ("annotation",)),
     ToolPolicy("annotations.review", "cube", "write", ("annotation",)),
+    ToolPolicy("annotations.band_validation", "nested", "read", ("annotation",), arguments="patch"),
+    ToolPolicy("annotations.band_eligibility", "nested", "read", ("annotation",), arguments="patch"),
+    ToolPolicy("annotations.band_options", "nested", "read", ("annotation",), arguments="patch"),
+    ToolPolicy("annotations.band_preview", "nested", "read", ("annotation",), arguments="patch"),
+    ToolPolicy("annotations.sam_preview", "nested", "read", ("annotation",), arguments="patch"),
     ToolPolicy("annotations.observe", "nested", "read", ("annotation",), arguments="patch"),
-    ToolPolicy("annotations.status_batch", "nested", "read", ("annotation",)),
+    ToolPolicy("annotations.status_batch", "nested", "browse", ("annotation",)),
     ToolPolicy("annotations.task", "public", "task", ("annotation",)),
     ToolPolicy("annotations.undo", "cube", "write", ("annotation",)),
     ToolPolicy("workspace.save_annotation", "cube", "guide", ("annotation",)),
 
     # preprocess_recipe
+    ToolPolicy("preprocess.preview", "nested", "read", ("preprocess_recipe",), arguments="patch"),
     ToolPolicy("preprocess.draft_get", "public", "draft", ("preprocess_recipe",)),
     ToolPolicy("preprocess.draft_save", "public", "save_recipe", ("preprocess_recipe",)),
     ToolPolicy("preprocess.draft_update", "public", "write", ("preprocess_recipe",)),
@@ -280,6 +306,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("experiments.sample_evaluation_update", "global", "write", ("results",), arguments="experiment"),
 
     # inference
+    ToolPolicy("experiments.inference_foreground_preview", "global", "read", ("inference",), arguments="patch"),
     ToolPolicy("experiments.inference_cancel", "global", "write", ("inference",), arguments="experiment"),
     ToolPolicy("experiments.inference_get", "global", "read", ("inference",), arguments="experiment"),
     ToolPolicy("experiments.inference_inspect", "global", "read", ("inference",), arguments="experiment"),
@@ -289,6 +316,9 @@ V2_POLICIES = index_policies((
     ToolPolicy("workspace.preflight", "global", "write", hidden=True),
 ))
 
+BAND_READS = frozenset({'annotations.band_validation', 'annotations.band_eligibility', 'annotations.band_options', 'annotations.band_preview'})
+TRIAL_READS = BAND_READS | {'experiments.inference_foreground_preview', 'annotations.sam_preview', 'preprocess.preview'}
+PLANNING = frozenset(name for name, p in V2_POLICIES.items() if p.count_as == 'planning')
 SCOPES = MappingProxyType({name: p.scope for name, p in V2_POLICIES.items()})
 CORE_TOOLS = frozenset(name for name, p in V2_POLICIES.items() if p.core)
 FOCUSED_CORE = frozenset(name for name, p in V2_POLICIES.items() if p.core == "focused")

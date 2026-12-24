@@ -192,6 +192,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
     if csv:
         def counts(values):
             return {labels.get(name, '观测'): count for name, count in values.items()}
+        # Holdout membership and provenance stay local, including compressed masks.
+        csv = {k:v for k,v in csv.items() if k not in ('test_mask_hex','test_partition_sha256','test_table_id')}
         summary['csv_selection'] = {**csv, 'class_counts': counts(csv['class_counts']),
             'groups': [dict(number=g['number'], counts=counts(g['counts'])) for g in csv['groups']]}
         if compact:
@@ -229,8 +231,9 @@ def recent_form(store, owner):
     return None
 
 class ExperimentContext:
-    def __init__(self, machine, tools, content, workflow, *, observation=False):
+    def __init__(self, machine, tools, content, workflow, *, observation=False, annotation_followup=False):
         self.observation = observation
+        self.annotation_followup = annotation_followup
         self.dialogue = machine.tools.experiment_dialogue
         self.inference = self.dialogue.inference
         self.owner = machine.session_id
@@ -314,11 +317,22 @@ class ExperimentContext:
         if (self.pending_split or {}).get('plan_ref'):
             self.reasons.add('candidate')
         pending = None if self.observation else self.pending_split
-        self.parameter_read_only |= workspace and parameter_question(self.raw, self.pending_split)
-        # A reference's purpose is not an image split. Preserve explicit split and parameter gates.
+        # Ellipsis belongs to the training candidate only in the absence of
+        # an explicit annotation target. Keep the independent split/SG gates.
+        raw = self.raw
+        if not self.observation:
+            from .reference_dialogue import region_codes, registration_requested
+            if region_codes(raw) and registration_requested(raw):
+                raw = raw.replace('独立测试', '')
+                pending = None
+            elif (re.search(r'自动标注|标注方案|最小面积|搜索密度|内缩|参考|预期类别|标签|映射|重试', raw)
+                  or self.annotation_followup and re.fullmatch(r'(?:那|还是|就|请|调到|改成|改为|用|换成|设为|\s)*[-+]?\d+\s*[呢吧？?。！! ]*', raw)):
+                pending = None
+        elif '区域' in raw:
+            raw = raw.replace('独立测试', '')
+        self.parameter_read_only |= workspace and parameter_question(raw, pending)
         self.image_read_only |= self.parameter_read_only or image_read_only(
-            self.raw.replace('独立测试', '') if self.observation and '区域' in self.raw else self.raw,
-            workspace=workspace, pending=pending)
+            raw, workspace=workspace, pending=pending)
         if self.image_read_only:
             self.kits.add('experiment')
             self.groups.add('workspace')

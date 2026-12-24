@@ -254,10 +254,21 @@ def archives(spec, target, classes, check=None):
     return Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit)
 
 
-def _mapped_rows(dataset, weights, first, radius):
+def _mapped_rows(dataset, weights, first, radius, selected_regions=None):
     last = min(first + 32, dataset.shape[0])
     low, high = max(0, first-radius), min(dataset.shape[0], last+radius)
-    raw = dataset.read_region(low, high, 0, dataset.shape[1])
+    if selected_regions is None:
+        raw = dataset.read_region(low, high, 0, dataset.shape[1])
+    else:
+        # Never decode a held-out span for quality filtering or neighborhood extraction.
+        raw = np.zeros((high-low, dataset.shape[1], dataset.shape[2]), dtype=np.float64)
+        for r in range(low, high):
+            edges = np.flatnonzero(np.diff(np.r_[False, selected_regions[r] > 0, False]))
+            for start, stop in edges.reshape(-1, 2):
+                block = dataset.read_region(r, r+1, int(start), int(stop))
+                if np.iscomplexobj(block):
+                    raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
+                raw[r-low, start:stop] = block[0]
     if np.iscomplexobj(raw):
         raise DataError("EXPERIMENT_INPUT_INVALID", "不支持复数光谱")
     raw = raw.astype(np.float64)
@@ -279,7 +290,7 @@ def _origin(header, member, row, col, region):
                 region=int(region), **({'batch':member.batch} if member.batch else {}))
 
 
-def _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress):
+def _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select=None):
     # Keep the original global candidate order and RNG calls, including explicit
     # center CSV order. Only the selected row blocks need a second read.
     y = np.concatenate(labels)
@@ -287,10 +298,13 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
     picks, counts = [], {}
     for label in sorted(classes):
         indices = np.flatnonzero(y == label)
-        count = min(len(indices), spec.max_per_class)
+        count = min(len(indices), spec.max_per_class or len(indices))
         picks.append(rng.choice(indices, count, replace=False) if count < len(indices) else indices)
         counts[str(label)] = {'eligible':len(indices), 'selected':count}
     selected = np.sort(np.concatenate(picks))
+    if select is not None:
+        owners = np.repeat(np.arange(len(candidates)), [len(item[3]) for item in candidates])
+        selected = selected[select(y[selected], [item[0] for item in candidates], owners[selected])]
     X = np.empty((len(selected), len(target)), np.float32)
     origins = [None] * len(selected)
     offset = 0
@@ -306,6 +320,9 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
         dataset = open_envi(header, data_path, raw=True)
         source = np.asarray(dataset.wavelengths) * (1000 if spec.wavelength_unit == "um" else 1)
         weights = mapping_weights(source, target, spec.mapping_window_nm, spec.nearest_tolerance_nm)
+        allowed = None
+        if select is not None and member.region_split:
+            allowed, _ = roi_maps(Path(member.roi_path), dataset.shape[:2], classes, region_split=member.region_split)
         block = None
         for index in np.argsort(positions[local]):
             pos = local[index]
@@ -314,7 +331,7 @@ def _sample_centers(spec, target, classes, candidates, labels, manifest, exclude
             if block != first:
                 if progress:
                     progress()
-                low, _, _, mapped = _mapped_rows(dataset, weights, first, radius)
+                low, _, _, mapped = _mapped_rows(dataset, weights, first, radius, allowed)
                 block = first
             X[start+index] = _center_spectrum(mapped, row-low, col, radius)
             origins[start+index] = _origin(header, member, row, col, regions[pos])
@@ -374,7 +391,7 @@ def _region_rows(dataset, weights, regions, truth, spec, report):
     report(len(ids), len(ids))
 
 
-def image_samples(spec, target, classes, progress=None):
+def image_samples(spec, target, classes, progress=None, *, select=None):
     from scipy.ndimage import find_objects, minimum_filter, maximum_filter
 
     arrays, labels, origins, manifest, excluded = [], [], [], {}, 0
@@ -442,12 +459,13 @@ def image_samples(spec, target, classes, progress=None):
             stride = spec.sampling_stride
             center_mask[::stride, ::stride] = regions[::stride, ::stride] > 0
         member_rows = {}
-        eligible = np.zeros_like(center_mask) if spec.max_per_class is not None else None
+        eligible = np.zeros_like(center_mask) if spec.max_per_class is not None or select is not None else None
         for first in range(0, dataset.shape[0], 32):
             if progress:
                 progress()
             last = min(first + 32, dataset.shape[0])
-            low, high, raw, mapped = _mapped_rows(dataset, weights, first, radius)
+            low, high, raw, mapped = _mapped_rows(dataset, weights, first, radius,
+                regions if select is not None and member.region_split else None)
             used = raw[:, :, weights.sum(axis=1) > 0]
             valid = quality_mask(mapped, used, spec.quality)
             region_block = regions[low:high]
@@ -481,16 +499,16 @@ def image_samples(spec, target, classes, progress=None):
     if not labels:
         raise DataError("EXPERIMENT_INPUT_INVALID", "没有通过ROI邻域与质量检查的中心")
     if candidates:
-        output = _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress)
+        output = _sample_centers(spec, target, classes, candidates, labels, manifest, excluded, progress, select)
     else:
         output = Samples(np.concatenate(arrays), np.concatenate(labels), origins, manifest, spec.evaluation_unit, excluded)
     output.member_data = tuple(member_data)
     return output
 
 
-def load_input(spec, target, classes, progress=None):
+def load_input(spec, target, classes, progress=None, *, select=None):
     try:
-        data = archives(spec, target, classes, progress) if spec.kind == "npz" else image_samples(spec, target, classes, progress)
+        data = archives(spec, target, classes, progress) if spec.kind == "npz" else image_samples(spec, target, classes, progress, select=select)
     except ValueError as error:
         detail = str(error) if str(error).startswith(('本字段', '检测到三维', 'MAT ', '目录内同时', '无法读取光谱')) else '无法按声明读取输入'
         raise DataError('EXPERIMENT_INPUT_INVALID', detail) from error

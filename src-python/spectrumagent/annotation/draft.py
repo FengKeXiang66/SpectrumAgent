@@ -186,15 +186,15 @@ class DraftStore:
         rasterize(result, dataset.shape)  # Bounds are checked before any SQL write.
         return result
 
-    def _change(self, cube_id, revision, change, *, allocation=0, before_write=None):
+    def _change(self, cube_id, revision, change, *, allocation=0, before_write=None, after_edit=None):
         resources = getattr(self.registry, 'segmentation_resources', None)
-        if resources is None:return self._change_checked(cube_id, revision, change, before_write=before_write)
+        if resources is None:return self._change_checked(cube_id, revision, change, before_write=before_write, after_edit=after_edit)
         with resources.lease(cube_id, required=False, restore=False):
             resources.ensure(allocation, cube=str(cube_id))
-            return self._change_checked(cube_id, revision, change, allocation=allocation, before_write=before_write)
+            return self._change_checked(cube_id, revision, change, allocation=allocation, before_write=before_write, after_edit=after_edit)
 
     def _change_checked(self, cube_id, revision, change, *, allocation=0, on_write=None, before_write=None,
-                        whole=False, discard=False):
+                        whole=False, discard=False, after_edit=None):
         cube_id = str(cube_id)
         self.registry.get(cube_id)
         if type(revision) is not int or revision < 0:
@@ -236,14 +236,16 @@ class DraftStore:
             else:
                 from .review import record_edit
                 record_edit(db, cube_id, revision, row[1] if row else None, document,
-                            self.registry.get(cube_id)[0].shape[:2])
+                            self.registry.get(cube_id)[0].shape[:2], protected_add=bool(after_edit))
+                if after_edit:
+                    after_edit(db, document, revision + 1)
         return {"revision": revision + 1, "document": document, "updated_at": timestamp, **result}
 
     def replace(self, cube_id, document, revision):
         return self._change(cube_id, revision, lambda old, next_revision: (deepcopy(document), {}),
                             allocation=len(json.dumps(document).encode('utf-8'))*32)
 
-    def add(self, cube_id, revision, *, geometry, op="add", class_code=None, confidence=None, source="manual", provenance=None, before_write=None):
+    def add(self, cube_id, revision, *, geometry, op="add", class_code=None, confidence=None, source="manual", provenance=None, before_write=None, after_edit=None):
         if op not in {"add", "uncertain", "erase"}:
             raise invalid()
         if not isinstance(geometry, dict):
@@ -271,7 +273,7 @@ class DraftStore:
                 raise invalid("uncertain/erase 禁传 class_code/confidence")
             document["regions"].append(region)
             return document, {"region_id": region["region_id"]}
-        return self._change(cube_id, revision, change, before_write=before_write,
+        return self._change(cube_id, revision, change, before_write=before_write, after_edit=after_edit,
                             allocation=len(json.dumps(geometry).encode('utf-8'))*32+8192)
 
     def patch(self, cube_id, region_id, revision, patch):

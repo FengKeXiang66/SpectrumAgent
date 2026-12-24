@@ -190,8 +190,14 @@ def recover_interrupted(database):
     """A new engine may inspect old application-run records, never resume compute."""
     with connect_database(database) as db:
         db.execute('BEGIN IMMEDIATE')
-        db.execute("UPDATE business_operation SET status='needs_reconciliation',updated_at=? WHERE status IN ('registered','running') AND kind NOT LIKE 'operator.%' AND kind NOT LIKE 'stage.%'",
-                   (now(),))
+        from spectrumagent.execution_owner import may_be_active
+        rows = db.execute("""SELECT operation_id,executor_id FROM business_operation
+            WHERE status IN ('registered','running') AND kind LIKE 'preprocess.%'""").fetchall()
+        for ref, executor in rows:
+            if executor and ':' in executor and may_be_active(executor):
+                continue
+            db.execute("""UPDATE business_operation SET status='needs_reconciliation',updated_at=?
+                WHERE operation_id=? AND status IN ('registered','running')""", (now(),ref))
 
 
 def receipt(row):

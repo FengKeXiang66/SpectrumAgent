@@ -104,6 +104,9 @@ def replay(auto, scope, basis, library, index, check):
         check()
         if auto.sam.superpixels.source_identity(cube, full=True)[0] != expected['source']:
             inputs.fail('评估前源文件发生变化')
+        with connect_database(auto.paths.database) as db:
+            db.execute('BEGIN')
+            inputs.check_use(db, scope, basis['images'], expected=basis['use_binding'])
         spectral = None
         if library:
             with connect_database(auto.paths.database) as db:
@@ -114,6 +117,8 @@ def replay(auto, scope, basis, library, index, check):
         candidates, stats, predictions = predict(auto, cube, search, library, basis, check, spectral=spectral)
     check()
     with auto.sessions._lock, snapshots.publication_lock(), connect_database(auto.paths.database) as db:
+        db.execute('BEGIN')
+        inputs.check_use(db, scope, basis['images'], expected=basis['use_binding'])
         usage = refs.permissions(db, basis['project'])
         if inputs.partition(scope, basis['images'], usage)[0] != basis['grouping_digest']:
             inputs.fail('分组依据变化，请重新预览')
@@ -186,6 +191,7 @@ class Evaluations:
                 if projects.current(db) != project:
                     inputs.fail('项目已切换')
                 require_idle(db)
+                inputs.check_use(db, req.scope, basis['images'], expected=basis['use_binding'], run=run)
                 db.execute("INSERT INTO annotation_evaluation VALUES (?,?,?,'running',?,NULL)",
                            (run, project, now(), packed(basis)))
             self.executor.submit(projects.worker(lambda: self._execute(project, run, req.scope, basis, library)))

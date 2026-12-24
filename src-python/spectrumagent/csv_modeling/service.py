@@ -169,10 +169,14 @@ class CsvModeling(CsvPreprocessing):
             except ValueError:return document
             if f.validate(value,values) is not None:return document
             values[f.name]=value
+        from spectrumagent.experiments.csv_usage import check_native
         _,_,data=self._dataset(caller,source);self._history(data,values['grouping']);old=document.parameters.get('frozen_split')
         if old and old.verification not in ('stale','proposed') and old.source=='deterministic' and old.value.get('config_sha256')==digest(self.split_config(values)) and old.value.get('input')==content(data):
-            self.validate_split(data,values,old.value);return document
+            self.validate_split(data,values,old.value)
+            check_native(self.store,old.value)
+            return document
         plan=self.freeze_split(data,values,old.value if old and old.source=='deterministic' else None)
+        check_native(self.store,plan)
         return self._patch(document,dict(frozen_split=plan),source='deterministic',evidence=plan['profile']+' actual row IDs, group closure, batch/class checks; '+digest(plan))
 
     def review(self,caller,reference):
@@ -221,6 +225,8 @@ class CsvModeling(CsvPreprocessing):
         if sha!=ref['content_sha256'] or intent['parameter_sources']['frozen_split']['source']!='deterministic':
             fail('输入证据或冻结划分来源不符','CSV_MODEL_INPUT_CHANGED')
         self.validate_split(data,p,p['frozen_split'])
+        from spectrumagent.experiments.csv_usage import check_native
+        check_native(self.store,p['frozen_split'])
         return [InputEvidence(reference_id=ref['reference_id'],kind=ref['kind'],content_sha256=sha,verifier='csv-model:'+self.operation.implementation_version,
             size_bytes=len(self.store.download(data.record['id'],'data.csv')),evidence='actual CSV/metadata/evidence/parents, target and fit history, frozen row partition and leakage checks')]
 

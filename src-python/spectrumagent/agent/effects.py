@@ -125,6 +125,11 @@ def resume_offset(db, row, pending, group, steps):
 
 def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=False):
     """Simulate only changes to draft identity/source. Keep all domain gates."""
+    from .tool_policy import TRIAL_READS, PLANNING
+    if any(c['name'] in TRIAL_READS for c in calls) and (resumed or len(calls) != 1):
+        raise DataError('OPERATION_NOT_AUTHORIZED', '查询和试算仅限本轮单独执行。')
+    if any(c['name'] in PLANNING for c in calls) and (resumed or len(calls) != 1):
+        raise DataError('OPERATION_NOT_AUTHORIZED', '标注规划只能在本轮单独提出，不能混合执行或从审批恢复。')
     effective = (list(tools.preflight_group(calls)) if hasattr(tools, "preflight_group")
                  else [c["arguments"] for c in calls])
     effects, bindings = [], {}
@@ -136,6 +141,10 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=Fa
         policy = tools.resolve(call["name"]).policy
         if policy is None:
             raise DataError("TOOL_NOT_FOUND", "工具缺少执行策略")
+        if call['name'] in TRIAL_READS and (args != call['arguments'] or policy.effect(args) != Effect.READ):
+            raise DataError('OPERATION_NOT_AUTHORIZED', '试算参数或权限已变化。')
+        if policy.count_as == 'planning' and args != call['arguments']:
+            raise DataError('OPERATION_NOT_AUTHORIZED', '标注规划参数已变化，请重新提出。')
         rule = policy.count_as
         if rule == "draft" and not args.get("draft_id"):
             slot = str(index)

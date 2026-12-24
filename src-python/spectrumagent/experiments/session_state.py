@@ -126,11 +126,15 @@ def initialize(db):
         study_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES agent_session(id),
         status TEXT NOT NULL, started_at REAL NOT NULL, candidate_count INTEGER, revision INTEGER)""")
     db.execute('CREATE INDEX IF NOT EXISTS study_task_owner ON study_task(session_id,started_at)')
+    existing = {r[1] for r in db.execute('PRAGMA table_info(study_task)')}
+    for field, sql_type in (('executor','TEXT'),('cancel_requested','INTEGER NOT NULL DEFAULT 0')):
+        if field not in existing:
+            db.execute(f'ALTER TABLE study_task ADD COLUMN {field} {sql_type}')
     db.execute("""CREATE TABLE IF NOT EXISTS experiment_inference_task (
         run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES agent_session(id),
         model_id TEXT NOT NULL, status TEXT NOT NULL)""")
     columns = {r[1] for r in db.execute('PRAGMA table_info(experiment_inference_task)')}
-    for name, kind in (('project_id','TEXT'), ('revision','INTEGER'), ('review_turn','TEXT'),
+    for name, kind in (('executor','TEXT'), ('project_id','TEXT'), ('revision','INTEGER'), ('review_turn','TEXT'),
                        ('request_id','TEXT'), ('confirm_turn','TEXT'), ('started_at','REAL'), ('state_json','TEXT')):
         if name not in columns:
             db.execute(f'ALTER TABLE experiment_inference_task ADD COLUMN {name} {kind}')
@@ -167,9 +171,12 @@ def inference_receipt(db, owner, *, request=None, turn=None, revision=None, toke
 
 def record_task(db, state):
     if 'study_id' in state:
-        db.execute("""INSERT INTO study_task SELECT ?,id,?,?,?,? FROM agent_session WHERE id=?
+        db.execute("""INSERT INTO study_task(study_id,session_id,status,started_at,candidate_count,revision)
+            SELECT ?,id,?,?,?,? FROM agent_session WHERE id=?
             ON CONFLICT(study_id) DO UPDATE SET status=excluded.status
-            WHERE study_task.session_id=excluded.session_id AND study_task.status!=excluded.status""",
+            WHERE study_task.session_id=excluded.session_id AND study_task.status!=excluded.status
+            AND study_task.status IN ('queued','running') AND study_task.started_at=excluded.started_at
+            AND study_task.revision IS excluded.revision AND excluded.status!='succeeded'""",
             (state['study_id'], state['status'], state['started_at'], state.get('candidate_count'),
              state.get('revision'), state['session_id']))
     else:
@@ -460,13 +467,15 @@ def _study_in(db, facts, tables):
     sid, train = facts.session_id, facts.training
     if 'study_task' not in tables:
         return
-    for ref, status, count, rev in db.execute("""SELECT study_id,status,candidate_count,revision
+    fields = {c[1] for c in db.execute('PRAGMA table_info(study_task)')}
+    requested = 'cancel_requested' if 'cancel_requested' in fields else '0'
+    for ref, status, count, rev, cancel in db.execute(f"""SELECT study_id,status,candidate_count,revision,{requested}
             FROM study_task WHERE session_id=? AND (status IN ('queued','running') OR rowid=(
                 SELECT rowid FROM study_task WHERE session_id=? ORDER BY started_at DESC,rowid DESC LIMIT 1))
             ORDER BY started_at DESC,rowid DESC""", (sid, sid)):
         if not projects.owned(db, 'study', ref):
             continue
-        facts.tasks.append(TaskFact('study', ref, status, rev))
+        facts.tasks.append(TaskFact('study', ref, status, rev, bool(cancel and status in LIVE)))
         if facts.latest_study is None:
             facts.latest_study = Study(study_id=ref, status=status, candidate_count=count, preview_pending=False)
             facts.study_revision = rev

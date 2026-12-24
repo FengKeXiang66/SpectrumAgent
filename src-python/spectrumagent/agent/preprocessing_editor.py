@@ -70,6 +70,11 @@ def editor_view(tools, sid, kind, cube_id=None):
         if cube_id:
             dataset, _ = intake.registry.get(cube_id)
             result.update(axis=list(dataset.wavelengths) if dataset.wavelengths is not None else [], bands=dataset.shape[2])
+    if result.get('last_form_ok'):
+        form = json.loads(receipt[1])
+        result['last_form_ok'] = (form.get('kind') == kind and
+            form.get('revision', result['revision']) == result['revision'] and
+            form.get('draft_id', result['draft_id']) == result['draft_id'])
     return result
 
 
@@ -97,16 +102,21 @@ def generate(machine, payload):
             machine.tools.resolve('experiments.draft_update')
             if command.action != 'update' or command.draft_id != sid or command.expected_revision is None or command.steps is None:
                 raise DataError('INVALID_REQUEST', '请先打开当前分类方案再提交参数')
+            record = base.experiment_dialogue._read(sid)
+            if not record or not record['active'] or record['run_status'] != 'idle':
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练草稿已切换或忙碌，请重新核对。')
             from .tools.experiments import DraftUpdate
             view = base.experiment_dialogue.update(sid, DraftUpdate.model_validate({
                 'expected_revision': command.expected_revision, 'preprocessing': command.steps}))
             summary['revision'] = view['revision']
             answer = '已处理预处理参数更新，尚未执行训练。'
         elif command.action == 'open':
+            machine.tools.resolve('preprocess.draft_get')
             source = None
             if command.recipe_id:
                 source = runner.recipes.get(command.recipe_id)['versions'][-1]['id']
-            draft = runner.drafts.create(sid, source, new_plan=True)
+            draft = runner.drafts.create(sid, source, new_plan=True,
+                expected_current=(command.draft_id,command.expected_revision))
             summary.update(draft_id=draft['draft_id'], revision=draft['revision'])
             answer = '已打开高级配方草稿，请在对话中的参数表单编辑。尚未保存配方或执行处理。'
         else:

@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from starlette.responses import FileResponse, StreamingResponse
 from starlette.responses import Response
 
@@ -12,8 +12,14 @@ from spectrumagent.agent.state import AgentStore, StateMachine
 from spectrumagent.agent.ui_actions import UiAction
 from spectrumagent.extraction.sampling import SamplingDraft
 from spectrumagent.agent.tools.experiments import CsvImportDraft, CsvProbe, CsvSplit, DraftGet, WorkspaceSplit, WorkspaceSplitPreview
-from spectrumagent.agent.tools.inference import InferenceGet
+from spectrumagent.agent.tools.inference import InferenceGet, ForegroundPreview
 from spectrumagent.agent.tools.annotation_observe import AnnotationObserve
+from spectrumagent.agent.tools.task_observe import TaskObserve
+from spectrumagent.agent.tools.band_trials import TOOLS as BAND_TOOLS
+from spectrumagent.agent.tools.sam_preview import TOOLS as SAM_TOOLS
+from spectrumagent.agent.tools.preprocess_preview import TOOLS as PREPROCESS_TOOLS
+from spectrumagent.annotation.band_selection import Parameters as BandParameters
+from spectrumagent.agent.annotation_planner import TOOLS as ANNOTATION_PLANS
 from spectrumagent.experiments.schema import StudySpec
 from spectrumagent.experiments.session_state import SessionWorkflowResponse
 from spectrumagent.agent.skill import active_skill, ensure_workflow_skill, _write
@@ -127,12 +133,566 @@ class RequestMessage(AgentInput):
     request_id: UUIDText | None = None
 
 
+class BandStrokes(AgentInput):
+    generation: UUIDText
+    runs: list[Annotated[list[int], Field(min_length=3, max_length=3)]] = Field(max_length=2000)
+
+    @model_validator(mode='after')
+    def canonical(self):
+        previous = (-1, 0)
+        pixels = 0
+        for y, x, length in self.runs:
+            pixels += abs(length)
+            if (not length or min(y, x) < 0 or max(y, x) >= 16_777_216 or
+                    (y, x) < previous or pixels > 32768):
+                raise ValueError('波段笔画区间无效，请清空后重画')
+            previous = y, x+abs(length)
+        return self
+
+
+class BandCanvas(AgentInput):
+    strokes: BandStrokes | None = None
+    revision: int = Field(ge=0)
+    display_index: int | None = Field(default=None, ge=0)
+    configuration: str | None = Field(default=None, pattern='^[0-9a-f]{64}$')
+    selection: BandParameters | None = None
+    label_id: UUIDText | None = None
+    unfinished: bool
+
+
 class Workspace(AgentInput):
+    band_canvas: BandCanvas | None = None
+    canvas_detached: bool | None = None
     cube_id: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
     gesture_ref: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")] | None = None
     candidate_ref: Annotated[str, Field(pattern=r'^c-[a-f0-9]{32}$')] | None = None
     view_ref: Annotated[str, Field(pattern=r'^v-[a-f0-9]{64}$')] | None = None
     annotation_method: Literal['sam', 'superpixels'] | None = None
+
+
+def workspace_payload(workspace):
+    value = workspace.model_dump(mode='json', exclude_none=True)
+    if workspace.band_canvas and workspace.band_canvas.strokes and (
+            not workspace.band_canvas.selection or workspace.canvas_detached):
+        from spectrumagent.agent.state import _failure
+        raise _failure('INVALID_REQUEST', '笔画需要当前波段选区')
+    if workspace.band_canvas and workspace.band_canvas.selection:
+        if not workspace.band_canvas.configuration:
+            from spectrumagent.agent.state import _failure
+            raise _failure('INVALID_REQUEST', '波段选区缺少配置版本')
+        # Preserve explicit null (Otsu) inside an otherwise sparse envelope.
+        value['band_canvas']['selection'] = workspace.band_canvas.selection.model_dump(mode='json')
+    return value
+
+
+class ValidationEdit(AgentInput):
+    slot: int = Field(ge=0, le=4096)
+    index: int = Field(ge=0, le=65536)
+    object_id: str = Field(default='', max_length=128)
+    batch: str = Field(default='', max_length=128)
+
+
+class ValidationReview(AgentInput):
+    preparation: UUIDText
+    grouping: Literal['object', 'batch']
+    protocol: Literal['fixed', 'leave_one_group_out']
+    objective: Literal['recall', 'iou', 'miss_rate'] | None = None
+    edits: list[ValidationEdit] = Field(max_length=4096)
+
+
+class ValidationRead(AgentInput):
+    review: ValidationReview | None = None
+    workspace: Workspace | None = None
+
+
+class ValidationPlan(AgentInput):
+    letter: str
+    source: str
+    band: int
+    wavelength: float | None
+    threshold: float | None
+    polarity: Literal['bright', 'dark']
+    min_area: int
+    fill: bool
+
+
+class ValidationSmall(AgentInput):
+    small: int
+    missed: int
+    partial: int
+    unrated: int
+
+
+class ValidationScore(ValidationSmall):
+    threshold: float
+    predicted: int
+    valid: int
+    fn_threshold: int
+    fn_area: int
+    fp_fill: int | None
+    tp: int
+    fn: int
+    fp: int | None
+    tn: int | None
+    recall: float
+    precision: float | None
+    iou: float | None
+    false_rate: float | None
+
+
+class ValidationImage(AgentInput):
+    number: int
+    ready: bool
+    declared: bool
+    reason: str
+    version: int | None = None
+    pixels: int | None = None
+    foreground: int | None = None
+    candidate: int | None = None
+    background_confirmed: bool | None = None
+    reused: bool | None = None
+    background: int | None = None
+    ignored: int | None = None
+    invalid: int | None = None
+    lost: int | None = None
+    common: int | None = None
+    evaluated_fg: int | None = None
+    evaluated_bg: int | None = None
+    scores: dict[str, ValidationScore] | None = None
+    error: str | None = None
+
+
+class ValidationAverage(AgentInput):
+    mean: float
+    pooled: float
+    counts: dict[str, int]
+
+
+class ValidationMetric(AgentInput):
+    numbers: list[int]
+    values: dict[str, ValidationAverage]
+
+
+class ValidationSummary(AgentInput):
+    metrics: dict[str, ValidationMetric]
+    small: dict[str, ValidationSmall]
+    included: int
+
+
+class ValidationSlot(AgentInput):
+    index: int
+    region: str
+    pixels: int
+    object_id: bool
+    batch: bool
+
+
+class ValidationSource(AgentInput):
+    slot: int
+    title: str
+    number: int
+    version: int | None
+    sources: list[str]
+    slots: list[ValidationSlot]
+    mapping: str
+
+
+class ValidationGroup(AgentInput):
+    id: str
+    numbers: list[int]
+    basis: list[str]
+
+
+class ValidationSplit(AgentInput):
+    training: list[str]
+    held: str
+
+
+class ValidationGrouping(AgentInput):
+    focus: str | None
+    rule: str
+    grouping: Literal['object', 'batch']
+    protocol: Literal['fixed', 'leave_one_group_out']
+    objective: Literal['recall', 'iou', 'miss_rate'] | None
+    groups: list[ValidationGroup]
+    folds: list[ValidationSplit]
+    objects: int
+    batches: int
+    inputs: list[ValidationSource]
+    errors: list[str]
+    warnings: list[str]
+
+
+class ValidationPaired(AgentInput):
+    numbers: list[int]
+    excluded: dict[str, str]
+    counts: dict[str, dict[str, int | None]]
+    rates: dict[str, float]
+
+
+class ValidationGroupScore(AgentInput):
+    metrics: dict[str, ValidationPaired]
+    small: dict[str, ValidationSmall]
+
+
+class ValidationSpread(AgentInput):
+    min: float
+    max: float
+    sd: float | None
+    mean: float | None
+
+
+class ValidationGroupMean(ValidationSpread):
+    pooled: float
+    image_mean: float
+
+
+class ValidationOmission(AgentInput):
+    mean: float
+    change: float
+    reversed: bool
+
+
+class ValidationDifference(ValidationSpread):
+    by_group: dict[str, float]
+    largest: list[str]
+    better: int
+    same: int
+    worse: int
+    without: dict[str, ValidationOmission] | None = None
+    low: float | None = None
+    high: float | None = None
+    influential: list[str] | None = None
+    reversal: bool | None = None
+
+
+class ValidationAcross(AgentInput):
+    groups: list[str]
+    numbers: list[int]
+    values: dict[str, ValidationGroupMean]
+    differences: dict[str, ValidationDifference]
+
+
+class ValidationHeld(AgentInput):
+    numbers: list[int]
+    excluded: dict[str, str]
+    score: float
+    counts: dict[str, int | None]
+
+
+class ValidationFold(ValidationSplit):
+    scores: dict[str, float]
+    usable: list[str]
+    selected: str | None
+    tied: list[str]
+    reason: str | None = None
+    held_scores: dict[str, ValidationHeld]
+    missing: dict[str, str]
+
+
+class ValidationHeldMean(AgentInput):
+    n: int
+    mean: float | None
+
+
+class ValidationSelection(AgentInput):
+    wins: dict[str, int]
+    successful: int
+    folds: list[ValidationFold]
+    metrics: dict[str, ValidationHeldMean]
+
+
+class ValidationStatistics(AgentInput):
+    metrics: dict[str, ValidationAcross]
+    groups: dict[str, ValidationGroupScore]
+    selection: ValidationSelection | None = None
+
+
+class ValidationCard(AgentInput):
+    grouping: ValidationGrouping | None = None
+    statistics: ValidationStatistics | None = None
+    stage: Literal['prepare', 'report']
+    preparation: UUIDText | None = None
+    expires_in: int | None = None
+    created: str | None = None
+    scope: str
+    plans: list[ValidationPlan]
+    rows: list[ValidationImage]
+    rule: str
+    limit: int
+    label: str
+    reading: str
+    mode: str
+    unit: str | None
+    scale: float | str | None
+    origin: str | None
+    level: str
+    summary: ValidationSummary | None = None
+
+
+class ValidationOverlay(AgentInput):
+    images: dict[str, str]
+
+
+class ValidationInterrupted(AgentInput):
+    interrupted: str
+
+
+class PreprocessTrialRead(AgentInput):
+    view_step: int | None = Field(None, ge=1, le=12)
+    workspace: Workspace | None = None
+    nm: list[float] | None = Field(None, min_length=2, max_length=2)
+
+
+class SpectrumLine(AgentInput):
+    axis: list[float] | None = Field(None, min_length=1, max_length=4096)
+    name: str
+    unit: str
+    parameters: str
+    values: list[float] = Field(min_length=1, max_length=4096)
+
+
+class PreprocessTrialView(AgentInput):
+    scope: str
+    paired: int
+    sampled: int
+    axis_unit: Literal['nm', '波段序号']
+    axis: list[float] = Field(min_length=1, max_length=4096)
+    lines: list[SpectrumLine] = Field(min_length=2, max_length=6)
+    expires_in: int
+
+
+class ForegroundLayerRead(AgentInput):
+    number: int = Field(ge=1, le=2_147_483_647)
+    plan: Literal['current','A','B','C']
+    reference: Literal['current','A','B','C']
+    layer: Literal['input','mask','reasons','difference']
+
+
+class ForegroundLayerView(AgentInput):
+    png_base64: str
+    width: int
+    height: int
+    expires_in: int
+
+
+class SamTrialRead(AgentInput):
+    workspace: Workspace | None = None
+
+
+class SamTrialConfig(AgentInput):
+    radius: int
+    minimum: int
+    density: int
+    actual: int
+    limit: int
+    expanded: bool
+    single: bool
+    background: bool
+    raw: int
+    bands: list[int]
+    edited: bool
+    saved: bool
+
+
+class SamTrialPlan(AgentInput):
+    letter: Literal['A', 'B', 'C', 'D']
+    radius: int
+    minimum: int
+
+
+class SamTrialFailure(SamTrialPlan):
+    error: str
+
+
+class SamTrialResult(SamTrialPlan):
+    count: int
+    pixels: int
+    coverage: float
+    smallest: int | None
+    median: float | None
+    largest: int | None
+    small: int
+    overlap: int
+    excess: int
+    duplicates: int
+    at_limit: bool
+    unprocessed: int
+    removed: int
+    subject_missing: bool
+    overlay: str
+    common: int | None = None
+    added: int | None = None
+    lost: int | None = None
+    net: int | None = None
+    retained: int | None = None
+    disappeared: int | None = None
+    delta: int | None = None
+    difference: str | None = None
+
+
+class SamTrialUnavailable(AgentInput):
+    number: int
+    error: str
+
+
+class SamTrialImage(AgentInput):
+    number: int
+    name: str
+    base: str
+    width: int
+    height: int
+    config: SamTrialConfig
+    rows: list[SamTrialResult | SamTrialFailure] = Field(min_length=1, max_length=4)
+
+
+class SamTrialView(AgentInput):
+    expires_in: int
+    current: bool
+    scope: Literal['current', 'intake', 'session']
+    based_on: str | None
+    small_limit: int
+    images: list[SamTrialImage | SamTrialUnavailable] = Field(min_length=1, max_length=3)
+
+
+class BandTrialChannel(AgentInput):
+    index: int
+    original: int
+    valid_position: int
+    wavelength: float | None
+    unit: str | None
+    requested: float | None = None
+    requested_unit: str | None = None
+    delta_nm: float | None = None
+    tolerance_nm: float | None = None
+
+
+class BandTrialDistribution(AgentInput):
+    valid: int
+    low: float | None = None
+    high: float | None = None
+    p05: float | None = None
+    median: float | None = None
+    p95: float | None = None
+    otsu: float | None = None
+
+
+class BandTrialFailure(AgentInput):
+    letter: Literal['A', 'B', 'C']
+    error: str
+    channel: BandTrialChannel | None = None
+    distribution: BandTrialDistribution | None = None
+    source: str | None = None
+
+
+class BandTrialSettings(AgentInput):
+    polarity: Literal['bright', 'dark']
+    min_area: int
+    fill: bool
+    picks: int
+
+
+class BandStrokeCounts(AgentInput):
+    target: int
+    background: int
+    hits: int
+    missed: int
+    false_hits: int
+    retention: float
+    false_rate: float
+
+
+class BandLocalEvidence(AgentInput):
+    preference: Literal['balanced', 'target', 'background', 'gentle_background']
+    score: float
+    contrast: float
+    neighbors: int
+    suggested: float
+    raw: BandStrokeCounts
+    selected: BandStrokeCounts
+
+
+class BandTrialResult(AgentInput):
+    threshold_mode: Literal['otsu', 'manual', 'strokes', 'adjacent'] | None = None
+    local: BandLocalEvidence | None = None
+    shared: BandStrokeCounts | None = None
+    hits_delta: int | None = None
+    false_delta: int | None = None
+    threshold_delta: float | None = None
+    changed_fraction: float | None = None
+    small_delta: int | None = None
+    selection: BandTrialSettings
+    letter: Literal['A', 'B', 'C']
+    channel: BandTrialChannel
+    distribution: BandTrialDistribution
+    source: str
+    threshold: float
+    low: float
+    high: float
+    valid: int
+    candidates: int
+    components: int
+    kept: int
+    pixels: int
+    missed: bool
+    unmatched_picks: bool
+    coverage: float
+    overlap: int
+    available: int | None
+    small: int
+    area_min: int | None = None
+    area_median: float | None = None
+    area_max: int | None = None
+    common_coverage: float | None = None
+    added: int | None = None
+    lost: int | None = None
+    small_lost_pixels: int | None = None
+    small_added_pixels: int | None = None
+    small_lost_at: list[int] | None = Field(default=None, min_length=2, max_length=2)
+    small_added_at: list[int] | None = Field(default=None, min_length=2, max_length=2)
+
+
+class BandApplied(AgentInput):
+    evidence: Literal['L0', 'L1'] = 'L0'
+    stage: Literal['applied']
+    band_group: UUIDText
+    letter: Literal['A', 'B', 'C']
+    cube_id: UUIDText
+    label_id: UUIDText
+    image: str
+    label: str
+    added: int
+    before: int
+    revision: int
+    saved_version: int | None
+
+
+class BandTrialView(AgentInput):
+    evidence: Literal['L0', 'L1'] = 'L0'
+    drawn_target: int | None = None
+    drawn_background: int | None = None
+    common_target: int | None = None
+    common_background: int | None = None
+    inherited_channel: Literal['A', 'B', 'C'] | None = None
+    image: str
+    label: str | None
+    blocked: str
+    current: bool
+    selected: Literal['A', 'B', 'C'] | None
+    parent: Literal['A', 'B', 'C'] | None = None
+    changes: list[str] | None = None
+    apply_refs: dict[str, UUIDText] = Field(default_factory=dict)
+    common: int
+    rows: list[BandTrialResult | BandTrialFailure] = Field(min_length=1, max_length=3)
+    images: dict[str, str]
+    small_limit: int
+    width: int
+    height: int
+    notes: list[str]
+    reading: str
+    known: bool
+    selection: BandTrialSettings
+    expires_in: int
 
 
 class PromptReference(AgentInput):
@@ -148,6 +708,16 @@ class ContentMessage(RequestMessage):
 
 class ActionMessage(RequestMessage):
     ui_action: UiAction
+    workspace: Workspace | None = None
+
+    @model_validator(mode='after')
+    def band_context(self):
+        if self.ui_action.kind in ('band_trial_select', 'band_trial_apply', 'band_validation_start'):
+            if not self.request_id or not self.workspace or not self.workspace.band_canvas or self.workspace.canvas_detached:
+                raise ValueError('请在当前画布重新选择方案')
+        elif 'workspace' in self.model_fields_set:
+            raise ValueError('该动作不接受工作区')
+        return self
 
 
 class CheckMessage(RequestMessage):
@@ -407,6 +977,87 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
             return ZipDownload(lambda output: results.export(session_id, None, kind, experiment_id=experiment_id, output=output))
         data = results.export(session_id, None, kind, experiment_id=experiment_id)
         return Response(data, media_type='application/octet-stream')
+
+    @router.post('/sessions/{session_id}/band-validations/{reference}/{number}',
+                 response_model=ValidationCard | ValidationOverlay | ValidationInterrupted,
+                 response_model_exclude_unset=True)
+    def band_validation(session_id: UUIDText, reference: UUIDText, number: int, body: ValidationRead,
+                        request: Request, response: Response):
+        from spectrumagent import projects
+        from spectrumagent.agent import band_validation as validation
+        from spectrumagent.annotation.band_trials import Problem
+        from spectrumagent.data import DataError
+        queries(request, set())
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            with projects.bind(projects.session_project(database, session_id)), session_service.registry.recycle.coordinator.job():
+                workspace = workspace_payload(body.workspace) if body.workspace else {}
+                review = body.review.model_dump() if body.review else None
+                return validation.view(scoped(session_id), workspace, reference, number, review)
+        except (Problem, DataError, ValueError, OSError, KeyError, TypeError):
+            raise _failure('SESSION_REFERENCE_INVALID', validation.STALE, 409) from None
+
+    @router.post('/sessions/{session_id}/preprocess-trials/{group}', response_model=PreprocessTrialView)
+    def preprocess_trial(session_id: UUIDText, group: UUIDText, body: PreprocessTrialRead, request: Request, response: Response):
+        from spectrumagent import projects
+        from spectrumagent.agent.preprocess_trials import FAILURES
+        from spectrumagent.agent.preprocess_snapshot import STALE
+        queries(request, set())
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            with projects.bind(projects.session_project(database, session_id)):
+                workspace = workspace_payload(body.workspace) if body.workspace else {}
+                return session_service.preprocess_trials.view(scoped(session_id), workspace, group, body.nm, body.view_step)
+        except FAILURES:
+            raise _failure('SESSION_REFERENCE_INVALID', STALE, 409) from None
+
+    @router.post('/sessions/{session_id}/foreground-trials/{group}', response_model=ForegroundLayerView)
+    def foreground_layer(session_id: UUIDText, group: UUIDText, body: ForegroundLayerRead,
+                         request: Request, response: Response):
+        from spectrumagent import projects
+        from spectrumagent.agent.foreground_trials import ERRORS, EXPIRED
+        queries(request, set())
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            with projects.bind(projects.session_project(database, session_id)):
+                return session_service.foreground_trials.view(scoped(session_id), group, body.number,
+                                                             body.plan, body.reference, body.layer)
+        except ERRORS:
+            raise _failure('SESSION_REFERENCE_INVALID', EXPIRED, 409) from None
+
+    @router.post('/sessions/{session_id}/sam-trials/{group}', response_model=SamTrialView,
+                 response_model_exclude_unset=True)
+    def sam_trial(session_id: UUIDText, group: UUIDText, body: SamTrialRead, request: Request, response: Response):
+        from spectrumagent import projects
+        from spectrumagent.agent.sam_trials import ERRORS
+        from spectrumagent.agent.sam_snapshot import EXPIRED
+        from spectrumagent.annotation.band_trials import Problem
+        queries(request, set())
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            with projects.bind(projects.session_project(database, session_id)):
+                workspace = workspace_payload(body.workspace) if body.workspace else {}
+                return session_service.sam_trials.view(scoped(session_id), workspace, group)
+        except (*ERRORS, Problem):
+            raise _failure('SESSION_REFERENCE_INVALID', EXPIRED, 409) from None
+
+    @router.post('/sessions/{session_id}/band-trials/{group}', response_model=BandTrialView | BandApplied,
+                 response_model_exclude_unset=True)
+    def band_trial(session_id: UUIDText, group: UUIDText, workspace: Workspace, request: Request, response: Response):
+        from spectrumagent import projects
+        from spectrumagent.annotation.band_trials import Problem
+        from spectrumagent.agent.band_trials import EXPIRED
+        from spectrumagent.data import DataError
+        queries(request, set())
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            with projects.bind(projects.session_project(database, session_id)):
+                from spectrumagent.agent.band_application import processed
+                registry = scoped(session_id)
+                return processed(registry, group) or session_service.band_trials.view(
+                    registry, workspace_payload(workspace), group, desktop=True)
+        except (Problem, DataError, ValueError, OSError):
+            raise _failure('SESSION_REFERENCE_INVALID', EXPIRED, 409) from None
 
     @router.get('/sessions/{session_id}/spatial-preview/{preview_id}/{number}')
     def spatial_image(session_id: UUIDText, preview_id: UUIDText, number: int):
@@ -704,12 +1355,20 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         return history.cancel(session_id, request_id)
 
     @router.post("/sessions/{session_id}/messages", response_class=StreamingResponse,
-                 openapi_extra={"x-agent-tools": {"annotations.observe": AnnotationObserve.model_json_schema(),
+                 openapi_extra={"x-agent-tools": {**{name: model.model_json_schema()
+                                                     for name, (model, _) in ANNOTATION_PLANS.items()},
+                                                  **{name: model.model_json_schema()
+                                                     for name, (model, _) in (BAND_TOOLS | SAM_TOOLS).items()},
+                                                  **{name: TypeAdapter(model).json_schema()
+                                                     for name, (model, _) in PREPROCESS_TOOLS.items()},
+                                                  "annotations.observe": AnnotationObserve.model_json_schema(),
+                                                  "tasks.observe": TaskObserve.model_json_schema(),
                                                   "experiments.csv_probe": CsvProbe.model_json_schema(),
                                                   "experiments.sampling_draft": SamplingDraft.model_json_schema(),
                                                   "experiments.csv_import_draft": CsvImportDraft.model_json_schema(),
                                                   "experiments.draft_get": DraftGet.model_json_schema(),
                                                   "experiments.inference_get": InferenceGet.model_json_schema(),
+                                                  "experiments.inference_foreground_preview": ForegroundPreview.model_json_schema(),
                                                   "experiments.workspace_split_preview": WorkspaceSplitPreview.model_json_schema(),
                                                   "experiments.workspace_split": WorkspaceSplit.model_json_schema(),
                                                   "experiments.csv_split": CsvSplit.model_json_schema(),
@@ -720,6 +1379,8 @@ def make_router(database, tools, llm_factory=None, runtime_info=None, *, session
         identifier(session_id)
         desktop_action = isinstance(body, ActionMessage)
         payload = body.model_dump(exclude_unset=True) if desktop_action else body.model_dump(exclude_none=True)
+        if isinstance(body, (ContentMessage, ActionMessage)) and body.workspace:
+            payload['workspace'] = workspace_payload(body.workspace)
         request_id = payload.pop('request_id', None)
         if isinstance(body, ContentMessage) and body.operator_prompt is not None:
             from spectrumagent.operator_prompts import PromptMachine, fail

@@ -142,6 +142,10 @@ class SegmentationResources:
                 self.engine.registry.get(cube)
                 self._canvas_focus[owner] = str(cube)
 
+    def focused(self, owner, cube):
+        with self.engine.lock, self.sessions._lock:
+            return self._canvas_focus.get(owner) == str(cube)
+
     def ensure(self,amount=0,*,cube=None):
         """Reserve before allocation/CAS; caller holds engine then session locks."""
         if cube in self.failed:raise fail('CACHE_UNAVAILABLE')
@@ -158,6 +162,12 @@ class SegmentationResources:
         self._temporary+=amount;self.peak_temporary_bytes=max(self.peak_temporary_bytes,self._temporary)
         try:yield
         finally:self._temporary-=amount
+
+    @contextmanager
+    def validation_budget(self, amount):
+        # Raw-band verification needs no superpixel state, cache restoration or SAM weights.
+        with self.engine.lock, self.sessions._lock, self.temporary(amount):
+            yield
 
     @contextmanager
     def lease(self,cube,*,required=True,restore=True):

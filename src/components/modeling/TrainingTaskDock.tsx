@@ -62,6 +62,7 @@ export default function TrainingTaskDock({ ready, bootId, projectId, generation,
     if (modeling.training.snapshot().job?.job_id === id) setHistory(rows => [...(rows ?? []), ...page.events]);
   };
   const active = job?.status === 'running' || job?.status === 'queued';
+  const jobStatus = job?.phase === 'interrupted' ? '上次执行中断' : job && statuses[job.status];
   const exportDiagnostic = async (kind: 'events' | 'partial') => {
     if (!job) return;
     const path = await save({ defaultPath: `training-${job.job_id}-${kind}.${kind === 'events' ? 'jsonl' : 'json'}` });
@@ -69,7 +70,7 @@ export default function TrainingTaskDock({ ready, bootId, projectId, generation,
   };
   const rows = history ?? view.events.slice(-12);
   return <>
-    <button className="training-dock-button" disabled={!ready || !projectId} onClick={() => setExpanded(true)}>任务中心{job ? ` · ${statuses[job.status]}` : ''}</button>
+    <button className="training-dock-button" disabled={!ready || !projectId} onClick={() => setExpanded(true)}>任务中心{job ? ` · ${jobStatus}` : ''}</button>
     {expanded && <div className="training-overlay"><section className="training-dialog" role="dialog" aria-modal="true" aria-label="项目任务中心" onKeyDown={event => {
       if (event.key !== 'Tab') return;
       const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), summary, a[href], select:not(:disabled), input:not(:disabled)')];
@@ -89,7 +90,7 @@ export default function TrainingTaskDock({ ready, bootId, projectId, generation,
       <button onClick={() => { setExpanded(false); onResult(null); }}>查看全部任务与结果</button>
       <h3>PLS-DA 训练进度</h3>
       {!job ? <p role="status">当前项目暂无分类训练任务。可在“智能助手”中配置并启动分类训练。</p> : <>
-        <div className="training-task-summary"><strong>{job.cancel_requested && active ? '正在取消，等待当前计算单元结束' : statuses[job.status]}</strong>
+        <div className="training-task-summary"><strong>{job.cancel_requested && active ? '正在取消，等待当前计算单元结束' : jobStatus}</strong>
           <span>已完成外层折 {job.completed_folds?.length ?? 0}/{job.total_folds ?? '—'} · 复用 {job.reused_folds?.length ?? 0} 折</span>
           {job.band_selection === 'ipls' && <span>全波段基线 {job.baseline_folds?.length ?? 0}/{job.total_folds ?? '—'} 折</span>}
           <span>已运行 {clock(job.elapsed_s ?? view.progress?.elapsed ?? 0)} · {active ? job.eta_seconds != null ? `全程约剩余 ${Math.max(1, Math.ceil(job.eta_seconds / 5) * 5)} 秒（同输入历史估算）` : job.stage_eta_seconds != null ? `当前阶段约剩余 ${Math.max(1, Math.ceil(job.stage_eta_seconds / 5) * 5)} 秒（估算）；全程估算中` : '剩余时间估算中' : '任务已结束'}</span>

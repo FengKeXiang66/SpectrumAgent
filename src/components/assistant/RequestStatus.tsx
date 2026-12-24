@@ -12,7 +12,7 @@ export default function RequestStatus({session}:{session:AssistantSession}) {
     {stopError&&<p role="alert" className="agent-error">{stopError}</p>}
     {syncError&&<p role="alert" className="agent-error">{syncError}</p>}
     {recoverable&&!state.busy&&<div className="agent-interrupted" role="status">
-      <span>请求未完成。已完成结果保留；已受理的后台任务请在任务卡片中核对。</span>
+      <span>请求未完成，已完成的结果会保留。请先查询后台任务进度。</span>
       <button type="button" disabled={!session.canSend} onClick={session.editLastRequest}>重新编辑请求</button>
       <button type="button" disabled={!session.canSend} onClick={()=>void session.continueRequest()}>核对并继续未完成</button>
     </div>}

@@ -223,6 +223,41 @@ def partition(scope, images, usage):
     return refs.digest(sorted(held)), missing
 
 
+def check_use(db, scope, images, *, expected=None, run=None):
+    from spectrumagent.experiments import source_use
+    rows = []
+    usage = refs.permissions(db, projects.current(db))
+    for item in images:
+        identity = {r['region_id']: r for r in item['regions']}
+        row = source_use.image(item['cube'], item['binary'], dict(regions=identity))
+        row['regions'] = [dict(region_id=key) for key in identity]
+        rows.append(row)
+        if scope.purpose == 'test' and any(
+                usage.get(r['key'], {}).get('purpose') != 'test' or
+                usage[r['key']]['revision'] != r['revision'] for r in item['regions']):
+            fail('独立测试登记已变化，请重新核对。')
+    graph = source_use.Graph(db, rows)
+    relevant = set()
+    for row in rows:
+        group = graph.group(row, scope.grouping)
+        relevant.update(group)
+        if scope.purpose == 'test':
+            if group & graph.developed:
+                fail(source_use.TUNED)
+            if group & graph.conflicts:
+                fail('分组或来源冲突，请重新核对。')
+        elif group & graph.held:
+            fail(source_use.RESERVED)
+    binding = graph.binding(relevant)
+    if expected is not None and binding != expected:
+        fail('来源用途或分组已变化，请重新预览。')
+    if run and scope.purpose == 'test':
+        for row in rows:
+            source_use.insert(db, graph.project, run, row, 'independent_test',
+                              binding, source_use.tokens(row))
+    return binding
+
+
 def historical_limitations(basis):
     """Read historical evidence as recorded. Never re-score against live permissions."""
     if basis['rules'].get('scope_version') == 2:
@@ -250,6 +285,7 @@ def plan(auto, scope):
         usage = refs.permissions(db, project)
         images = [inspect(auto, db, c, usage)[0] for c in ids]
         held, missing = partition(scope, images, usage)
+        use_binding = check_use(db, scope, images)
         if sum(len(r['regions']) for r in images) > 10000:
             fail('总区域超过 10000 个，请缩小范围')
         weights = auto._weights()
@@ -299,7 +335,7 @@ def plan(auto, scope):
                 refs.check_axis(ds, library['axis'])
         record = dict(project=project, scope=scope.model_dump(mode='json'), images=images,
                       groups=refs.group_counts([r for im in images for r in im['regions']]),
-                      labels=labels, methods=methods, grouping_digest=held, group_missing=missing,
+                      labels=labels, methods=methods, grouping_digest=held, group_missing=missing, use_binding=use_binding,
                       segmentation=dict(generator=GENERATOR_VERSION, weights=weights),
                       rules=dict(iou=IOU, related=RELATED, high=HIGH, scope_version=2))
         return record, library

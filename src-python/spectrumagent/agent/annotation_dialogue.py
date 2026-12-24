@@ -1,6 +1,6 @@
 """Annotation dialogue. The model can inspect and propose, never commit."""
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 import sqlite3
@@ -18,7 +18,7 @@ from spectrumagent.data import DataError
 from . import context, mapping_tools
 from .annotation_selection import invalid, resolve_selection
 from .llm import ABSOLUTE_FRAGMENT
-from .tools import ToolInput, ToolRegistry
+from .tools import ToolInput
 
 LOCK = mapping_store.preview_lock
 TTL = 1800
@@ -35,6 +35,7 @@ class Review:
     card: dict
     ref: str = field(default_factory=lambda:uuid4().hex)
     expires: float = field(default_factory=lambda:monotonic()+TTL)
+    members: tuple = ()
 
 
 @dataclass
@@ -49,11 +50,13 @@ class Dialogue:
     samples: dict = field(default_factory=dict)
     chosen_round: dict | None = None
     auto_draft: dict | None = None
+    sam_choice: dict | None = None
     control: tuple | None = None
     mapping_paused: bool = False
     editing: str | None = None
 
     def publish(self, review):
+        self.sam_choice = None
         if self.pending and self.pending.kind=='mapping' and review.kind!='mapping':
             self.mapping_paused = True
         self.editing = None
@@ -76,13 +79,38 @@ class Dialogue:
         self.view.clear()
 
 
-def session_state(service,sid):
+def membership(machine, db=None):
+    if not machine.tools.work:
+        return ()
+    if db is None:
+        with connect_database(machine.tools.service.database) as connection:
+            return membership(machine, connection)
+    return tuple(db.execute("""SELECT ordinal,cube_id,content_hash FROM agent_session_member
+                               WHERE session_id=? ORDER BY ordinal""", (machine.session_id,)))
+
+
+def anchor(state):
+    """Compare the actual handles, including changes that leave pending unchanged."""
+    pending = state.peek()
+    card = state.card or {}
+    return (pending.ref if pending else None, card.get('review_ref'), card.get('view_ref'),
+            state.editing, state.mapping_paused, id(state.chosen_round), id(state.auto_draft), id(state.sam_choice),
+            id(state.view) if state.view else None, id(state.receipt),
+            bool(pending and pending.data.get('declared')))
+
+
+def session_state(service,sid,*,control_only=False):
     with LOCK:
         service.require_active(sid)
         with connect_database(service.database) as db:
             identity = db.execute("""SELECT json_extract(document_json,'$.id'),
                 json_extract(document_json,'$.stage')='cancelled'
                 FROM dataset_intake WHERE session_id=?""",(sid,)).fetchone()
+        if control_only:
+            state = service.annotation_dialogue.get(sid)
+            if state is not None and state.intake_identity!=identity:
+                raise invalid('导入批次已变化，请核实原任务。')
+            return service.annotation_dialogue.setdefault(sid,Dialogue(intake_identity=identity))
         return _state_for_intake(service, sid, identity)
 
 
@@ -151,10 +179,10 @@ def full_batch(db,service,sid,intake,check):
     return ref
 
 
-def mapping_request(service,store,request,*,check=lambda:None):
+def mapping_request(service,store,request,*,check=lambda:None, staged=None):
     sid = request.session_id
     with LOCK:
-        state = session_state(service,sid)
+        state = staged.state if staged else session_state(service,sid)
         old = state.current()
         if request.action=='edit':
             if not old or old.kind!='mapping' or old.data['preview_token']!=request.preview_token or (
@@ -179,9 +207,10 @@ def mapping_request(service,store,request,*,check=lambda:None):
             return full_batch(db,service,sid,intake,check)
         try:
             result = mapping_store.request_mapping(store,request,guard=guard,check=check,
-                renew=bool(state.editing or not old or old.kind!='mapping'))
+                renew=bool(staged or state.editing or not old or old.kind!='mapping'),
+                staged=staged.mapping if staged else None)
         except DataError as exc:
-            if (old and old.kind=='mapping' and request.preview_token==old.data['preview_token']
+            if (request.action == 'apply' and old and old.kind=='mapping' and request.preview_token==old.data['preview_token']
                     and exc.code!='MAPPING_REVIEW'):
                 state.pending = state.card = None
                 state.mapping_paused = True
@@ -332,35 +361,39 @@ class RoundIntent(ToolInput):
 MAPPING_PROMPT = """映射查看或筛选用 view。只保留类别用 keep，增加用 add，合并或改名用 merge（names 原名、name 新名），恢复用 unmerge，恢复全部类别用 all。纠正目录用 correct，排除用 exclude，恢复用 restore，清空人工覆盖用 automatic，否定跳过用 review，换依据用 basis。部分图片或目录用 subset，当前选择 selection，全项目 project，本批类目或目录调整用 intake。"""
 
 
-def registry_for(session):
-    from . import reference_dialogue, mapping_dialogue, automatic_dialogue
-    from .annotation_planner import GuideIntent, guide
-    registry = ToolRegistry()
-    registry.register('annotation.guide',GuideIntent,'解释下一步、询问一个必要问题或提供人工入口。保留当前方案。',
-                      lambda a:guide(session,a))
-    registry.register('automatic.plan',automatic_dialogue.PlanIntent,'开始标注待处理数据的默认入口。预览批量方案、调整配置或重新核验。',
-                      lambda a:automatic_dialogue.preview(session,a))
-    registry.register('automatic.task',automatic_dialogue.TaskIntent,'仅预览指定类型的重试。',
-                      lambda a:automatic_dialogue.task(session,a))
-    registry.register('mapping.plan',MappingIntent,'增量调整本批预期分类或只读筛选。',
-                      lambda a:mapping_dialogue.plan(session,a))
-    registry.register('labels.plan',LabelIntent,'不提供名称则查询，否则预览新增和复用。',lambda a:labels_plan(session,a))
-    registry.register('references.catalog',ReferenceIntent,'明确打开交互式参考目录或轮次列表。',
-                      lambda a:reference_dialogue.catalog(session,a))
-    registry.register('references.plan',PermissionIntent,'仅凭本条用户提供的 R 区域引用预览参考用途、实物或批次变更。不能划分训练测试图片。',
-                      lambda a:reference_dialogue.configure(session,a))
-    registry.register('references.round',RoundIntent,'按已选目标预览冻结、复用或更换轮次。',
-                      lambda a:reference_dialogue.round_plan(session,a))
-    return registry
+def reply_state(result):
+    stage = result.get('stage')
+    needs_input = stage in ('blocked','scope') or result.get('kind') == 'clarify' or 'error' in result
+    if needs_input:
+        return dict(reply_status='needs_input', task_result='needs_input')
+    if stage == 'preview':
+        return dict(reply_status='needs_confirmation', task_result='previewed')
+    if stage in ('submitted', 'queued', 'running', 'canceling'):
+        outcome = 'working'
+    elif stage in ('failed', 'interrupted', 'partial', 'canceled', 'cancelled'):
+        outcome = stage
+    elif stage == 'completed':
+        outcome = 'succeeded'
+    else:
+        outcome = 'observed'
+    return dict(reply_status='replied', task_result=outcome)
+
 
 class Turn:
-    def __init__(self,machine,text):
+    def __init__(self,machine,text,*,control_only=False):
         self.machine,self.text = machine,text
         self.ui_action = None
         self.service,self.sid = machine.tools.service,machine.session_id
         self.epoch = machine.tools.annotation_epoch
         self.check()
-        self.state = session_state(self.service,self.sid)
+        self.live = self.state = session_state(self.service,self.sid,control_only=control_only)
+        self.anchor = anchor(self.live)
+        self.members = membership(machine)
+        self.mapping = []
+        self.range = None
+        self.prepared = False
+        self.expected_task = (self.service.preparation.read(None, owner=self.sid)
+                              if getattr(self.service, 'preparation', None) else None)
         self.memory = machine.store.context(self.sid)
         self.intake = machine.tools.data_intake.read(self.sid) or {}
         self.steps = []
@@ -371,7 +404,7 @@ class Turn:
 
     def check(self):
         self.service.require_active(self.sid,self.epoch)
-        if hasattr(self,'state') and self.service.annotation_dialogue.get(self.sid) is not self.state:
+        if hasattr(self,'state') and self.service.annotation_dialogue.get(self.sid) is not self.live:
             raise invalid('导入批次已更换，请重新查询。')
         control = getattr(self.machine,'control',None)
         if control:
@@ -421,6 +454,7 @@ class Turn:
                 raise invalid()
             if pending.kind=='automatic':
                 state.auto_draft = None
+                state.sam_choice = None
             if pending.kind=='mapping':
                 mapping_store.discard_previews(self.service.database,self.sid)
                 state.previous.clear()
@@ -428,6 +462,8 @@ class Turn:
                 state.mapping_paused = True
             state.pending = state.card = None
             return dict(stage='cancelled',kind=pending.kind,message='已取消待确认方案，已保存的内容保留。')
+        if pending.members != membership(self.machine):
+            raise invalid('会话成员版本已变化，请重新核对。')
         data = pending.data
         if kind=='mapping':
             from spectrumagent.api.annotations import MappingRequest
@@ -530,9 +566,9 @@ class Turn:
                 self.state.receipt = None
                 self.state.chosen_round = None
                 self.state.auto_draft = None
+                self.state.sam_choice = None
                 return 'annotation.review',dict(stage='selected',kind='mapping',total=summary['total_count'],
                     message=f"已重新选择导入批次的 {summary['total_count']} 张图片。请指定分类依据或查看当前映射。")
-        registry = registry_for(self)
         before = self.state.current()
         if planned is not None:
             planned_before,(name,args) = planned
@@ -542,11 +578,42 @@ class Turn:
             name,args = 'labels.plan',dict(names=explicit_labels)
         else:
             name,args = self.local_choice()
-        validated = registry.validate(name,args)
-        if name=='annotation.guide':
-            return name,registry.resolve(name).handler(validated)
+        from .annotation_planner import TOOLS
+        from . import automatic_dialogue, reference_dialogue
+        model = (ReferenceIntent if name == 'references.catalog' else
+                 automatic_dialogue.TaskIntent if name == 'automatic.task' else TOOLS[name][0])
+        validated = model.model_validate(args, strict=True)
+        if name == 'references.catalog':
+            with LOCK:
+                self.check()
+                if anchor(self.live) != self.anchor or self.live.editing:
+                    raise invalid()
+                if (self.ui_action and self.ui_action.get('operation') == 'replace'
+                        or not self.ui_action and self.text.strip(' 。！!') == '更换参考样本'):
+                    if before and before.kind in ('permission','freeze','reuse','automatic'):
+                        self.state.pending = self.state.card = None
+                    self.state.chosen_round = self.state.receipt = None
+                return name, reference_dialogue.catalog(self, validated)
+        if name == 'automatic.task' and validated.action not in automatic_dialogue.RETRY:
+            return name, automatic_dialogue.task(self, validated)
+        return name, self.prepare(name, validated, before, explicit_labels)
+
+    def prepare(self, name, validated, before, explicit_labels=None):
+        """Compute on a detached dialogue. Only publication can replace the live card."""
+        from . import automatic_dialogue as auto, reference_dialogue, mapping_dialogue
+        from .annotation_planner import guide
+        args = validated.model_dump(exclude_unset=True)
+        with LOCK:
+            self.check()
+            if self.live.peek() is not before or anchor(self.live) != self.anchor:
+                raise invalid('方案或选区已变化，请重新核对。')
+            self.before = before
+            self.state = replace(self.live, pending=before, previous=list(self.live.previous),
+                                 view=dict(self.live.view), samples=dict(self.live.samples))
+            self.prepared = True
+        if name == 'annotation.guide':
+            return guide(self, validated)
         if name in ('automatic.plan','automatic.task'):
-            from . import automatic_dialogue as auto
             control = None if self.ui_action else auto.TASK_CONTROL.fullmatch(self.text.strip(' 。！!'))
             if control and (auto.progress(self.service,self.sid) or {}).get('control_ref')!=control[2]:
                 raise invalid('自动标注任务已经变化，请重新查看任务。')
@@ -560,18 +627,19 @@ class Turn:
                         name!='automatic.task' or args.get('action') not in ('progress','results','errors','empty'))):
                     raise invalid('界面或方案已更改，请重新预览。')
                 self.before = before
-            return name,registry.resolve(name).handler(validated)
+            self.selections = self.service.selections.staged()
+            return (auto.preview if name == 'automatic.plan' else auto.task)(self, validated)
         with LOCK:
             self.check()
-            if self.state is not session_state(self.service,self.sid) or before is not self.state.current():
+            if before is not self.live.peek() or anchor(self.live) != self.anchor:
                 raise invalid('预览在规划期间已变化，请核对新方案。')
             if self.state.editing:
                 raise invalid('界面有未预览的修改。请重新预览，或重新选择整个导入批次。')
             if name=='labels.plan' and args.get('names') and explicit_labels is None and (
-                    not re.search('新建|添加|创建|建立|增加',self.text)
+                    not re.search('新建|添加|创建|建立|增加|新增',self.text)
                     or not all(isinstance(n,str) and n in self.text for n in args['names'])):
                 raise invalid('请明确提供要创建的标签名称。')
-            read_only = (name=='references.catalog' or name=='labels.plan' and not validated.names
+            read_only = (name=='labels.plan' and not validated.names
                          or name=='mapping.plan' and validated.operation in ('view','clarify'))
             if not read_only and before and before.kind not in {
                     'labels.plan':('labels',), 'mapping.plan':('mapping',),
@@ -580,23 +648,16 @@ class Turn:
             if not read_only and name!='mapping.plan' and explicit_labels is None and re.search(
                     '不要|禁止|先别|并非|是否|怎么|如何|[?？]',self.text):
                 raise invalid('未修改方案。请明确指定需要预览的操作。')
-            # Local controller owns the reply. Preserve the actual reason for
-            # a denied preview without exposing domain records to the model.
-            if name=='references.catalog' and (self.ui_action and self.ui_action.get('operation')=='replace'
-                    or not self.ui_action and self.text.strip(' 。！!')=='更换参考样本'):
-                if before and before.kind in ('permission','freeze','reuse','automatic'):
-                    self.state.pending = self.state.card = None
-                self.state.chosen_round = self.state.receipt = None
-            result = registry.resolve(name).handler(validated)
-            pending = self.state.current()
-            if pending:
-                result['review_ref'] = pending.ref
-            return name,result
+            handlers = {'labels.plan': labels_plan, 'mapping.plan': mapping_dialogue.plan,
+                        'references.plan': reference_dialogue.configure,
+                        'references.round': reference_dialogue.round_plan}
+            return handlers[name](self, validated)
 
 
 def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned=None,expected_intake=None,ui_action=None):
     sid,store = machine.session_id,machine.store
     row = store.new_round(sid,text,[],'running')
+    saved = None
     try:
         turn = turn or Turn(machine,text)
         if expected_intake is not None and (expected_intake != turn.intake.get('id')
@@ -611,7 +672,10 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
         answer = result['message']
         result = {k:v for k,v in result.items() if k!='message'}
         turn.check()
-        if name!='annotation.guide':
+        if turn.prepared:
+            from .annotation_publication import publish
+            saved = publish(turn, row, name, {}, result, answer)
+        elif name!='annotation.guide':
             with LOCK:
                 turn.check()
                 state = context.observe(store.context(sid),name,{},result,row['id'])
@@ -634,19 +698,19 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
         answer = turn.business['message']
         steps = [('annotation.review',{k:v for k,v in turn.business.items() if k!='message'})]
     try:
-        events = [machine._step_event(store.add_step(row,tool,{},'error' if 'error' in summary else 'ok',summary,0))
-                  for tool,summary in steps]
-        store.save_answer(row['id'],answer)
-        store.round_status(row['id'],'done')
+        if saved:
+            events = [machine._step_event(saved)]
+        else:
+            events = [machine._step_event(store.add_step(row,tool,{},'error' if 'error' in summary else 'ok',summary,0))
+                      for tool,summary in steps]
+            store.save_answer(row['id'],answer)
+            store.round_status(row['id'],'done')
     except Exception:
         if not turn or not turn.business:
             raise
         store.cancel_running(row['id'])
         events = []
     yield from events
-    clarify = any(summary.get('stage')=='blocked' or tool=='annotation.guide' and summary.get('kind')=='clarify'
-                  for tool,summary in steps)
-    preview = any(summary.get('stage')=='preview' for _,summary in steps)
     projection = {}
     if turn and turn.labels_updated:
         # A failed UI refresh cannot invalidate an already confirmed label write.
@@ -656,8 +720,10 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
             projection['data_intake'] = intake.card(turn.intake)
         except (DataError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             pass
+    from . import route_trace
+    route_trace.planning('local_receipt', steps[-1][1].get('stage', 'error'))
     yield 'done',dict(content=answer,step_count=len(events),request_status='finished',
-                      reply_status='needs_input' if clarify else 'needs_confirmation' if preview else 'replied', **projection)
+                      **reply_state(steps[-1][1]), **projection)
 
 
 def route(machine,content):
@@ -685,10 +751,8 @@ def route(machine,content):
             return generate(machine,text,(command,ref))
     # Structured controls carry references or have a single, bounded meaning.
     # Free text (including natural variants of these controls) is planned later.
-    if auto.TASK_CONTROL.fullmatch(text) or text in {'选择整个导入批次','关闭参考目录','开始自动标注','自动标注当前导入批次','处理刚才选择的数据',
+    if auto.TASK_CONTROL.fullmatch(text) or text in {'选择整个导入批次','关闭参考目录',
                 '打开参考目录','打开参考轮次列表','更换参考样本'}:
-        return generate(machine,text)
-    if re.fullmatch(r'(?:使用|重新预览)参考轮次 B[0-9a-f]{10}|用参考区域 [Ra-f0-9、]+ 预览参考轮次|登记参考区域 R.+',text):
         return generate(machine,text)
     state = machine.tools.service.annotation_dialogue.get(machine.session_id)
     if text in {'下一页','上一页'} and state and state.view:

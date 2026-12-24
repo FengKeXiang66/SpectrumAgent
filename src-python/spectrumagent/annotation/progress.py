@@ -22,10 +22,10 @@ def owned_progress_in(db, owner, reference=None, request_id=None, source_request
     return progress
 
 
-def owned_batch_in(db, owner, preparation, allowed):
+def owned_batch_in(db, owner, preparation, allowed, reference=None):
     """Read the preparation receipt (no child masks) and its counters in one snapshot."""
     from spectrumagent.data import DataError
-    progress = owned_progress_in(db, owner)
+    progress = owned_progress_in(db, owner, reference)
     if not progress:
         return None
     project = projects.current(db)

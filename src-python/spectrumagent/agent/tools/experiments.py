@@ -640,7 +640,7 @@ def register_experiments(registry, dialogue):
         manager = dialogue.study
         with manager.lock:
             if manager.has_active(owner):
-                raise DataError('STUDY_RUNNING', '后台寻优正在运行，请在寻优任务卡点击“取消寻优”。')
+                raise DataError('STUDY_RUNNING', '后台寻优正在运行，可单独说“停止后台寻优”。')
             cancelled = manager.cancel_preview(owner)
         return {'cancelled_preview': cancelled, 'draft_advice': args.advice}
 
@@ -703,12 +703,12 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,
                       '用项目光谱表建立待审阅训练方案，可另指定测试表，不启动训练。', csv_training_prepare)
     registry.register('experiments.draft_cancel', AdviceOnly,
-                      '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。后台训练只能由用户在任务卡取消。',
+                      '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。停止后台训练须由用户单独提出，不能调用本工具。',
                       lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get())})
     registry.register('experiments.draft_resume', AdviceOnly,
                       '仅用户明确要求恢复或返回编辑时调用。恢复原训练草稿并重新审阅，不采用候选。已完成的归档恢复后须先编辑。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,
-                      '只取消本会话待确认的寻优预览。后台任务只能由用户在任务卡取消。', study_cancel)
+                      '只取消本会话待确认的寻优预览。停止后台寻优须单独提出，不能调用本工具。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
                       '只读查询寻优、候选排名和本会话采纳记录，区分采纳、训练与成功推理。省略 study_id 查本会话最新任务。仅明确要求打开排行榜时传 show_card=true。', study_result)
     registry.register('experiments.reuse_bands', ReuseBands,

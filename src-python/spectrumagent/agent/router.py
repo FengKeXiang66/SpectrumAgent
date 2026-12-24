@@ -61,6 +61,9 @@ def inquiry(content, machine=None):
     text = (content or '').removeprefix('切换到普通对话：').strip()
     if not text or PATHS.search(text) or step_plan.MARKER.search(text):
         return None
+    from .task_intent import hint
+    if task := hint(text, machine):
+        return task
     parts = [p.strip() for p in clauses(text.replace('并且', '，').replace('并', '，').replace('然后', '，'))
              if p.strip()]
     if len(parts) > 1:
@@ -204,6 +207,9 @@ def _annotation_query(text, machine):
 
 def confirmation_route(machine, dialogue, content, flow=None, *, action=None):
     """Resolve once before streaming. Explicit requests retain the original receipt path."""
+    from .foreground_intent import pending_review
+    if flow in (None,'inference') and pending_review(machine.tools):
+        return _answer(machine,content,'前景采用尚未处理，未启动旧方案。请先取消采用或重新审阅推理方案。')
     from .workflow_rules import Evidence, decide, subjects
     from .workflow_display import choice_note, describe
     facts = machine_facts(machine)
@@ -305,7 +311,16 @@ def direct(machine, dialogue, content):
         return confirmation_route(machine, dialogue, content)
     if infer_confirmation:
         return confirmation_route(machine, dialogue, content, 'inference')
-    if not getattr(machine.tools, 'work', False) and re.fullmatch(r'(?:请)?(?:查看|展示|显示|重新审阅|审阅)(?:当前)?推理方案', bare):
+    if not getattr(machine.tools,'work',False) and bare in infer.PROBE_ACTIONS | {'探查前景','前景探查'}:
+        from .band_eligibility import previous
+        probe_id = previous(machine.tools,'experiments.foreground_probe').get('probe_id')
+        action = {'采用前景建议':'adopt','关闭前景筛选':'disable'}.get(bare,'probe')
+        if action=='adopt' and not probe_id:
+            return _answer(machine,content,'请先重新探查并核对建议，未改草稿。')
+        draft = dialogue.inference.read(owner) or {}
+        return inference(machine,content,ui_action=dict(kind='inference_probe',action=action,
+            revision=draft.get('revision'),probe_id=probe_id if action=='adopt' else None))
+    if not getattr(machine.tools, 'work', False) and re.fullmatch(r'(?:请)?(?:查看|展示|显示|重新审阅|审阅)(?:当前|更新后的?)?推理方案', bare):
         return inference(machine, content, view_draft=True)
     if (not getattr(machine.tools, 'work', False) and infer.QUERY.fullmatch(text)
             and text.removeprefix('请').startswith('打开')):

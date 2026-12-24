@@ -60,13 +60,18 @@ def content(data):
     return dict(table_id=r['id'],csv_sha256=r['sha256'],metadata_sha256=r['metadata_sha256'],evidence_sha256=r['evidence_sha256'],
         data_fingerprint=r['data_fingerprint'],snapshot_id=r['snapshot_id'])
 
+def register_draft_provider(drafts):
+    if not drafts.registry.supports(PROVIDER, 1):
+        drafts.registry.register(Provider(PROVIDER, 1, fields(), conflicts))
+
+
 class CsvPreprocessing(CsvIntake):
     authorization_source='native_csv_preprocess_user_action'
 
     def __init__(self,intake,*,fault=None):
         self.paths,self.database,self.protocol,self.drafts,self.store=intake.paths,intake.database,intake.protocol,intake.drafts,intake.store
         self.fault=fault or (lambda _:None)
-        self.drafts.registry.register(Provider(PROVIDER,1,fields(),conflicts))
+        register_draft_provider(self.drafts)
         self.protocol.registry.register(Adapter(OP,'csv_preprocessing.execute','1',self.verify_inputs,self.execute,self.verify_result,self.reconcile))
 
     def _binding(self,caller,identifier):

@@ -15,6 +15,8 @@ export function useBandRecommendation(api: AnnotationApi, id: string, project: s
   const [mode, setMode] = useState<BrushMode | 'pick'>('pick');
   const [radius, setRadius] = useState(4);
   const [history, setHistory] = useState<SampleRun[][]>([[]]);
+  // Undo restores pixels but must never restore an earlier grant.
+  const [generation, setGeneration] = useState(() => crypto.randomUUID());
   const runs = history[history.length-1];
   const [ranking, setRanking] = useState<BandRanking>();
   const [memory, setMemory] = useState<Memory>();
@@ -32,6 +34,7 @@ export function useBandRecommendation(api: AnnotationApi, id: string, project: s
   }
   useLayoutEffect(() => {
     invalidate();
+    setGeneration(crypto.randomUUID());
     setMode('pick'); setOpen(false); setHistory([[]]); setConfirmed(false);
     if (project && retained?.project !== project) retained = undefined;
     setMemory(project ? retained ?? { project, representatives: [] } : undefined);
@@ -44,10 +47,11 @@ export function useBandRecommendation(api: AnnotationApi, id: string, project: s
   const target = runs.reduce((n, run) => n+Math.max(0, run[2]), 0);
   const background = runs.reduce((n, run) => n+Math.max(0, -run[2]), 0);
   const undo = () => {
-    if (history.length > 1) { invalidate(); setHistory(history.slice(0, -1)); }
+    if (history.length > 1) { invalidate(); setGeneration(crypto.randomUUID()); setHistory(history.slice(0, -1)); }
   };
   const push = (next: SampleRun[]) => {
     invalidate();
+    setGeneration(crypto.randomUUID());
     setHistory(old => [...old.slice(-20), next]);
   };
   const brush: BandBrush | undefined = mode === 'pick' ? undefined : {
@@ -127,7 +131,7 @@ export function useBandRecommendation(api: AnnotationApi, id: string, project: s
         min_area: request?.params.min_area ?? 1, fill: request?.params.fill ?? false } });
   }
   return { open, mode, setMode, radius, setRadius, brush, target, background, undo, canUndo: history.length > 1,
-    params: request?.params, runs,
+    params: request?.params, runs, generation,
     clear: () => push([]), toggle: () => {
       if (pending) invalidate();
       setOpen(!open); setMode('pick');
@@ -156,6 +160,9 @@ export default function BandRecommendation({ state: s, info, wavelengths, review
         <input type="range" min={0} max={20} value={s.radius} onChange={e => s.setRadius(Number(e.target.value))}/>
       </label>}
       <small>临时像素 · 目标 {s.target} / 背景 {s.background} · 重叠以后画为准</small>
+      <small>{Math.min(s.target,s.background)<4
+        ? '目标和背景各涂至少 4 个不同像素，再在对话栏请求推荐。'
+        : '抬笔后可直接问「按笔画比较波段和阈值」。手动分析选用全图 Otsu。'}</small>
       <div className="annotation-actions">
         <button disabled={!s.canUndo} onClick={s.undo}>撤销笔画</button>
         <button disabled={!s.target && !s.background} onClick={s.clear}>清空笔画</button>

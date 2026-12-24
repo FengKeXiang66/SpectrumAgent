@@ -36,6 +36,34 @@ CREATE TABLE IF NOT EXISTS agent_session_request (
  PRIMARY KEY(session_id,request_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_session_one_running ON agent_session_request(session_id) WHERE status='running';
+CREATE TABLE IF NOT EXISTS agent_task_control (
+ session_id TEXT NOT NULL, request_id TEXT NOT NULL, project_id TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('stop','reconcile')), target_key TEXT NOT NULL,
+ domain TEXT NOT NULL, scope_hash TEXT NOT NULL, phase TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(session_id,request_id,phase),
+ FOREIGN KEY(session_id,request_id) REFERENCES agent_session_request(session_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS preprocess_adoption (
+ session_id TEXT NOT NULL, request_id TEXT NOT NULL, project_id TEXT NOT NULL,
+ preview_request TEXT NOT NULL, trial_request TEXT NOT NULL, evidence TEXT NOT NULL,
+ source TEXT NOT NULL, target TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL,
+ configuration TEXT NOT NULL, summary TEXT NOT NULL,
+ PRIMARY KEY(session_id,request_id), UNIQUE(session_id,preview_request),
+ FOREIGN KEY(session_id,request_id) REFERENCES agent_session_request(session_id,request_id),
+ FOREIGN KEY(session_id,preview_request) REFERENCES agent_session_request(session_id,request_id),
+ FOREIGN KEY(session_id,trial_request) REFERENCES agent_session_request(session_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS foreground_adoption (
+ session_id TEXT NOT NULL, request_id TEXT NOT NULL, project_id TEXT NOT NULL,
+ preview_request TEXT NOT NULL, display_request TEXT NOT NULL, trial_request TEXT NOT NULL,
+ evidence TEXT NOT NULL, model_id TEXT NOT NULL, revision INTEGER NOT NULL, plan TEXT NOT NULL,
+ configuration TEXT NOT NULL, foreground_json TEXT NOT NULL, included INTEGER NOT NULL,
+ PRIMARY KEY(session_id,request_id), UNIQUE(session_id,preview_request),
+ FOREIGN KEY(session_id,request_id) REFERENCES agent_session_request(session_id,request_id),
+ FOREIGN KEY(session_id,preview_request) REFERENCES agent_session_request(session_id,request_id),
+ FOREIGN KEY(session_id,display_request) REFERENCES agent_session_request(session_id,request_id),
+ FOREIGN KEY(session_id,trial_request) REFERENCES agent_session_request(session_id,request_id)
+);
 CREATE INDEX IF NOT EXISTS agent_session_list_order ON agent_session(created_at DESC,id DESC);
 CREATE TABLE IF NOT EXISTS agent_session_event (
  session_id TEXT NOT NULL REFERENCES agent_session(id), seq INTEGER NOT NULL CHECK(seq>0), request_id TEXT,
@@ -74,7 +102,8 @@ def migrate(db):
         if sqlite3.complete_statement(statement):
             db.execute(statement)
             statement = ''
-    for table in ('agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive'):
+    for table in ('agent_session_scope', 'agent_session_member', 'agent_session_event', 'agent_session_archive',
+                  'preprocess_adoption', 'foreground_adoption', 'agent_task_control'):
         for action in ('UPDATE', 'DELETE'):
             db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()} BEFORE {action} ON {table} "
                        "BEGIN SELECT RAISE(ABORT,'SESSION_SNAPSHOT_IMMUTABLE'); END")

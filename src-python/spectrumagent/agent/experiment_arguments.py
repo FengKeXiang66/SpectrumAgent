@@ -90,6 +90,10 @@ def validate_result_topic(topic, experiment_id):
 
 
 def validate_arguments(context, name, arguments, raw):
+    if name in ('experiments.inference_update','experiments.inference_cancel','experiments.inference_inspect'):
+        from .foreground_intent import trial_request
+        if trial_request(raw) or raw and re.search(r'(?:采用|带入|就用|选用).{0,12}(?:前景方案|前景试算|推理候选)',raw):
+            raise DataError('OPERATION_NOT_AUTHORIZED','前景试算不允许编辑、替换输入或取消推理。')
     if name == 'experiments.explain_result':
         validate_result_topic(arguments.get('topic'), arguments.get('experiment_id'))
     if name == 'experiments.draft_get' and (query := arguments.get('query')):

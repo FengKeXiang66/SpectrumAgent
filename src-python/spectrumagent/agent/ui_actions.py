@@ -103,6 +103,26 @@ class WorkspaceRepreview(ToolInput):
         return self
 
 
+class BandValidationStart(ToolInput):
+    kind: Literal['band_validation_start']
+    preparation: Uuid
+    manual: list[Positive] = Field(max_length=6)
+    background: list[Positive] = Field(max_length=6)
+
+
+class BandTrialSelect(ToolInput):
+    kind: Literal['band_trial_select']
+    group: Uuid
+    letter: Literal['A', 'B', 'C']
+
+
+class BandTrialApply(ToolInput):
+    kind: Literal['band_trial_apply']
+    group: Uuid
+    letter: Literal['A', 'B', 'C']
+    apply_ref: Uuid
+
+
 class ImageSplitAction(ToolInput):
     kind: Literal['workspace_split_apply', 'workspace_split_discard']
     preview_id: Uuid
@@ -169,6 +189,7 @@ class InferenceProbe(ToolInput):
     kind: Literal['inference_probe']
     action: Literal['probe', 'adopt', 'disable']
     revision: Revision | None = None
+    probe_id: Uuid | None = None
 
 
 class InferenceView(ToolInput):
@@ -199,6 +220,7 @@ class ActionBrightness(BrightnessDraft):
 
 class InferenceAdjustment(InlineInferenceAdjustment):
     kind: Literal['inference_adjust']
+    probe_id: Uuid | None = None
     expected_revision: Revision
     quality: ActionQuality | None = None
     foreground: Annotated[NoForeground | ActionBrightness, Field(discriminator='mode')] | None = None
@@ -283,6 +305,7 @@ class DataProfileRunAction(DataProfileQuery):
 
 
 UiAction = Annotated[
+    BandTrialSelect | BandTrialApply | BandValidationStart |
     AnnotationCardAction | AnnotationCatalog | AnnotationRegions | AnnotationRound | AnnotationTask |
     ExperimentCancel | ExperimentResume | StudyCancel | InferenceCancel |
     IntakeAction | IntakeSelect | IntakeLabels | AnnotationComplete | ConfirmAction | WavelengthAdopt | PairingAction |
@@ -316,6 +339,12 @@ LABELS = {
 
 def label(action):
     kind = action['kind']
+    if kind == 'band_validation_start':
+        return '开始开发验证'
+    if kind == 'band_trial_select':
+        return f"基于波段方案 {action['letter']} 调整"
+    if kind == 'band_trial_apply':
+        return f"应用波段方案 {action['letter']} 到当前草稿"
     if kind in annotation_actions.KINDS:
         return annotation_actions.label(action)
     if kind == 'spatial_apply':
@@ -410,6 +439,12 @@ def dispatch(machine, action):
     from .sample_evaluation import generate as sample_evaluation
 
     kind = action['kind']
+    if kind == 'band_validation_start':
+        from .band_validation import dispatch as start_validation
+        return start_validation(machine.tools, action)
+    if kind in ('band_trial_apply', 'band_trial_select'):
+        from .band_application import dispatch as band_action
+        return band_action(machine, action)
     if kind in {'csv_import_update', 'csv_import_confirm', 'csv_start_training', 'inference_from_csv'} and getattr(machine.tools, 'work', False):
         raise DataError('WORKSPACE_SCOPE', '项目 CSV 的分类训练与推理请在项目全局会话操作。')
     if kind in {'experiment_cancel', 'experiment_resume', 'study_cancel', 'inference_cancel'} and getattr(machine.tools, 'work', False):

@@ -48,6 +48,13 @@ _RULES = {
     'json_invalid': ('JSON', '请提供合法 JSON'),
 }
 _MESSAGES = {
+    '仅波长匹配可设容差': ('constraint', 'wavelength', '仅按波长查询可指定 nm 容差'),
+    '当前波段不接受数值': ('constraint', 'current', '当前波段请省略 value'),
+    '波长必须为正': ('constraint', 'positive', '波长须为正数，请核对 nm 或 μm'),
+    '索引从 0 起，序号和有效位置从 1 起': ('constraint', 'integer', '原始索引从 0 起，序号和有效位置从 1 起'),
+    '生成上下档时仅传基准': ('constraint', 'one baseline', '上下档由服务端生成，仅传一个基准方案'),
+    '查看已有结果只传 inspect': ('constraint', 'inspect', '查看已有方案不能同时改变参数'),
+    '仅 threshold 支持 null': ('constraint', 'null', '仅阈值允许显式 null，保持其他项请省略字段'),
     '筛选条件只适用于参考区域': ('constraint', 'references', '仅参考区域查询可传 show、category 和 grouping'),
     '进度和结果摘要没有页码': ('constraint', 'paged topic', '进度和结果摘要请省略 page'),
     '类别只接受名称': ('constraint', 'category name', '请指定类别名称，省略路径和内部引用'),
@@ -62,6 +69,8 @@ _SEGMENTS = frozenset('''
     extraction region_method erosion_radius non_overlapping tolerance_nm explicit
     recipe recipe_id recipe_version_id source_recipe_version_id cube_id annotation_version_id annotation_version_no
     retry_of_submission run_id items members source_ref draft_id expected_revision revision action snv sg_smooth
+    operation scope categories images plans letters repeat schemes protocol objective group directory exclude source image_class use_reference single radius density minimum
+    question explanation names name basis status purpose object_id edge_mode cross_acquisition
     sg_derivative standardize body response
     axis grid archive saved_native start_nm stop_nm step_nm role kind train test roi_images npz envi
     input input_stage evaluation_unit source_refs spectra_key labels_key wavelengths_key groups_key
@@ -75,6 +84,7 @@ _SEGMENTS = frozenset('''
     test_numbers test_fraction split_mode band_aggregate reducer target_bands width_nm intervals band_select vip spa top_k plsda svm rf kernel C gamma class_weight n_estimators max_depth min_samples_leaf random_state
     cnn1d cnn_epochs cnn_learning_rates epochs conv_channels kernel_sizes dropout batch_size learning_rate weight_decay device
     quality min_mean min_std max_zero_fraction saturation
+    plans channel by value tolerance_nm adjacent polarity min_area fill keep_picks preserve small_limit inspect
     foreground brightness_edges none wavelengths_nm threshold left_min right_min edge_search_columns
     edge_bad_fraction edge_low edge_high exclusions exclusions_ref name_fragments prefixes
 '''.split())

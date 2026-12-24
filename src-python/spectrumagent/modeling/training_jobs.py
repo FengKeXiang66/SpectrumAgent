@@ -268,15 +268,18 @@ class TrainingJobs:
         from .evaluation import Evaluations
         return Evaluations.file_hash(path)
 
-    def cancel(self, identifier, *, owner=None):
+    def cancel(self, identifier, *, owner=None, guard=None):
         from spectrumagent import projects
         with connect_database(self.database) as db:
             projects.require(db, 'training_job', identifier)
         self.status(identifier, owner=owner)
         with self.lock:
             job = self.jobs.get(identifier)
-            if not job or job['receipt']['status'] not in ('queued', 'running') or not job['receipt']['cancelable']:
+            if (not job or job['receipt']['status'] not in ('queued', 'running')
+                    or not job['receipt']['cancelable'] or job['receipt']['cancel_requested']):
                 return self.status(identifier, owner=owner)
+            if guard:
+                guard(job)
             job['cancel'].set()
             job['receipt']['cancel_requested'] = True
             job['receipt']['snapshot_version'] += 1

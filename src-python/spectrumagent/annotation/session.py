@@ -352,7 +352,7 @@ class SessionStore:
 
     @managed(required=False, restore=False)
     def edit(self, cube_id, mask, *, action, label_id=None, geometry=None, source=None, confidence=None,
-             provenance=None, expected_revision=None, before_write=None, return_snapshot=True):
+             provenance=None, expected_revision=None, before_write=None, after_edit=None, return_snapshot=True):
         """Apply an explicit human selection; no automatic label assignment."""
         with self._lock:
             state = self._state(cube_id, pending_revision=expected_revision)
@@ -383,11 +383,14 @@ class SessionStore:
                 actual = {"type": "polygon", "points": geometry["polygon"]}
             if self.resources is not None:
                 self.resources.ensure(state.label_map.nbytes*3+len(json.dumps(actual))*4+len(state.document_json)*2+8192,cube=str(cube_id))
+            before = (state.document_json, state.label_map.copy()) if not state.review_active else None
             self.drafts.add(cube_id, state.revision, geometry=actual,
                             op="add" if action == "confirm" else action,
                             class_code=json.loads(state.document_json)["classes"][value]["code"] if action == "confirm" else None,
-                            source=source or "manual", confidence=confidence, provenance=provenance, before_write=before_write)
-            state.remember_edit((state.document_json, state.label_map.copy()))
+                            source=source or "manual", confidence=confidence, provenance=provenance,
+                            before_write=before_write, after_edit=after_edit)
+            if before:
+                state.remember_edit(before)
             if not band_selection and action != "erase" and state.segments is not None:
                 # Consume explicitly selected candidates; generation belongs to 10.3.5.
                 state.candidates[:] = [candidate for candidate in state.candidates

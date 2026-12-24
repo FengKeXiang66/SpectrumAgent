@@ -17,7 +17,7 @@ def task_answer(result):
     if status == 'cancel_requested':
         return prefix + '已请求取消，等待后台任务在数据批次边界停止。', 'working'
     if status in ('queued', 'running', 'registered'):
-        return prefix + '推理任务正在排队或执行，请在任务卡查看进度。停止对话不会取消推理。', 'working'
+        return prefix + '推理任务正在排队或执行，可直接问进度或说“停止这次推理”。停止回复不会取消推理。', 'working'
     if status in ('needs_reconciliation', 'completed'):
         return prefix + '推理结果尚待核对，请在原任务卡查看执行记录。', 'needs_input'
     if status == 'succeeded':
@@ -78,9 +78,11 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
         store.save_answer(row['id'],text);store.round_status(row['id'],'done')
         yield 'clarify' if clarify else 'done', {'question' if clarify else 'content':text,'task_result':outcome,
               'step_count':len(store.steps(owner,row['id'])),'request_status':'finished','reply_status':'needs_input' if clarify else 'replied'}
-    def card_step(view):
+    def card_step(view, *, adjusted=False):
         if card := view.get('presentation'):
             summary = {'inference_card_json':json.dumps(card,ensure_ascii=False,separators=(',',':'))}
+            if adjusted:
+                summary['adjustment_saved'] = True
             yield machine._step_event(store.add_step(row,'experiments.inference_presentation',{},'ok',summary,0))
 
     def present(note=''):
@@ -91,8 +93,9 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
         view = dialogue.presented(owner,row['turn_id'],check=control.check if control else None,
                                   previous_document=prior_document)
         if view.get('probe'):
-            yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',{'foreground_probe':True},0))
-        yield from card_step(view)
+            yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',
+                {'foreground_probe':True,'probe_id':view['presentation']['probe_id']},0))
+        yield from card_step(view,adjusted=kind=='inference_adjust')
         yield from finish(note+'推理方案（修订 '+str(view['revision'])+'）：\n'+view['plan']+'\n\n'+view['question'],True)
     try:
         prior_document = (dialogue.read(owner) or {}).get('document',{})
@@ -118,7 +121,8 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
         if kind == 'inference_adjust':
             try:
                 payload = {key: value for key, value in ui_action.items() if key != 'kind'}
-                dialogue.apply_inline(owner, payload)
+                probe_id = payload.pop('probe_id',None)
+                dialogue.apply_inline(owner,payload,probe_id=probe_id)
             except DataError as error:
                 from spectrumagent.data.validation import parameter_answer
                 detail = parameter_answer(error) if error.code=='TOOL_ARGS_INVALID' else error.payload.detail
@@ -131,15 +135,21 @@ def generate(machine, content, *, confirmation=None, ui_action=None, view_draft=
             yield from present()
             return
         if probe_action == 'probe':
-            result = dialogue.probe(owner, revision=revision)
-            yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',{'foreground_probe':True},0))
+            result = dialogue.probe(owner, revision=revision,
+                                    check=machine.control.check if getattr(machine, 'control', None) else None)
+            yield machine._step_event(store.add_step(row,'experiments.foreground_probe',{},'ok',
+                {'foreground_probe':True,'probe_id':result['probe_id']},0))
             view = dialogue.view(owner,structured=True,previous_document=prior_document)
+            view['presentation']['probe_id'] = result['probe_id']
             view['presentation']['todo'] = '请审阅新探查的建议。可采用建议、微调或关闭前景筛选。'
             yield from card_step(view)
             yield from finish(dialogue.probe_text(result),True)
             return
         if probe_action in {'adopt', 'disable'}:
-            dialogue.apply_probe(owner, probe_action == 'adopt', revision=revision)
+            if revision is None:
+                yield from finish('操作缺少原草稿修订，请重新核对推理方案。',True)
+                return
+            dialogue.apply_probe(owner, probe_action == 'adopt', revision=revision,probe_id=ui_action.get('probe_id'))
             yield from present()
             return
         if kind == 'inference_confirm' or not ui_action and CONFIRM.fullmatch(content.strip()):

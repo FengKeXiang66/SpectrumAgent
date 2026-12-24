@@ -877,7 +877,7 @@ class ExperimentDialogue:
                 filled.add(step['delta_nm'])
         return filled.pop() if len(filled) == 1 else None
 
-    def _config(self, record, *, training_only=False, train_manifest_rows=None, normalize_evaluation=True):
+    def _config(self, record, *, training_only=False, train_manifest_rows=None, normalize_evaluation=True, metadata_only=False):
         from spectrumagent import projects
         with connect_database(self.database) as db:
             projects.check_document(db, record.get('document') or {})
@@ -891,7 +891,13 @@ class ExperimentDialogue:
                     break
             from .csv_training import verify_snapshot
             try:
+                # Adoption validates the full configuration after the trial's frozen
+                # manifest/partition checks. Never open the held-out archive here.
                 verify_snapshot(document, record['sources'], training_only=training_only)
+                if not training_only and document.get('test_usage') == 'independent_test' and document.get('test'):
+                    from . import csv_usage
+                    with connect_database(self.database) as db:
+                        csv_usage.check_experiment(db, self, record)
             except DataError as error:
                 raise DraftIssue(error.payload.detail) from None
             document.pop('csv_snapshot', None)
@@ -920,7 +926,7 @@ class ExperimentDialogue:
             by_ref = {r['roi_ref']: identities(r) for r in selection}
             used = {member['roi_ref'] for role in roles for member in document.get(role, {}).get('members', [])}
             for item in selection:
-                if item['roi_ref'] in used and sha256(self._source(record, item['roi_ref'])) != item['roi_sha256']:
+                if not metadata_only and item['roi_ref'] in used and sha256(self._source(record, item['roi_ref'])) != item['roi_sha256']:
                     raise DraftIssue('已保存的训练区域副本发生变化，请从当前标注重新建立方案。')
         axis = document.pop('axis', None)
         if training_only:
@@ -1022,6 +1028,8 @@ class ExperimentDialogue:
         if axis:
             if axis['kind'] == 'saved_native' and axis.get('train_only') and not training_only:
                 raise DraftIssue('训练与测试原图波长轴不同，请设置共同目标波长网格、映射窗口和最近波长容差。')
+            if metadata_only and axis['kind'] not in ('saved_native','grid','archived_axis'):
+                raise DraftIssue('采用需要原草稿已绑定的物理轴，不能通过读取归档补充。')
             waves = self._axis_wavelengths(document, axis)
             document['wavelengths_nm'] = waves.tolist()
             if axis['kind'] == 'saved_native':
@@ -1195,7 +1203,11 @@ class ExperimentDialogue:
             from . import workspace_evidence, workspace_audit
             workspace_evidence.restore(document, {ref: path for path, ref in sources.items()})
             with connect_database(self.database) as db:
-                workspace_audit.refresh(document, exposed=workspace_evidence.history(db, document))
+                usage = document.get('test_usage')
+                report = workspace_audit.refresh(document, exposed=workspace_evidence.history(db, document))
+                if usage and report['band_tuned']:
+                    # Restore the saved intent for inspection. Execution requires a valid new review.
+                    document['test_usage'] = usage
         elif not stored_split and document['train']['kind'] == 'roi_images' and document['test']['kind'] == 'roi_images':
             from .workspace_training import restore_selection
             from .workspace_audit import refresh
@@ -1218,6 +1230,13 @@ class ExperimentDialogue:
         if current != previous:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '草稿已更新，请重新选择要修改的实验。',
                             latest_revision=current['revision'] if current else 0)
+        doc = record['document']
+        if doc.get('workspace_selection') and doc.get('test_usage') == 'independent_test':
+            from .workspace_evidence import history
+            fresh = history(db, doc)
+            expected = doc.get('workspace_audit', {}).get('use_binding')
+            if fresh.binding != expected and fresh.tuned:
+                raise DataError('INVALID_SPLIT', '恢复期间波段使用或分组已变化，请重新打开并核对测试用途。')
         if previous and record['revision'] == previous['revision']:
             db.execute('UPDATE experiment_dialogue SET active=1,base_experiment_id=? WHERE session_id=?',
                        (record['base_experiment_id'], session_id))
@@ -1743,6 +1762,10 @@ class ExperimentDialogue:
             raise DataError('TOOL_ARGS_INVALID', '只有项目 CSV 训练方案支持指定网格重采样方法。')
         if not reset and patch.get('test_usage') == 'independent_test':
             from .workspace_training import region_holdout
+            if record['document'].get('csv_selection'):
+                from .csv_usage import check_experiment
+                with connect_database(self.database) as db:
+                    check_experiment(db, self, record, independent=True)
             if region_holdout(record['document']):
                 raise DataError('INVALID_SPLIT', '图内留出共用原图，不能改称独立测试，请按独立图片重新划分。')
         if (not reset and patch.get('test_usage') == 'independent_test' and
@@ -1759,6 +1782,9 @@ class ExperimentDialogue:
                 base['development_only'] = patch['test_usage'] == 'development_regression'
             with connect_database(self.database) as db:
                 report = refresh(base, exposed=history(db, base))
+            if ('test_usage' not in patch and base.get('test_usage') != record['document'].get('test_usage')
+                    and base.get('test')):
+                raise DataError('INVALID_SPLIT', '测试资格已变化，请明确测试用途或重新预览。' + report['summary'])
             if patch.get('test_usage') == 'independent_test' and not report['eligible']:
                 raise DataError('INVALID_SPLIT', report['summary'])
         if 'sample_evaluation' in patch:
@@ -1816,6 +1842,11 @@ class ExperimentDialogue:
                 self._save_resumed_training(db, session_id, original, record)
                 revision = record['revision']
                 current = record
+            if changed and document.get('workspace_selection'):
+                from .workspace_evidence import recheck
+                before = document['workspace_audit']['use_binding']
+                if recheck(db, document)['use_binding'] != before:
+                    raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
             if changed:
                 db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,reviewed_revision=NULL,"
                            "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
@@ -1875,6 +1906,10 @@ class ExperimentDialogue:
             db.execute('BEGIN IMMEDIATE')
             if self._training_state(session_id, db) != state:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '审阅期间方案或待办已变化，请重新核对。')
+            if view['can_review'] and config.workspace_evidence:
+                from .workspace_evidence import recheck
+                if recheck(db, deepcopy(record['document'])) != sources['workspace_review']:
+                    raise DataError('INVALID_SPLIT', '用途证据变化，请重新审阅。')
             if view['can_review']:
                 db.execute('UPDATE experiment_dialogue SET reviewed_revision=?,review_turn=?,review_sources_json=? WHERE session_id=?',
                            (view['revision'], turn, json.dumps(sources, ensure_ascii=False), session_id))
@@ -1962,6 +1997,10 @@ class ExperimentDialogue:
             db.execute('BEGIN IMMEDIATE')
             if self._read(session_id, db) != record:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验方案已变更，请重新审阅后确认。')
+            if config.workspace_evidence:
+                from .workspace_evidence import recheck
+                if recheck(db, deepcopy(record['document'])) != config.workspace_evidence['audit']:
+                    raise DataError('INVALID_SPLIT', '用途依据变化，请重新审阅。')
             if claim is not None:
                 if self.confirmation(session_id, 'experiment', db) != claim:
                     raise DataError('EXPERIMENT_CONFIRMATION_REQUIRED', '当前训练方案没有等待确认，请重新审阅。')

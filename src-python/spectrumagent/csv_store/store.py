@@ -94,6 +94,8 @@ class CsvStore:
         self.paths,self.database=paths,paths.database
         self.fault=fault or (lambda _:None)
         with connect_database(self.database) as db:
+            from spectrumagent.experiments.csv_usage import initialize
+            initialize(db)
             db.execute('''CREATE TABLE IF NOT EXISTS spectral_table (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES project(id),
                 session_id TEXT NOT NULL REFERENCES agent_session(id), name TEXT NOT NULL,

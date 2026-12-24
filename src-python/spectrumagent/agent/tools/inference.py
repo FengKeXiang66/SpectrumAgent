@@ -83,13 +83,78 @@ class InlineInferenceAdjustment(ToolInput):
     foreground: Annotated[Union[NoForeground,BrightnessDraft],Field(discriminator='mode')] | None = None
 
 
+class ForegroundPatch(ToolInput):
+    mode: Literal['none', 'brightness_edges'] | None = None
+    wavelengths_nm: list[FiniteFloat] | None = Field(None, min_length=1, max_length=32)
+    threshold: FiniteFloat | None = None
+    left_min: int | None = None
+    right_min: int | None = None
+    edge_search_columns: int | None = None
+    edge_bad_fraction: FiniteFloat | None = None
+    edge_low: FiniteFloat | None = None
+    edge_high: FiniteFloat | None = None
+
+    @model_validator(mode='after')
+    def supplied(self):
+        if any(getattr(self, k) is None for k in self.model_fields_set):
+            raise ValueError('保留的参数请省略')
+        if self.mode == 'none' and self.model_fields_set != {'mode'}:
+            raise ValueError('关闭时不带亮度参数')
+        return self
+
+
+class ForegroundPreview(ToolInput):
+    mode: Literal['parameters', 'suggest', 'compare', 'revise', 'correct', 'inspect', 'prepare', 'clarify', 'cancel']
+    images: list[Annotated[int, Field(ge=1)]] | None = Field(None, min_length=1, max_length=3,
+        description='排除后清单的一基图号，未指定时省略')
+    plans: list[ForegroundPatch] | None = Field(None, min_length=1, max_length=3)
+    plan: Literal['current', 'A', 'B', 'C'] | None = None
+    suggested_image: int | None = Field(None, ge=1, description='仅明确指定以上组该图的完整建议为候选起点')
+    change: ForegroundPatch | None = None
+    reference: Literal['current', 'A', 'B', 'C'] = 'current'
+    show: Literal['summary', 'details', 'parameters', 'input', 'mask', 'reasons', 'difference'] = 'summary'
+    question: Literal['domain', 'image', 'plan', 'parameter', 'accuracy'] = 'domain'
+
+    @model_validator(mode='after')
+    def intent(self):
+        keys = self.model_fields_set - {'mode'}
+        allowed = {
+            'parameters': {'images'}, 'suggest': {'images', 'show'}, 'clarify': {'question'}, 'cancel': set(),
+            'compare': {'images', 'plans', 'reference', 'show', 'suggested_image'},
+            'inspect': {'plan', 'reference', 'show'}, 'prepare': {'plan'},
+            'revise': {'plan', 'change', 'images', 'reference', 'show'},
+            'correct': {'plan', 'change', 'images', 'reference', 'show'}}
+        if (keys - allowed[self.mode] or any(getattr(self,k) is None for k in keys)
+                or self.images and len(set(self.images)) != len(self.images)
+                or self.mode in ('revise','correct') and not (
+                    self.images or self.change and self.change.model_fields_set)
+                or self.change and self.plan in (None, 'current')
+                or self.mode == 'prepare' and self.plan in (None, 'current')
+                or self.suggested_image and not self.plans
+                or self.mode == 'suggest' and self.show not in ('summary','parameters','details')):
+            raise ValueError('请分开查询、试算、续改和回看，换图可只指定图号')
+        return self
+
+
+def foreground_preview(args):
+    from ..tool_context import band_request
+    from ..foreground_trials import execute
+    from spectrumagent.data import DataError
+    tools = band_request.get()
+    if not tools or tools.session_id != owner_session.get():
+        raise DataError('SESSION_SCOPE_MISMATCH', '请在原会话核对推理草稿。')
+    return execute(tools, args)
+
+
 def register_inference(registry, dialogue):
+    registry.register('experiments.inference_foreground_preview', ForegroundPreview,
+                      '只读查询 ENVI 分类前景、抽样建议、整图比较、换图续改和差异图。prepare 按已展示候选核对整批及草稿差异，不写入或执行。', foreground_preview)
     def cancel(args):
         cancelled = dialogue.cancel_draft(owner_session.get())
         return {'cancelled_draft': cancelled, 'inference_advice': args.advice}
 
     registry.register('experiments.inference_cancel', AdviceOnly,
-                      '只退出尚未提交的推理草稿。后台推理只能由用户在任务卡取消。', cancel)
+                      '只退出尚未提交的推理草稿。停止后台推理须由用户单独提出，不能调用本工具。', cancel)
     registry.register('experiments.inference_get', InferenceGet,
                       '空参读取推理草稿。查进度、是否结束或结果摘要时，query=current 核对本次，'
                       'latest 核对上次提交。只读，不打开报告、不切换焦点或执行预测。',

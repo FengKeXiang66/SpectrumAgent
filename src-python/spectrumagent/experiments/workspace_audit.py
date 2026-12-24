@@ -58,6 +58,9 @@ def audit(document, *, exposed=()):
     rows = document['workspace_selection']
     goal = document.get('isolation_goal', 'object')
     groups, edges = components(rows, goal)
+    if hasattr(exposed, 'groups'):
+        # May include a bridge image outside this numbered selection.
+        groups = sorted(sorted(group) for group in exposed.groups.values())
     by_ref = {r['roi_ref']: r for r in rows}
     classes = {c['name'] for c in document['classes']}
     sides, counts, missing, sets = {}, {}, {}, {}
@@ -126,13 +129,27 @@ def audit(document, *, exposed=()):
         reasons.append('测试缺类，缺失类别的召回率不可评价，指标仅反映已覆盖类别。')
     used = set(exposed)
     reused = sorted(n for group in groups if used.intersection(group) for n in group if n in test)
-    if reused:
+    tuned = sorted(test.intersection(getattr(exposed, 'tuned', ())))
+    inconsistent = sorted(getattr(exposed, 'conflicts', ()))
+    if inconsistent:
+        reasons.append('跨清单来源或区域身份不一致，请核对图片 ' + '、'.join(map(str, inconsistent[:16])) + '。')
+    if tuned:
+        reasons.append('留出图片 ' + '、'.join(map(str, tuned[:16])) +
+                       ' 或关联组已用于推理前景、预处理、SAM 或波段调参、开发验证或可能已读取，仅可开发验证。请另选未使用组。')
+    sealed = getattr(exposed, 'sealed', set())
+    if set(reused) - set(tuned) - sealed:
         reasons.append('留出组已用于体检、训练、寻优或测试评价，仅可作开发验证。请另留未使用的测试组。')
     blocked = bool(missing['train'] or (not shared and (crossed or (goal == 'batch' and no_batch))))
     legacy = any(not r.get('annotation_version') or not r.get('source_hash') for r in rows)
     if legacy:
         reasons.append('旧清单缺少来源或标注版本，请从已保存标注重新建立方案后确认映射。')
-    eligible = bool(test and not (blocked or shared or unknown or reused or legacy))
+    eligible = bool(test and not (blocked or shared or unknown or reused or legacy or inconsistent))
+    protected = sorted((train & sealed) | (test & sealed if not eligible or document.get('development_only') else set()))
+    if protected:
+        blocked = True
+        eligible = False
+        reasons.append('图片 ' + '、'.join(map(str, protected[:16])) +
+                       ' 或关联组已登记或已消费独立测试，不能参与训练、寻优或开发验证。请另选开发图。')
     level = 'blocked' if blocked else 'high' if shared or reused else 'unknown' if not eligible else (
         'warning' if overlap[1] or missing['test'] else 'low')
     title = ('按已声明实物' + ('及批次' if goal == 'batch' else '') + '分组未发现跨组泄漏。'
@@ -140,6 +157,7 @@ def audit(document, *, exposed=()):
     return dict(goal=goal, level=level, eligible=eligible, blocked=blocked, shared=shared,
                 counts=counts, missing=missing, unknown=unknown, no_batch=no_batch, groups=groups,
                 touching_edges=adjacent, crossed=crossed, conflicts=conflicts, shared_objects=overlap[0], shared_batches=overlap[1],
+                use_binding=getattr(exposed, 'binding', None), band_tuned=tuned, inconsistent=inconsistent, protected=protected,
                 exposed=reused, reasons=reasons, advice=advice, summary=title + ''.join(reasons + advice),
                 mapping_version=document.get('mapping_version', 0))
 

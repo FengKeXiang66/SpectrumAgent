@@ -15,6 +15,9 @@ from spectrumagent.annotation import band_recommendation, band_selection as band
 from spectrumagent.annotation.raster import rasterize
 from spectrumagent.data import DataError
 from spectrumagent.data.readers.measurement import LABELS as MEASUREMENT_FIELDS, norm
+from spectrumagent.experiments import source_use
+from spectrumagent.exports.common import digest as file_digest
+from spectrumagent.dataset_version.store import cube_content_hash
 from .band_quality import snapshot, stamp
 from .measurements import digest
 from .relink import source_signature
@@ -100,6 +103,27 @@ def compatible(ds, info, other, prior):
         raise DataError('BAND_SELECTION', '图片的无效值或饱和阈值声明不同，请分开选波段')
 
 
+def band_context(registry, db, cube, project):
+    state = snapshot(registry, db, project, [cube])
+    item = state['items'][0]
+    ds, raw = registry.readable(cube, db=db)
+    row = spectral_quality.selection(db, cube)
+    indices = item['indices']
+    if row:
+        spectral_quality.validate(indices, state['count'])
+        if row[2] != item['axis_hash']:
+            raise stale()
+    if not indices or stamp(ds) != item['stamp']:
+        raise stale()
+    registered = db.execute('SELECT signature FROM dataset_source_signature WHERE cube_id=?', (cube,)).fetchone()
+    config = digest([state['preview'], raw, registered, row])
+    return ds, dict(configuration=config, indices=indices, unit=state['unit'],
+                    revision=item['revision'], axis_hash=item['axis_hash'],
+                    reading=ds.metadata['value_description'], mode=ds.metadata['value_mode'],
+                    scale=ds.metadata['scale_factor'], stamp=item['stamp'],
+                    expected=row[1] if row else None, registered=registered[0] if registered else None)
+
+
 class BandSelection:
     def __init__(self, sessions):
         self.sessions = sessions
@@ -113,24 +137,7 @@ class BandSelection:
         self.statistics = OrderedDict()
 
     def context(self, db, cube, request):
-        state = snapshot(self.registry, db, str(request.project_id), [cube])
-        item = state['items'][0]
-        ds, raw = self.registry.readable(cube, db=db)
-        row = spectral_quality.selection(db, cube)
-        indices = item['indices']
-        if row:
-            spectral_quality.validate(indices, state['count'])
-            if row[2] != item['axis_hash']:
-                raise stale()
-        if not indices or stamp(ds) != item['stamp']:
-            raise stale()
-        registered = db.execute('SELECT signature FROM dataset_source_signature WHERE cube_id=?', (cube,)).fetchone()
-        config = digest([state['preview'], raw, registered, row])
-        return ds, dict(configuration=config, indices=indices, unit=state['unit'],
-                        revision=item['revision'], axis_hash=item['axis_hash'],
-                        reading=ds.metadata['value_description'], mode=ds.metadata['value_mode'],
-                        scale=ds.metadata['scale_factor'], stamp=item['stamp'],
-                        expected=row[1] if row else None, registered=registered[0] if registered else None)
+        return band_context(self.registry, db, cube, str(request.project_id))
 
     def source(self, cube, ds, info, applying):
         key = (cube, info['configuration'])
@@ -139,7 +146,8 @@ class BandSelection:
         expected = info['registered']
         if expected and expected.startswith('sample:') and source_signature(ds) != expected:
             raise stale()
-        full = source_signature(ds, full=True)
+        binary = file_digest(ds.data_path)
+        full = 'full:' + cube_content_hash(file_digest(ds.header_path), binary)
         if expected and expected.startswith('full:') and full != expected:
             raise stale()
         source = full.removeprefix('full:')
@@ -147,8 +155,8 @@ class BandSelection:
             raise stale()
         if stamp(ds) != info['stamp']:
             raise stale()
-        self.identity = key, source
-        return source
+        self.identity = key, (source, binary)
+        return self.identity[1]
 
     def origins(self, db, cube, ds, info, request, band=None):
         origins = request.representatives if isinstance(request, Compare) else request.origins
@@ -167,40 +175,62 @@ class BandSelection:
                 raise DataError('BAND_SELECTION', '代表图未启用该波段，请重新选择')
 
     def recommend(self, cube, request, ds, info):
-        if isinstance(request, Compare):
-            analyses = []
-            for ref in request.representatives:
-                cached = self.statistics.get(ref.token)
-                if not cached or cached[0] != ref.configuration:
-                    raise DataError('BAND_STALE', '代表图统计已过期，请清除后重新采样')
-                self.statistics.move_to_end(ref.token)
-                analyses.append(cached[1])
-            flags = spectral_quality.bad_band_list(ds)
-            indices = [i for i in info['indices'] if not flags or str(flags[i]).strip() != '0']
-            result = band_recommendation.rank(analyses, indices)
-        else:
-            key = digest([info['configuration'], request.runs])
-            if key not in self.statistics:
-                self.source(cube, ds, info, False)
-                resources = self.sessions.resources
-                lease = resources.lease(cube, required=False, restore=False) if resources else nullcontext()
-                budget = resources.temporary(32 * 1024**2) if resources else nullcontext()
-                with lease, budget:
-                    stats = band_recommendation.analyze(ds, info['indices'], request.runs)
-                self.statistics[key] = info['configuration'], stats
-                if len(self.statistics) > 16:
-                    # Keep the explicitly retained representatives during tuning.
-                    oldest = next(k for k in self.statistics if k not in request.retained)
-                    del self.statistics[oldest]
-            self.statistics.move_to_end(key)
-            result = band_recommendation.rank([self.statistics[key][1]], info['indices'])
-            result['token'] = key
-        with connect_database(self.registry.database) as db:
-            db.execute('BEGIN')
+        compare = isinstance(request, Compare)
+        project = str(request.project_id)
+
+        def verify(db):
             if self.context(db, cube, request)[1] != info:
                 raise stale()
-            if isinstance(request, Compare):
+            if compare:
                 self.origins(db, cube, ds, info, request)
+
+        if compare:
+            analyses, rows = [], []
+            for ref in request.representatives:
+                cached = self.statistics.get(ref.token)
+                if not cached or cached[0] != ref.configuration or cached[2]['cube_id'] != str(ref.cube_id):
+                    raise DataError('BAND_STALE', '代表图统计已过期，请清除后重新采样')
+                analyses.append(cached[1])
+                rows.append(cached[2])
+            flags = spectral_quality.bad_band_list(ds)
+            indices = [i for i in info['indices'] if not flags or str(flags[i]).strip() != '0']
+            access = source_use.Exposure(self.registry.database, project, 'compare',
+                                         [indices, [r.token for r in request.representatives]], rows, verify)
+            access.start()
+            result = band_recommendation.rank(analyses, indices)
+            access.finish()
+            for ref in request.representatives:
+                self.statistics.move_to_end(ref.token)
+            return result
+
+        key = digest([project, cube, info['configuration'], request.runs])
+        cached = self.statistics.get(key)
+        if cached:
+            with connect_database(self.registry.database) as db:
+                db.execute('BEGIN')
+                verify(db)
+                source_use.Graph(db).protect(cached[2])
+            stats = cached[1]
+            result = band_recommendation.rank([stats], info['indices'])
+        else:
+            source, binary = self.source(cube, ds, info, False)
+            row = dict(source_use.image(cube, binary), version=info['configuration'], source=source)
+            access = source_use.Exposure(self.registry.database, project, 'manual_recommend', key, [row], verify)
+            resources = self.sessions.resources
+            lease = resources.lease(cube, required=False, restore=False) if resources else nullcontext()
+            budget = resources.temporary(32 * 1024**2) if resources else nullcontext()
+            with lease, budget:
+                stats = band_recommendation.analyze(ds, info['indices'], request.runs, before_read=access.start)
+            result = band_recommendation.rank([stats], info['indices'])
+            access.finish()
+            if access.started:
+                self.statistics[key] = info['configuration'], stats, row
+                if len(self.statistics) > 16:
+                    oldest = next(k for k in self.statistics if k not in request.retained)
+                    del self.statistics[oldest]
+        if key in self.statistics:
+            self.statistics.move_to_end(key)
+            result['token'] = key
         return result
 
     def request(self, identifier, request):
@@ -214,16 +244,16 @@ class BandSelection:
                     ds, info = self.context(db, cube, request)
                     if request.configuration != info['configuration']:
                         raise stale()
+                    if isinstance(request, Compare):
+                        self.origins(db, cube, ds, info, request)
                     if isinstance(request, Reuse):
                         self.origins(db, cube, ds, info, request, request.band)
                         return dict(compatible=True)
-                if ds.shape[0] * ds.shape[1] > 16_777_216:
+                if ds.shape[0] * ds.shape[1] > bands.MAX_PIXELS:
                     raise DataError('BAND_SELECTION', '原图超过单波段选区的 16,777,216 像素上限')
                 return self.recommend(cube, request, ds, info)
             applying = isinstance(request, Apply)
-            if not applying:
-                self.latest = None
-            elif not self.latest or self.latest[:2] != (cube, request.token):
+            if applying and (not self.latest or self.latest[:2] != (cube, request.token)):
                 raise stale()
             with connect_database(self.registry.database) as db:
                 db.execute('BEGIN')
@@ -238,22 +268,35 @@ class BandSelection:
                 palette = self.sessions.drafts._labels(db, cube)
                 if request.revision != (row[0] if row else 0):
                     raise stale()
-            if ds.shape[0] * ds.shape[1] > 16_777_216:
+            if ds.shape[0] * ds.shape[1] > bands.MAX_PIXELS:
                 raise DataError('BAND_SELECTION', '原图超过单波段选区的 16,777,216 像素上限')
-            source = self.source(cube, ds, info, applying)
+            source, binary = self.source(cube, ds, info, applying)
             resources = self.sessions.resources
             lease = resources.lease(cube, required=False, restore=False) if resources else nullcontext()
             with lease, self.sessions._lock:
-                return self.process(cube, request, ds, info, source, row, palette, applying)
+                return self.process(cube, request, ds, info, source, binary, row, palette, applying)
 
-    def process(self, cube, request, ds, info, source, row, palette, applying):
+    def process(self, cube, request, ds, info, source, binary, row, palette, applying):
         params = request.params
+        origin = dict(source_use.image(cube, binary), version=info['configuration'], source=source)
+
+        def verify(db):
+            if self.context(db, cube, request)[1] != info or self.sessions.drafts._labels(db, cube) != palette:
+                raise stale()
+            self.origins(db, cube, ds, info, request, params.band)
+            if db.execute('SELECT revision,document_json FROM annotation_draft WHERE cube_id=?',
+                          (cube,)).fetchone() != row:
+                raise stale()
+
+        access = source_use.Exposure(self.registry.database, str(request.project_id), 'manual_preview',
+                                     [request.revision, params.model_dump()], [origin], verify)
         key = (info['configuration'], source, params.band)
         if not applying and self.plane and self.plane[0] == key:
+            access.start()
             plane = self.plane[1]
         else:
             self.plane = None
-            plane = bands.read_plane(ds, params.band)
+            plane = bands.read_plane(ds, params.band, before_read=access.start)
             if plane.nbytes <= 32 * 1024**2:
                 self.plane = key, plane
         if stamp(ds) != info['stamp']:
@@ -278,11 +321,13 @@ class BandSelection:
                           sha256(selected).hexdigest(), sha256(available).hexdigest()])
 
         def check(db):
+            source_use.Graph(db).protect(origin)
             _, current = self.context(db, cube, request)
             if current != info or self.sessions.drafts._labels(db, cube) != palette:
                 raise stale()
             self.origins(db, cube, ds, info, request, params.band)
 
+        access.finish()
         if not applying:
             image = bands.overlay(candidates, selected, available)
             with connect_database(self.registry.database) as db:
@@ -300,15 +345,8 @@ class BandSelection:
         label = str(request.label_id)
         if not any(entry[0] == label for entry in palette):
             raise DataError('INVALID_LABEL', '请选择本项目中的有效类别')
-        provenance = dict(method='band_threshold', choice='band_manual', reviewed_label_id=label,
-            project_id=str(request.project_id), cube_id=cube, source_hash=source, revision=request.revision,
-            **params.model_dump(mode='json', exclude={'threshold'}), connectivity=8, protect_existing=True,
-            threshold=stats['threshold'], threshold_method='otsu_256' if params.threshold is None else 'manual',
-            threshold_unit=info['mode'], scale_factor=info['scale'], reading=info['reading'],
-            wavelength=ds.wavelengths[params.band] if ds.wavelengths else None, wavelength_unit=info['unit'],
-            measurement_revision=ds.metadata['measurement']['revision'],
-            setting={k: info[k] for k in ('indices', 'revision', 'axis_hash', 'configuration')},
-            selected_pixels=stats['pixels'], overlap=stats['overlap'], applied_pixels=stats['available'])
+        provenance = bands.provenance(str(request.project_id), cube, request.revision, label,
+                                      ds, info, source, params, stats)
         self.sessions.edit(cube, available, action='confirm', label_id=label, source='algorithm',
                            provenance=provenance, expected_revision=request.revision, before_write=check)
         self.latest = self.blank = None

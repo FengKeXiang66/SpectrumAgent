@@ -165,11 +165,17 @@ class RecipeDrafts:
                 draft_id = row[0]
             return _draft(db,draft_id,owner)
 
-    def create(self, owner, source_recipe_version_id=None, *, new_plan=False, require_creation=False, detached=False):
+    def create(self, owner, source_recipe_version_id=None, *, new_plan=False, require_creation=False, detached=False,
+               expected_current=None):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
             _owner(db,owner)
             current = db.execute('SELECT draft_id FROM recipe_current_draft WHERE owner_session_id=?',(owner,)).fetchone()
+            if expected_current is not None:
+                actual = db.execute("""SELECT d.draft_id,d.revision FROM recipe_current_draft c
+                    JOIN recipe_draft d USING(draft_id,owner_session_id) WHERE owner_session_id=?""",(owner,)).fetchone()
+                if (actual or (None,None)) != expected_current:
+                    raise DataError('DRAFT_BINDING_CHANGED','当前草稿已变化，不能切换旧表单的配方。')
             if current and not new_plan and not detached:
                 draft = _draft(db,current[0],owner)
                 if source_recipe_version_id is None or draft['source_recipe_version_id'] == source_recipe_version_id:
@@ -181,26 +187,35 @@ class RecipeDrafts:
                 assert_available(db,version_id=source_recipe_version_id)
                 pipeline = json.loads(db.execute('SELECT pipeline FROM preprocess_recipe_version WHERE id=?',
                                                 (source_recipe_version_id,)).fetchone()[0])
-            identifier = str(uuid4())
-            db.execute('INSERT INTO recipe_draft (draft_id,owner_session_id,revision,source_recipe_version_id,pipeline,validation_result,updated_at) VALUES (?,?,1,?,?,?,?)',
-                       (identifier,owner,source_recipe_version_id,submissions.encode(pipeline),
-                        submissions.encode(validate_draft(pipeline,self.store.registry)),submissions.now()))
-            if not detached:
-                db.execute('INSERT INTO recipe_current_draft VALUES (?,?) ON CONFLICT(owner_session_id) DO UPDATE SET draft_id=excluded.draft_id',
-                           (owner,identifier))
-            from spectrumagent.provenance import Sources, Use, ref, observed
-            book = Sources(db, owner=owner)
-            uses = []
-            if source_recipe_version_id:
-                row = db.execute('SELECT algorithm,sha256 FROM recipe_pipeline_hash WHERE recipe_version_id=?',
-                                 (source_recipe_version_id,)).fetchone()
-                if row:
-                    source = observed(book, book.head('recipe', source_recipe_version_id), 'recipe',
-                                      source_recipe_version_id, identifier, dict(algorithm=row[0], pipeline_sha256=row[1]))
-                    uses.append(Use('copied_from', source))
-            book.record(ref('recipe_origin', identifier), {}, uses, private=True,
-                        coverage='partial' if source_recipe_version_id and not uses else 'complete')
-            return _draft(db,identifier,owner)
+            return self.insert_in(db, owner, source_recipe_version_id, pipeline, detached=detached)
+
+    def insert_in(self, db, owner, source_recipe_version_id, pipeline, *, detached=False, only_if_absent=False, identifier=None):
+        """Insert the complete draft and its provenance in the caller's transaction."""
+        _owner(db, owner)
+        if source_recipe_version_id:
+            assert_available(db, version_id=source_recipe_version_id)
+        if only_if_absent and db.execute('SELECT 1 FROM recipe_current_draft WHERE owner_session_id=?', (owner,)).fetchone():
+            raise DataError('DRAFT_BINDING_CHANGED', '当前草稿已变化，请重新核对')
+        identifier = identifier or str(uuid4())
+        db.execute('INSERT INTO recipe_draft (draft_id,owner_session_id,revision,source_recipe_version_id,pipeline,validation_result,updated_at) VALUES (?,?,1,?,?,?,?)',
+                   (identifier,owner,source_recipe_version_id,submissions.encode(pipeline),
+                    submissions.encode(validate_draft(pipeline,self.store.registry)),submissions.now()))
+        if not detached:
+            db.execute('INSERT INTO recipe_current_draft VALUES (?,?) ON CONFLICT(owner_session_id) DO UPDATE SET draft_id=excluded.draft_id',
+                       (owner,identifier))
+        from spectrumagent.provenance import Sources, Use, ref, observed
+        book = Sources(db, owner=owner)
+        uses = []
+        if source_recipe_version_id:
+            row = db.execute('SELECT algorithm,sha256 FROM recipe_pipeline_hash WHERE recipe_version_id=?',
+                             (source_recipe_version_id,)).fetchone()
+            if row:
+                source = observed(book, book.head('recipe', source_recipe_version_id), 'recipe',
+                                  source_recipe_version_id, identifier, dict(algorithm=row[0], pipeline_sha256=row[1]))
+                uses.append(Use('copied_from', source))
+        book.record(ref('recipe_origin', identifier), {}, uses, private=True,
+                    coverage='partial' if source_recipe_version_id and not uses else 'complete')
+        return _draft(db,identifier,owner)
 
     def update(self, owner, draft_id, expected_revision, pipeline=None, metadata=None):
         if metadata is not None:

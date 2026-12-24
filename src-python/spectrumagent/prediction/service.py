@@ -64,6 +64,7 @@ class Prediction(CsvPreprocessing):
                 dependencies=('input_kind',),active=lambda v:v['input_kind']=='envi'),
         )))
         self.protocol.registry.register(Adapter(OP,'prediction.execute','1',self.verify_inputs,self.execute,self.verify_result,self.artifacts.reconcile))
+        self.protocol.prediction = self
 
     def _binding(self,caller,identifier):
         with connect_database(self.database) as db:
@@ -222,12 +223,19 @@ class Prediction(CsvPreprocessing):
                 (caller.project_id,caller.session_id)).fetchall()
         return dict(tasks=[dict(operation_ref=r[0],task_id=r[1],status=r[2]) for r in rows])
 
-    def cancel(self,caller,reference):
+    def cancel(self,caller,reference,*,guard=None):
         self._operation(caller,reference);receipt=self.protocol.by_reference(caller,reference)
         with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
             row=self.protocol._record(db,caller,receipt['task_id'])
             if row['status']=='registered':fail('未开始任务请取消草稿','PREDICTION_NOT_RUNNING')
-            if row['status']=='running':ledger.event(db,receipt['task_id'],'prediction_cancel_requested',reason='explicit native user action')
+            if guard:
+                guard(db,row)
+            if row['status']=='running' and not db.execute("""SELECT 1 FROM business_operation_event
+                    WHERE operation_id=? AND stage='prediction_cancel_requested'""",(receipt['task_id'],)).fetchone():
+                ledger.event(db,receipt['task_id'],'prediction_cancel_requested',reason='explicit user action')
+        if guard:
+            return self.protocol.query(caller,receipt['task_id'])
         return self.response(caller,reference,self.protocol.query(caller,receipt['task_id']))
 
     def abandon(self,caller,reference,reason=''):

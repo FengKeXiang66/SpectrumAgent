@@ -49,7 +49,7 @@ def sample_rows(shape, runs):
     return rows, target
 
 
-def measure(values, target, ignore, limit, ceiling, rejected, counts):
+def valid_samples(values, ignore, limit, ceiling, rejected):
     good = np.isfinite(values)
     if ignore is not None:
         good &= values != ignore
@@ -65,6 +65,11 @@ def measure(values, target, ignore, limit, ceiling, rejected, counts):
         if outside.any():
             rejected['超出物理范围'] += 1
             good &= ~outside
+    return good
+
+
+def measure(values, target, ignore, limit, ceiling, rejected, counts):
+    good = valid_samples(values, ignore, limit, ceiling, rejected)
     a, b = values[good & target], values[good & ~target]
     counts.append((a.size, b.size))
     n = int(target.sum())
@@ -86,7 +91,7 @@ def measure(values, target, ignore, limit, ceiling, rejected, counts):
     return Evidence(a.size, b.size, signal*scale, contrast, quality)
 
 
-def analyze(ds, indices, runs):
+def analyze(ds, indices, runs, *, check=None, valid_counts=None, verify_masks=None, before_read=None):
     rows, target = sample_rows(ds.shape, runs)
     ignore, limit = reading_limits(ds)
     ceiling = physical_ceiling(ds)
@@ -101,15 +106,25 @@ def analyze(ds, indices, runs):
     # Bound scratch memory independently of image extent and spectral depth.
     step = max(1, 500_000 // target.size)
     for start in range(0, len(bands), step):
+        if check:
+            check()
         chunk = bands[start:start+step]
         block = np.empty((target.size, len(chunk)), dtype=float)
         offset = 0
         with np.errstate(over='ignore', invalid='ignore'):
-            for y, columns in rows.items():
+            for pos, (y, columns) in enumerate(rows.items()):
+                if check and pos and pos % 128 == 0:
+                    check()
+                if not start and not pos and before_read:
+                    before_read()
                 block[offset:offset+len(columns)] = ds.read_subimage([y], columns, chunk)[0]
                 offset += len(columns)
         for i, column in zip(chunk, block.T):
             item = measure(column, target, ignore, limit, ceiling, rejected, counts)
+            if valid_counts is not None:
+                valid_counts[i] = counts[-1]
+            if verify_masks is not None and i in verify_masks:
+                verify_masks[i] = valid_samples(column, ignore, limit, ceiling, Counter())
             if item:
                 evidence[i] = item
 

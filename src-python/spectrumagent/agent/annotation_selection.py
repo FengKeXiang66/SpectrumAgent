@@ -1,5 +1,7 @@
 """Session-owned image snapshots. Resolution conveys no operation permission."""
 from collections import OrderedDict
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -59,6 +61,38 @@ class SelectionStore:
         self._entries = OrderedDict()
         self._chosen = {}
         self._protected = {}
+
+    def staged(self):
+        """Immutable Selection values may be shared. Eviction and pins may not."""
+        with self._lock:
+            result = copy(self)
+            result._lock = RLock()
+            result._entries = self._entries.copy()
+            result._chosen = self._chosen.copy()
+            result._protected = {k: v.copy() for k, v in self._protected.items()}
+            return result
+
+    @contextmanager
+    def publish_plan(self, root, actual):
+        """Prepare a bounded cache image, swap only after the caller commits."""
+        with self._lock:
+            next_store = self.staged()
+            next_store._entries.update({root.ref: root, actual.ref: actual})
+            next_store.pin(actual)
+            next_store.protect(root, 'plan')
+            next_store._trim(actual)
+            yield
+            self._entries = next_store._entries
+            self._chosen = next_store._chosen
+            self._protected = next_store._protected
+
+    def restore_scope(self, item):
+        """Reattach a detached clarification to a staged store without renewing it."""
+        with self._lock:
+            if item.boot_id != self.boot_id or item.expires <= self.clock():
+                raise invalid()
+            self._entries[item.ref] = item
+            self._trim(item)
 
     def _prune(self, now):
         for key, item in list(self._entries.items()):
@@ -132,18 +166,21 @@ class SelectionStore:
                              parent.ref if parent else None, choice, page, page_size,
                              now, parent.expires if parent else now + self.TTL)
             self._entries[item.ref] = item
-            owned = [k for k, v in self._entries.items() if v.origin.session == origin.session
-                     and not self._pinned(v)]
-            for key in owned[:-16]:
-                del self._entries[key]
-            while len(self._entries) > 128 or sum(len(v.members) for v in self._entries.values()) > self.MAX_TOTAL:
-                victim = next((k for k,v in self._entries.items() if not self._pinned(v)
-                               and k != item.ref),None)
-                if not victim:
-                    self._entries.pop(item.ref,None)
-                    raise invalid('范围缓存已满，请缩小选择范围')
-                self._entries.pop(victim)
+            self._trim(item)
             return item
+
+    def _trim(self, item):
+        owned = [k for k, v in self._entries.items() if v.origin.session == item.origin.session
+                 and not self._pinned(v)]
+        for key in owned[:-16]:
+            del self._entries[key]
+        while len(self._entries) > 128 or sum(len(v.members) for v in self._entries.values()) > self.MAX_TOTAL:
+            victim = next((k for k,v in self._entries.items() if not self._pinned(v)
+                           and k != item.ref),None)
+            if not victim:
+                self._entries.pop(item.ref,None)
+                raise invalid('范围缓存已满，请缩小选择范围')
+            self._entries.pop(victim)
 
 
 def _scope(db, session, kind, preparation_ref, fixed=None):
@@ -253,13 +290,13 @@ def resolve_selection(db, store, session, selection_ref, *, require_choice=True,
     return item, rows
 
 
-def selected_range(db, service, sid, memory, scope, check=lambda:None):
+def selected_range(db, service, sid, memory, scope, check=lambda:None, *, store=None):
     """Resolve a named scope from the actual displayed page or pinned choice."""
     chosen = scope == 'chosen'
     summary = memory.get('annotation_chosen' if chosen else 'annotation_selection')
     if not summary or chosen and memory.get('annotation_scope_expired'):
         raise invalid('原图片范围已失效或尚未选择，请重新查询并指定范围')
-    item, rows = resolve_selection(db,service.selections,sid,summary['selection_ref'],
+    item, rows = resolve_selection(db,store or service.selections,sid,summary['selection_ref'],
                                    require_choice=chosen,check=check)
     if scope == 'page':
         ids = {cube for cube,_ in item.page_members}

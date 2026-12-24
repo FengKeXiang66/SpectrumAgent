@@ -55,7 +55,9 @@ export default function AutomaticTaskCard({id,initial,session}:{
     <progress aria-label="本次处理进度" max={task.attempt} value={task.done} style={{width:'100%'}}/>
     <p>准备就绪 {task.ready} · 未检出 {task.empty} · 失败 {task.failed} · 待处理或未尝试 {task.pending}
       {' · '}保护或跳过 {task.protected} · 本次保留 {task.total-task.attempt}</p>
-    {!!task.ready && <p>新候选需在工作台人工核查并保存。</p>}
+    {task.reused!==undefined && task.computed!==undefined &&
+      <p>本次复用轮廓 {task.reused} 张，重新计算 {task.computed} 张。</p>}
+    {!!task.ready && <p>可在画布核对、补标或删除，正式保存需另行操作。</p>}
     {Object.keys(task.errors).length>0 && <p>异常摘要 · {Object.entries(task.errors).map(([key,count])=>key+' × '+count).join('，')}</p>}
     {!!warning && <p role="status">{warning}</p>}
     <fieldset disabled={!session.canSend || !!session.state.pending}>

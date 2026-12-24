@@ -107,7 +107,8 @@ def _overview(tools, db, job, check):
 
 
 def _automatic(tools, db, inquiry, args, members, hashes, check):
-    batch = owned_batch_in(db, tools.session_id, tools.service.preparation, members)
+    reference = inquiry.options[0][1] if len(inquiry.options) == 1 else None
+    batch = owned_batch_in(db, tools.session_id, tools.service.preparation, members, reference)
     if not batch:
         return _issue('本会话没有可核实的自动标注任务。', 'absent')
     job, counts = batch
@@ -128,26 +129,43 @@ def _automatic(tools, db, inquiry, args, members, hashes, check):
     active = status in ('queued', 'running', 'canceling')
     current = Counter(i['status'] for i in items if i['cube_id'] in execution)
     waiting = current['pending'] + current['processing'] if active else 0
-    unresolved = current['processing'] if not active else 0
-    untouched = counts['pending'] - waiting - unresolved
-    remaining = counts['pending'] + counts['failed'] + counts['canceled']
-    result.update(conclusion=status, source_binding=source, untouched=untouched, waiting=waiting,
+    original = Counter(i['status'] for i in items)
+    unresolved = original['processing'] + original['pending'] - waiting
+    untouched = original['not_attempted']
+    remaining = counts['pending']
+    from .task_index import date, stamp
+    result.update(conclusion=status, raw_status=status, accepted=True, cancel_requested=status=='canceling',
+                  recorded_at=date(stamp(counts.get('updated'))), started_at=date(stamp(job.get('created_at'))),
+                  source_binding=source, untouched=untouched, waiting=waiting,
                   unresolved=unresolved, remaining=remaining,
                   processing=current['processing'] if active else 0, attempt_failed=current['failed'],
                   attempt_ready=current['ready'], attempt_empty=current['no_candidates'])
     operation = dict(retry='重试', verify='重新核验', resegment='重新分割').get(job.get('operation'), '处理')
-    note = (f"自动标注{STATES[status]}。本次{operation}已处理 {counts['done']}/{counts['attempt']} 张，"
+    state = '最后记录为运行中，当前状态尚未核实' if status == 'running' else STATES[status]
+    if inquiry.detail == 'stop' and status in ('running', 'queued'):
+        state += '，未核实到停止回执，可单独请求停止当前尝试'
+    label = '自动标注' if job['method']=='sam' else '超像素准备'
+    note = (f"{label}{state}。本次{operation}已处理 {counts['done']}/{counts['attempt']} 张，"
             f"就绪 {current['ready']}，失败 {current['failed']}，未检出 {current['no_candidates']}。")
+    result.update(attempt_canceled=current['canceled'], attempt_pending=current['pending'],
+                  attempt_untouched=current['not_attempted'])
+    if current['canceled'] or current['not_attempted']:
+        note += f"本次未尝试 {current['not_attempted']}，已取消 {current['canceled']}。"
+    if counts['reused'] or counts['computed']:
+        note += f"本次复用轮廓 {counts['reused']} 张，重新计算 {counts['computed']} 张。"
     if active:
-        note += f"本次尚有 {waiting} 张未完成，其中 {current['processing']} 张处理中。"
+        note += f"本次待处理 {current['pending']}，处理中 {current['processing']}。"
     if counts['failed'] == counts['total']:
         note += '原批次全部失败。'
     elif counts['failed']:
         note += '原批次有部分失败。'
-    note += (f"\n原批次 {counts['total']} 张，就绪 {counts['ready']}，失败 {counts['failed']}，"
-             f"未检出 {counts['empty']}，未尝试 {untouched}，取消 {counts['canceled']}。"
-             f"处理结果待核对 {unresolved}。合计 {remaining} 张未完成或需处理，未检出另计。"
-             "任务就绪不代表已正式保存。")
+    if job.get('retry_of') or args.topic == 'results':
+        note += (f"\n原批次 {counts['total']} 张，就绪 {counts['ready']}，失败 {counts['failed']}，"
+                 f"未检出 {counts['empty']}。")
+    if untouched or counts['canceled'] or unresolved:
+        note += f"原批次未尝试 {untouched}，取消 {counts['canceled']}，待核对 {unresolved}。"
+    if not active and counts['ready']:
+        note += "可在画布核对，正式保存需另行操作。"
     if job.get('error'):
         note += '任务异常 · ' + _reason(job['error']) + '。'
     if args.topic == 'results':
@@ -348,7 +366,7 @@ def read(tools, inquiry, args):
             if (members, hashes) != _members(tools, db):
                 return _issue(CHANGED)
             if args.topic in AUTOMATIC:
-                latest = owned_progress_in(db, sid)
+                latest = owned_progress_in(db, sid, inquiry.options[0][1] if inquiry.options else None)
                 if (latest or {}).get('job_ref') != (inquiry.options[0][1] if inquiry.options else None):
                     return _issue(CHANGED)
             elif stamp != _catalog_stamp(db, members, args.topic == 'rounds'):
@@ -363,7 +381,7 @@ def read(tools, inquiry, args):
         check()
         if 'issue_code' in result:
             return result
-        previous = inquiry.previous
+        previous = {} if inquiry.basis in ('earlier','original','retry') else inquiry.previous
         if previous.get('source_binding') and previous['source_binding'] != result.get('source_binding'):
             return _issue(CHANGED)
         if (previous.get('page_binding') and args.page != previous.get('page')

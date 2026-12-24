@@ -4,6 +4,7 @@ export type IntakeCardAction = 'intake_check_same_dir' | 'intake_use_paired' | '
   | 'intake_view_issues' | 'intake_enter_annotation' | 'intake_start_training' | 'intake_cancel';
 
 export type InlineAdjustment = {
+  probe_id?: string;
   expected_revision: number;
   quality?: { min_mean?: number; min_std?: number; max_zero_fraction?: number; saturation?: number | null };
   foreground?: { mode: 'none' } | { mode: 'brightness_edges'; wavelengths_nm?: number[]; threshold?: number;
@@ -32,6 +33,9 @@ export type AnnotationAction =
   | {kind:'annotation_round'; card_ref:string; operation:'use'|'renew'; code:string};
 
 export type UiAction =
+  | {kind:'band_validation_start';preparation:string;manual:number[];background:number[]}
+  | {kind:'band_trial_select';group:string;letter:'A'|'B'|'C'}
+  | {kind:'band_trial_apply';group:string;letter:'A'|'B'|'C';apply_ref:string}
   | AnnotationAction
   | {kind:'spatial_move';preview_id:string;position:number;image_number?:number}
   | {kind:'workspace_repreview';preview_id:string;mode:'mapping'|'group'|'images';csv_text?:string;replace?:boolean;goal?:'object'|'batch';test_numbers?:number[]}
@@ -52,7 +56,7 @@ export type UiAction =
   | { kind: 'study_switch_target'; evaluation_target: 'sample' | 'pixel'; study_preview_id?: string }
   | { kind: 'study_confirm'; study_preview_id: string }
   | { kind: 'study_adopt'; study_id: string; candidate_id?: number | null }
-  | { kind: 'inference_probe'; action: 'probe' | 'adopt' | 'disable'; revision?: number }
+  | { kind: 'inference_probe'; action: 'probe' | 'adopt' | 'disable'; revision?: number; probe_id?: string }
   | { kind: 'inference_view_latest' }
   | { kind: 'inference_restart'; revision: number; token?: string | null }
   | ({ kind: 'inference_adjust' } & InlineAdjustment)
@@ -76,6 +80,9 @@ export type SendAction = (action: UiAction) => void | Promise<void>;
 // Optimistic bubble only. The persisted history is labeled by the server.
 export function actionLabel(action: UiAction): string {
   switch (action.kind) {
+    case 'band_validation_start': return '开始开发验证';
+    case 'band_trial_select': return '基于波段方案 '+action.letter+' 调整';
+    case 'band_trial_apply': return '应用波段方案 '+action.letter+' 到当前草稿';
     case 'annotation_catalog': return action.operation==='catalog'?'查看参考样本':'查看参考轮次';
     case 'annotation_regions': return action.purpose||action.object_id||action.batch?'预览登记参考区域':'预览所选区域的参考轮次';
     case 'annotation_round': return action.operation==='use'?'使用参考轮次':'重新预览参考轮次';

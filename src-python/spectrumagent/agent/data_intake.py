@@ -119,12 +119,8 @@ class DatasetIntake:
         planning = getattr(machine, 'allow_annotation_planning', False)
         label_names = LABEL_NAMES.fullmatch(content.strip())
         # Opening an empty label form is local even when a planner is configured.
-        if planning and label_names and label_names[1].strip():
+        if label_names and label_names[1].strip():
             label_names = None
-        from .mapping_tools import INTENT
-        if (label_names and state and state['stage']=='imported' and state['mode']=='unlabeled'
-                and re.search('按|依据|根据|对应表', label_names[1]) and INTENT.search(text)):
-            return self.generate(machine,content,'mapping',state)
         if label_command:
             from .annotation_dialogue import generate
             from .ui_actions import IntakeLabels
@@ -152,10 +148,6 @@ class DatasetIntake:
                 else:
                     state = dict(id=str(uuid4()), stage='labels', mode=None, images=[], annotations=[], created_at=now(),
                         issues=[], pairs=[], imported_ids=[], ready_ids=[], label_project_id=project)
-            names = [name.strip().strip('"“”\'‘’') for name in re.split(r'[、,，;；\r\n]+', label_names[1].strip().rstrip('。！!')) if name.strip()]
-            if names:
-                from .annotation_dialogue import generate
-                return generate(machine,content,explicit_labels=names)
             return self.generate(machine,content,'open_labels',state)
         if VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
@@ -177,9 +169,6 @@ class DatasetIntake:
                 r'错放|放错|异常.*集中|还.*(?:未|没).*标注|更像|(?:未|没有)核验|不能批量保存|优先核查|先检查哪些|'
                 r'^(?:请|帮我|请帮我)?(?:查询|统计|查看|列出|显示|筛选).*(?:图片|张数|多少张|源文件|核验|冲突)',text):
             return None
-        if (not planning and state and state['stage']=='imported' and state['mode']=='unlabeled' and state['imported_ids']
-                and not paths and not new_request and not explicit_experiment and not discussion and INTENT.search(text)):
-            return self.generate(machine, content, 'mapping', state)
         if state and state['imported_ids'] and (text in {
                 '开始预处理', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}
                 or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
@@ -627,11 +616,6 @@ class DatasetIntake:
             if state['stage'] == 'cancelled':
                 yield finish('本次导入已经取消，请重新发起导入。', card=False)
                 return
-            if action == 'mapping':
-                from .mapping_tools import propose
-                answer = yield from propose(machine,state,content,check,step)
-                yield finish(answer)
-                return
             if action == 'stale_labels':
                 yield finish('这张导入卡片已失效，请使用最新的导入卡片。', card=False)
                 return
@@ -769,7 +753,7 @@ class DatasetIntake:
                 self.save(sid, state)
                 yield step('datasets.import', {'status': 'imported', 'dataset_count': len(records)})
                 from .mapping_tools import propose
-                note = yield from propose(machine,state,state.pop('mapping_intent',''),check,step)
+                note = propose(machine,state,state.pop('mapping_intent',''),check)
                 yield finish(f"已登记 {len(records)} 个数据集，异常 {len(state['issues'])} 条。"+
                              (note or '可按文件夹设置标签或手动创建标签，再开始自动标注。'),
                              imported=records)
