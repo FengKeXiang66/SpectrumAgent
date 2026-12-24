@@ -56,5 +56,7 @@ test('continuous targets, regression metrics, RMSE order and workflow operators'
     assert.match(viewerHtml,/与模型训练标注区无重叠/);
     const overlapResult={...subRegionResult,files:[{...subRegionResult.files[0],region:{...subRegionResult.files[0].region,training_overlap_pixels:16}}]};
     assert.match(render(InferenceViewer,{sessionId:'s1',result:overlapResult,fileIndex:0}),/注意：与模型训练标注区重叠 16 像元/);
+    const regionNote='模型训练按区域均值 · 每标注区域 1 条光谱，本次 ENVI 染色按逐像元（1×1）独立预测（单像元噪声高于训练时的区域汇总谱）。';
+    assert.match(render(InferenceSummary,{result:{...subRegionResult,evaluation_unit:'region',training_unit_note:regionNote}}),/逐像元（1×1）独立预测/);
   } finally {await server.close();}
 });

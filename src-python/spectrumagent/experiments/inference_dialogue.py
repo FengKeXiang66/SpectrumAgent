@@ -18,7 +18,7 @@ from .admission import Submission
 from .confirmation import UNBOUND, command as confirmation_command, matches
 from .classifiers import SCORE_DEFINITIONS, SCORE_NOTES
 from .conversation import PATHS, merge
-from .inference import InferenceConfig, InferenceService
+from .inference import InferenceConfig, InferenceService, region_pixel_inference_note
 from .inference_presentation import change_list, display_groups
 from .exclusions import read_exclusions
 from .service import read_json
@@ -480,6 +480,8 @@ class InferenceDialogue:
         science = ('复用已拟合模型。无真值标签，不计算 R²/RMSE。' if score_definition=='continuous_estimate'
                    else '复用已拟合模型。无真值标签时不输出准确率。')+SCORE_NOTES[score_definition]
         if shown.get('input',{}).get('kind')=='envi':
+            if scale_note := region_pixel_inference_note(model or {}):
+                science += ' ' + scale_note
             science += ' 整图邻域可能跨材质边界，前景筛除与闭集分类均不能识别未知类别。'
         def display(label, value):
             if label == '输入源':
@@ -543,7 +545,9 @@ class InferenceDialogue:
             unit=config.input.evaluation_unit if config.input.kind!='envi' else model['evaluation_unit']
             if config.input.kind=='csv' and config.input.table_ids:
                 shown['input']['paths'] = ['项目 CSV '+table_id[:8] for table_id in config.input.table_ids]
+            scale_note = region_pixel_inference_note(model) if config.input.kind == 'envi' else None
             unit_note = ('（模型训练按'+units[model['evaluation_unit']]+'评价）' if config.input.kind=='csv' else
+                         '（训练按区域取谱，本次按单像元输出染色图）' if scale_note else
                          '（沿用归档模型）' if unit==model['evaluation_unit'] else
                          '（与归档模型要求的'+units[model['evaluation_unit']]+'不同）')
             lines=['模型：'+model['name']+'（'+config.model_id+'）',
@@ -572,6 +576,8 @@ class InferenceDialogue:
             plan += ('\n无真值标签，不计算 R²/RMSE。' if model.get('task_type')=='regression' else
                      '\n只执行推理，不重新训练。无真值标签，不输出准确率。')+SCORE_NOTES[model['score_definition']]
             if config.input.kind=='envi':
+                if scale_note:
+                    plan += '\n' + scale_note
                 plan += '\n整图推理无训练ROI材质隔离，邻域可能跨材质边界；只输出已知类别，未实现背景或未知类拒识。'
             from spectrumagent.agent.workflow_display import plan_notice
             question = plan_notice(owner, 'inference') or '请核对模型、数据与方案，单独回复“确认推理”后执行。'

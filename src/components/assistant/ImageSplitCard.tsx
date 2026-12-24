@@ -183,7 +183,7 @@ export default function ImageSplitCard({card, current, disabled, send}:{
               {item.recommendation && <><br/>可选修正　{valueText(item.recommendation.options)}
                 <br/>{item.recommendation.basis}。{item.recommendation.limitation}。请在对话中选择后重新预检。</>}
             </p>)}
-          {card.can_apply && <p>测试用途　{data.test_usage==='independent_test'?'独立测试':'开发验证'}</p>}
+          {card.can_apply && <p>测试用途　{data.test_usage==='independent_test'?'独立测试':data.test_usage==='none'?'不设测试集（仅训练定型）':'开发验证'}</p>}
         </div>
       </details>
       <p>可在对话中继续调整。仅核对配置和数据隔离，未拟合模型。</p>

@@ -384,7 +384,7 @@ def _touching_edges(regions, test_ids):
     return count
 
 
-def _partition(original, selected, plans):
+def _partition(original, selected, plans, *, no_test=False):
     document = deepcopy(original)
     members = {item['roi_ref']: item for role in ('train', 'test')
                for item in (document.get(role) or {}).get('members', [])}
@@ -392,7 +392,8 @@ def _partition(original, selected, plans):
     document.pop('study_selection', None)
     if plans:
         document['isolation_goal'] = 'object'
-    for role, is_test in (('train', False), ('test', True)):
+    roles = (('train', False),) if (plans and no_test) else (('train', False), ('test', True))
+    for role, is_test in roles:
         spec = deepcopy(original.get(role) or original['train'])
         spec['members'] = []
         for item in document['workspace_selection']:
@@ -408,6 +409,9 @@ def _partition(original, selected, plans):
         if is_test:
             spec.pop('max_per_class', None)
         document[role] = spec
+    if plans and no_test:
+        document['test'] = None
+        document['test_usage'] = 'none'
     return document
 
 
@@ -438,12 +442,13 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
             plans[item['roi_ref']] = plan
     elif region_test_fraction is not None:
         plans = _region_plan(record, rows, region_test_fraction, seed)
+    no_test = bool(plans and source_doc.get('test_usage') == 'none')
     if plans:
         covered = {name for item in rows for name in item['counts']}
         missing = {item['name'] for item in record['document']['classes']} - covered
         if missing:
             raise DataError('INVALID_SPLIT', '该划分的训练集缺少类别：'+'、'.join(sorted(missing))+'。请调整测试图片。')
-        document = _partition(source_doc, set(), plans)
+        document = _partition(source_doc, set(), plans, no_test=no_test)
         for row in document['workspace_selection']:
             row['touching_edges'] = _touching_edges(snapshot_regions(record, row), plans[row['roi_ref']]['test_ids'])
     else:
@@ -472,6 +477,11 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     saved = save_split(dialogue, owner, original, record, document, verify=verify)
     receipt = dict(revision=saved['revision'], draft_changed=saved != original)
     if plans:
+        if no_test:
+            return dict(**receipt, training_count=len(rows), test_count=0,
+                        held_out_regions=sum(len(p['test_ids']) for p in plans.values()),
+                        training_regions=sum(p['total']-len(p['test_ids']) for p in plans.values()),
+                        no_test=True)
         return dict(**receipt, training_count=len(rows), test_count=len(rows),
                     test_regions=sum(len(p['test_ids']) for p in plans.values()),
                     training_regions=sum(p['total']-len(p['test_ids']) for p in plans.values()))

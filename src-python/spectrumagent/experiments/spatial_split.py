@@ -125,10 +125,11 @@ def preview(dialogue, owner, patch, *, preview_id=None):
         held += n
         total += plan['total']
         crossing += count
+    no_test = record['document'].get('test_usage') == 'none'
     return dict(spatial_id=str(uuid4()), spatial_revision=record['revision'],
                 spatial_json=json.dumps(settings, separators=(',', ':')), image_count=len(rows),
                 image_number=number or 1, training_regions=total-held, test_regions=held,
-                crossing=crossing, invalid_images='、'.join(map(str, invalid)))
+                crossing=crossing, invalid_images='、'.join(map(str, invalid)), no_test=no_test)
 
 
 def image(dialogue, owner, preview_id, number):
@@ -185,13 +186,19 @@ def report_maps(config, sources, exports):
         image.save(buffer, 'PNG')
         basis = '标注外接框' if line['basis']=='annotations' else '整幅图'
         side = ('上','下') if horizontal else ('左','右')
-        caption = (f'第 {number} 张 · 训练 {len(ids)-len(held)} 区域 · 测试 {len(held)} 区域 · '
-                   f'{basis}自{side[0]} {fraction:.2%} · {side[int(line["test_side"]=="after")]}侧测试')
+        no_test = config.get('test_usage') == 'none' or config.get('test') is None
+        held_label = '留出' if no_test else '测试'
+        side_suffix = '侧留出（不设测试集，可供推理）' if no_test else '侧测试'
+        caption = (f'第 {number} 张 · 训练 {len(ids)-len(held)} 区域 · {held_label} {len(held)} 区域 · '
+                   f'{basis}自{side[0]} {fraction:.2%} · {side[int(line["test_side"]=="after")]}{side_suffix}')
         yield f'spatial_split_{number:03d}.png', buffer.getvalue(), caption
 
 
 def answer(card):
-    return (f"空间划分预览 · 训练 {card['training_regions']} 个区域，测试 {card['test_regions']} 个区域。"
+    no_test = bool(card.get('no_test'))
+    held_label = '留出' if no_test else '测试'
+    tail = '（不设测试集，留出区仅保留供推理）' if no_test else ''
+    return (f"空间划分预览 · 训练 {card['training_regions']} 个区域，{held_label} {card['test_regions']} 个区域{tail}。"
             f"跨线 {card['crossing']} 个，按区域重心整体归组。"
             + (f"第 {card['invalid_images']} 张有一侧为空，请调整分界线。" if card['invalid_images']
                else "请核对后点击“应用划分”。当前训练方案尚未修改。"))

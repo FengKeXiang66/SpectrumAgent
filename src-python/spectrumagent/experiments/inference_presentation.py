@@ -61,7 +61,7 @@ def format_region(value):
         return '整图'
     mode = value.get('mode')
     if mode == 'model_holdout':
-        return '继承模型空间分界线的留出测试侧'
+        return '继承模型空间分界线的留出侧'
     if mode == 'split':
         axis = '纵向（按列）' if value.get('axis') == 'vertical' else '横向（按行）'
         side = ('左/上侧' if value.get('side') == 'before' else '右/下侧')
@@ -96,7 +96,10 @@ def display_groups(document, model, waiting=False):
     unit = {'region':'标注区域','center_pixel':'中心像元','spectrum':'光谱样本'}
     common = {**model, **spec}
     field('模型与输入','空间邻域',common,'neighborhood',lambda value:f'{value} × {value}')
-    field('模型与输入','评价单位',common,'evaluation_unit',lambda value:unit.get(value,value))
+    field('模型与输入','评价单位',common,'evaluation_unit',
+          lambda value: ('标注区域（训练）→ 单像元染色（推理）'
+                         if spec.get('kind') == 'envi' and value == 'region' and model.get('input_stage') == 'roi_images'
+                         else unit.get(value, value)))
     field('模型与输入','光谱字段',spec,'spectra_key')
     field('模型与输入','波长字段',spec,'wavelengths_key')
     field('模型与输入','输入阶段',spec,'input_stage',lambda value:{

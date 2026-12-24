@@ -8,7 +8,7 @@ from spectrumagent import projects
 from spectrumagent.data import DataError
 from . import csv_usage, source_use
 from pydantic import ValidationError
-from .inference import EnviWindow, envi_mapping, file_entries, filtered_files, resolve_envi_region
+from .inference import EnviWindow, envi_mapping, file_entries, filtered_files, resolve_envi_region, supports_envi_staining
 from .inputs import file_snapshot, sha256
 
 PURPOSE = 'inference_foreground_preview'
@@ -45,7 +45,7 @@ def configuration(dialogue, owner, row, check, *, legacy=False):
     archive = dialogue.base.service
     meta = archive.archive.model_metadata(model, check=check)
     require(meta['task_type'] == 'classification', '回归模型不适用于整图分类筛选。')
-    require(meta['evaluation_unit'] == 'center_pixel', '该模型不按中心像元评价，无法比较整图筛选。')
+    require(supports_envi_staining(meta), '该模型按光谱样本训练，无法比较整图前景筛选。')
     preset = dialogue.preset(model)
     incomplete = None
     try:

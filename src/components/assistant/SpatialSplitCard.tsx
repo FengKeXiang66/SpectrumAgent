@@ -55,6 +55,7 @@ export default function SpatialSplitCard({sessionId,card,disabled,send}:{
   const position=drag??original;
   const axis=settings.axis==='horizontal'?1:0;
   const before=settings.test_side==='before';
+  const noTest=card.no_test===true;
   const cut=layer?layer.low+position*(layer.high-layer.low):0;
   const {colors,tests,crossing}=useMemo(()=>classify(layer?.regions??[],axis,cut,before),[layer,axis,cut,before]);
   useEffect(()=>{
@@ -92,7 +93,7 @@ export default function SpatialSplitCard({sessionId,card,disabled,send}:{
       第 {number} / {card.image_count} 张
       <button disabled={number>=Number(card.image_count)} onClick={()=>setNumber(number+1)}>下一张</button>
     </div>
-    <p>{settings.basis==='image'?'整幅图':'标注范围'} · 距{axis?'上':'左'}边 {+(position*100).toFixed(1)}% · {axis?(before?'上':'下'):(before?'左':'右')}侧测试</p>
+    <p>{settings.basis==='image'?'整幅图':'标注范围'} · 距{axis?'上':'左'}边 {+(position*100).toFixed(1)}% · {axis?(before?'上':'下'):(before?'左':'右')}{noTest?'侧留出（不设测试集）':'侧测试'}</p>
     {error?<p>预览不可用，请核对训练方案后重新请求划分。</p>:!layer?<p>正在载入当前图…</p>:<>
       <div className="spatial-image" style={{width:Math.min(460,380*layer.width/layer.height),aspectRatio:layer.width+'/'+layer.height}}
         onPointerDown={e=>{if(!disabled&&e.button===0){e.currentTarget.setPointerCapture(e.pointerId);setDrag(fraction(e))}}}
@@ -103,12 +104,12 @@ export default function SpatialSplitCard({sessionId,card,disabled,send}:{
         <canvas ref={canvas} width={layer.cols} height={layer.rows}/>
         <span style={axis?{top:percent,width:'100%',height:2,left:0}:{left:percent,height:'100%',width:2,top:0}}/>
       </div>
-      <p>本图 · 🔵 训练 {layer.regions.length-tests}　🟠 测试 {tests}　🟡 跨线 {crossing}（已按重心计入）</p>
+      <p>本图 · 🔵 训练 {layer.regions.length-tests}　🟠 {noTest?'留出':'测试'} {tests}　🟡 跨线 {crossing}（已按重心计入）</p>
       <div><select disabled={disabled} value={single?'one':'all'} onChange={e=>setSingle(e.target.value==='one')}>
         <option value="all">拖动调整全部图片（重置单图位置）</option><option value="one">仅调整本图</option>
       </select></div>
     </>}
-    <p>全部 · 训练 {card.training_regions} / 测试 {card.test_regions} 个区域 · 同图探索性评价</p>
+    <p>全部 · 训练 {card.training_regions} / {noTest?'留出':'测试'} {card.test_regions} 个区域 · {noTest?'仅训练定型（留出区不参与测试，可供推理）':'同图探索性评价'}</p>
     {card.invalid_images&&<p>第 {card.invalid_images} 张有一侧为空，请调整。</p>}
     <button className="draft-primary" disabled={disabled||!layer||!!card.invalid_images||drag!==undefined}
       onClick={()=>void send({kind:'spatial_apply',preview_id})}>应用划分到训练方案</button>

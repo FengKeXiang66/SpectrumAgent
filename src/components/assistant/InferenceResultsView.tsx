@@ -47,6 +47,7 @@ export function InferenceSummary({result}:{result:InferenceResult}) {
   const noVote = result.kind==='envi'?'无已分类像元':none;
   return <section aria-label="推理批次汇总">
     <p><strong>{num(result.files.length)} 个文件</strong> · 已分类 {num(classified)} · 未分类 {num(excluded)}{unit}</p>
+    {result.training_unit_note&&<p>{result.training_unit_note}</p>}
     {Object.keys(excludedByReason).length>0&&<p>未分类原因 · {Object.entries(excludedByReason)
       .map(([key,value])=>(reasons[key]??key)+' '+num(value)).join('，')}</p>}
     <div className="experiment-table"><table>
