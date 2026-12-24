@@ -23,7 +23,7 @@ test('SAM alternatives have separate identities without superpixels', () => {
 
 test('workspace carries only explicit SAM references and drops old image selection', () => {
   const input = { cube_id: cube, candidate_ref: candidate(1).candidate_ref, view_ref: view, annotation_method: 'sam', mask: [1,2,3] };
-  assert.deepEqual(workspaceContext(input), { cube_id: cube, candidate_ref: input.candidate_ref, view_ref: view, annotation_method: 'sam' });
+  assert.deepEqual(workspaceContext(input), { canvas_detached: true, cube_id: cube, candidate_ref: input.candidate_ref, view_ref: view, annotation_method: 'sam' });
   const nextCube = '20000000-0000-4000-8000-000000000002';
   assert.deepEqual(selectWorkspace(input, { cube_id: nextCube }), { cube_id: nextCube });
 });

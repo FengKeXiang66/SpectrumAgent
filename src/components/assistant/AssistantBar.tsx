@@ -404,7 +404,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         ? {...intake,ready_count:facts.saved} : intake;
       const intakeComplete=intakeCard?.stage==='imported' && intakeCard.imported_count>0 &&
         intakeCard.ready_count===intakeCard.imported_count && !intakeCard.annotation_retry && !intakeCard.label_form_open;
-      const liveIntake=intakeCard && owner && intakeCard.stage!=='cancelled' && <DataIntakeCard
+      const liveIntake=review?.kind!=='automatic' && intakeCard && owner && intakeCard.stage!=='cancelled' && <DataIntakeCard
         key={[owner.id,intakeCard.id,review?.review_ref,owner.mapping_paused].join('-')}
         card={intakeCard}
         sessionId={owner.id} active enabled={session.canSend && !state.pending}
@@ -736,15 +736,14 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
           {samplingAnchor<0&&sampling?.buttonAfter!==''&&sampling?.card?.status!=='succeeded'&&samplingItem}
           {!review && latestIntake<0 && !intakeComplete && liveIntake && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {liveIntake}</div></li>}
-          {owner?.automatic_task && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
-            <details><summary>自动标注任务详情</summary>
+          {owner?.automatic_task && (review?.kind!=='automatic' ||
+            ['queued','running','canceling'].includes(owner.automatic_task.status)) && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             <AutomaticTaskCard key={[owner.id,owner.boot_id,owner.automatic_task.job_ref,owner.automatic_task.control_ref].join('-')}
               id={owner.id} initial={owner.automatic_task} session={session}/>
-            </details>
           </div></li>}
           {review && <li className="agent-msg agent-msg-ai"><div className="agent-bubble">
             {review.kind==='mapping' ? liveIntake :
-              review.kind==='automatic' ? <details key={review.review_ref}><summary>查看自动标注方案</summary>
+              review.kind==='automatic' && !review.guide && !review.chat_method ? <details key={review.review_ref}><summary>查看自动标注方案</summary>
                 <AnnotationReviewCard session={session} card={review}/>
               </details> :
               <AnnotationReviewCard key={JSON.stringify([owner?.id,review.review_ref,review.view_ref,review.kind,review.page,review.samples])}

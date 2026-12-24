@@ -757,7 +757,9 @@ def route(machine,content):
             return generate(machine,text,(command,ref))
     # Structured controls carry references or have a single, bounded meaning.
     # Free text (including natural variants of these controls) is planned later.
-    if text.strip(' 。！!') in {'开始自动标注','自动标注当前导入批次','自动标注剩余图片'}:
+    from . import automatic_chat
+    if (text.strip(' 。！!') in automatic_chat.RESULTS | automatic_chat.PROGRESS
+            or automatic_chat.parse(text, machine.tools.service.annotation_dialogue.get(machine.session_id)) is not None):
         # The exact shortcuts only build a preview. A separate live confirmation is required.
         return generate(machine,text)
     if auto.TASK_CONTROL.fullmatch(text) or text in {'选择整个导入批次','关闭参考目录',

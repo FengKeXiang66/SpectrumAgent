@@ -38,6 +38,54 @@ export default function AnnotationReviewCard({card,session}:{card:AnnotationCard
     if (expired || card.remaining_ms===0) return <p>{card.title}已过期，请重新预览。</p>;
     const action = execute[card.operation];
     const operation = card.operation;
+    const say = (content:string)=>void session.request({content},{preserveComposer:true});
+    const cancel = <button onClick={()=>act('cancel_auto')}>取消</button>;
+    const scope = <button onClick={()=>say('修改标注范围')}>修改范围</button>;
+    const methods = <>
+      <button className={card.guide?'draft-primary':undefined} onClick={()=>say('自动筛选单波段阈值')}>自动筛选单波段阈值</button>
+      <button onClick={()=>say('使用 SAM 自动分割')}>SAM 自动选区</button>
+      <button onClick={()=>say('使用内部取样提纯')}>SAM + 内部提纯</button>
+    </>;
+    if (card.guide) return <fieldset className="draft-review" aria-label={card.title} disabled={disabled}>
+      <p>{card.note}</p>
+      <div className="work-actions">
+        {card.guide==='scope' ? <>
+          {session.active?.current_intake?.stage==='imported' &&
+            <button className="draft-primary" onClick={()=>say('自动标注当前导入批次')}>本批全部</button>}
+          {!!session.active?.annotation_brief?.selected && <button onClick={()=>say('自动标注已选图片')}>已选图片</button>}
+          <button onClick={()=>say('自动标注整个项目')}>整个项目</button>
+        </> : <>{methods}{scope}</>}
+        {cancel}
+      </div>
+    </fieldset>;
+    if (card.chat_method) return <fieldset className="draft-review" aria-label="核对自动标注方案" disabled={disabled}>
+      <strong>{card.note}</strong>
+      <p>{lines.join(' · ')}</p>
+      {card.chat_method==='screen' && <p>逐图选择波段。检测到多个相似目标时，会过滤大小或形状异常的区域，请核对结果。</p>}
+      {!!card.issues?.length && <details open={card.blocked}><summary>查看跳过原因</summary>
+        {card.issues.map((issue,i)=><p key={i}>{issue}</p>)}</details>}
+      <div className="work-actions">
+        <label>向内剪边 <select value={card.trim} onChange={e=>say('剪边 '+e.target.value+' 像素')}>
+          {Array.from({length:11},(_,n)=><option key={n} value={n}>{n?n+' 像素':'不剪边'}</option>)}
+        </select></label>
+        {scope}
+      </div>
+      <small>剪边只收缩标注轮廓，保留原图。细小目标建议少剪或不剪。</small>
+      <details className="intake-more">
+        <summary>换方案或调整目标</summary>
+        <div className="work-actions">{methods}</div>
+        <div className="work-actions">
+          <button onClick={()=>say(card.single?'多目标':'单主体')}>{card.single?'保留多个目标':'只保留主体'}</button>
+          {card.chat_method==='screen' && ['亮目标','暗目标','自动判断明暗'].map(t=>
+            <button key={t} onClick={()=>say(t)}>{t}</button>)}
+        </div>
+        <p>还可以说“最小区域 16 像素”或“整批标为 黄芪”。</p>
+      </details>
+      <div className="work-actions">
+        {!card.blocked && <button className="draft-primary" onClick={()=>act(operation)}>{action}</button>}
+        {cancel}
+      </div>
+    </fieldset>;
     const inspect = !!card.workbench?.length && <details className="intake-more">
       <summary>在工作台核对图片</summary>
       <div className="work-actions">

@@ -1,3 +1,4 @@
+import AutoChatResults from './AutoChatResults';
 import type { TaskOperation } from './ui-actions';
 import { useEffect, useState } from 'react';
 import type { AutomaticProgress } from './api';
@@ -12,6 +13,7 @@ export default function AutomaticTaskCard({id,initial,session}:{
   id:string; initial:AutomaticProgress; session:AssistantSession;
 }) {
   const [task,setTask] = useState(initial);
+  const [saved,setSaved]=useState(0);
   const [warning,setWarning] = useState('');
   const {readAutomatic,enabled} = session;
   useEffect(()=>{
@@ -46,18 +48,23 @@ export default function AutomaticTaskCard({id,initial,session}:{
     ui_action:{kind:'annotation_task',operation,control_ref:task.control_ref},
   },{preserveComposer:true});
   const running = active(task);
+  const entries=session.state.entries;
+  const last=entries.reduce((n,e,i)=>e.event==='user'?i:n,0);
+  const requested=entries.slice(last).some(e=>e.event==='step' && e.data.result_summary.review_images===true &&
+    e.data.result_summary.receipt_ref===task.job_ref);
   const outcome = task.status==='completed' && task.failed>0
     ? (task.failed===task.total?'全部失败':'部分失败') : status[task.status];
   return <section className="draft-review" aria-label="自动标注任务" onKeyDown={event=>event.stopPropagation()}>
     <strong>{operation[task.operation]} · {task.scheme} · {outcome}</strong>
-    <p>{task.description} · 原批次 {task.total} 张 · 本次完成 {task.done}/{task.attempt} 张
+    <p>{task.description} · 已处理 {task.done}/{task.attempt} 张
       {running && task.status==='running' && ' · '+task.phase}</p>
-    <progress aria-label="本次处理进度" max={task.attempt} value={task.done} style={{width:'100%'}}/>
-    <p>准备就绪 {task.ready} · 未检出 {task.empty} · 失败 {task.failed} · 待处理或未尝试 {task.pending}
-      {' · '}保护或跳过 {task.protected} · 本次保留 {task.total-task.attempt}</p>
-    {task.reused!==undefined && task.computed!==undefined &&
-      <p>本次复用轮廓 {task.reused} 张，重新计算 {task.computed} 张。</p>}
-    {!!task.ready && <p>可在画布核对、补标或删除，正式保存需另行操作。</p>}
+    {running && <progress aria-label="本次处理进度" max={task.attempt} value={task.done} style={{width:'100%'}}/>}
+    <p>{[task.ready && '生成 '+task.ready+' 张',task.empty && '未检出 '+task.empty+' 张',
+      task.failed && '失败 '+task.failed+' 张',task.protected && '已保护 '+task.protected+' 张',
+      task.pending && '待处理 '+task.pending+' 张'].filter(Boolean).join(' · ')}</p>
+    {!!saved && <p role="status">本次已保存并导出 {saved} 张。</p>}
+    {!running && !warning && !!task.images?.length &&
+      <AutoChatResults batch={task.job_ref} images={task.images} session={session} requested={requested} onSaved={setSaved}/>}
     {Object.keys(task.errors).length>0 && <p>异常摘要 · {Object.entries(task.errors).map(([key,count])=>key+' × '+count).join('，')}</p>}
     {!!warning && <p role="status">{warning}</p>}
     <fieldset disabled={!session.canSend || !!session.state.pending}>
@@ -66,16 +73,19 @@ export default function AutomaticTaskCard({id,initial,session}:{
         {running && task.status!=='canceling' &&
           <button onClick={()=>act('stop')}>停止任务</button>}
         {!!task.failed && <button onClick={()=>act('errors')}>查看失败原因</button>}
-        <button onClick={()=>act('results')}>查看结果</button>
+        {!running && !task.images?.length && <button onClick={()=>act('results')}>查看结果</button>}
         {!running && !warning && <>
           {!!task.failed && <button onClick={()=>act('retry_failed')}>重试失败项</button>}
           {!!task.untouched && <button onClick={()=>act('resume')}>继续未尝试</button>}
           {!!task.empty && <button onClick={()=>act('retry_empty')}>重试未检出</button>}
-          {!!task.ready && <button onClick={()=>act('verify_task')}>重新核验</button>}
+
         </>}
       </div>
     </fieldset>
-    {session.openAnnotationOverview && <button disabled={!enabled || session.state.busy}
-      onClick={session.openAnnotationOverview}>打开标注总览</button>}
+    {!running && session.openAnnotationOverview && <details className="intake-more"><summary>更多操作</summary>
+      {!!task.ready && task.scheme!=='自动筛选单波段阈值' && <button disabled={!session.canSend || !!session.state.pending}
+        onClick={()=>act('verify_task')}>重新核验</button>}
+      <button disabled={!enabled || session.state.busy}
+      onClick={session.openAnnotationOverview}>打开标注总览</button></details>}
   </section>;
 }
