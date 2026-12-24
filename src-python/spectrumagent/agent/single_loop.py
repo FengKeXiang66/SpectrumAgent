@@ -23,8 +23,7 @@ class SingleLoop:
         self.receipts = ExperimentReceipts(self.context)
 
     def prepare(self, name, arguments, content, offer):
-        if self.context.image_read_only and (name not in IMAGE_READS or arguments.get('mode') == 'discard'
-                                             or self.context.parameter_read_only and name != 'experiments.draft_get'):
+        if self.context.image_read_only and (name not in IMAGE_READS or arguments.get('mode') == 'discard'):
             raise DataError('TOOL_ARGS_INVALID', '本轮只允许查询草稿或预检工作台训练方案。')
         if name == 'preprocess.operators' and not arguments.get('adapter'):
             from .preprocess_intent import adapter

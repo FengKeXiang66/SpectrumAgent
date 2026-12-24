@@ -255,7 +255,11 @@ def test_other_training_sources_use_draft_pipeline(csv_env,tmp_path,source):
     app, worker, caller = csv_env
     base, owner = app.state.agent_tools.experiment_dialogue, caller.session_id
     if source=='envi':
-        owner, base, _ = imported(app,tmp_path,count=2)
+        from spectrumagent.experiments.workspace_training import prepare
+        owner, base, _ = imported(app, tmp_path, count=2, prepare_training=False)
+        registry = app.state.dataset_registry
+        prepare(base, registry, app.state.annotation_sessions, owner,
+                [row['id'] for row in registry.catalog()['datasets']])
     elif source=='csv':
         prepare_from_csv(base,worker.paths,owner,publish(csv_env,tmp_path))
     else:
@@ -290,7 +294,7 @@ def test_comparison_aligns_names_when_centers_disappear():
     assert stat['mean_separability_before']==pytest.approx(4/3) and stat['mean_separability_after']==2
 
 
-def test_reuse_profile_bands_is_limited_to_original_session_and_active_draft(csv_env, tmp_path):
+def test_reuse_profile_bands_is_limited_to_original_session_and_active_draft(csv_env, tmp_path, monkeypatch):
     app, worker, caller = csv_env
     sid = caller.session_id
     dialogue = app.state.agent_tools.experiment_dialogue
@@ -304,21 +308,25 @@ def test_reuse_profile_bands_is_limited_to_original_session_and_active_draft(csv
     assert len(waves) == 2
 
     def reuse(owner):
-        model = ScriptedModel(tool('experiments.reuse_bands', {
-            'source': 'diff_bands', 'source_id': summary['profile_id'], 'top_n': 2}))
-        return send(app, owner, model, content='用刚才前两个差异波段建方案')
+        from test_train_only_and_region_inference import _send_authorized
+        app.state.agent_sessions.activate(owner)
+        return _send_authorized(
+            app, monkeypatch, owner, '用刚才前两个差异波段建方案', '确认写入波段选择',
+            enable_kit('experiment', 'draft'), tool('experiments.reuse_bands', {
+                'source': 'diff_bands', 'source_id': summary['profile_id'], 'top_n': 2}))
 
-    assert '还没有活跃训练方案' in reuse(sid)[-1][1]['question']
+    missing = reuse(sid)
+    assert '还没有活跃训练方案' in missing[-1].get('question', ''), missing
     other = app.state.agent_sessions.create(project_id=caller.project_id)['id']
     for owner in (sid, other):
         send(app, owner, ui_action={'kind': 'csv_start_training', 'table_id': table})
     previous = dialogue._read(other)
     denied = reuse(other)
-    assert receipt(denied, 'experiments.reuse_bands')['error'] == 'RESOURCE_NOT_FOUND'
-    assert not any(k == 'step' and p['tool'] == 'experiments.draft_presentation' for k, p in denied)
+    assert any(e.get('tool') == 'experiments.reuse_bands' and e['result_summary'].get('error') == 'RESOURCE_NOT_FOUND' for e in denied), denied
+    assert not any(e.get('tool') == 'experiments.draft_presentation' for e in denied)
     assert dialogue._read(other) == previous
     events = reuse(sid)
-    assert receipt(events, 'experiments.draft_presentation')['draft_changed']
+    assert any(e.get('tool') == 'experiments.draft_presentation' and e['result_summary']['draft_changed'] for e in events), events
     assert dialogue._read(sid)['document']['preprocessing'][-1] == {
         'op': 'band_select', 'method': 'explicit', 'wavelengths_nm': waves, 'tolerance_nm': 1.0}
     assert dialogue.tasks.latest(sid) is None
@@ -357,7 +365,8 @@ def test_conversation_requests_profile_only_on_demand_and_clarifies_multiple_tab
     as_text = lambda value: ChatResult(content=value,finish_reason='stop')
     idle = ScriptedModel(as_text('你好。'))
     assert send(app,caller.session_id,idle,content='你好')[-1][0]=='done'
-    assert len(idle.requests[0][1])==5
+    assert TOOL in {t['function']['name'] for t in idle.requests[0][1]}
+    assert len(idle.requests) == 1
 
     def answer(messages):
         tool_data = next(json.loads(m['content']) for m in reversed(messages) if m['role']=='tool')
@@ -655,15 +664,31 @@ def test_catalog_interrupted_after_workspace_summary(csv_env):
     assert '当前项目' in answer['content'] and '未执行' in answer['content']
 
 
+def test_dialogue_parameter_error_can_continue_with_actual_profile(csv_env, tmp_path):
+    app, _, _ = csv_env
+    owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
+    app.state.agent_sessions.activate(owner)
+    mixed = tool('experiments.draft_get', {'query': {'topic': 'extraction'}})
+    mixed.tool_calls.extend(tool('experiments.draft_get', {'query': {'topic': 'invalid'}}).tool_calls)
+    model = ScriptedModel(mixed, tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 4000}))
+    events = send(app, owner, model, content='查看取谱参数并按工作台标注每类最多取四千条做体检')
+    assert any(k == 'step' and v['status'] == 'rejected' for k, v in events)
+    assert data_service(app).summary(owner, receipt(events)['profile_id'])['cap_per_class'] == 4000
+    assert events[-1][0] == 'done'
+
+
 def test_profile_after_workspace_summary(csv_env, tmp_path):
     app, _, _ = csv_env
     owner, _, _ = imported(app, tmp_path, count=2, prepare_training=False)
     app.state.agent_sessions.activate(owner)
-    model = ScriptedModel(tool('workspace.current', {}), tool(TOOL, {'source_kind': 'workspace_annotations'}))
+    model = ScriptedModel(tool('experiments.session_summary', {}), tool('workspace.current', {}),
+                          tool(TOOL, {'source_kind': 'workspace_annotations', 'cap_per_class': 100000}))
     events = send(app, owner, model, content='核实已保存标注并分析类间差异')
     assert receipt(events)['source_kind'] == 'workspace_annotations'
     assert events[-1][0] == 'done', events[-1]
     assert '数据体检已完成' in events[-1][1]['content']
+    assert '当前会话没有待办' not in events[-1][1]['content']
+    assert data_service(app).summary(owner, receipt(events)['profile_id'])['cap_per_class'] == 100000
 
 
 def test_repeated_oversize_descriptions_stop_without_execution(csv_env):
@@ -676,3 +701,50 @@ def test_repeated_oversize_descriptions_stop_without_execution(csv_env):
     assert len(model.requests) == 2
     assert not any(e == 'step' for e, _ in events)
     assert '本批未执行' in events[-1][1]['content']
+
+
+def test_profile_ranking_does_not_capture_annotation_trials():
+    from spectrumagent.agent.band_trials import restricted
+    assert not restricted('查看差异波段')
+    assert not restricted('关键波段排名')
+    assert restricted('试算差异波段')
+    assert restricted('关键波段阈值')
+    assert restricted('查看第 10 个波段')
+
+
+def test_conversation_profile_cap_per_class(csv_env, tmp_path):
+    from spectrumagent.agent.tools.experiments import ProfileSamplingQuery
+    from pydantic import ValidationError
+    for value in [0, -1, True, 1.5, 100001]:
+        with pytest.raises(ValidationError):
+            ProfileSamplingQuery(cap_per_class=value)
+    app, _, caller = csv_env
+    owner = caller.session_id
+    table, _ = publish_profile(csv_env, tmp_path, *spectra())
+    for cap in (2, 100000, None):
+        args = {'source_kind': 'project_csv', 'table_id': table}
+        if cap == 100000:
+            publish(csv_env, tmp_path, seed=17)
+            args = {}
+        if cap:
+            args['cap_per_class'] = cap
+        model = ScriptedModel(tool(TOOL, args), ChatResult(content='体检完成', finish_reason='stop'))
+        events = send(app, owner, model, content='每类改成10万条' if cap == 100000 else '查看类别差异')
+        assert TOOL in {t['function']['name'] for t in model.requests[0][1]}
+        result = data_service(app).summary(owner, receipt(events)['profile_id'])
+        assert result['source_table_id'] == table
+        assert result['cap_per_class'] == (cap or 20000)
+        assert result['total_count'] == result['valid_count'] == 12
+        assert [r['selected_count'] for r in result['classes']] == [min(cap or 20000, 4)] * 3
+        assert result['sampled'] == (cap == 2)
+
+
+def test_large_profile_caps_are_per_run():
+    x = np.arange(100010 * 2, dtype=float).reshape(-1, 2)
+    for cap in [100000, 20000, 1]:
+        reservoir = profile.ObservationSample(cap)
+        for chunk in np.array_split(x, 7):
+            reservoir.add(chunk, ['A'] * len(chunk))
+        assert reservoir.valid['A'] == len(x)
+        assert len(reservoir.rows['A'][0]) == cap
+        assert len(np.unique(reservoir.rows['A'][0][:, 0])) == cap

@@ -34,6 +34,9 @@ test('profile renders matrices, switches selected metric, and gracefully handles
       quality:{nan_rows:4,inf_rows:0,zero_variance_rows:0,all_zero_rows:0,small_norm_rows:0},
       distances:{sam_deg:stat,euclidean:{...stat,explanation:'受亮度影响'},cosine:stat},distance_note:null,band_note:null,
       top_bands:[{band:1,position:1100,score:83}],high_score_ranges:[],plots:['mean_curves.png','band_separability.png']};
+    const full = renderToStaticMarkup(createElement(ProfileDetails,{
+      profile:{...profile,sampled:false,cap_per_class:100000},metric:'sam_deg'}));
+    assert.match(full,/每类上限 100,?000 条.*使用全部有效观测/);
     const render = metric=>renderToStaticMarkup(createElement(ProfileDetails,{profile,metric}));
     assert.match(render('sam_deg'),/光谱角 SAM.*角度反映形状.*类内样本到本类中心的距离.*类间中心距离.*可分性比值/s);
     assert.match(render('sam_deg'),/class="profile-nearest">1\.6/);

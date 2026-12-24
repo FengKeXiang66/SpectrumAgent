@@ -267,7 +267,6 @@ class ExperimentContext:
         self.csv_names = set()
         self.captured = set()
         self.image_read_only = False
-        self.parameter_read_only = False
         self.edit = self.initial_training = None
         if not observation and not machine.tools.work and 'experiments.draft_get' in self.names:
             from .experiment_authorization import pin
@@ -353,7 +352,7 @@ class ExperimentContext:
         if not facts.preview:
             self.blocked.add('experiments.study_cancel')
         if self.image_read_only:
-            self.reasons.add('parameter_query' if self.parameter_read_only else 'workspace_preview')
+            self.reasons.add('workspace_preview')
 
         def select(group, reason):
             self.groups.add(group)

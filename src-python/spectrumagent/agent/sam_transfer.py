@@ -38,8 +38,6 @@ def requested(text, tools=None):
     """Restrict this turn to planning, even for an unresolved or negated selection."""
     if not text or OTHER.search(text) or re.search('重试|进度|失败原因|未尝试|未检出', text):
         return False
-    if DOMAIN.search(text) and CAPABILITY.search(text) and not re.search('对比|试算|缓存|原来', text):
-        return True
     choice = context(tools)
     if choice and (DETAIL.search(text) or COPY.search(text) or DENSITY.search(text) or REUSE.search(text) or
                    re.search('只用|仅用|只处理|仅处理|剩下的先不动|换成|就用|换到|改用|首次生成|重新分割', text)
@@ -48,7 +46,7 @@ def requested(text, tools=None):
             return True
     has_group = getattr(getattr(tools, 'service', None), 'sam_trials', None)
     return bool((LETTER.search(text) or ORDINAL.search(text) or choice or '刚才的方案' in text)
-                and ADOPT.search(text) and (DOMAIN.search(text) or has_group and has_group.latest(tools))
+                and ADOPT.search(text) and (choice or has_group and has_group.latest(tools))
                 and not re.search('少多少|少了|再看看|再试算|再比|比较|对比', text))
 
 

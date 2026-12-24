@@ -279,6 +279,8 @@ def render_html(summary: dict, plot_images: dict[str, bytes], annotation_images:
             f'<p class="notice">距离、曲线与 ANOVA F 值按类无放回抽样，每类最多 '
             f'{summary.get("cap_per_class", 0):,} 条，随机种子 {summary.get("seed", 42)}。</p>'
         )
+    elif summary.get('cap_per_class'):
+        parts.append(f'<p class="notice">每类上限 {int(summary["cap_per_class"]):,} 条，使用全部有效观测。</p>')
     if summary.get('imbalanced'):
         parts.append(
             f'<p class="warn">样本分布不平衡，最多类约为最少类的 {escape(_num(summary.get("imbalance_ratio")))} 倍。</p>'

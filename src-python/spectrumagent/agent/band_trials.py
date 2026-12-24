@@ -35,11 +35,26 @@ def restricted(text, machine=None):
         return True
     if re.search(r'训练|取谱|寻优|预处理|推理|划分|SG\b|特征|选带|复用波段|波段复用|PCA\b', text, re.I):
         return False
+    explicit_band_trial = bool(re.search(
+        r'试算|阈值|Otsu|笔画|画布|波段标注|标注波段|小颗粒|填孔|极性|最小面积|前景|背景|分割|方案\s*[ABC](?![a-z0-9])|#\s*\d{1,5}(?![a-z0-9])',
+        text, re.I,
+    ))
+    if not explicit_band_trial:
+        if re.search(r'(?:波段|波长).{0,8}\d+(?:\.\d+)?\s*(?:-|–|—|~|～|至|到)+\s*\d+', text, re.I):
+            return False
+        dialogue = getattr(getattr(machine, 'tools', None), 'experiment_dialogue', None)
+        if dialogue and getattr(machine, 'session_id', None):
+            draft = dialogue._read(machine.session_id)
+            if draft and draft.get('active'):
+                return False
     if machine and getattr(machine.tools, 'service', None):
         canvas = (machine.tools.annotation_workspace or {}).get('band_canvas') or {}
         if canvas.get('strokes') and not re.search('SAM|自动标注', text, re.I) and (
                 '笔画' in text or '背景' in text or '保留目标' in text):
             return True
+    # Feature rankings alone are not a request to try annotation bands.
+    if not re.search(r'试算|笔画|前景|背景|波段标注|标注波段', text):
+        text = re.sub(r'(差异|关键)波段', r'\1', text)
     if re.search(r'波段|阈值|Otsu|\d\s*(?:nm|[μµu]m|纳米|微米)|#\s*\d{1,5}(?![a-z0-9])|方案\s*[ABC](?![a-z0-9])', text, re.I):
         return True
     if re.search(r'试算|小颗粒', text) and not re.search(r'SAM|自动标注', text, re.I):

@@ -11,7 +11,7 @@ from .llm import validate_tool_response
 from .open_access import OPEN_ACCESS, MAX_TOOL_CALLS, MAX_WORKFLOW_BATCHES, MAX_WORKFLOW_STEPS
 from . import authorization, workbench_turn as workbench
 from .execution import RequestCancelled, confirmation_for, display_only, plan_summary
-from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, Effect, validated_arguments
+from .tool_policy import BAND_READS, TRIAL_READS, ENABLE_KIT, PLANNING, READ_TOOLS, Effect, validated_arguments
 from . import preprocess_intent as image_trial, foreground_intent as foreground
 from .local_admin import require_agent_access
 from .tool_catalog import ToolOffer, missing_kit, tool_kits
@@ -32,11 +32,14 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
     if observations.READS & request.names and not offer.observation:
         request.add('queries', '按用户目标组合必要的只读查询。依赖前一步时收到结果后再选工具。同批不夹带写入。'
                     '用户说标注已完成时核对工作台保存状态和已有草稿。仅声明完成时只建议下一步。'
-                    '用户要求准备训练时先核对范围，保留已有方案，独立建稿，正式执行另行确认。')
+                    '用户要求准备训练时先核对范围，保留已有方案，独立建稿，正式执行另行确认。'
+                    '建稿前查训练摘要用 experiments.draft_get 空参，query 仅用于独立参数咨询。'
+                    '推理按需启用 inference，使用推理工具核对模型和输入。'
+                    '查看已完成的历史训练结果或归档模型请启用 results 套件（如 experiments.history_list）。')
     if 'datasets.describe' in request.names and 'experiments.data_profile' in offer.eligible:
-        request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，清单用 datasets.list，分开查询。'
+        request.add('catalog', f'单批最多 {MAX_TOOL_CALLS} 次调用。项目概况用 workspace.current，可与 datasets.list 同批核对。'
                     'datasets.describe 仅查指定图形状，不能计算光谱差异。明确要求光谱分布或类间差异时单独用 '
-                    'experiments.data_profile（未展示时启用 experiment 的 inputs 组），不要逐图查形状。')
+                    'experiments.data_profile。调整体检每类上限用 cap_per_class，沿用已核实来源重新体检，不重复展开套件。')
     if foreground.TOOL in request.names:
         foreground.instructions(request, machine.tools)
     if image_trial.TOOL in request.names:
@@ -103,12 +106,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     control = getattr(machine, 'control', None)
     check_request = control.check if control else None
     correction, correction_used, write_attempted = None, False, False
-    catalog_seen = False
     describe_replanned = False
+    consulting = False
     retried_revisions = set()
     enabled_kits, enabled_groups, expansions = set(), set(), set()
     recovered = set()
-    from .query_plan import ReadPlan, FOLLOW
+    from .query_plan import CATALOG_READS, ReadPlan, FOLLOW, FOLLOW_UP
+    consultation_tools = observations.READS | CATALOG_READS.keys() | {
+        ENABLE_KIT, 'datasets.describe', 'datasets.resolve', 'experiments.data_profile',
+        'experiments.explain_result', 'experiments.history_compare', 'experiments.study_result',
+        'preprocess.operators'}
     reads = ReadPlan(machine)
     observing = inquiry is not None or trial_only or read_only
     requested_read = None  # Only isolated trials have a single admissible mode.
@@ -122,7 +129,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 yield from respond(machine,content)
                 machine.state = State.DONE
                 return
-        elif image_trial.relevant(content, machine.tools):
+        elif getattr(machine.tools, 'adoption_turn', False) or image_trial.relevant(content, machine.tools):
             requested_read = image_trial.TOOL
             if getattr(machine.tools, 'adoption_control', None):
                 from .preprocess_adoption import respond
@@ -172,15 +179,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return offer
         context = single.context
         only = IMAGE_READS if context.image_read_only else None
-        if context.parameter_read_only:
-            only = {'experiments.draft_get'}
+        blocked = context.blocked
+        if consulting:
+            blocked = blocked | (available_names - consultation_tools)
         offer = ToolOffer(tools, active | context.kits, enabled_groups | context.groups,
-                          blocked=context.blocked, only=only, **options)
+                          blocked=blocked, only=only, **options)
         if not context.image_read_only:
             offer.names.update(offer.eligible & observations.READS)
-            if catalog_seen or describe_replanned or any(
-                    key[0] in (observations.WORKSPACE, observations.DRAFT) for key in reads.answers):
-                offer.names.update(offer.eligible & {'experiments.data_profile'})
+            offer.names.update(offer.eligible & {'experiments.data_profile'})
         return offer
 
     def expand(target):
@@ -726,6 +732,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 except RequestCancelled:
                     raise
                 except Exception as error:
+                    import structlog
+                    structlog.get_logger().warning(
+                        'agent_chat_error',
+                        error_type=type(error).__name__,
+                        error_code=getattr(error, 'code', None),
+                        detail=str(error)[:240],
+                    )
                     if (getattr(error,'code',None)=='LLM_TOOL_PROTOCOL' and not correction_used
                             and not write_attempted and not trial_only and not continuation):
                         correction_used = True
@@ -734,14 +747,13 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if check_request:
                         check_request()
                     if (observing and not trial_only or reads.answers) and not write_attempted:
-                        if (reads.split and reads.split <= {'datasets.list', 'datasets.describe'}
-                                and not reads.issues and not observing
+                        if (not reads.issues and not observing
                                 and any(key[0] == observations.WORKSPACE for key in reads.answers)):
                             text, outcome, conclusion = reads.final()
                             yield from finish_query(text + '\n模型后续请求失败。以上仅为已核实的结果，其余操作未执行。',
                                                     outcome, conclusion)
                         else:
-                            yield from conclude('model_error', '模型后续请求失败，其余操作未执行。' if reads.split else '')
+                            yield from conclude('model_error', '模型后续请求失败，其余操作未执行。')
                         return
                     raise
                 route_trace.selected(reply, offered_tools)
@@ -767,7 +779,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 # Split BEFORE group preflight or any side-effecting handler. Only
                 # admitted reads become executable calls. Never queue the write tail.
                 if not trial_only and not (planning and (planning.target or planning.sam_transfer)) and (
-                        selected & observations.READS or observing or (reads.answers or reads.issues) and not selected):
+                        selected & observations.READS or observing
+                        or (reads.answers or reads.issues) and not selected and not (reply.content or '').strip()):
                     if not selected or not selected & observations.READS:
                         if selected and not reads.stalls:
                             reads.stalls += 1
@@ -782,15 +795,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if len(batches) >= MAX_WORKFLOW_BATCHES or remaining <= 0:
                         yield from conclude(note='已保留本次核实结果，还有部分内容待核对。')
                         return
-                    if any(parameter_call(c) for c in reply.tool_calls):
-                        observing = True
-                        if single:
-                            single.context.parameter_read_only = single.context.image_read_only = True
+                    # A parameter lookup forbids subsequent writes, not unrelated reads or an explanation.
+                    if not observing and single and any(parameter_call(c) for c in reply.tool_calls):
+                        consulting = True
                     limit = min(remaining, MAX_TOOL_CALLS)
                     batch, bindings = reads.prepare(reply.tool_calls[:limit], offer, facts, inquiry, content, single)
                     if row:
                         store.round_status(row['id'],'done')
                     row = store.new_round(session_id,content,batch,'running',turn_id=turn_id)
+                    if reply.reasoning_content is not None:
+                        reasoning_by_round[row['id']] = reply.reasoning_content
                     if not business_started:
                         from .request_recovery import checkpoint
                         checkpoint(machine,'reading',row=row,bindings=bindings,facts=facts)
@@ -804,9 +818,17 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     correction = FOLLOW if not observing else '只读。按回执补充必要查询，已有依据就结束。'
                     calls = None
                     continue
-                if (reads.answers or reads.issues) and selected and not (selected <= {ENABLE_KIT} or
-                        len(reply.tool_calls)==1 and not reads.issues and (
-                            selected <= edits.LABELS.keys() or selected == {'experiments.data_profile'} and selected <= offer.names)):
+                if consulting and not selected <= consultation_tools:
+                    yield from conclude(note='参数查询未授权修改，请单独提出要执行的操作。')
+                    return
+                safe_reads = READ_TOOLS - observations.READS - TRIAL_READS - {'experiments.workspace_split_preview'}
+                if (reads.answers or reads.issues) and selected and not (
+                        selected <= {ENABLE_KIT}
+                        or not observing and selected <= safe_reads and selected <= offer.eligible
+                        or len(reply.tool_calls)==1 and not reads.issues and (
+                            selected <= edits.LABELS.keys() or
+                            single and not observing and not write_attempted and not continuation
+                            and selected <= FOLLOW_UP and selected <= offer.eligible)):
                     yield from conclude(note='已保留核对结果，其他操作尚未执行。')
                     return
                 require_agent_access(call.name for call in reply.tool_calls)
@@ -847,17 +869,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     single.context.image_read_only = True
                 model_note = (reply.content or '').strip()
                 if not reply.tool_calls:
-                    if planning and request.previews and not business_started:
-                        from .annotation_planner import unverified_answer
-                        if unverified_answer(planning, model_note):
-                            if row is None:
-                                creation_attempted = True
-                                row = store.new_round(session_id, content, [], 'running')
-                                turn_id = row['turn_id']
-                            yield from planning_reply('本轮没有取得标注操作回执。请核对当前卡片或明确要预览的操作。',
-                                                      {'stage': 'blocked'})
-                            return
-                    if not (single and single.context.image_read_only):
+                    if not consulting and not (single and single.context.image_read_only):
                         commit_context()
                     if row is None:
                         creation_attempted = True
@@ -886,7 +898,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     try:
                         if single and single.context.image_read_only and (
                                 call.name not in IMAGE_READS or write_attempted or
-                                single.context.parameter_read_only and call.name != 'experiments.draft_get' or
                                 IMAGE_PREVIEW in names and len(names) != 1):
                             raise DataError('TOOL_ARGS_INVALID', '本轮仅可读取草稿或单独预检工作台训练方案。')
                         if index >= MAX_TOOL_CALLS or step_count + index >= MAX_WORKFLOW_STEPS:
@@ -969,7 +980,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 retryable_parameter = SingleLoop.correction_error(rejected) if (single or observing) and not missing else None
                 if rejected:
                     calls = []
-                if (not observing and not selected_plan and not (single and single.context.image_read_only)
+                if (not observing and not consulting and not selected_plan and not (single and single.context.image_read_only)
                         and not any(edits.protected(c['name'], c['arguments']) for c in calls)
                         and any(call['name'] != ENABLE_KIT for call in calls)):
                     commit_context()
@@ -1059,12 +1070,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     raise blocked
                 if retryable_parameter and retryable_parameter.code == 'TOOL_ARGS_INVALID':
                     # Never retry a typed preview with different user-supplied values.
-                    if (IMAGE_PREVIEW in names and not (
-                                len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。')
-                            or single and single.context.parameter_read_only and
-                            (len(names) > 1 or any(item.get('rule') in {
-                                'literal_error', 'string_pattern_mismatch', 'constraint'
-                            } for item in retryable_parameter.payload.context.get('fields', [])))):
+                    if IMAGE_PREVIEW in names and not (
+                            len(names) == 1 and retryable_parameter.payload.detail == '续改请引用当前候选。'):
                         yield from parameter_reply(retryable_parameter)
                         return
                     if correction_used or write_attempted or any(
@@ -1157,8 +1164,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     else:
                         edit.readback(json.loads(step['result_summary']))
                     model_note = reads.final()[0] if reads.answers else ''
-                if not error and call['name'] == 'datasets.list':
-                    catalog_seen = True
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:
                     return
@@ -1187,10 +1192,9 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 if single and (yield from present(single.after_tool(
                         call, result, error, last=index==len(calls)-1, turn=turn_id, note=model_note, check=check_request))):
                     return
-                if (reads.answers and call['name'] == 'experiments.data_profile'
+                if ((reads.answers or reads.issues) and call['name'] == 'experiments.data_profile'
                         and not error and result.get('status') == 'succeeded'):
-                    text, outcome, conclusion = reads.final()
-                    yield from finish_query(text + '\n数据体检已完成，分布与差异见体检卡。', outcome, conclusion)
+                    yield from finish_query('数据体检已完成，分布与差异见体检卡。', 'succeeded', 'observed')
                     return
                 if error and error.code in INPUT_ERRORS:
                     yield from parameter_reply(error)
@@ -1214,7 +1218,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
     except Exception as exc:
         if reads.answers and not write_attempted and row and not continuation:
             note = exc.payload.detail if isinstance(exc,edits.EditDenied) else '后续操作未完成，请核对当前目标和授权。'
-            yield from finish_query(*reads.final(note))
+            yield from finish_query(note, 'needs_input', 'needs_input')
             return
         if isinstance(exc, edits.EditDenied):
             route_trace.discovery('binding_changed' if exc.payload.detail == edits.STALE else 'authorization_denied')

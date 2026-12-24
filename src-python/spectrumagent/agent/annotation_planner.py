@@ -49,7 +49,7 @@ def register_planning(registry, sessions):
                           (lambda args, name=name: dispatch(name, args)) if sessions is not None else None)
 
 
-POLICY = """仅标注请求可用标注规划工具，每次单独调用一个。只查询或制卡，真实确认由用户完成。项目标签、映射、参考授权和选中轮次不代表核验通过，不猜材质。参考样本用于轮廓提纯，不代填独立性声明。"""
+POLICY = """仅标注请求可用标注规划工具，每次单独调用一个。只查询或制卡，真实确认由用户完成。标注操作的状态以实际回执为准，未取得执行回执时不得声称已执行。项目标签、映射、参考授权和选中轮次不代表核验通过，不猜材质。参考样本用于轮廓提纯，不代填独立性声明。"""
 
 
 def brief(service, sid, state, memory, *, session=None):
@@ -135,12 +135,6 @@ def hints(turn, *, session=None, memory=None):
 
 
 CLAIM = re.compile(r'已(?:经|为你|成功|经为你)?(?:完成|提交|保存|启动|创建|开始|确认|应用|生成|处理|调整|更新|修改|登记|冻结|预览)|正在(?:运行|标注|执行)')
-
-
-def unverified_answer(turn, text):
-    return (turn.relevant and CLAIM.search(text) and
-            (re.search('标注|分割|映射|类别|标签|参考|最小面积|轮廓|重试', text + turn.text)
-             or turn.before and not re.search('训练|推理|实验|划分|寻优|预处理', turn.text)))
 
 
 def guide(turn,args):
@@ -239,8 +233,7 @@ class PreviewContext:
         self.previous_query = None
         self.relevant = bool(self.before or self.state.card or self.state.view or self.state.auto_draft
             or self.state.chosen_round or self.state.mapping_paused or self.memory.get('annotation_selection')
-            or self.memory.get('annotation_chosen') or self.memory.get('automatic_task')
-            or re.search('标注|标签|映射|参考|轮廓|材质|核验|分割|最小面积|重试|未尝试|未检出', text))
+            or self.memory.get('annotation_chosen') or self.memory.get('automatic_task'))
 
     def check(self):
         self.service.require_active(self.sid, self.epoch)
@@ -270,7 +263,6 @@ class PreviewContext:
     def candidates(self, session):
         """Intersect the live scoped registry with this original request's prerequisites."""
         from .authorization import annotation_text
-        from .mapping_tools import INTENT
         from time import monotonic
 
         with dialogue.LOCK:
@@ -282,20 +274,19 @@ class PreviewContext:
             if self.relevant:
                 preferred.update(('annotations.observe', 'annotation.guide'))
             kind = self.before.kind if self.before else None
-            if kind == 'automatic' or self.memory.get('annotation_chosen') or re.search(
-                    '标注|分割|轮廓|核验|最小面积', text):
+            if kind == 'automatic' or self.memory.get('annotation_chosen'):
                 preferred.add('automatic.plan')
-            if '标签' in text or kind == 'labels':
+            if kind == 'labels':
                 preferred.add('labels.plan')
             if (self.intake.get('stage') == 'imported' and self.intake.get('mode') == 'unlabeled'
                     and self.intake.get('imported_ids') and not self.machine.tools.work):
                 eligible.add('mapping.plan')
-                if kind == 'mapping' or state.mapping_paused or INTENT.search(text) or '预期类别' in text:
+                if kind == 'mapping' or state.mapping_paused:
                     preferred.add('mapping.plan')
             if (session.annotation and session.annotation == self.task and
                     not (self.previous_query and self.previous_query.blocked)):
                 eligible.add('automatic.task')
-                if self.relevant or re.search('重试|未尝试|未检出', text):
+                if self.relevant:
                     preferred.add('automatic.task')
             codes = reference_dialogue.region_codes(text)
             rounds = reference_dialogue.round_codes(text)
@@ -312,7 +303,7 @@ class PreviewContext:
                         or not codes and (round_ready or not rounds and (
                             state.chosen_round or reference_dialogue.use_all(text))))):
                 eligible.add('references.round')
-                if codes or rounds or '轮次' in text or '参考' in text:
+                if codes or rounds:
                     preferred.add('references.round')
             if state.editing:
                 eligible &= {'annotation.guide'}
@@ -394,7 +385,9 @@ def route_request(machine,content,delegate):
         finally:
             machine.tools.annotation_delegate = None
         return
-    if not transfer and not turn.relevant and turn.intake.get('stage') != 'imported':
+    # The local fallback has no model to choose a tool.
+    if (not batch and not turn.relevant and turn.intake.get('stage') != 'imported'
+            and not re.search('标注|标签|映射|参考|轮廓|材质|核验|分割|最小面积|重试|未尝试|未检出', text)):
         yield from delegate()
         return
     context = turn

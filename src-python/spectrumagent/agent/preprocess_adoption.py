@@ -142,7 +142,7 @@ def admit(machine, original):
     refs = letters(text)
     if not refs and not REFERENCE.search(text) and '草稿' in text and re.search('直接修改|直接更新|直接把',text):
         return False
-    linked = bool(source or prior or named and (refs or REFERENCE.search(text)))
+    linked = bool(source or prior)
     if not linked and refs and SELECT.search(text) and not named:
         cache = tools.service.preprocess_trials
         # Never infer a domain from a letter shared with live SAM or band work.
@@ -167,6 +167,8 @@ def admit(machine, original):
                         SELECT max(seq) FROM agent_session_event WHERE session_id=? AND kind='step')""",
                     (tools.session_id,TOOL,APPLIED,tools.session_id)).fetchone()
                 source = history and history[0]
+    if not (linked or last or source or status and previous(tools, APPLIED)):
+        return False
     if last and (not named or named==last[0]):
         source, control = last[0], 'status'
     elif status and (source or '预处理' in text or named or previous(tools,APPLIED)):

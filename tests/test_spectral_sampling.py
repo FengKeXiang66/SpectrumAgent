@@ -311,3 +311,15 @@ def test_chat_csv_review_can_commit_after_sampling(saved, tmp_path):
     assert card['status'] == 'succeeded', card
     imported = base.csv_import.confirm(sid, review['operation_ref'], review['review_token'])
     assert imported['table_id'] != card['table_id'] and imported['row_count'] == 8
+
+
+def test_read_then_sampling_draft(saved):
+    app, service, caller, *_ = saved
+    sid = caller.session_id
+    app.state.agent_sessions.activate(sid)
+    model = ScriptedModel(tool('workspace.current', {}), enable_kit('experiment', 'sampling'),
+                          tool('experiments.sampling_draft', {}))
+    events = list(machine_for(app, sid, model).message(content='核对已保存标注并打开采样方案'))
+    assert any(e == 'step' and d['tool'] == 'experiments.sampling_presentation'
+               for e, d in events), str(events)[-650:]
+    assert service.sampling.read(caller)['card']['status'] == 'review'

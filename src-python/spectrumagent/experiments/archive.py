@@ -61,6 +61,15 @@ class ExperimentArchive:
         if config is None:
             config = read_json(self.service.folder(identifier) / 'config.json')
         scores = record.get('metrics', {})
+        train = config.get('train') or {}
+        members = train.get('members') if train.get('kind') == 'roi_images' else None
+        holdout_regions = sum(
+            len((m.get('region_split') or {}).get('test_ids') or ())
+            for m in (members or ())
+            if isinstance(m, dict) and (m.get('region_split') or {}).get('spatial')
+        )
+        extra = ({'spatial_holdout_regions': holdout_regions, 'model_holdout_available': True}
+                 if holdout_regions > 0 else {})
         return {'experiment_id': identifier, 'name': config['name'], 'status': record['status'],
                 'created_at': record.get('started_at', record.get('created_at', '')),
                 'model_id': record.get('model_id', identifier) if record['status'] == 'succeeded' else None,
@@ -69,7 +78,8 @@ class ExperimentArchive:
                 'train_accuracy': scores.get('train', {}).get('accuracy'),
                 'test_accuracy': scores.get('test', {}).get('accuracy'),
                 'evaluation_unit': (config.get('test') or config['train'])['evaluation_unit'], 'test_usage': config['test_usage'],
-                'phase': record.get('phase'), 'error': record.get('error', {}).get('error')}
+                'phase': record.get('phase'), 'error': record.get('error', {}).get('error'),
+                **extra}
 
     def list(self, *, offset=0, limit=20):
         rows = []

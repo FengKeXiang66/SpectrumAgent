@@ -6,7 +6,7 @@ from pydantic import Field, FiniteFloat, ValidationError, model_validator
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn, request_control, experiment_inputs
 from spectrumagent.data import DataError
-from spectrumagent.experiments.data_profile import SourceKind
+from spectrumagent.experiments.data_profile import MAX_CAP, SourceKind
 from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
 
 
@@ -22,6 +22,11 @@ class DataProfileQuery(ToolInput):
         if self.table_id and self.source_kind not in (None, 'project_csv'):
             raise ValueError('仅项目 CSV 可指定表编号')
         return self
+
+
+class ProfileSamplingQuery(DataProfileQuery):
+    cap_per_class: int | None = Field(default=None, strict=True, ge=1, le=MAX_CAP,
+        description='仅本次体检的每类无放回抽样上限，默认20000，不足取全部。仅调整上限时省略来源，沿用本会话上次体检的表、当前训练侧或已保存标注。')
 
 
 class AdviceOnly(ToolInput):
@@ -694,15 +699,15 @@ def register_experiments(registry, dialogue):
     def data_profile(args):
         control = request_control.get()
         return dialogue.data_profiles.run(owner_session.get(), args.source_kind, args.table_id,
-                                          check=control.check if control else lambda: None)
+                                          cap_per_class=args.cap_per_class, check=control.check if control else lambda: None)
 
     registry.experiment_dialogue = dialogue
     registry.register('experiments.session_summary', NoArguments,
                       '只读核对本会话待办、待确认项、下一步建议、运行中任务和阻断原因。已关闭草稿不属于待办。',
                       lambda _: session_summary(dialogue, owner_session.get(), registry=registry))
-    registry.register('experiments.data_profile', DataProfileQuery,
+    registry.register('experiments.data_profile', ProfileSamplingQuery,
                       '仅在用户明确要求时体检项目 CSV、已保存像元标注或当前训练草稿的训练侧。'
-                      '用户指定项目 CSV 时传 table_id。未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
+                      '用户指定项目 CSV 时传 table_id。仅调上限时沿用上次体检来源，否则未指定来源时优先当前训练草稿。返回分布、质量、距离和差异波段摘要，不训练。', data_profile)
     registry.register('experiments.tables_list', NoArguments,
                       '只读列出本项目光谱表及采样表的编号、目标和波长范围，不包含路径或光谱数据。', tables_list)
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,

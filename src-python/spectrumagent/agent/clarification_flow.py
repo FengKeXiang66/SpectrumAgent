@@ -138,6 +138,10 @@ def route(machine, content):
     text = content.strip()
     reply = bound_reply(text)
     query = _QUERY.fullmatch(reply['answer'].strip() if reply and reply['answer'] else text)
+    if query and not reply:
+        from .annotation_planner import enabled
+        if enabled(getattr(machine, 'llm', None)):
+            return None
     service, draft = active(machine, for_query=bool(query))
     try:
         if reply:

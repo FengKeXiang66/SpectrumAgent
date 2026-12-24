@@ -23,7 +23,7 @@ def parameter_call(call):
         args = json.loads(call.arguments_json)
     except ValueError:
         return True
-    return isinstance(args, dict) and 'query' in args
+    return isinstance(args, dict) and args.get('query') is not None
 
 
 def preview_call(call):

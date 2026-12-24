@@ -89,7 +89,8 @@ def _import_single_per_class(app, tmp_path, *, annotate_right_half=False):
             mark(13, 18, 13, 17)
             mark(13, 18, 18, 22)
         sessions.save(cube_id)
-    send('接下来对数据进行预处理')
+    from spectrumagent.experiments.workspace_training import prepare
+    prepare(app.state.agent_tools.experiment_dialogue, registry, sessions, owner, cubes)
     return owner, headers[0], images, app.state.agent_tools.experiment_dialogue
 
 
@@ -122,9 +123,9 @@ def _send_authorized(application, monkeypatch, owner, text, confirm_text, *respo
     client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
     scripted = ScriptedModel(*responses)
     monkeypatch.setattr(application.state, 'agent_llm_factory', lambda session_id: scripted)
-    proposal = send_http(client, owner, content=text)
-    assert proposal[-1].get('question') and confirm_text in proposal[-1]['question'], proposal
-    return send_http(client, owner, content=confirm_text)
+    events = send_http(client, owner, content=text)
+    assert confirm_text not in str(events[-1]), events
+    return events
 
 
 def test_study_sampling_override_and_reuse(application, tmp_path, monkeypatch):
@@ -535,8 +536,9 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     model = ScriptedModel(tool('experiments.workspace_split', {
         'spatial': dict(axis='vertical', basis='image', position=0.5, test_side='after'),
     }))
-    list(machine_for(application, owner, model).message(content='按原图纵向50%划分，右侧留出'))
+    split_events = list(machine_for(application, owner, model).message(content='按原图纵向50%划分，右侧留出'))
     card = spatial_split.latest(dialogue, owner, dialogue._read(owner)['revision'])
+    assert card, str(split_events)[-500:]
     action(client, owner, 'spatial_apply', preview_id=card['spatial_id'])
 
     # 2. Verify draft_get / prompt metadata explicitly reports held-out region counts and spatial holdout.
@@ -571,25 +573,41 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     assert archived_meta['image_split']['held_out_purpose'] == 'inference_only'
     assert archived_meta['image_split']['spatial_holdout_saved'] is True
 
+    # Archive history_list must also surface spatial holdout availability for train-only models,
+    # and input_inspect on an ENVI directory must steer inference callers to the inference kit.
+    history = dialogue.history_list()
+    assert history['item_1_experiment_id'] == model_id
+    assert history['item_1_spatial_holdout_regions'] == 8
+    assert history['item_1_model_holdout_available'] is True
+    from pathlib import Path
+    dialogue.capture(owner, f'"{header.parent}"')
+    envi_ref = next(k for k, v in dialogue._read(owner)['sources'].items() if Path(v) == header.parent.resolve())
+    envi_inspect = dialogue.inspect(owner, envi_ref)
+    assert envi_inspect['available'] is False and envi_inspect['kind'] == 'envi_directory'
+    assert 'inference' in envi_inspect['detail'] and 'experiments.inference_inspect' in envi_inspect['detail']
+
     # 4. Foreground probe and official ENVI model_holdout inference work on region_mean models with transparent note.
     inf = dialogue.inference
-    inf.capture(owner, f'用模型 {model_id} 推理 "{header}"')
-    inf.update(
-        owner,
-        InferenceUpdate(
-            expected_revision=inf.read(owner)['revision'],
-            model_id=model_id,
-            input={
-                'kind': 'envi',
-                'source_refs': ['I1'],
-                'wavelength_unit': 'nm',
-                'mapping_window_nm': 10.0,
-                'nearest_tolerance_nm': 5.0,
+    model = ScriptedModel(
+        tool('experiments.inference_get', {}),
+        enable_kit('inference'),
+        tool('experiments.inference_inspect', {'source_ref': 'I1'}),
+        tool('experiments.inference_update', {
+            'expected_revision': 1, 'model_id': model_id,
+            'input': {
+                'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+                'mapping_window_nm': 10.0, 'nearest_tolerance_nm': 5.0,
                 'quality': {'min_mean': 0.0, 'min_std': 0.0, 'max_zero_fraction': 1.0, 'saturation': None},
                 'region': {'mode': 'model_holdout'},
             },
-        ),
+        }),
     )
+    events = list(machine_for(application, owner, model).message(
+        content=f'用模型 {model_id} 推理 "{header}"，只用原图空间分界线的留出侧'))
+    assert any(e == 'step' and d['tool'] == 'experiments.inference_presentation'
+               for e, d in events), str(events)[-800:]
+    assert inf.read(owner)['run_id'] is None
+    assert inf.read(owner)['document']['input']['region']['mode'] == 'model_holdout'
     probe = inf.probe(owner)
     assert probe['width'] == 12
 

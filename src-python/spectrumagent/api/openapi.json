@@ -10240,6 +10240,89 @@
         }
       }
     },
+    "/api/v1/agent/sessions/{session_id}/band-validations/{reference}/{number}": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Band Validation",
+        "operationId": "band_validation_api_v1_agent_sessions__session_id__band_validations__reference___number__post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "reference",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Reference"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidationRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationCard"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ValidationOverlay"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ValidationInterrupted"
+                    }
+                  ],
+                  "title": "Response Band Validation Api V1 Agent Sessions  Session Id  Band Validations  Reference   Number  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/preprocess-trials/{group}": {
       "post": {
         "tags": [
@@ -10500,89 +10583,6 @@
         }
       }
     },
-    "/api/v1/agent/sessions/{session_id}/band-validations/{reference}/{number}": {
-      "post": {
-        "tags": [
-          "agent"
-        ],
-        "summary": "Band Validation",
-        "operationId": "band_validation_api_v1_agent_sessions__session_id__band_validations__reference___number__post",
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-              "title": "Session Id"
-            }
-          },
-          {
-            "name": "reference",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-              "title": "Reference"
-            }
-          },
-          {
-            "name": "number",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Number"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ValidationRead"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ValidationCard"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ValidationOverlay"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ValidationInterrupted"
-                    }
-                  ],
-                  "title": "Response Band Validation Api V1 Agent Sessions  Session Id  Band Validations  Reference   Number  Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/agent/sessions/{session_id}/spatial-preview/{preview_id}/{number}": {
       "get": {
         "tags": [
@@ -10738,6 +10738,60 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/data-profiles/{profile_id}/export/report": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Export Data Profile Report",
+        "operationId": "export_data_profile_report_api_v1_agent_sessions__session_id__data_profiles__profile_id__export_report_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Profile Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
@@ -17749,8 +17803,8 @@
                 "annotation_task": "#/components/schemas/AnnotationTask",
                 "apply_explicit_bands": "#/components/schemas/ApplyExplicitBandsAction",
                 "band_trial_apply": "#/components/schemas/BandTrialApply",
-                "band_validation_start": "#/components/schemas/BandValidationStart",
                 "band_trial_select": "#/components/schemas/BandTrialSelect",
+                "band_validation_start": "#/components/schemas/BandValidationStart",
                 "center_action": "#/components/schemas/CenterAction",
                 "csv_import_confirm": "#/components/schemas/CsvImportConfirmAction",
                 "csv_import_update": "#/components/schemas/CsvImportUpdateAction",
@@ -25674,18 +25728,6 @@
             ],
             "title": "Action"
           },
-          "probe_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Probe Id"
-          },
           "revision": {
             "anyOf": [
               {
@@ -25698,6 +25740,18 @@
               }
             ],
             "title": "Revision"
+          },
+          "probe_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Id"
           }
         },
         "additionalProperties": false,
@@ -28328,8 +28382,8 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 12,
-                "minimum": 1
+                "maximum": 12.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"

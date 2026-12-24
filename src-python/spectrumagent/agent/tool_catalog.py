@@ -20,8 +20,8 @@ GROUP_MEMBERS = MappingProxyType({
 })
 
 KIT_HELP = {
-    'experiment': '分类与回归训练，按 group 展开',
-    'results': '查会话待办和下一步、上次实验、比较归档、解释指标或推理结果、实物评价',
+    'experiment': '分类与回归训练及数据分布/类间差异体检，按 group 展开',
+    'results': '查已完成的历史训练结果与归档模型列表、查看或对比历史实验、解释指标或推理结果、实物评价',
     'inference': 'ENVI 分类前景阈值建议、整图试算与差异图，查推理进度或结果摘要、用已归档模型检查输入、编辑推理草稿',
     'annotation': '工作台标注、SAM 轮廓对比、内缩和面积试算、带入指定方案并核对范围、波段试算和已保存开发标注资格核验、冻结方案定量验证和误差回看、自动方案与重试预览、标签和映射、任务与参考查询及参考方案',
     'preprocess_recipe': '工作台单图预处理配对试算、光谱曲线、连续调参、影像配方和旧处理记录',
@@ -29,7 +29,7 @@ KIT_HELP = {
     'admin': '数据源、导入、删除预览与设置查询',
 }
 GROUP_HELP = {
-    'inputs': '检查输入、体检、导入或划分 CSV、切分 NPZ/MAT、从表或工作台标注建草稿',
+    'inputs': '检查输入、数据分布与类间差异体检、导入或划分 CSV、切分 NPZ/MAT、从表或工作台标注建草稿',
     'workspace': '工作台图片划分、映射审计、参数查询、组合预检和候选续改',
     'draft': '创建、读取、恢复或编辑训练方案、算子、模型参数与波段复用',
     'sampling': '提取轻数据、外部原图与标注配对、按实物分组划分、从配对建方案',
@@ -122,11 +122,12 @@ class ToolOffer:
                 props = fn['parameters']['properties']
                 props['kit']['enum'] = sorted(self.allowed)
                 props['kit']['description'] = '。'.join(f'{k} {KIT_HELP[k]}' for k in KIT_NAMES if k in self.allowed)
+                fn['description'] += ' 当前已展开套件 ' + ('、'.join(sorted(self.kits)) or '无')
                 if 'experiment' in self.allowed:
                     props['group'] = {'type': 'string', 'enum': sorted(self.options),
                                       'description': '仅 experiment。' + '。'.join(
                                           f'{g} {GROUP_HELP[g]}' for g in EXPERIMENT_GROUPS if g in self.options)}
-                    fn['description'] += ' 当前实验组 ' + ('、'.join(sorted(self.groups)) or '无')
+                    fn['description'] += '；当前实验组 ' + ('、'.join(sorted(self.groups)) or '无')
                 else:
                     props.pop('group', None)
             result.append(tool)

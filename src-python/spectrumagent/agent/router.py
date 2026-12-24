@@ -49,161 +49,9 @@ def _answer(machine, content, note, *, clarify=True):
         'task_result': 'needs_input' if clarify else 'succeeded'}
 
 
-def next_question(content):
-    return re.fullmatch(r'(?:请问|请告诉我)?(?:现在|当前|我)?(?:下一步(?:我)?(?:应该|可以|能|该|要)?(?:做什么|干什么|怎么做|如何操作|怎么走|怎么办|是什么)?|有什么待办|还有哪些待办|我能做什么)[。？?！!]*',
-                        content.strip())
-
-
 def inquiry(content, machine=None):
-    """Negative permission boundary and offline hint. Never issue an online call here."""
-    from .authorization import clauses, annotation_intent
-    from .observations import Inquiry
-    text = (content or '').removeprefix('切换到普通对话：').strip()
-    if not text or PATHS.search(text) or step_plan.MARKER.search(text):
-        return None
-    from .task_intent import hint
-    if task := hint(text, machine):
-        return task
-    parts = [p.strip() for p in clauses(text.replace('并且', '，').replace('并', '，').replace('然后', '，'))
-             if p.strip()]
-    if len(parts) > 1:
-        from .automatic_dialogue import STOP, SHORT, TASK_CONTROL, TASK
-        from .annotation_dialogue import DECISION
-        for index, part in enumerate(parts):
-            if (part in SHORT or part in TASK and (TASK[part].startswith('retry_') or TASK[part] == 'resume')
-                    or STOP.fullmatch(part) or TASK_CONTROL.fullmatch(part) or DECISION.fullmatch(part)
-                    or part.startswith(('打开', '登记', '关闭', '重试', '重新核验', '使用参考轮次', '提交', '应用'))
-                    or any(word in part for word in ('设为', '改为', '保存标注'))
-                    or annotation_intent(part)[0]):
-                for n, other in enumerate(parts):
-                    if n != index and (read := _read_hint(other, machine)):
-                        return read
-    return _read_hint(text, machine)
-
-
-def _read_hint(text, machine):
-    from .authorization import QUESTION
-    from .observations import DOMAINS, Inquiry
-    if next_question(text):
-        return Inquiry('next_answer', 'session')
-    if infer.QUERY.fullmatch(text.rstrip('？?')):
-        if text.removeprefix('请').startswith('打开') and infer.QUERY.fullmatch(text):
-            return None
-        origin = 'inference_view_latest' if infer.QUERY.fullmatch(text) else 'natural'
-        return Inquiry(origin, 'current' if '本次' in text else 'latest')
-    # Reuse question and domain signals for short follow-ups. Leave interpretation
-    # and tool selection to the main loop, including requests outside this guard.
-    question = re.search(QUESTION, text) or '哪些' in text
-    if question and ('待办' in text or '任务' in text and '确认' in text):
-        return Inquiry('natural', 'session')
-    if '进度' in text and sum(label in text for label in DOMAINS.values()) > 1:
-        return Inquiry('task', 'task', generic=True)
-    if question and infer.INTENT.search(text) and not infer.UUID.search(text) and (
-            '进度' in text or '那次' in text or text.rstrip('。？！?!').endswith('了吗')):
-        return Inquiry('natural', 'current' if '本次' in text or '这次' in text else 'latest')
-    return _annotation_query(text, machine)
-
-
-def _annotation_query(text, machine):
-    """Restrict reads using the existing question/control vocabulary and the last receipt."""
-    from .authorization import QUERY, QUESTION
-    from .automatic_dialogue import TASK
-    from .observations import AUTOMATIC, DOMAINS, PAGED, Inquiry, recent, CHANGED, PAGE_CHOICE
-
-    plain = text.strip(' 。？！!?')
-    if plain.startswith(('打开', '请打开', '关闭', '更换', '登记', '使用', '重新', '重试', '确认', '停止', '继续未尝试')):
-        return None
-    domains = [key for key, label in DOMAINS.items() if label in plain]
-    domain = domains[0] if len(domains) == 1 else ''
-    legacy = TASK.get(plain)
-    question = bool(legacy in AUTOMATIC or re.search(QUESTION + '|' + QUERY, text)
-                    or '哪些' in text or '进度' in text or '几张' in text)
-    page = {'下一页': 1, '上一页': -1}.get(plain.removeprefix('查询'), 0)
-    pick = bool(domain and plain in (DOMAINS[domain], DOMAINS[domain]+'那个', DOMAINS[domain]+'任务'))
-    if not (question or pick or page):
-        return None
-    if pick and plain == DOMAINS[domain] and not machine:
-        return None
-    previous = recent(machine) if machine else {}
-    if page:
-        topic = previous.get('topic')
-        if topic not in PAGED:
-            if previous.get('expired') or '查询' in plain:
-                return Inquiry('followup', 'task', blocked=CHANGED)
-            return None
-        state = machine.tools.service.annotation_dialogue.get(machine.session_id)
-        if state and state.view and plain in ('下一页', '上一页'):
-            return Inquiry('followup', topic, blocked=PAGE_CHOICE)
-        params = dict(previous['arguments'])
-        params.pop('topic', None)
-        params['page'] = previous['page'] + page
-        if params['page'] < 1 or params['page'] > previous['pages']:
-            return Inquiry('followup', topic, blocked=f"该查询共 {previous['pages']} 页，请核对页码。")
-        return Inquiry('followup', topic, params=params, previous=previous)
-    if pick:
-        if not previous and plain == DOMAINS[domain]:
-            return None
-        if not previous and '那个' in plain:
-            return Inquiry('followup', 'task', blocked=CHANGED)
-        return Inquiry('followup', 'task', domain, previous=previous, generic=True)
-    if domain in ('training', 'study', 'inference'):
-        if '进度' in plain or '处理到' in plain:
-            return Inquiry('explicit', 'task', domain, generic=True)
-        return None
-
-    params = {}
-    if match := re.search(r'第\s*(\d{1,6})\s*页', plain):
-        params['page'] = int(match[1])
-    if '轮次' in plain:
-        return Inquiry('references.catalog', 'rounds', params=params)
-    if ('参考' in plain or '实物编号' in plain and '缺' in plain or '独立测试区域' in plain
-            or '未授权样本' in plain or previous.get('topic') == 'references' and '授权' in plain):
-        if '方案' in plain or '设置' in plain:
-            return None
-        if '实物编号' in plain and '缺' in plain:
-            params['show'] = 'missing'
-        elif '授权' in plain:
-            params['show'] = 'unauthorized' if '未' in plain or '没有' in plain else 'authorized'
-        elif '独立测试' in plain:
-            params['show'] = 'test'
-        elif '排除' in plain:
-            params['show'] = 'excluded'
-        elif '提纯' in plain or '可用' in plain:
-            params['show'] = 'eligible'
-        if '批次' in plain:
-            params['grouping'] = 'batch'
-        if previous.get('topic') == 'references' and '参考' not in plain:
-            for key in ('category', 'grouping'):
-                if key in previous['arguments']:
-                    params.setdefault(key, previous['arguments'][key])
-            return Inquiry('followup', 'references', params=params, previous=previous)
-        return Inquiry('references.catalog', 'references', params=params)
-    if '失败' in plain and (legacy == 'errors' or domain or '图片' in plain or '哪些' in plain
-                           or previous.get('query_domain') == 'annotation'):
-        topic = 'errors'
-    elif '检出' in plain or '检测到目标' in plain:
-        topic = 'empty'
-    elif '结果' in plain and (domain or previous.get('query_domain') == 'annotation'):
-        topic = 'results'
-    elif (legacy in AUTOMATIC or '进度' in plain or '处理到' in plain
-          or '剩' in plain and ('张' in plain or '任务' in plain)
-          or ('多少张' in plain or '几张' in plain) and '处理' in plain or domain and '完成' in plain):
-        topic = 'progress'
-    else:
-        return None
-    if domain:
-        return Inquiry('automatic.task', topic, domain, params)
-    if '任务' not in plain and (previous.get('query_domain') or previous.get('expired')):
-        if previous.get('query_domain') != 'annotation':
-            return Inquiry('followup', 'task', previous.get('query_domain', ''), previous=previous, generic=True)
-        if topic == previous.get('topic') == 'errors' and '为什么' in plain:
-            params.setdefault('page', previous['page'])
-        return Inquiry('followup', topic, params=params, previous=previous)
-    if topic == 'progress':
-        return Inquiry('task', 'task', generic=True)
-    if topic == 'errors' and '图片' not in plain:
-        return Inquiry('task', topic, params=params, generic=True)
-    return Inquiry('automatic.task', topic, params=params)
+    """Natural-language queries stay in the main loop instead of regex pre-hijacking."""
+    return None
 
 
 def confirmation_route(machine, dialogue, content, flow=None, *, action=None):
@@ -271,7 +119,9 @@ def direct(machine, dialogue, content):
     text = content.strip()
     bare = text.strip(' 。！!')
     owner = machine.session_id
-    if re.fullmatch(r'(?:请)?(?:继续|查看|返回|放弃|开始|核对)(?:本次)?(?:回归重建|回归回溯|历史回归方案)',bare):
+    from .annotation_planner import enabled
+    local = not enabled(getattr(machine, 'llm', None))
+    if local and re.fullmatch(r'(?:请)?(?:继续|查看|返回|放弃|开始|核对)(?:本次)?(?:回归重建|回归回溯|历史回归方案)',bare):
         from backend.database import connect_database
         from .rebuild import link
         base = getattr(machine.tools,'base',machine.tools)
@@ -284,7 +134,7 @@ def direct(machine, dialogue, content):
                         if source['status']=='draft' else '完整方案已建立，请打开回归方案卡核对划分和参数，再独立确认训练。')
                 return _answer(machine,content,note,clarify=False)
         return _answer(machine,content,'请在全局会话进入项目结果，选择一条成功的工作台回归训练，再核对原方案。')
-    if not getattr(machine.tools, 'work', False):
+    if local and not getattr(machine.tools, 'work', False):
         if re.fullmatch(r'(?:请)?(?:恢复|返回|回到|切回)(?:原来?的?|之前的|当前)?训练(?:方案|草稿|方案草稿)(?:编辑)?', bare):
             # Only a real chat draft can be resumed locally. A saved workspace
             # without a draft needs the agent's workspace preparation tool.
@@ -313,7 +163,7 @@ def direct(machine, dialogue, content):
         return confirmation_route(machine, dialogue, content)
     if infer_confirmation:
         return confirmation_route(machine, dialogue, content, 'inference')
-    if not getattr(machine.tools,'work',False) and bare in infer.PROBE_ACTIONS | {'探查前景','前景探查'}:
+    if not getattr(machine.tools,'work',False) and (bare in infer.PROBE_ACTIONS or local and bare in {'探查前景','前景探查'}):
         from .band_eligibility import previous
         probe_id = previous(machine.tools,'experiments.foreground_probe').get('probe_id')
         action = {'采用前景建议':'adopt','关闭前景筛选':'disable'}.get(bare,'probe')
@@ -322,9 +172,9 @@ def direct(machine, dialogue, content):
         draft = dialogue.inference.read(owner) or {}
         return inference(machine,content,ui_action=dict(kind='inference_probe',action=action,
             revision=draft.get('revision'),probe_id=probe_id if action=='adopt' else None))
-    if not getattr(machine.tools, 'work', False) and re.fullmatch(r'(?:请)?(?:查看|展示|显示|重新审阅|审阅)(?:当前|更新后的?)?推理方案', bare):
+    if local and not getattr(machine.tools, 'work', False) and re.fullmatch(r'(?:请)?(?:查看|展示|显示|重新审阅|审阅)(?:当前|更新后的?)?推理方案', bare):
         return inference(machine, content, view_draft=True)
-    if (not getattr(machine.tools, 'work', False) and infer.QUERY.fullmatch(text)
+    if (local and not getattr(machine.tools, 'work', False) and infer.QUERY.fullmatch(text)
             and text.removeprefix('请').startswith('打开')):
         return inference(machine, content, ui_action={'kind':'inference_view_latest'})
     if not getattr(machine.tools, 'work', False) and (infer.CANCEL.fullmatch(text) or bare == '取消推理草稿'):
@@ -340,16 +190,18 @@ def direct(machine, dialogue, content):
     if bare.startswith('配对预览') and PATHS.search(text):
         pairing_intake.save(dialogue.database,owner,{})
         return experiment(machine,content,pairing=True)
-    semantic = PATHS.sub(' ',text)
-    if (bare == '查看划分方案' or group_split.PAGE.fullmatch(semantic.strip()) or bare.startswith('调整划分')):
-        draft = dialogue._read(owner)
-        if draft and draft['active'] and draft['document'].get('workspace_selection'):
-            return None
-    if (group_split.BASELINE.fullmatch(bare) or group_split.PAGE.fullmatch(semantic.strip())
-            or bare in {group_split.CONFIRM,'查看划分方案','按实物划分','按批次划分','自动选择测试组'}
-            or group_split.INDIVIDUAL.fullmatch(bare) or group_split.HOLD.fullmatch(bare)
-            or re.fullmatch(r'(?:提供分组表|调整划分[，, ].+)', semantic.strip())):
+    if bare == group_split.CONFIRM or group_split.INDIVIDUAL.fullmatch(bare):
         return experiment(machine,content,group_split=True)
+    if local:
+        semantic = PATHS.sub(' ',text).strip()
+        if bare == '查看划分方案' or group_split.PAGE.fullmatch(semantic) or bare.startswith('调整划分'):
+            draft = dialogue._read(owner)
+            if draft and draft['active'] and draft['document'].get('workspace_selection'):
+                return None
+        if (group_split.BASELINE.fullmatch(bare) or group_split.PAGE.fullmatch(semantic)
+                or bare in {'查看划分方案','按实物划分','按批次划分','自动选择测试组'}
+                or group_split.HOLD.fullmatch(bare) or re.fullmatch(r'(?:提供分组表|调整划分[，, ].+)', semantic)):
+            return experiment(machine,content,group_split=True)
     if (bare in {pairing.APPROVE,pairing.EDIT,'配对预览'}
             or len(bare) > 2 and (pairing.ACCEPT.fullmatch(bare) or pairing.DISMISS.fullmatch(bare))):
         action = pairing_intake.route(dialogue,owner,content)

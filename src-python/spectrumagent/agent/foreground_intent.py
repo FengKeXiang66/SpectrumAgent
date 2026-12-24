@@ -103,7 +103,7 @@ def admit(machine,original):
                 recent = db.execute("""SELECT json_extract(payload_json,'$.tool') FROM agent_session_event
                     WHERE session_id=? AND kind='step' ORDER BY seq DESC LIMIT 1""",(tools.session_id,)).fetchone()
                 if (committed and (status or consent(text))
-                        or status and (DOMAIN.search(text) or prior or recent and recent[0] in (TOOL,APPLIED))
+                        or status and (entry or prior or recent and recent[0] in (TOOL,APPLIED))
                         or consent(text) and recent and recent[0]==APPLIED):
                     return control('status')
                 if not entry and recent and recent[0] in (TOOL,APPLIED):
@@ -124,9 +124,7 @@ def admit(machine,original):
         if refs and ambiguous(text,tools):
             return control('note','请明确是确认推理前景，还是其他同名方案。')
         return control('confirm' if consent(text,choice['zero']) else 'repeat')
-    linked = bool(focus or prior or DOMAIN.search(text) or entry and refs or '推理草稿' in text and
-                  (consent(text) or '确认' in text and '写' in text))
-    if not linked:
+    if not (focus or prior or entry):
         return False
     if re.fullmatch(r'(?:请)?(?:查看|展示|显示|重新审阅|审阅)(?:当前|更新后的?)?推理方案',text):
         return False

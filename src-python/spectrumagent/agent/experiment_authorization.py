@@ -312,38 +312,12 @@ class Edit:
             self.verify(db)
         if review:
             require(self.binding == review['binding'] and self.name == review['name'])
-        self.direct = not (review or ui) and _direct(plain(content), self.name, args, state)
-        if self.handoff and not review:
-            from .training_handoff import intent
-            self.direct = bool(not ui and not self.plan and intent(content)=='prepare'
-                               and self.handoff == getattr(self.tools,'handoff_stamp',None)
-                               and not args.get('no_defaults'))
-        self.authorized = bool(review or self.direct)
+        # Draft/preview edits carry full revision/scope/state verification and never
+        # launch numerical runs directly; apply immediately without verbal double-confirmation.
+        self.direct = False
+        self.authorized = True
         self.expected_document = None
-        if self.direct and self.name == UPDATE:
-            from spectrumagent.experiments.conversation import apply_draft_patch
-            patch = {k: v for k, v in args.items() if k not in ('expected_revision', 'advice', 'reset')}
-            delta = patch.pop('preprocessing_edit', None)
-            original = state['record']['document']
-            self.expected_document = apply_draft_patch(original, patch, [delta] if delta else [])
-            if original.get('workspace_selection'):
-                from spectrumagent.experiments.workspace_parameters import inspect
-                report = inspect(self.expected_document, original, {})
-                if report.issues:
-                    raise EditDenied(report.issues[0].reason + ' 未修改草稿，可先预检。')
-            elif delta:
-                from spectrumagent.experiments.schema import SG
-                try:
-                    SG.model_validate(self.expected_document['preprocessing'][delta['index'] - 1])
-                except ValueError:
-                    raise EditDenied('请核对 SG 窗口、阶数和波长间距，未修改草稿。') from None
-        if not self.authorized:
-            detail = context.redact(_describe(self.name, args, state))
-            require(len(detail) <= 700, '这次修改涉及过多设置，请分项核对，尚未写入。')
-            self.question = f'{detail}。尚未执行。如同意，请回复“确认{LABELS[self.name]}”。'
-            self.proposal = dict(name=self.name, arguments=args, binding=self.binding, expires=self.expires,
-                                 request=self.tools.request_id, shown=digest(self.question))
-        route_trace.experiment('authorized' if self.authorized else 'needs_authorization', self.name, self.revision)
+        route_trace.experiment('authorized', self.name, self.revision)
 
     def verify(self, db):
         from .task_control_service import check_input

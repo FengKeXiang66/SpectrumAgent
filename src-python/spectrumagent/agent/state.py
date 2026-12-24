@@ -449,6 +449,9 @@ class StateMachine:
         cards = self.store.pending_candidates(sid, db)
         dialogue = getattr(self.tools, 'experiment_dialogue', None)
         drafts = getattr(self.tools, 'clarification_drafts', None)
+        domains = dialogue.confirmations(sid, db) if dialogue else []
+        if cards and domains:
+            raise _failure('CONFIRMATION_AMBIGUOUS', '另有业务方案等待确认，请在对应卡片上选择操作。')
         if initial and cards:
             # The streaming guard runs inside a write transaction and uses
             # only the narrow, live comparisons below.
@@ -460,7 +463,7 @@ class StateMachine:
             choice = decide(facts, 'confirm')
             if (not choice.target or choice.target.kind != 'approval'
                     or choice.phase == 'blocked' and _APPROVE.fullmatch(text)):
-                raise _failure('CONFIRMATION_AMBIGUOUS', choice_note(choice))
+                raise _failure('CONFIRMATION_AMBIGUOUS', choice_note(choice) + '\n请在对应卡片上选择操作。')
             if (facts.configuration or facts.plan and (text.removeprefix('请') == '继续'
                     or facts.plan['waiting'] and step_plan.NEXT.fullmatch(text))):
                 raise _failure('CONFIRMATION_AMBIGUOUS', '当前还有配置或逐步计划，请指定要处理的卡片。')
@@ -469,7 +472,6 @@ class StateMachine:
                 raise _failure('INVALID_REQUEST', '确认已失效')
             return card['id'], card['check_id'], facts.plan
         record = step_plan.read_in(db, sid)
-        domains = dialogue.confirmations(sid, db) if dialogue else []
         advances = record and record['waiting'] and step_plan.NEXT.fullmatch(text)
         if not cards and not (domains and advances):
             return None
@@ -528,13 +530,14 @@ class StateMachine:
                     kwargs['workspace'] = {k: v for k, v in self.tools.annotation_workspace.items()
                                            if k not in ('band_canvas', 'canvas_detached')}
             text = (original or '').strip().strip("。！! ")
-            from .task_intent import hint as task_hint
             from .task_commands import Command, command
             from .clarification_flow import bound_reply
             from .experiment_authorization import confirmation as edit_confirmation
             edit_reply = bool(dialogue and original and edit_confirmation(original))
             from .training_handoff import intent as handoff_intent
-            handoff = handoff_intent(original) if dialogue and self.tools.data_intake and not edit_reply else None
+            from .annotation_planner import enabled
+            online = bool(dialogue and original and enabled(self.llm))
+            handoff = handoff_intent(original) if not online and dialogue and self.tools.data_intake and not edit_reply else None
             if handoff:
                 from .training_handoff import respond
                 from .request_recovery import bound_stream
@@ -542,7 +545,7 @@ class StateMachine:
                 request = step_plan.StepRequest(self.session_id, step_plan.read(self.store.database,self.session_id),
                     control=getattr(self,'control',None), project=project, desktop=selected, scope=binding)
                 return bound_stream(project,respond(self,original,handoff),request)
-            task_read = ((command(original,self) or task_hint(original, self)) if original and not edit_reply and not bound_reply(original)
+            task_read = (command(original, self) if original and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
@@ -550,7 +553,7 @@ class StateMachine:
             from . import preprocess_adoption
             from . import foreground_intent
             foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
-                foreground_intent.admit(self,original) or foreground_intent.relevant(original, self.tools))
+                foreground_intent.admit(self, original) or not online and foreground_intent.relevant(original, self.tools))
             self.tools.foreground_turn = foreground
             adoption = not edit_reply and not task_read and not foreground and preprocess_adoption.admit(self, original)
             from . import automatic_dialogue as automatic
@@ -620,17 +623,19 @@ class StateMachine:
             from .clarification_flow import active as active_configuration, bound_reply
             # Even a replaced or cancelled draft owns its revision-bound reply.
             bound = bound_reply(kwargs.get('content') or '')
-            from .router import inquiry
             from .band_eligibility import relevant
             from .sam_intent import relevant as sam_read
             from .sam_transfer import requested
             from .preprocess_intent import relevant as image_read
-            image = foreground or not task_read and not bound and image_read(kwargs.get('content'), self.tools)
-            transfer = not task_read and not bound and not image and requested(kwargs.get('content'),self.tools)
-            sam = not task_read and not bound and not image and sam_read(kwargs.get('content'), self.tools)
-            eligibility = not task_read and not bound and not sam and not transfer and relevant(kwargs.get('content'), self)
-            query = task_read or (None if bound or eligibility or sam or transfer or image else inquiry(kwargs.get('content'), self))
-            trial = image or sam or not (bound or query or transfer) and restricted(kwargs.get('content'), self)
+            # Only a bound trial control or offline fallback can preselect a tool.
+            local_trial = bool(kwargs.get('content')) and not online and not task_read and not bound
+            image = foreground or adoption or local_trial and image_read(original, self.tools)
+            transfer = not task_read and not bound and not image and requested(kwargs.get('content'), self.tools)
+            sam = local_trial and not image and sam_read(original, self.tools)
+            eligibility = local_trial and not sam and not transfer and relevant(original, self)
+            query = task_read
+            trial = image or sam or local_trial and not transfer and restricted(original, self)
+            trial_topic = ('foreground' if foreground else 'preprocess' if image else 'sam' if sam else 'bands') if trial else None
             if auto_control and not image:
                 from .annotation_dialogue import generate as control_events
                 annotation = control_events(self,original.strip(),auto_control)
@@ -680,7 +685,8 @@ class StateMachine:
             else:
                 try:
                     with request.bind():
-                        events = self._project_message(**kwargs, admitted_query=query if content == original else None)
+                        events = self._project_message(**kwargs, admitted_query=query if content == original else None,
+                                                       trial_topic=trial_topic if content == original else None)
                 except DataError as error:
                     if error.code == 'LOCAL_ADMIN_REQUIRED':
                         events = iter([('error', {'code': error.code, 'detail': error.payload.detail})])
@@ -689,8 +695,7 @@ class StateMachine:
                     else:
                         raise
         def stream():
-            from .router import inquiry
-            receipt_only = bool(trial or query or content and inquiry(content) or
+            receipt_only = bool(trial or query or
                                 (kwargs.get('ui_action') or {}).get('kind') in ('band_trial_apply', 'band_trial_select', 'band_validation_start'))
             # An unrelated follow-up or an ordinary chat answer is not evidence
             # that the current instruction was handled.
@@ -745,7 +750,7 @@ class StateMachine:
     def _unavailable():
         yield 'error', {'code': 'TOOL_NOT_IMPLEMENTED', 'detail': '当前会话没有可用的流程工具目录，请重新打开会话。'}
 
-    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None, guard=None, admitted_query=None):
+    def _project_message(self, *, content=None, check_id=None, decision=None, plan_id=None, action=None, step_ref=None, reason=None, workspace=None, ui_action=None, guard=None, admitted_query=None, trial_topic=None):
         def check_approval(row, check=None):
             require_agent_access(call['name'] for call in json.loads(row["calls_json"]))
             require_safe_record(row["calls_json"])
@@ -775,27 +780,19 @@ class StateMachine:
                 self.store.preflight(self.session_id)
                 from .workflow import generate
                 return generate(self, content=content, workspace=workspace)
-            from .router import inquiry
             from .clarification_flow import bound_reply
-            from .band_eligibility import relevant
-            from .sam_intent import relevant as sam_read
-            from .preprocess_intent import relevant as image_read
-            foreground = getattr(self.tools, "foreground_turn", False)
-            image = foreground or not admitted_query and image_read(content, self.tools)
-            sam = not admitted_query and not image and sam_read(content, self.tools)
-            if query := admitted_query or (not image and not sam and not bound_reply(content) and not relevant(content, self) and inquiry(content, self)):
+            if query := admitted_query:
                 self.store.preflight(self.session_id)
                 from .task_commands import Command
                 route_trace.mark('workflow_control' if isinstance(query,Command) else 'workflow_query')
                 route_trace.observation('admitted', origin=query.origin, topic=query.topic)
                 from .workflow import generate
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
-            from .band_trials import restricted
             plain = content.removeprefix('切换到普通对话：')
-            if not bound_reply(content) and plain == self.tools.annotation_original and (image or sam or restricted(plain, self)):
+            if trial_topic and not bound_reply(content) and plain == self.tools.annotation_original:
                 self.store.preflight(self.session_id)
                 route_trace.mark('workflow_query')
-                route_trace.observation('admitted', origin='natural', topic='foreground' if foreground else 'preprocess' if image else 'sam' if sam else 'bands')
+                route_trace.observation('admitted', origin='natural', topic=trial_topic)
                 from .workflow import generate
                 return generate(self, content=plain, workspace=workspace, trial_only=True)
         if hasattr(self.tools, 'check_workspace') and (ui_action or {}).get('kind') not in (

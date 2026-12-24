@@ -33,6 +33,7 @@ ANNOTATION_PLOT = re.compile(r'^annotation_\d{3}\.png$')
 MAX_ANNOTATION_PREVIEWS = 40
 REPORT_LIMIT = 32 * 1024 * 1024
 CAP = 20_000
+MAX_CAP = 100_000
 SEED = 42
 EPSILON = 1e-12
 NOTICE = '探索性数据体检，仅作分布与质量观察，不替代独立测试评价'
@@ -81,7 +82,10 @@ def blocks(X, labels):
 class ObservationSample:
     """Retain the smallest random keys per class for uniform, bounded sampling."""
 
-    def __init__(self):
+    def __init__(self, cap_per_class=None):
+        self.cap = CAP if cap_per_class is None else cap_per_class
+        if type(self.cap) is not int or not 1 <= self.cap <= MAX_CAP:
+            raise DataError('DATA_PROFILE_INPUT_INVALID', f'体检每类上限须为 1 至 {MAX_CAP} 的整数。')
         self.rng = np.random.default_rng(SEED)
         self.counts = defaultdict(int)
         self.valid = defaultdict(int)
@@ -93,31 +97,31 @@ class ObservationSample:
         count = len(indices)
         self.valid[label] += count
         if label not in self.rows:
-            if count > CAP:
-                keep = np.argpartition(scores, CAP - 1)[:CAP]
+            if count > self.cap:
+                keep = np.argpartition(scores, self.cap - 1)[:self.cap]
                 indices, scores = indices[keep], scores[keep]
             sample = (np.divide(source[indices], scale, dtype=np.float64) if scale is not None
                       else np.array(source[indices], dtype=np.float64, copy=True))
             self.rows[label] = (sample, scores.copy())
-            if len(scores) >= CAP:
+            if len(scores) >= self.cap:
                 self.cutoffs[label] = float(scores.max())
             return
 
         previous, previous_scores = self.rows[label]
         prev_len = len(previous_scores)
-        if prev_len < CAP:
+        if prev_len < self.cap:
             total = prev_len + count
-            if total <= CAP:
+            if total <= self.cap:
                 added = (np.divide(source[indices], scale, dtype=np.float64) if scale is not None
                          else np.asarray(source[indices], dtype=np.float64))
                 merged_rows = np.concatenate((previous, added))
                 merged_scores = np.concatenate((previous_scores, scores))
                 self.rows[label] = (merged_rows, merged_scores)
-                if total == CAP:
+                if total == self.cap:
                     self.cutoffs[label] = float(merged_scores.max())
                 return
             all_scores = np.concatenate((previous_scores, scores))
-            keep = np.argpartition(all_scores, CAP - 1)[:CAP]
+            keep = np.argpartition(all_scores, self.cap - 1)[:self.cap]
             keep_prev = keep[keep < prev_len]
             keep_new = keep[keep >= prev_len] - prev_len
             added = (np.divide(source[indices[keep_new]], scale, dtype=np.float64) if scale is not None
@@ -135,11 +139,11 @@ class ObservationSample:
         cand_idx = indices[take]
         cand_scores = scores[take]
         k = len(cand_scores)
-        if k > CAP:
-            top = np.argpartition(cand_scores, CAP - 1)[:CAP]
+        if k > self.cap:
+            top = np.argpartition(cand_scores, self.cap - 1)[:self.cap]
             cand_idx, cand_scores = cand_idx[top], cand_scores[top]
-            k = CAP
-        worst = np.argpartition(previous_scores, CAP - k)[CAP - k:]
+            k = self.cap
+        worst = np.argpartition(previous_scores, self.cap - k)[self.cap - k:]
         worst = worst[np.argsort(previous_scores[worst])[::-1]]
         inc_order = np.argsort(cand_scores)
         r = int(np.count_nonzero(cand_scores[inc_order] < previous_scores[worst]))
@@ -257,7 +261,8 @@ def distance(metric, X, center):
 def distance_summary(groups, names):
     prepared = {}
     for key, X in groups.items():
-        retained = X[np.linalg.norm(X, axis=1) > EPSILON]
+        keep = np.linalg.norm(X, axis=1) > EPSILON
+        retained = X if keep.all() else X[keep]
         if len(retained):
             prepared[key] = (retained, retained.mean(axis=0))
     if len(prepared) < 2:
@@ -322,8 +327,8 @@ def band_scores(groups, positions):
     return scores, top, ranges
 
 
-def analyze(source, *, check=lambda: None):
-    sample = ObservationSample()
+def analyze(source, *, cap_per_class=None, check=lambda: None):
+    sample = ObservationSample(cap_per_class)
     for batch in source.batches:
         check()
         if len(batch) == 3:
@@ -357,7 +362,7 @@ def analyze(source, *, check=lambda: None):
     summary = dict(source_name=source.name, source_note=source.note, notice=NOTICE, total_count=sample.n, valid_count=valid,
                    feature_count=source.features, wavelength_range_nm=[float(axis.min()), float(axis.max())] if source.waves is not None else None,
                    equidistant=equal, sg_ready=equal is True and source.features >= 3, classes=distributions,
-                   sampled=any(count > CAP for count in sample.valid.values()), cap_per_class=CAP, seed=SEED,
+                   sampled=any(count > sample.cap for count in sample.valid.values()), cap_per_class=sample.cap, seed=SEED,
                    imbalance_ratio=imbalance, imbalanced=imbalance is not None and imbalance >= 3.0,
                    quality=dict(nan_rows=sample.nan, inf_rows=sample.inf, zero_variance_rows=sample.flat,
                                 all_zero_rows=sample.zero, small_norm_rows=sample.small_norm),
@@ -434,7 +439,7 @@ def processed_profile(raw, document, config, samples, check):
     source = ProfileInput(raw['source_name'], X.shape[1], np.asarray(waves) if waves is not None else None,
                           blocks(X, [config.classes[int(i)] for i in samples.y] if config.classes else None),
                           raw['source_note'], None if config.classes else samples.y)
-    processed, axis, curves, scores = analyze(source, check=check)
+    processed, axis, curves, scores = analyze(source, cap_per_class=raw['cap_per_class'], check=check)
     names = [row['name'] for row in raw['classes']]
     metrics = {key: compare_distances(raw['distances'].get(key, {}), processed['distances'].get(key, {}), names)
                for key in DISTANCES} if config.classes else {}
@@ -720,10 +725,22 @@ class DataProfiles:
         return (ProfileInput('工作台已保存标注', features, waves, stream, '统计已保存的前景标注像元，使用 HDR 缩放后的原图数值。'),
                 previews, omitted)
 
-    def run(self, owner, source_kind=None, table_id=None, *, check=lambda: None):
+    def run(self, owner, source_kind=None, table_id=None, *, cap_per_class=None, check=lambda: None):
         with connect_database(self.database) as db:
             project = projects.require_project(db, projects.current(db))
             projects.require(db, 'session', owner)
+            previous = None
+            if cap_per_class is not None and source_kind is None and table_id is None:
+                previous = db.execute(
+                    'SELECT profile_id,source_kind FROM data_profile_run WHERE project_id=? AND session_id=? '
+                    'ORDER BY created_at DESC,rowid DESC LIMIT 1', (project, owner)).fetchone()
+        if previous:
+            source_kind = previous[1]
+            if source_kind == 'project_csv':
+                table_id = self.summary(owner, previous[0]).get('source_table_id')
+                if not table_id:
+                    return dict(status='needs_source', candidate_tables_json=encode(self.table_options(project)[:20]),
+                                message='上次体检未记录表编号，请指定要重新体检的光谱表。')
         if table_id is not None and source_kind not in (None, 'project_csv'):
             raise DataError('DATA_PROFILE_INPUT_INVALID', '仅当分析项目 CSV 时才可指定表编号。')
         kind = 'project_csv' if table_id else source_kind
@@ -757,7 +774,7 @@ class DataProfiles:
                     record_access(self.database, config.workspace_evidence, identifier, 'profile')
             else:
                 data, ws_previews, ws_omitted = self._workspace(project, check, identifier)
-            summary, axis, curves, scores = analyze(data, check=check)
+            summary, axis, curves, scores = analyze(data, cap_per_class=cap_per_class, check=check)
             if kind == 'project_csv':
                 annotation_items, annotation_omitted, annotation_note = [], 0, '当前来源为项目 CSV 光谱表，无对应的原图标注截图。'
             elif kind == 'active_draft':
@@ -771,6 +788,7 @@ class DataProfiles:
             summary.update(
                 profile_id=identifier, source_kind=kind, preprocessing_comparison=comparison,
                 annotation_previews=[], annotation_preview_note=annotation_note,
+                **({'source_table_id': table_id} if kind == 'project_csv' else {}),
                 **({'annotation_previews_omitted': annotation_omitted} if annotation_omitted else {}),
             )
             # Validate JSON before generating files, including finite arithmetic.

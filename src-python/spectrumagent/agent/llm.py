@@ -282,8 +282,7 @@ def validate_tool_response(result):
 
 def _workflow_wire(messages, tools, available_names=()):
     """Use portable function names at the provider boundary, retain domain names locally."""
-    if not any(tool['function']['name'] in {'annotations.prepare', 'tools.enable_kit', 'draft.propose', 'intake.discover','mapping.plan','annotations.sam_preview','preprocess.preview'}
-               or tool['function']['name'].startswith('experiments.') for tool in tools or []):
+    if not any("." in tool["function"]["name"] for tool in tools or []):
         return messages, tools, {}
     def wire_name(name):
         return "sa_" + name.replace(".", "__")
@@ -464,8 +463,30 @@ class OpenAICompatibleClient(LLMClient):
             status, error = "transport_error", "LLM_TRANSPORT"
             error_stage = "transport"
             failure = LLMError(error, status)
-        except httpx.HTTPStatusError:
+        except httpx.HTTPStatusError as exc:
             status, error, error_stage = "http_error", "LLM_HTTP", "http"
+            try:
+                err_body = exc.response.json().get("error") if exc.response is not None else None
+                if isinstance(err_body, dict):
+                    raw_msg = str(err_body.get("message") or "").lower()
+                    hint = (
+                        "missing_reasoning_content" if "reasoning_content" in raw_msg else
+                        "tool_call_mismatch" if "tool_call" in raw_msg else
+                        "invalid_role_sequence" if "role" in raw_msg else
+                        "invalid_request" if http_status == 400 else ""
+                    )
+                    ptype = str(err_body.get("type") or "")
+                    pcode = str(err_body.get("code") or "")
+                    import structlog
+                    structlog.get_logger().warning(
+                        "llm_http_rejected",
+                        http_status=http_status,
+                        provider_type=ptype[:40] if ptype.replace("_", "").replace("-", "").isalnum() else "",
+                        provider_code=pcode[:40] if pcode.replace("_", "").replace("-", "").isalnum() else "",
+                        hint=hint,
+                    )
+            except Exception:
+                pass
             explanation = ("模型服务鉴权失败，请检查密钥" if http_status in {401, 403} else
                            "模型服务限流，请稍后重试" if http_status == 429 else
                            "模型服务暂时不可用" if http_status is not None and http_status >= 500 else

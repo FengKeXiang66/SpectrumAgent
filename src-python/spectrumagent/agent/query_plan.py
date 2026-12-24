@@ -10,12 +10,26 @@ from .tool_policy import validated_arguments
 
 LABELS = {obs.DRAFT:'训练草稿', obs.WORKSPACE:'工作台', obs.TASKS:'任务', obs.ANNOTATION:'标注',
           obs.INFERENCE:'推理', obs.SUMMARY:'会话'}
+# Only catalogue reads with no input binding or draft effects can share an observation batch.
+CATALOG_READS = {'datasets.list': '数据集清单', 'experiments.tables_list': '光谱表清单',
+                 'experiments.history_list': '实验清单'}
+LABELS.update(CATALOG_READS)
+# Standalone operations that can follow a verified read. Keep cancellation,
+# submission and approval out of this path. Normal preflight still applies.
+FOLLOW_UP = frozenset({
+    'experiments.inference_inspect', 'experiments.inference_update',
+    'experiments.sampling_draft', 'experiments.data_profile',
+    'experiments.workspace_training_prepare', 'experiments.csv_training_prepare',
+    'experiments.paired_training_prepare',
+})
 FOLLOW = ('已核实项无需重查。按原目标补充必要查询，纠正缺参。未执行同批其他操作。'
-          '需要编辑时，依据最新结果和原文重新独立提出，不能把查询当授权。完成后结束。')
+          '仅当原请求明确要求建稿或修改时，按回执单独提出对应操作。没有现成草稿不妨碍新建。查询不授权执行。')
 
 
 def bind(machine, name, args, content, primary, facts, names):
     """Keep pinned selectors even if the provider changes its choice of task reader."""
+    if name in CATALOG_READS and not primary:
+        return obs.Inquiry('model', 'workspace', tool=name, params=args)
     if not obs.allowed(name, args):
         obs.deny('arguments')
     if name == obs.WORKSPACE or name == obs.DRAFT or name == obs.INFERENCE and args.get('query','draft') == 'draft':
@@ -63,6 +77,9 @@ def bind(machine, name, args, content, primary, facts, names):
 
 def version(machine, q, facts):
     w = facts.workflow
+    if q.tool in CATALOG_READS:
+        # Catalogue membership may change independently of the active draft.
+        return getattr(machine.tools, 'request_id', None)
     if q.topic == 'workspace':
         from .task_index import reading
         with reading(machine.tools) as (db,project):
@@ -97,7 +114,8 @@ class ReadPlan:
         batch, bindings = [], {}
         for raw in calls:
             name = raw.name
-            if name not in obs.READS:
+            if name not in obs.READS and not (
+                    not primary and not offer.observation and name in CATALOG_READS and name in offer.names):
                 self.split.add(name)
                 route_trace.observation('split', reason='mixed')
                 continue
@@ -210,7 +228,10 @@ class ReadPlan:
         self.stalls = self.stalls+1 if len(self.cache)==before else 0
 
     def record(self,name,result,q,*,corrected=True):
-        text,outcome,conclusion = observation_reply(name,result)
+        if name in CATALOG_READS:
+            text, outcome, conclusion = LABELS[name] + '已核对。', 'succeeded', 'observed'
+        else:
+            text,outcome,conclusion = observation_reply(name,result)
         self.local |= bool(q.tool and q.topic not in ('workspace','draft','inference_draft','session'))
         self.answers[(name,q.topic,q.target,obs.digest(q.params),q.detail)] = (text,outcome)
         if corrected:
@@ -219,7 +240,8 @@ class ReadPlan:
 
     def final(self, note=''):
         lines = list(dict.fromkeys(text for text,_ in self.answers.values() if text))
-        lines.extend(self.issues.values())
+        if self.issues:
+            lines = list(self.issues.values())
         if note:
             lines.append(note)
         if not lines:

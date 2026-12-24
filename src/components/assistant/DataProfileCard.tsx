@@ -98,7 +98,8 @@ export function ProfileDetails({profile,metric,onSelectMetric,view='compare',onV
     {!processed&&<p>{profile.sg_ready ? '波长等距，可继续核对 SG 窗口等参数。'
       : range && profile.equidistant===false ? '波长非等距，须先对齐等距网格再做 SG。' : '波长轴或波段数暂不满足直接做 SG 的条件。'}</p>}
     <p className="profile-note">{profile.notice}。</p>
-    {profile.sampled&&<p className="profile-note">距离、曲线与 F 值按类无放回抽样，每类最多 {profile.cap_per_class.toLocaleString()} 条，随机种子 {profile.seed}。</p>}
+    {profile.cap_per_class&&<p className="profile-note">每类上限 {profile.cap_per_class.toLocaleString()} 条 · {profile.sampled
+      ? '距离、曲线与 F 值按类无放回抽样，随机种子 '+profile.seed : '未超上限，使用全部有效观测'}。</p>}
     {profile.imbalanced&&<p className="draft-unapplied">样本分布不平衡，最多类约为最少类的 {number(profile.imbalance_ratio)} 倍。</p>}
     <p>含 NaN {quality.nan_rows} 行 · 含 Inf {quality.inf_rows} 行 · 零方差 {quality.zero_variance_rows} 行
       {' · '}全零 {quality.all_zero_rows} 行 · 零或极小范数 {quality.small_norm_rows} 行（距离计算跳过）</p>

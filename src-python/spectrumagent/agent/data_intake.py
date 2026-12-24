@@ -105,10 +105,12 @@ class DatasetIntake:
         state = self.read(machine.session_id)
         from spectrumagent.experiments.workspace_training import OPEN
         dialogue = getattr(machine.tools, 'experiment_dialogue', None)
-        current = dialogue._read(machine.session_id) if dialogue else None
-        if text == OPEN or workspace_training_requested(text, explicit_only=True):
+        from .annotation_planner import enabled
+        local = not enabled(getattr(machine, 'llm', None))
+        current = dialogue._read(machine.session_id) if local and dialogue else None
+        if local and (text == OPEN or workspace_training_requested(text, explicit_only=True)):
             return self.generate(machine, content, '统一训练', state)
-        if (state and state['imported_ids'] and not (current and current['active'] and current['document'])
+        if (local and state and state['imported_ids'] and not (current and current['active'] and current['document'])
                 and re.fullmatch(r'(?:接下来|下一步|然后)?(?:请|帮我)?(?:对(?:这批)?数据)?(?:进行|开始)?预处理', text)):
             return self.generate(machine, content, '统一训练', state)
         label_command = LABEL_COMMAND.fullmatch(content.strip())
@@ -145,7 +147,7 @@ class DatasetIntake:
                     state = dict(id=str(uuid4()), stage='labels', mode=None, images=[], annotations=[], created_at=now(),
                         issues=[], pairs=[], imported_ids=[], ready_ids=[], label_project_id=project)
             return self.generate(machine,content,'open_labels',state)
-        if VIEW.fullmatch(text) and not paths:
+        if local and VIEW.fullmatch(text) and not paths:
             return self.generate(machine, content, 'list', state)
         explicit_experiment = bool(re.search(r'采样|提取.*(?:光谱|CSV|NPZ)',text,re.I) or workspace_training_requested(text)
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
@@ -156,15 +158,11 @@ class DatasetIntake:
         start = bool((new_request or paths and re.search(r'原图|ENVI|已有标注|已标注|导入|原数据|原始数据|数据目录|未标注', text, re.I))
                      and not explicit_experiment and not discussion)
         choice = ('unlabeled' if UNLABELED.search(text) else 'labeled' if LABELED.search(text) else None)
-        if active and not new_request and (state['stage'] != 'choose_mode' or re.search(
-                r'历史|对比|模型|体检|分布|波段|查看|列出|解读|报告|是什么|有哪些|分析|查询|训练|预测', text)):
+        if active and not new_request and (state['stage'] != 'choose_mode'
+                or not (UNLABELED.fullmatch(text) or LABELED.fullmatch(text))):
             choice = None
         if command:
             return self.generate(machine, content, command[1], state, command=command)
-        if state and state['stage']=='imported' and not paths and not new_request and re.search(
-                r'错放|放错|异常.*集中|还.*(?:未|没).*标注|更像|(?:未|没有)核验|不能批量保存|优先核查|先检查哪些|'
-                r'^(?:请|帮我|请帮我)?(?:查询|统计|查看|列出|显示|筛选).*(?:图片|张数|多少张|源文件|核验|冲突)',text):
-            return None
         if state and state['imported_ids'] and (text in {
                 '开始预处理', '进入人工标注', '开始人工标注', '下一步进入人工标注', '下一步：超像素人工标注'}
                 or not planning and text in {'进入标注', '下一步进入标注', '开始数据标注'}):
