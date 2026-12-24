@@ -361,6 +361,7 @@ pub enum AgentRequest {
     SpatialPreview { id: String, preview_id: String, number: u32 },
     DataProfile { id: String, profile_id: String },
     DataProfilePlot { id: String, profile_id: String, name: String },
+    DataProfileExport { id: String, profile_id: String, destination: String },
     ArchivedExperimentExport { id: String, experiment_id: String, kind: String, destination: String },
     ExperimentResult { id: String, task_id: String },
     ExperimentPlot { id: String, task_id: String, name: String },
@@ -646,8 +647,20 @@ impl AgentRequest {
             Self::DataProfilePlot { id, profile_id, name } => {
                 uuid(id)?;
                 uuid(profile_id)?;
-                if !matches!(name.as_str(), "mean_curves.png" | "band_separability.png"
+                let is_annotation = name.strip_prefix("annotation_")
+                    .and_then(|rest| rest.strip_suffix(".png"))
+                    .is_some_and(|digits| digits.len() == 3 && digits.bytes().all(|b| b.is_ascii_digit()));
+                if !is_annotation && !matches!(name.as_str(), "mean_curves.png" | "band_separability.png"
                     | "processed_mean_curves.png" | "processed_band_separability.png") {
+                    return Err(invalid_request());
+                }
+                Ok(())
+            }
+            Self::DataProfileExport { id, profile_id, destination } => {
+                uuid(id)?;
+                uuid(profile_id)?;
+                let path = std::path::Path::new(destination);
+                if !path.is_absolute() || path.extension().and_then(|v| v.to_str()) != Some("html") {
                     return Err(invalid_request());
                 }
                 Ok(())
@@ -933,6 +946,7 @@ impl AgentRequest {
                 (format!("/api/v1/agent/sessions/{id}/spatial-preview/{preview_id}/{number}"), Method::GET, None),
             Self::DataProfile { id, profile_id } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}"), Method::GET, None),
             Self::DataProfilePlot { id, profile_id, name } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}/plots/{name}"), Method::GET, None),
+            Self::DataProfileExport { id, profile_id, .. } => (format!("/api/v1/agent/sessions/{id}/data-profiles/{profile_id}/export/report"), Method::GET, None),
             Self::ExperimentResult { id, task_id } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/result"), Method::GET, None),
             Self::ExperimentPlot { id, task_id, name } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/plots/{name}"), Method::GET, None),
             Self::ExperimentExport { id, task_id, kind, .. } => (format!("/api/v1/agent/sessions/{id}/experiments/{task_id}/export/{kind}"), Method::GET, None),
@@ -1448,6 +1462,9 @@ pub fn forward(identity: &Handshake, request: &AgentRequest) -> Result<Value, Fo
     let (url, method, body) = request.destination(identity.port)?;
     if let AgentRequest::SpectralTableDownload { destination, .. } = request {
         return save_experiment_export(identity, url, destination, None);
+    }
+    if let AgentRequest::DataProfileExport { destination, .. } = request {
+        return save_experiment_export(identity, url, destination, Some(32 * 1024 * 1024));
     }
     if let AgentRequest::ExperimentExport { destination, kind, .. } | AgentRequest::ArchivedExperimentExport { destination, kind, .. } = request {
         let limit = (kind == "report").then_some(16 * 1024 * 1024);
@@ -2084,6 +2101,25 @@ mod streaming_tests {
         assert!(parse_request(json!({"op":"archived_experiment_result","id":sid,"experiment_id":"../other"})).is_err());
         assert!(parse_request(json!({"op":"archived_experiment_plot","id":sid,"experiment_id":eid,"name":"model.joblib"})).is_err());
         assert!(parse_request(json!({"op":"archived_experiment_result","id":sid,"experiment_id":eid,"url":"http://other"})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn data_profile_plot_and_export_routes_validate_names_and_destinations() -> Result<(), ForwardError> {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let pid = "00000000-0000-0000-0000-000000000002";
+        let plot = parse_request(json!({"op":"data_profile_plot","id":sid,"profile_id":pid,"name":"annotation_001.png"}))?;
+        assert_eq!(plot.destination(1234)?.0.path(), format!("/api/v1/agent/sessions/{sid}/data-profiles/{pid}/plots/annotation_001.png"));
+        assert!(parse_request(json!({"op":"data_profile_plot","id":sid,"profile_id":pid,"name":"annotation_1.png"})).is_err());
+        assert!(parse_request(json!({"op":"data_profile_plot","id":sid,"profile_id":pid,"name":"../summary.json"})).is_err());
+        let html = std::env::temp_dir().join("profile-report.html");
+        let export = parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":html}))?;
+        let (url, method, body) = export.destination(1234)?;
+        assert_eq!(url.path(), format!("/api/v1/agent/sessions/{sid}/data-profiles/{pid}/export/report"));
+        assert_eq!(method, Method::GET);
+        assert!(body.is_none());
+        assert!(parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":"relative.html"})).is_err());
+        assert!(parse_request(json!({"op":"data_profile_export","id":sid,"profile_id":pid,"destination":std::env::temp_dir().join("report.zip")})).is_err());
         Ok(())
     }
 

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from hashlib import sha256 as content_sha256
 from itertools import combinations
 import json
+from pathlib import Path
+import re
 from time import time
 from typing import Literal, get_args
 from uuid import UUID, uuid4
@@ -27,6 +29,9 @@ from .service import encode, sha256, write_json
 SourceKind = Literal['project_csv', 'workspace_annotations', 'active_draft']
 PlotName = Literal['mean_curves.png', 'band_separability.png', 'processed_mean_curves.png', 'processed_band_separability.png']
 PLOTS = get_args(PlotName)
+ANNOTATION_PLOT = re.compile(r'^annotation_\d{3}\.png$')
+MAX_ANNOTATION_PREVIEWS = 40
+REPORT_LIMIT = 32 * 1024 * 1024
 CAP = 20_000
 SEED = 42
 EPSILON = 1e-12
@@ -389,8 +394,74 @@ class DataProfiles:
                             '只读取草稿训练侧取谱结果，沿用草稿已有的邻域、质量筛选和抽样。', None if config.classes else samples.y)
         return data, config, samples
 
+    def _draft_annotation_previews(self, record, config, check):
+        if config.train.kind != 'roi_images':
+            return [], 0, '当前来源为光谱矩阵或表格，无对应的原图标注截图。'
+        from spectrumagent.annotation.palette import project_colors
+        from spectrumagent.data.readers import open_envi
+        from spectrumagent.display.annotation_preview import adaptive_max_side, render_annotation_overlay
+        from .inputs import roi_maps
+
+        colors = project_colors(self.database, config.classes)
+        number_by_roi = {}
+        for row in record['document'].get('workspace_selection') or []:
+            resolved = record['sources'].get(row['roi_ref'])
+            if resolved:
+                number_by_roi[str(Path(resolved).resolve())] = row['number']
+        members = config.train.members
+        selected = members[:MAX_ANNOTATION_PREVIEWS]
+        omitted = max(0, len(members) - len(selected))
+        max_side = adaptive_max_side(len(selected))
+        previews = []
+        for idx, member in enumerate(selected, 1):
+            check()
+            header = Path(member.header_path)
+            roi = Path(member.roi_path)
+            data_path = Path(member.data_path) if member.data_path else None
+            dataset = open_envi(header, data_path, raw=False)
+            regions, truth = roi_maps(roi, dataset.shape[:2], config.classes,
+                                      region_split=member.region_split, by_region=bool(config.train.region_method))
+            if not (regions > 0).any():
+                continue
+            shifted_labels = np.zeros(truth.shape, dtype=np.int32)
+            shifted_names = {}
+            shifted_colors = {}
+            for new_id, (orig_id, cname) in enumerate(sorted(config.classes.items()), 1):
+                mask = (regions > 0) & (truth == orig_id)
+                if mask.any():
+                    shifted_labels[mask] = new_id
+                    shifted_names[new_id] = cname
+                    if orig_id in colors:
+                        shifted_colors[new_id] = colors[orig_id]
+            held_out_mask = None
+            held_out_regions = 0
+            spatial_line = None
+            note = None
+            if member.region_split:
+                full_regions, _ = roi_maps(roi, dataset.shape[:2], config.classes, region_split=None, by_region=True)
+                held_out_mask = (full_regions > 0) & (regions == 0)
+                held_out_regions = len(member.region_split.test_ids)
+                if member.region_split.spatial:
+                    spatial_line = {**member.region_split.spatial.model_dump(), 'fraction': member.region_split.fraction}
+                no_test = config.test is None and config.test_usage == 'none'
+                note = (f'仅训练侧标注区域参与本次体检；虚线浅灰区为留出侧 {held_out_regions} 个区域（未计入统计'
+                        + ('，仅保留供推理' if no_test else '') + '）。')
+            png, stats = render_annotation_overlay(
+                dataset, shifted_labels, shifted_names, shifted_colors, region_map=regions,
+                held_out_mask=held_out_mask, held_out_regions=held_out_regions,
+                spatial_line=spatial_line, max_side=max_side,
+            )
+            base_name = public_name(header.name, f'原图 {idx}')
+            num = number_by_roi.get(str(roi.resolve()))
+            title = f'第 {num} 张 · {base_name}' if num is not None else base_name
+            previews.append(({**stats, 'title': title, **({'note': note} if note else {})}, png))
+        return previews, omitted, None if previews else '当前训练侧未检测到可渲染的前景标注区域。'
+
     def _workspace(self, project, check, identifier):
         from .workspace_training import confirmed_cube_ids
+        from spectrumagent.display.annotation_preview import (
+            adaptive_max_side, connected_region_map, render_annotation_overlay,
+        )
         from spectrumagent.exports import snapshots
 
         with connect_database(self.database) as db:
@@ -404,8 +475,15 @@ class DataProfiles:
                 held.update(r['cube_id'] for r in document['workspace_selection'] if r['roi_ref'] in refs)
             if held.intersection(cubes):
                 raise DataError('DATA_PROFILE_INPUT_INVALID', '全部标注包含已留出的图片，请使用对应训练草稿的训练侧体检。')
-            labels = {row[0]:row[1] for row in db.execute(
-                'SELECT id,name FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0', (project,))}
+            label_rows = db.execute(
+                'SELECT id,name,color_hex FROM label WHERE project_id=? AND deleted_at IS NULL AND is_background=0',
+                (project,)).fetchall()
+            labels = {row[0]: row[1] for row in label_rows}
+            label_colors = {row[0]: row[2] for row in label_rows}
+
+        previews = []
+        omitted = [0]
+        max_side = adaptive_max_side(min(len(cubes), MAX_ANNOTATION_PREVIEWS))
 
         def batches():
             expected = None
@@ -426,7 +504,7 @@ class DataProfiles:
                 raster = snap.label_map
                 if raster.shape != data.shape[:2]:
                     raise DataError('DATA_PROFILE_INPUT_INVALID', '已保存标注与原图尺寸不一致，请重新保存标注。')
-                indexed = {int(key):labels[value] for key,value in snap.label_index.items() if value in labels}
+                indexed = {int(key): labels[value] for key, value in snap.label_index.items() if value in labels}
                 indices = list(indexed)
                 for start in range(0, data.shape[0], 32):
                     check()
@@ -439,6 +517,27 @@ class DataProfiles:
                             raise DataError('DATA_PROFILE_INPUT_INVALID', '体检不支持复数光谱。')
                         yield spectra, [indexed[int(key)] for key in block[keep]]
                 snapshots.check(self.sessions, snap)
+                if indices:
+                    key_to_label = {int(k): v for k, v in snap.label_index.items() if v in labels}
+                    clean_map = np.zeros(raster.shape, dtype=np.int32)
+                    shifted_names = {}
+                    shifted_colors = {}
+                    for new_id, key in enumerate(sorted(indices), 1):
+                        mask = raster == key
+                        if mask.any():
+                            clean_map[mask] = new_id
+                            shifted_names[new_id] = indexed[key]
+                            shifted_colors[new_id] = label_colors[key_to_label[key]]
+                    if (clean_map > 0).any():
+                        if len(previews) < MAX_ANNOTATION_PREVIEWS:
+                            regions = connected_region_map(clean_map)
+                            png, stats = render_annotation_overlay(
+                                data, clean_map, shifted_names, shifted_colors, region_map=regions, max_side=max_side,
+                            )
+                            title = public_name(Path(data.header_path).name, f'原图 {len(previews) + 1}')
+                            previews.append(({**stats, 'title': title}, png))
+                        else:
+                            omitted[0] += 1
 
         from .workspace_evidence import record_profile
         hashes = [sha256(self.sessions.registry.get(cube)[0].data_path, check) for cube in cubes]
@@ -448,7 +547,8 @@ class DataProfiles:
         if first is None:
             raise DataError('DATA_PROFILE_INPUT_REQUIRED', '请先保存本项目的前景区域标注。')
         features, waves = first
-        return ProfileInput('工作台已保存标注', features, waves, stream, '统计已保存的前景标注像元，使用 HDR 缩放后的原图数值。')
+        return (ProfileInput('工作台已保存标注', features, waves, stream, '统计已保存的前景标注像元，使用 HDR 缩放后的原图数值。'),
+                previews, omitted)
 
     def run(self, owner, source_kind=None, table_id=None, *, check=lambda: None):
         with connect_database(self.database) as db:
@@ -477,6 +577,7 @@ class DataProfiles:
             kind = 'workspace_annotations'
         identifier = str(uuid4())
         try:
+            ws_previews, ws_omitted = None, None
             if kind == 'project_csv':
                 data = self._csv(table_id)
             elif kind == 'active_draft':
@@ -485,13 +586,23 @@ class DataProfiles:
                     from .workspace_evidence import record_access
                     record_access(self.database, config.workspace_evidence, identifier, 'profile')
             else:
-                data = self._workspace(project, check, identifier)
+                data, ws_previews, ws_omitted = self._workspace(project, check, identifier)
             summary, axis, curves, scores = analyze(data, check=check)
+            if kind == 'project_csv':
+                annotation_items, annotation_omitted, annotation_note = [], 0, '当前来源为项目 CSV 光谱表，无对应的原图标注截图。'
+            elif kind == 'active_draft':
+                annotation_items, annotation_omitted, annotation_note = self._draft_annotation_previews(record, config, check)
+            else:
+                annotation_items, annotation_omitted, annotation_note = ws_previews, ws_omitted[0], None
             folder = self.folder(project, identifier)
             comparison = processed_plots = None
             if kind == 'active_draft' and record['document'].get('preprocessing'):
                 comparison, processed_plots = processed_profile(summary, record['document'], config, samples, check)
-            summary.update(profile_id=identifier, source_kind=kind, preprocessing_comparison=comparison)
+            summary.update(
+                profile_id=identifier, source_kind=kind, preprocessing_comparison=comparison,
+                annotation_previews=[], annotation_preview_note=annotation_note,
+                **({'annotation_previews_omitted': annotation_omitted} if annotation_omitted else {}),
+            )
             # Validate JSON before generating files, including finite arithmetic.
             encode(summary)
             guard.mkdir(folder, parents=True)
@@ -501,9 +612,18 @@ class DataProfiles:
                 if processed_plots is not None:
                     check()
                     names.extend(plots(folder, *processed_plots, physical=comparison['output_axis_kind']=='wavelength', processed=True))
+                annotation_files = []
+                annotation_records = []
+                for idx, (meta, png) in enumerate(annotation_items, 1):
+                    check()
+                    fname = f'annotation_{idx:03d}.png'
+                    guard.resolve_write(folder / fname, kind='DATA_PROFILE_PLOT').write_bytes(png)
+                    annotation_files.append(fname)
+                    annotation_records.append({'file': fname, **meta})
                 summary['plots'] = names
+                summary['annotation_previews'] = annotation_records
                 write_json(folder/'summary.json', summary)
-                digests = {name:sha256(folder/name) for name in ['summary.json', *names]}
+                digests = {name:sha256(folder/name) for name in ['summary.json', *names, *annotation_files]}
                 check()
                 with connect_database(self.database) as db:
                     db.execute('INSERT INTO data_profile_run VALUES(?,?,?,?,?,?)',
@@ -552,9 +672,25 @@ class DataProfiles:
         return json.loads(self.file(owner, identifier, 'summary.json'))
 
     def plot(self, owner, identifier, name):
-        if name not in PLOTS:
+        if name not in PLOTS and not ANNOTATION_PLOT.fullmatch(name):
             raise projects.denied()
         return dict(name=name, png_base64=base64.b64encode(self.file(owner, identifier, name)).decode('ascii'))
+
+    def export_report(self, owner, identifier):
+        from .data_profile_report import render_html
+
+        summary = self.summary(owner, identifier)
+        plot_images = {name: self.file(owner, identifier, name)
+                       for name in summary.get('plots') or [] if name in PLOTS}
+        annotation_images = {
+            item['file']: self.file(owner, identifier, item['file'])
+            for item in summary.get('annotation_previews') or []
+            if isinstance(item, dict) and ANNOTATION_PLOT.fullmatch(str(item.get('file', '')))
+        }
+        data = render_html(summary, plot_images, annotation_images).encode('utf-8')
+        if len(data) > REPORT_LIMIT:
+            raise DataError('DATA_PROFILE_TOO_LARGE', '体检报告超过导出大小上限，请减少原图数量后重试。')
+        return data
 
 
 def tool_summary(summary):

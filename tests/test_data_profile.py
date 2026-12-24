@@ -393,3 +393,99 @@ def test_conversation_requests_profile_only_on_demand_and_clarifies_multiple_tab
     assert all(event!='step' or data['tool']!=CARD for event,data in events)
     with connect_database(worker.database) as db:
         assert db.execute('SELECT COUNT(*) FROM data_profile_run').fetchone()[0]==1
+
+
+def test_workspace_and_draft_annotation_previews_and_standalone_html_export(csv_env, tmp_path):
+    from hashlib import sha256
+    from io import BytesIO
+    from PIL import Image
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.experiments import spatial_split
+
+    app, worker, caller = csv_env
+    folder = tmp_path / 'envi_html'
+    folder.mkdir()
+    sid, base, _ = imported(app, folder, count=2, prepare_training=False)
+    service = data_service(app)
+
+    # 1. Workspace annotations profile generates single-image overlay screenshots + standalone HTML report.
+    ws_pid = service.run(sid, 'workspace_annotations')['profile_id']
+    ws_summary = service.summary(sid, ws_pid)
+    previews = ws_summary['annotation_previews']
+    assert len(previews) == 2
+    assert [item['file'] for item in previews] == ['annotation_001.png', 'annotation_002.png']
+    assert all(item['total_annotated_pixels'] > 0 and item['total_regions'] >= 1 for item in previews)
+    assert all(len(item['classes']) >= 1 and item['classes'][0]['color'].startswith('#') for item in previews)
+
+    foreign = projects.Projects(worker.database).create('foreign_html')['id']
+    foreign_sid = app.state.agent_sessions.create(project_id=foreign)['id']
+    prefix = '/api/v1/agent/sessions'
+    with TestClient(app, headers={'Authorization': 'Bearer ' + app.state.testing_identity.token}) as client:
+        for item in previews:
+            resp = client.get(f'{prefix}/{sid}/data-profiles/{ws_pid}/plots/{item["file"]}')
+            assert resp.status_code == 200, resp.text
+            raw = base64.b64decode(resp.json()['png_base64'])
+            assert raw.startswith(b'\x89PNG\r\n\x1a\n')
+            with Image.open(BytesIO(raw)) as img:
+                assert img.mode == 'RGB' and min(img.size) >= 4
+        assert client.get(f'{prefix}/{sid}/data-profiles/{ws_pid}/plots/annotation_1.png').status_code == 404
+
+        export_url = f'{prefix}/{sid}/data-profiles/{ws_pid}/export/report'
+        exported = client.get(export_url)
+        assert exported.status_code == 200
+        assert exported.headers['content-type'] == 'application/octet-stream'
+        html = exported.content.decode('utf-8')
+        assert html.startswith('<!doctype html>')
+        assert '数据分布与差异体检报告' in html
+        assert 'data-annotation-previews="1"' in html
+        assert '光谱角 SAM' in html and '余弦距离' in html and '欧氏距离' in html
+        assert '可分性比值矩阵' in html and 'Top 差异波段' in html
+        assert html.count('data:image/png;base64,') == len(ws_summary['plots']) + len(previews)
+        assert str(folder) not in html
+        for bad_sid in (caller.session_id, foreign_sid):
+            assert client.get(f'{prefix}/{bad_sid}/data-profiles/{ws_pid}/export/report').status_code in (403, 404)
+
+    # 2. Active ROI draft with spatial holdout + test_usage='none' + preprocessing exports both comparison & holdout overlays.
+    from spectrumagent.experiments import workspace_training
+    with connect_database(base.database) as db:
+        cubes = workspace_training.confirmed_cube_ids(db)
+    workspace_training.prepare(base, app.state.dataset_registry, app.state.annotation_sessions, sid, cubes)
+    base.update(sid, DraftUpdate(expected_revision=base._read(sid)['revision'], test_usage='none',
+                                 preprocessing=[{'op': 'snv'}]))
+    app.state.agent_sessions.activate(sid)
+    send(app, sid, ScriptedModel(tool('experiments.workspace_split', {
+        'spatial': dict(axis='vertical', basis='image', position=0.5, test_side='after'),
+    })), content='按原图纵向50%空间划分，右侧留出')
+    card = spatial_split.latest(base, sid, base._read(sid)['revision'])
+    workspace_training.split(base, sid, spatial_id=card['spatial_id'])
+    draft_pid = service.run(sid, 'active_draft')['profile_id']
+    draft_summary = service.summary(sid, draft_pid)
+    assert len(draft_summary['annotation_previews']) == 2
+    assert all(item['held_out_regions'] > 0 and '虚线浅灰区' in item.get('note', '')
+               for item in draft_summary['annotation_previews'])
+    draft_html = service.export_report(sid, draft_pid).decode('utf-8')
+    assert '预处理前后对比' in draft_html
+    assert '虚线浅灰区：留出未参与本次体检' in draft_html
+    assert draft_html.count('data:image/png;base64,') == len(draft_summary['plots']) + len(draft_summary['annotation_previews'])
+
+    # 3. Pure project CSV profile exports HTML cleanly without annotation screenshots; legacy summary without key still exports.
+    X, y = spectra()
+    table, _ = publish_profile(csv_env, tmp_path, X, y)
+    csv_pid = service.run(caller.session_id, 'project_csv', table)['profile_id']
+    csv_summary = service.summary(caller.session_id, csv_pid)
+    assert csv_summary['annotation_previews'] == []
+    csv_html = service.export_report(caller.session_id, csv_pid).decode('utf-8')
+    assert '无对应的原图标注截图' in csv_html and csv_html.count('data:image/png;base64,') == len(csv_summary['plots'])
+
+    # Simulate legacy summary.json without annotation_previews key + updated digest.
+    profile_folder = service.folder(caller.project_id, csv_pid)
+    legacy = dict(csv_summary)
+    legacy.pop('annotation_previews', None)
+    legacy.pop('annotation_preview_note', None)
+    summary_path = profile_folder / 'summary.json'
+    summary_path.write_text(json.dumps(legacy, ensure_ascii=False), encoding='utf-8')
+    with connect_database(worker.database) as db:
+        digests = json.loads(db.execute('SELECT digests_json FROM data_profile_run WHERE profile_id=?', (csv_pid,)).fetchone()[0])
+        digests['summary.json'] = sha256(summary_path.read_bytes()).hexdigest()
+        db.execute('UPDATE data_profile_run SET digests_json=? WHERE profile_id=?', (json.dumps(digests), csv_pid))
+    assert '当前体检未附带原图标注截图' in service.export_report(caller.session_id, csv_pid).decode('utf-8')

@@ -139,6 +139,13 @@ import type { UiAction } from './ui-actions';
 export type { UiAction } from './ui-actions';
 export type MessageBody = ({ recover_request_id: string } | { ui_action: UiAction; workspace?: WorkspaceContext } | { content: string; workspace?: WorkspaceContext;operator_prompt?:import('./operator-prompt-types').PromptReference } | { check_id: string; decision: 'approve' | 'reject' } | ({ plan_id: string } & PlanDecision)) & { request_id?: string };
 export type DataProfilePlotName = 'mean_curves.png' | 'band_separability.png' | 'processed_mean_curves.png' | 'processed_band_separability.png';
+export type DataProfileImageName = DataProfilePlotName | `annotation_${string}.png`;
+export type DataProfileAnnotationClass = {name:string;color:string;pixels:number;regions:number|null};
+export type DataProfileAnnotationPreview = {
+  file:`annotation_${string}.png`;title:string;shape:number[];preview_shape?:number[];
+  preview_wavelengths_nm?:number[]|null;total_annotated_pixels:number;total_regions:number|null;
+  held_out_regions?:number;classes:DataProfileAnnotationClass[];note?:string;
+};
 export type DataProfileMetric = 'sam_deg' | 'cosine' | 'euclidean';
 export type DataProfileDistance = {
   explanation: string; note: string | null;
@@ -162,6 +169,9 @@ export type DataProfile = {
   top_bands:{band:number;position:number;score:number}[];
   high_score_ranges:{first_band:number;last_band:number;start:number;stop:number}[];
   band_note:string|null; plots:DataProfilePlotName[];
+  annotation_previews?:DataProfileAnnotationPreview[];
+  annotation_preview_note?:string|null;
+  annotation_previews_omitted?:number;
 };
 export type DataProfileComparisonPair = {
   first:string; second:string; before_distance:number|null; after_distance:number|null;
@@ -204,7 +214,8 @@ export type AgentRequest = {op:'list_projects'} | {op:'create_project';name:stri
   | {op:'preprocess_trial';id:string;group:string;workspace?:WorkspaceContext;nm?:[number,number];view_step?:number}
   | {op:'spatial_preview';id:string;preview_id:string;number:number}
   | {op:'data_profile';id:string;profile_id:string}
-  | {op:'data_profile_plot';id:string;profile_id:string;name:DataProfilePlotName}
+  | {op:'data_profile_plot';id:string;profile_id:string;name:DataProfileImageName}
+  | {op:'data_profile_export';id:string;profile_id:string;destination:string}
   | {op:'archived_experiment_result';id:string;experiment_id:string}
   | {op:'archived_experiment_plot';id:string;experiment_id:string;name:string}
   | {op:'archived_experiment_export';id:string;experiment_id:string;kind:'report'|'bundle';destination:string}
@@ -387,8 +398,10 @@ export function agentClient(send: InvokeAgent = invoke) {
       cube_id:string;width:number;height:number;low:number;high:number;mask:string;regions:number[][];
     }>({op:'spatial_preview',id,preview_id,number}),
     dataProfile:(id:string,profile_id:string)=>forward<DataProfile>({op:'data_profile',id,profile_id}),
-    dataProfilePlot:(id:string,profile_id:string,name:DataProfilePlotName)=>
-      forward<{name:DataProfilePlotName;png_base64:string}>({op:'data_profile_plot',id,profile_id,name}),
+    dataProfilePlot:(id:string,profile_id:string,name:DataProfileImageName)=>
+      forward<{name:DataProfileImageName;png_base64:string}>({op:'data_profile_plot',id,profile_id,name}),
+    dataProfileExport:(id:string,profile_id:string,destination:string)=>
+      forward<{saved:boolean;bytes:number}>({op:'data_profile_export',id,profile_id,destination}),
     archivedExperimentResult:(id:string,experiment_id:string)=>forward<ExperimentResult>({op:'archived_experiment_result',id,experiment_id}),
     archivedExperimentPlot:(id:string,experiment_id:string,name:string)=>forward<{name:string;png_base64:string}>({op:'archived_experiment_plot',id,experiment_id,name}),
     archivedExperimentExport:(id:string,experiment_id:string,kind:'report'|'bundle',destination:string)=>forward<{saved:boolean;bytes:number}>({op:'archived_experiment_export',id,experiment_id,kind,destination}),

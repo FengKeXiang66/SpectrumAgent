@@ -10,16 +10,20 @@ test('data profile summary and plots use session-scoped local forwarding', async
   const agent = agentClient(async (command, {request}) => {requests.push([command,request]);});
   await agent.dataProfile('session','profile');
   await agent.dataProfilePlot('session','profile','band_separability.png');
+  await agent.dataProfilePlot('session','profile','annotation_001.png');
+  await agent.dataProfileExport('session','profile','C:\\exports\\profile.html');
   assert.deepEqual(requests,[
     ['agent_forward',{op:'data_profile',id:'session',profile_id:'profile'}],
     ['agent_forward',{op:'data_profile_plot',id:'session',profile_id:'profile',name:'band_separability.png'}],
+    ['agent_forward',{op:'data_profile_plot',id:'session',profile_id:'profile',name:'annotation_001.png'}],
+    ['agent_forward',{op:'data_profile_export',id:'session',profile_id:'profile',destination:'C:\\exports\\profile.html'}],
   ]);
 });
 
 test('profile renders matrices, switches selected metric, and gracefully handles unlabelled rows', async () => {
   const vite = await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
   try {
-    const {default:Card,ProfileDetails,ProfileMetricButtons} = await vite.ssrLoadModule('/src/components/assistant/DataProfileCard.tsx');
+    const {default:Card,ProfileDetails,ProfileMetricButtons,AnnotationPreviewGallery} = await vite.ssrLoadModule('/src/components/assistant/DataProfileCard.tsx');
     const stat = {
       explanation:'角度反映形状',within:[{name:'PE',n:7,mean:1,std:2,median:1},{name:'PET',n:7,mean:2,std:3,median:2}],
       between:[[0,4],[4,0]],separability:[[null,1.6],[1.6,null]],closest:{first:'PE',second:'PET',ratio:1.6},note:null,
@@ -95,5 +99,16 @@ test('profile renders matrices, switches selected metric, and gracefully handles
     assert.match(degraded,/draft-unapplied.*SNV.*零方差光谱.*类间中心距离/s);
     assert.doesNotMatch(degraded,/体检视角|成对可分性对照/);
     assert.match(renderToStaticMarkup(createElement(Card,{sessionId:'one',profileId:'another',enabled:true})),/正在读取体检结果/);
+    assert.equal(renderToStaticMarkup(createElement(AnnotationPreviewGallery,{profile,sessionId:'one',profileId:'another',enabled:true})),'');
+    const collapsed=renderToStaticMarkup(createElement(AnnotationPreviewGallery,{
+      profile:{...profile,annotation_previews:[
+        {file:'annotation_001.png',title:'第 1 张 · sample.hdr',shape:[64,64],total_annotated_pixels:320,total_regions:4,classes:[{name:'PE',color:'#2288cc',pixels:320,regions:4}]},
+        {file:'annotation_002.png',title:'第 2 张 · sample2.hdr',shape:[64,64],total_annotated_pixels:280,total_regions:3,classes:[{name:'PET',color:'#cc4422',pixels:280,regions:3}]},
+      ]},
+      sessionId:'one',profileId:'another',enabled:true,
+    }));
+    assert.match(collapsed,/<details class="profile-annotations"><summary>查看标注数据截图（2 张）<\/summary>/);
+    assert.doesNotMatch(collapsed,/<details[^>]*open/);
+    assert.doesNotMatch(collapsed,/<img/);
   } finally {await vite.close();}
 });

@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {agent,type DataProfile,type DataProfileComparisonMetric,type DataProfileDistance,type DataProfileMetric,type DataProfilePlotName} from './api';
+import {agent,type DataProfile,type DataProfileAnnotationPreview,type DataProfileComparisonMetric,type DataProfileDistance,type DataProfileMetric,type DataProfilePlotName} from './api';
 import type { SendAction } from './ui-actions';
 import { BandReuse } from './BandReuse';
 import {requestError} from './sse';
@@ -162,26 +162,103 @@ function ProfilePlot({sessionId,profileId,enabled,name}:Props & {name:DataProfil
   </figure>;
 }
 
+function AnnotationPreviewItem({sessionId,profileId,enabled,item}:Props & {item:DataProfileAnnotationPreview}) {
+  const [retry,setRetry] = useState(0);
+  const [url,setUrl] = useState('');
+  const [error,setError] = useState('');
+  useEffect(()=>{
+    if (!enabled) return;
+    let active=true;
+    setUrl('');setError('');
+    void agent.dataProfilePlot(sessionId,profileId,item.file)
+      .then(plot=>{if(active)setUrl('data:image/png;base64,'+plot.png_base64);},
+        failure=>{if(active)setError(requestError(failure));});
+    return ()=>{active=false;};
+  },[enabled,sessionId,profileId,item.file,retry]);
+  return <figure className="profile-anno-card">
+    {url ? <img src={url} alt={item.title + ' 标注叠加截图'}/> : error ? <p role="alert">{error} <button type="button" disabled={!enabled}
+      onClick={()=>setRetry(retry+1)}>重试截图</button></p> : <p role="status">{enabled?'正在加载标注截图…':'等待本机引擎恢复。'}</p>}
+    <figcaption>
+      <strong>{item.title}</strong>
+      <div className="profile-anno-meta">
+        {item.shape.length===2&&`${item.shape[0]} × ${item.shape[1]}`}
+        {item.preview_wavelengths_nm&&` · 伪彩 ${item.preview_wavelengths_nm.map(v=>number(v)).join(' / ')} nm`}
+        {item.total_regions!=null&&` · ${item.total_regions} 区域`}
+        {` · ${item.total_annotated_pixels.toLocaleString()} 像元`}
+      </div>
+      {item.classes.length>0&&<div className="profile-swatch-list">{item.classes.map(cls=>
+        <span key={cls.name} className="profile-swatch"><i style={{backgroundColor:cls.color}}/>{cls.name}
+          <span>{cls.regions!=null?`${cls.regions} 区域 / ${cls.pixels.toLocaleString()} 像元`:`${cls.pixels.toLocaleString()} 像元`}</span>
+        </span>)}</div>}
+      {item.note&&<p className="profile-anno-meta">{item.note}</p>}
+    </figcaption>
+  </figure>;
+}
+
+export function AnnotationPreviewGallery({profile,sessionId,profileId,enabled}:{profile:DataProfile;sessionId:string;profileId:string;enabled:boolean}) {
+  const [open,setOpen] = useState(false);
+  const previews = profile.annotation_previews ?? [];
+  if (!previews.length) return null;
+  const omitted = profile.annotation_previews_omitted ?? 0;
+  return <details className="profile-annotations" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>查看标注数据截图（{previews.length} 张{omitted>0?`，另省略 ${omitted} 张`:''}）</summary>
+    <p className="profile-anno-meta">原图伪彩 + 半透明彩色标注填充 + 轮廓描边；导出的 HTML 报告会完整内嵌这些截图。</p>
+    {open&&<div className="profile-anno-grid">{previews.map(item=>
+      <AnnotationPreviewItem key={item.file} item={item} sessionId={sessionId} profileId={profileId} enabled={enabled}/>)}</div>}
+  </details>;
+}
+
 export default function DataProfileCard({onAction,bandsDisabled,sessionId,profileId,enabled}:Props) {
   const [profile,setProfile] = useState<DataProfile>();
   const [error,setError] = useState('');
   const [retry,setRetry] = useState(0);
   const [metric,setMetric] = useState<DataProfileMetric>('sam_deg');
   const [view,setView] = useState<ProfileView>('compare');
+  const [saving,setSaving] = useState(false);
+  const [exportMessage,setExportMessage] = useState('');
   useEffect(()=>{
     if(!enabled)return;
     let active=true;
-    setProfile(undefined);setError('');setMetric('sam_deg');setView('compare');
+    setProfile(undefined);setError('');setMetric('sam_deg');setView('compare');setExportMessage('');
     void agent.dataProfile(sessionId,profileId)
       .then(value=>{if(active)setProfile(value);},failure=>{if(active)setError(requestError(failure));});
     return ()=>{active=false;};
   },[enabled,sessionId,profileId,retry]);
+  async function exportHtml() {
+    if (!profile || saving) return;
+    setSaving(true);
+    setExportMessage('');
+    try {
+      const {save} = await import('@tauri-apps/plugin-dialog');
+      const path = await save({
+        title:'保存数据分布与差异 HTML 报告',
+        defaultPath:`data-profile-${profileId.slice(0,8)}.html`,
+        filters:[{name:'HTML',extensions:['html']}],
+      });
+      if (!path) return;
+      const saved = await agent.dataProfileExport(sessionId, profileId, path);
+      setExportMessage(saved.saved
+        ? `已保存 HTML 报告（${saved.bytes.toLocaleString()} 字节），可用浏览器直接离线打开。`
+        : '未保存文件。');
+    } catch (e) {
+      setExportMessage(e && typeof e === 'object' && 'detail' in e ? String(e.detail) : '导出 HTML 报告失败，请换一个新文件名后重试。');
+    } finally {
+      setSaving(false);
+    }
+  }
   return <section className="draft-review data-profile" aria-label="数据体检">
-    <h3>数据体检</h3>
+    <div className="profile-head">
+      <h3>数据体检</h3>
+      {profile&&<button type="button" disabled={!enabled||saving} onClick={()=>void exportHtml()}>
+        {saving?'正在导出 HTML…':'导出 HTML 报告'}
+      </button>}
+    </div>
+    {exportMessage&&<p role="status" className="profile-note">{exportMessage}</p>}
     {error&&<p role="alert">{error} <button type="button" disabled={!enabled} onClick={()=>setRetry(retry+1)}>重试</button></p>}
     {!profile&&!error&&<p role="status">{enabled?'正在读取体检结果…':'等待本机引擎恢复。'}</p>}
     {profile&&<>
       <ProfileDetails onAction={onAction} bandsDisabled={!enabled||bandsDisabled} profile={profile} metric={metric} onSelectMetric={setMetric} view={view} onView={setView}/>
+      <AnnotationPreviewGallery profile={profile} sessionId={sessionId} profileId={profileId} enabled={enabled}/>
       {profile.plots.filter(name=>!profile.preprocessing_comparison?.available || view==='compare' ||
         name.startsWith('processed_')===(view==='processed')).map(name=>
         <ProfilePlot key={name} name={name} sessionId={sessionId} profileId={profileId} enabled={enabled}/>)}
