@@ -23,6 +23,7 @@ from spectrumagent.experiments.inputs import roi_maps, sha256
 from spectrumagent.experiments.pairing import resolve_annotation_header
 from .llm import ABSOLUTE_FRAGMENT
 from .workflow_rules import check_inputs
+from . import intake_support as support
 
 
 IMPORT_PREVIEW = 50
@@ -96,6 +97,10 @@ class DatasetIntake:
                        (sid, json.dumps(state, ensure_ascii=False)))
 
     def route(self, machine, content):
+        # Resolve a single unquoted Windows path with spaces only as a whole.
+        raw = re.fullmatch(r'([^"\r\n]*?)([A-Za-z]:[\\/][^"\r\n]+)', content.strip())
+        if raw and ' ' in raw[2] and Path(raw[2]).exists():
+            content = raw[1] + '"' + raw[2] + '"'
         text = PATHS.sub(' ', content).strip(' ，,。！!？?\n')
         command = COMMAND.fullmatch(content.strip())
         paths = [str(Path(m['quoted'] or m['bare']).resolve()) for m in PATHS.finditer(content)]
@@ -111,11 +116,53 @@ class DatasetIntake:
         if (state and state['imported_ids'] and not (current and current['active'] and current['document'])
                 and re.fullmatch(r'(?:接下来|下一步|然后)?(?:请|帮我)?(?:对(?:这批)?数据)?(?:进行|开始)?预处理', text)):
             return self.generate(machine, content, '统一训练', state)
+        if state and not paths and not command:
+            if text in {'放弃导入','结束导入','取消本次导入','取消数据导入','取消导入','停止导入','不导了'}:
+                return self.generate(machine,content,'取消数据导入',state)
+            if state['stage'] != 'cancelled':
+                if text=='取消改名':
+                    return self.generate(machine,content,'cancel_rename',state)
+                if support.rename_request(content.strip(' 。！!')) or support.CONFIRM.fullmatch(text):
+                    return self.generate(machine,content,'rename',state)
+                if text in {'只导原图','只导入原图','不使用这些标注','不用这些标注','跳过标注导入','按未标注直接导入'}:
+                    return self.generate(machine,content,'选择导入方式',state,choice='unlabeled')
+                if text in {'沿用','沿用已有标注','使用已配对标注','使用已有标注','重新接入标注'} and state.get('pairs'):
+                    return self.generate(machine,content,'使用已配对标注',state)
+                if text in {'补充标注','补充标注路径','另选标注目录','标注在其他目录'} and state.get('images'):
+                    return self.generate(machine,content,'调整标注路径',state)
+                if text in {'先不分','先不分类','稍后再分','以后再说','跳过标签','标签以后再说','放弃创建标签','取消创建标签','先不建标签'}:
+                    return self.generate(machine,content,'skip_labels',state)
+                if text in {'查看导入异常','查看接入异常'}:
+                    return self.generate(machine,content,'查看导入异常',state)
+                if state['imported_ids'] and text in {'按标签查看','查看分类结果','只看未分类','查看未分类'}:
+                    return self.generate(machine,content,'unassigned' if '未分类' in text else 'groups',state)
+                if state['stage']=='imported' and support.FOLDER_LABELS.fullmatch(text):
+                    if getattr(machine,'allow_annotation_planning',False) and state.get('mode')=='unlabeled':
+                        from .annotation_dialogue import generate
+                        return generate(machine,content)
+                    return self.generate(machine,content,'suggest',state)
+                if state['stage']=='imported' and text in {'帮我自动分类','AI自动创建标签','建议标签','帮我建议标签'}:
+                    return self.generate(machine,content,'suggest',state)
+            if text in {'继续上次导入','只重试失败项','重试失败项','重试导入'} and state.get('images'):
+                return self.generate(machine,content,'resume',state)
+        if state and not paths and state.get('preview_only') and text in {'确认导入','开始导入','导入'}:
+            state['preview_only']=False
+            state['mode']=None
+            return self.generate(machine,content,'collect',state)
+        if state and paths and state['stage']=='imported' and re.fullmatch(r'(?:补充)?标注(?:文件|目录|位置|路径)?(?:在|为)?[：:]?',text):
+            state.update(stage='need_annotations',mode='labeled',annotations=[],pairs=[],issues=[])
+            return self.generate(machine,content,'collect',state,paths=paths)
         label_command = LABEL_COMMAND.fullmatch(content.strip())
         planning = getattr(machine, 'allow_annotation_planning', False)
         label_names = LABEL_NAMES.fullmatch(content.strip())
         # Opening an empty label form is local even when a planner is configured.
         if label_names and label_names[1].strip():
+            if planning and state and state['stage']!='cancelled' and not re.search(
+                    r'按|依据|根据|对应表|[?？]|不要|如何|是否|怎么|[/\\]',label_names[1]):
+                from .annotation_dialogue import generate
+                names=[n.strip(' “”—"‘’') for n in re.split(r'[、,，;；\r\n]+',label_names[1].strip('。！! ')) if n.strip()]
+                if 0<len(names)<=100:
+                    return generate(machine,content,explicit_labels=names,expected_intake=state['id'])
             label_names = None
         if label_command:
             from .annotation_dialogue import generate
@@ -151,7 +198,9 @@ class DatasetIntake:
                                    or re.search(r'训练(?:集)?(?:原图|标注|数据)|测试(?:集)?(?:原图|标注|数据)|推理|寻优|划分|npz|导入(?:已有)?模型', text, re.I)
                                    or any(Path(path).suffix.lower() in {'.npz', '.mat'} for path in paths))
         active = state and state['stage'] not in {'imported', 'cancelled', 'labels'}
-        new_request = bool(IMPORT_REQUEST.search(text))
+        preview_only = bool(paths and re.search('先看看|先检查|只检查|仅检查|只预览|仅预览',text))
+        new_request = bool(IMPORT_REQUEST.search(text) or preview_only or
+                           re.match('^(?:再加一批|再导一批|追加数据|继续导入|再导入|再加两张|追加导入)', text))
         discussion = bool(re.search(r'为什么|为何|如何|怎么|是否|能否|能不能|不要(?:再)?导入|先不导入', text))
         start = bool((new_request or paths and re.search(r'原图|ENVI|已有标注|已标注|导入|原数据|原始数据|数据目录|未标注', text, re.I))
                      and not explicit_experiment and not discussion)
@@ -174,12 +223,13 @@ class DatasetIntake:
         if active and not new_request and not explicit_experiment and not discussion and (paths or choice or text in {'与原图同目录', '标注与原图同目录', '检查同目录标注', '取消数据导入'}):
             action = '检查同目录标注' if '同目录' in text else '取消数据导入' if text == '取消数据导入' else 'collect'
             return self.generate(machine, content, action, state, paths=paths, choice=choice)
-        if start or (paths and not explicit_experiment and not text):
+        if start or (paths and not explicit_experiment and (not text or preview_only)):
             # Supplying an annotation path to the active intake must not discard
             # the already supplied image directory.
             if active and '标注' in text and not choice:
                 return self.generate(machine, content, 'collect', state, paths=paths)
-            state = dict(id=str(uuid4()), stage='choose_mode', mode=None, images=[], annotations=[],
+            state = dict(id=str(uuid4()), stage='need_images', mode=None, images=[], annotations=[],
+                         preview_only=preview_only,
                          created_at=now(), issues=[], pairs=[], imported_ids=[], ready_ids=[])
             return self.generate(machine, content, 'start', state, paths=paths, choice=choice)
         return None
@@ -231,25 +281,43 @@ class DatasetIntake:
                            region_count=p['region_count'], labels=p['labels']) for p in state['pairs']],
         }
 
-    def headers(self, paths):
+    def headers(self, paths, check=lambda: None):
         headers = set()
         for value in paths:
             root = Path(value)
+            if root.parent == root:
+                raise DataError('INVALID_PATH','请选择具体数据目录，避免扫描整个磁盘')
+            if root.is_file() and root.suffix.lower() in {'.spe','.img','.dat','.raw'}:
+                possible = {p.resolve() for p in (root.with_suffix('.hdr'),Path(str(root)+'.hdr')) if p.is_file()}
+                if len(possible)>1:
+                    raise DataError('INVALID_PATH','存在多个头文件，请直接选择对应的 .hdr 文件')
+                if possible and Path(read_header(next(iter(possible))).data_path).resolve()!=root.resolve():
+                    raise DataError('INVALID_PATH','头文件声明的数据文件与所选文件不一致，请核对')
             for path in candidates(root):
+                check()
+                if root.is_dir() and not path.resolve().is_relative_to(root.resolve()):
+                    continue
                 if root.is_dir() and not path.is_relative_to(root):
                     continue
                 # A LabelMe sidecar with a sibling IMG is not an ENVI JSON header.
                 if path.suffix.lower() == '.json':
-                    doc = json.loads(path.read_text('utf-8-sig'))
-                    if 'shapes' in doc:
+                    try:
+                        doc = json.loads(path.read_text('utf-8-sig'))
+                    except (OSError, ValueError):
+                        # A damaged sidecar must not hide a valid ENVI pair.
+                        # Discovery reports it separately during ROI review.
+                        if path.with_suffix('.hdr').is_file():
+                            continue
+                        doc = None
+                    if isinstance(doc,dict) and 'shapes' in doc:
                         continue
                 headers.add(path)
         if not headers:
             raise DataError('EMPTY_DIRECTORY', '指定位置没有可接入的 ENVI 数据头')
         return sorted(headers)
 
-    def preview(self, state, check):
-        headers = self.headers(state['images'])
+    def preview(self, state, check, headers=None):
+        headers = headers if headers is not None else self.headers(state['images'],check)
         state['headers'] = list(map(str, headers))
         image_roots = [Path(p) if Path(p).is_dir() else Path(p).parent for p in state['images']]
         annotation_roots = [Path(p) if Path(p).is_dir() else Path(p).parent for p in state['annotations']]
@@ -331,7 +399,7 @@ class DatasetIntake:
         records = []
         # Labeled imports use the exact preview membership. Newly appearing
         # files require another preview rather than widening a reviewed batch.
-        if state['stage'] == 'review':
+        if state['stage'] == 'review' or state.get('frozen_headers'):
             # Pre-upgrade previews mixed registration failures into the same list.
             if 'preview_issues' not in state:
                 old = state.pop('annotation_label_issues', [])
@@ -340,12 +408,16 @@ class DatasetIntake:
             headers = list(map(Path, state['headers']))
         else:
             state['issues'] = []
-            headers = self.headers(state['images'])
+            headers = self.headers(state['images'],check)
+        state['failed_headers'] = []
         for header in headers:
             check()
             try:
+                with connect_database(self.database) as db:
+                    support.check_existing(db, header, state['label_project_id'])
                 record = self.registry.import_path(str(header), result='batch')[0]
             except (DataError, OSError, ValueError) as error:
+                state['failed_headers'].append(str(header))
                 detail = error.payload.detail if isinstance(error, DataError) else str(error)
                 if isinstance(error, DataError) and error.code == 'IMPORT_BATCH_INVALID':
                     # Each registry call above imports exactly one header.
@@ -366,6 +438,8 @@ class DatasetIntake:
             persist()
             records.append(record)
         if not records:
+            if state['stage']!='review':
+                state['stage']='need_images'
             issues = state['issues']
             detail = '没有成功登记的原图'
             if issues:
@@ -577,9 +651,20 @@ class DatasetIntake:
                 with connect_database(self.database) as db:
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='experiment_pairing_intake'").fetchone():
                         db.execute('DELETE FROM experiment_pairing_intake WHERE session_id=?', (sid,))
+            if action == 'resume':
+                retry = state.get('failed_headers') if '失败' in content else None
+                if '失败' in content and not retry:
+                    yield finish('没有需要重试的登记失败项。')
+                    return
+                sources = retry or state.get('headers') or state['images']
+                state = dict(id=str(uuid4()), stage='need_images', mode=None, images=list(sources),
+                             annotations=[],created_at=now(), issues=[], pairs=[], imported_ids=[],
+                             ready_ids=[], label_project_id=state['label_project_id'])
+                action = 'start'
             if action == '取消数据导入':
                 state['stage'] = 'cancelled'
-                yield finish('已结束本次数据导入；已完成的登记与标注保留。')
+                state.pop('rename_preview',None)
+                yield finish(f"已停止本次导入。已登记 {len(state['imported_ids'])} 张，原图、标签和已完成的标注均保留。")
                 return
             if state['stage'] == 'cancelled':
                 yield finish('本次导入已经取消，请重新发起导入。', card=False)
@@ -594,6 +679,29 @@ class DatasetIntake:
                 else:
                     state['label_form_open'] = True
                     yield finish('标签创建未完成，请检查名称和格式后重新预览。')
+                return
+            if action=='cancel_rename':
+                state.pop('rename_preview',None)
+                yield finish('已取消改名，原标签保持不变。')
+                return
+            if action=='rename':
+                request = support.rename_request(content.strip(' 。！!'))
+                answer = support.rename(machine,state,content,request)
+                yield finish(answer)
+                return
+            if action == 'skip_labels':
+                state.update(label_form_open=False, label_draft=[])
+                yield finish('可以稍后分类。已有标签、原图和标注保持不变。')
+                return
+            if action in {'groups','unassigned'}:
+                yield finish(support.groups(self.database,state,action=='unassigned'))
+                return
+            if action == 'suggest':
+                from .mapping_tools import propose
+                hint = support.folder_hint(state.get('headers',[]))
+                if not support.numbered_folders(state.get('headers',[])):
+                    hint = propose(machine,state,'按文件夹名分类',check) or hint
+                yield finish(hint)
                 return
             if action == 'open_labels':
                 state['label_form_open'] = True
@@ -621,7 +729,7 @@ class DatasetIntake:
                 yield finish(issue_summary(state))
                 return
             if action == '调整标注路径':
-                state.update(stage='need_annotations', mode='labeled', pairs=[], issues=[], annotations=[])
+                state.update(stage='need_annotations', mode='labeled', pairs=[], issues=[], annotations=[],preview_only=False)
                 yield finish('请选择或输入对应的标注目录或 JSON 文件路径。')
                 return
             if action == '使用已配对标注':
@@ -669,6 +777,11 @@ class DatasetIntake:
                 return
             if action == '选择导入方式':
                 mode = choice if command is None else {'未标注': 'unlabeled', '已有标注': 'labeled'}.get(command[3])
+                if mode=='unlabeled' and state['stage'] in {'review','need_annotations'} and state.get('imported_ids'):
+                    state.update(mode='unlabeled',stage='imported',annotations=[],pairs=[],unused=[],annotation_retry=False)
+                    state['issues']=[i for i in state['issues'] if '：登记失败，' in i]
+                    yield finish(f"已保留 {len(state['imported_ids'])} 张原图，没有接入新的区域标注。")
+                    return
                 switch_to_unlabeled = (mode == 'unlabeled' and state['stage'] in {'review', 'need_annotations'}
                                        and not state['imported_ids'])
                 if mode is None or (not switch_to_unlabeled and state['stage'] not in {'choose_mode', 'need_images'}):
@@ -676,10 +789,11 @@ class DatasetIntake:
                     return
                 if switch_to_unlabeled:
                     state.update(stage='need_images', annotations=[], pairs=[], issues=[], unused=[])
-                    for key in ('headers', 'annotation_retry', 'annotation_label_issues'):
+                    for key in ('headers','frozen_headers','preview_issues','annotation_retry', 'annotation_label_issues'):
                         state.pop(key, None)
                 choice = mode
             if choice:
+                state['preview_only'] = False
                 state['mode'] = choice
             from .mapping_tools import INTENT
             intent = PATHS.sub(' ', content).strip()
@@ -705,31 +819,72 @@ class DatasetIntake:
                     groups[role].append(path)
                     cursor = match.end()
                 state.update(groups)
+                if groups.get('annotations'):
+                    state['mode']='labeled'
+                if groups.get('images') and not state['imported_ids']:
+                    for key in ('frozen_headers','headers','preview_issues','failed_headers'):
+                        state.pop(key,None)
             if action == '检查同目录标注':
+                state['preview_only']=False
                 state['mode'] = 'labeled'
                 state['annotations'] = list(dict.fromkeys(str(Path(p) if Path(p).is_dir() else Path(p).parent) for p in state['images']))
             if not state['images']:
                 state['stage'] = 'need_images'
-                yield finish('请选择或输入原图目录或 ENVI 文件路径。')
-            elif not state['mode']:
-                state['stage'] = 'choose_mode'
-                yield finish('已收到原图位置，请选择这批数据尚未标注还是已有标注。')
-            elif state['mode'] == 'unlabeled':
-                records = self.import_images(state, check, lambda: self.save(sid, state))
-                state['headers'] = [r.dataset.header_path for r in records]
-                state['stage'] = 'imported'
-                self.save(sid, state)
-                yield step('datasets.import', {'status': 'imported', 'dataset_count': len(records)})
-                from .mapping_tools import propose
-                note = propose(machine,state,state.pop('mapping_intent',''),check)
-                yield finish(f"已登记 {len(records)} 个数据集，异常 {len(state['issues'])} 条。"+
-                             (note or '可按文件夹设置标签或手动创建标签，再开始自动标注。'),
-                             imported=records)
+                yield finish('数据放在哪里？贴上路径，或选择目录、文件。随时可以说“放弃导入”。')
+                return
+            if state.get('preview_only') and not state['mode']:
+                headers = self.headers(state['images'],check)
+                state.update(stage='choose_mode',headers=list(map(str,headers)),frozen_headers=True)
+                yield finish(f'找到 {len(headers)} 个原图头文件，尚未登记。可以说“只导原图”或检查已有标注。')
+                return
+            if not state['mode']:
+                headers = (list(map(Path,state['headers'])) if state.get('frozen_headers')
+                           else self.headers(state['images'],check))
+                state.update(headers=list(map(str,headers)),frozen_headers=True)
+                self.save(sid,state)
+                sidecars = support.discover(state['images'],headers,check)
+                if sidecars:
+                    state.update(mode='labeled',annotations=sidecars)
+                    self.preview(state,check,headers)
+                else:
+                    state['mode']='unlabeled'
+            if state['mode']=='unlabeled' or (state['stage']=='review' and state.get('frozen_headers')):
+                records = self.import_images(state,check,lambda: self.save(sid,state))
+                count = len(records)
+                existing = sum(bool(r.existing) for r in records)
+                failed = len(state['failed_headers'])
+                state['stage'] = 'review' if state['mode']=='labeled' else 'imported'
+                self.save(sid,state)
+                yield step('datasets.import', {'status':'imported','dataset_count':count})
+                note = (f'新增 {count} 张。' if not existing else
+                        f'新增 {count-existing} 张，已有 {existing} 张。')
+                if failed:
+                    note += f'另有 {failed} 张登记失败，可说“只重试失败项”。'
+                if state['stage']=='review':
+                    paired=len(state['pairs'])
+                    if paired:
+                        note += f'找到 {paired} 份匹配的区域标注。要沿用吗？也可以说“只导原图”。'
+                    else:
+                        note += '发现标注文件，但没有可靠配对。可查看异常或说“只导原图”。'
+                else:
+                    from .mapping_tools import propose
+                    intent = state.pop('mapping_intent','')
+                    registered = [r.dataset.header_path for r in records]
+                    hint = support.folder_hint(registered)
+                    self.refresh_annotations(state)
+                    if state['ready_ids']:
+                        note += f"其中 {len(state['ready_ids'])} 张已有保存的标注。"
+                    if re.search('先不分|不建标签|暂不分类|只导原图',content):
+                        note += '暂不分类。'
+                    elif len(state['ready_ids'])<count:
+                        note += (propose(machine,state,intent,check) if intent and not support.numbered_folders(registered) else '') or hint
+                yield finish(note,imported=records)
             elif not state['annotations']:
                 state['stage'] = 'need_annotations'
-                yield finish('请选择或输入对应的标注目录或 JSON 文件路径，也可以选择“与原图同目录”。无需先指定训练和测试用途。')
+                yield finish('标注放在哪里？可以选 ROI JSON、目录，或说“与原图同目录”“只导原图”。')
             else:
-                self.preview(state, check)
+                frozen = list(map(Path,state['headers'])) if state.get('imported_ids') and state.get('headers') else None
+                self.preview(state,check,frozen)
                 yield finish(f"原图 {len(state['headers'])} 个，成功配对 {len(state['pairs'])} 个，未配对 {len(state['unused'])} 个，异常 {len(state['issues'])} 条。请核对类别与异常后接入标注。")
         except (DataError, OSError, ValueError, KeyError, TypeError) as error:
             detail = error.payload.detail if isinstance(error, DataError) else str(error)

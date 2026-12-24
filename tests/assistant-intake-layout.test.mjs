@@ -47,7 +47,14 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     assert.deepEqual(buttons(beforeMore(choose)),['尚未标注','已有标注']);
     assert.match(choose,/<summary>更多操作<\/summary>.*检查目录中的标注文件.*取消本次导入/);
     assert.deepEqual(buttons(beforeMore(card())),['创建标签','进入人工标注']);
-    assert.match(card(),/更多操作.*预览本批自动标注.*补充标注路径/);
+    assert.match(card(),/更多操作.*预览本批自动标注.*补充标注文件/);
+    const simple = card({}, {projectId:'p',sessionId:'s'});
+    assert.deepEqual(buttons(beforeMore(simple)),['按文件夹创建标签','手动创建']);
+    assert.doesNotMatch(simple,/建议标签|标签已确认|按标签查看|设置预期类别|再导一批/);
+    assert.match(simple,/更多操作.*继续导入.*进入人工标注/);
+    assert.deepEqual(buttons(beforeMore(card({}, {projectId:'p',sessionId:'s',mappingPaused:true}))),
+      ['按文件夹创建标签','手动创建']);
+    assert.doesNotMatch(card({}, {projectId:'p',sessionId:'s',mappingReview:true}),/继续导入|手动创建|创建标签|查看分类/);
     assert.match(beforeMore(card({issue_count:1})),/查看接入异常/);
     assert.doesNotMatch(card({label_form_open:true}),/更多操作|进入人工标注/);
   });
@@ -56,7 +63,7 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     assert.deepEqual(buttons(beforeMore(card({}, {labelCount:3}))),['预览本批自动标注','进入人工标注']);
     assert.deepEqual(buttons(beforeMore(card({labels},{manualRequested:true}))),['进入人工标注']);
     assert.deepEqual(buttons(beforeMore(card({labels,ready_count:11}))),['配置预处理与训练']);
-    assert.match(card({labels},{mappingReview:true}),/class="intake-more" open=""><summary>核对类别映射/);
+    assert.match(card({labels},{mappingReview:true}),/class="intake-more" open=""><summary>核对分类/);
     assert.match(card({labels,ready_count:1}),/更多操作.*配置预处理与训练/);
   });
   await t.test('the guide keeps its shortcuts folded during intake', () => {

@@ -36,6 +36,7 @@ def source(tmp_path, count=2):
 
 def session(app):
     sid = AgentStore(app.state.experiments.paths.database).create_session()['id']
+    app.state.agent_sessions.activate(sid)
     model = ScriptedModel()
     def send(text):
         events = list(machine_for(app, sid, model).message(content=text))
@@ -48,7 +49,6 @@ def session(app):
 def confirm_project_labels(app, sid, **payload):
     """Use the active, offline preview and an independent live user message."""
     from unittest.mock import patch
-    from spectrumagent.agent.annotation_dialogue import live
 
     service = app.state.agent_sessions
     service.activate(sid)
@@ -59,7 +59,7 @@ def confirm_project_labels(app, sid, **payload):
                                json={**body, 'request_id': str(uuid4())})
         assert response.status_code == 200, response.text
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
-        assert events[-1]['reply_status'] == 'replied', events
+        assert events[-1]['reply_status'] in {'replied','needs_confirmation'}, events
         return events
 
     def labels():
@@ -69,7 +69,7 @@ def confirm_project_labels(app, sid, **payload):
     with patch.object(app.state, 'agent_llm_factory', lambda owner: None):
         before = labels()
         post(payload)
-        preview = live(service, sid)['annotation_card']
+        preview = service.annotation_dialogue[sid].card
         assert preview and preview['kind'] == 'labels' and before == labels()
         events = post({'content': '确认创建标签 #'+preview['review_ref']})
         assert any(row.get('tool') == 'annotation.review' and row['status'] == 'ok'
@@ -89,10 +89,9 @@ def test_large_unlabeled_intake_lists_and_opens_entire_batch(application, tmp_pa
     images, _ = source(tmp_path, 551)
     sid, send = session(application)
     store = AgentStore(application.state.experiments.paths.database)
+    store.save_context(sid, {'last_imported_cube_ids': [str(uuid4())]})
     reply, _ = send(f'导入 "{images}"')
     choice = f'选择导入方式 {reply["data_intake"]["id"]} 未标注'
-    store.save_context(sid, {'last_imported_cube_ids': [str(uuid4())]})
-    reply, _ = send(choice)
     assert reply['data_intake']['stage'] == 'imported', reply['content']
     assert reply['data_intake']['imported_count'] == 551
     state = application.state.agent_tools.data_intake.read(sid)
@@ -175,14 +174,15 @@ def test_catalog_pages_bound_multibyte_names_and_preserve_other_context(applicat
     assert error.value.code == 'AGENT_CONTEXT_LIMIT'
 
 
-def test_single_raw_data_directory_opens_intake_choice(application, tmp_path):
+def test_empty_raw_directory_requests_new_location(application, tmp_path):
     images = tmp_path / '联运-0602'
     images.mkdir()
     sid, send = session(application)
 
     reply, _ = send(f'"{images}"我有如下原数据目录')
 
-    assert reply['data_intake']['stage'] == 'choose_mode'
+    assert reply['data_intake']['stage'] == 'need_images'
+    assert '没有可接入' in reply['content']
     assert reply['data_intake']['image_names'] == [images.name]
     assert str(images) not in reply['content']
     assert application.state.agent_tools.data_intake.read(sid)['images'] == [str(images)]
@@ -194,8 +194,8 @@ def test_unlabeled_import_choice_and_resume_do_not_infer_labels(application, tmp
     sid, send = session(application)
     reply, _ = send(f'导入 "{images}"')
     card = reply['data_intake']
-    assert card['stage'] == 'choose_mode'
-    assert application.state.dataset_registry.catalog()['total'] == 0
+    assert card['stage'] == 'imported'
+    assert application.state.dataset_registry.catalog()['total'] == 2
     assert str(images) not in json.dumps(card)
     # Every send constructs a fresh state machine: selection is durable.
     reply, _ = send(f'选择导入方式 {card["id"]} 未标注')
@@ -222,7 +222,7 @@ def test_unlabeled_import_choice_and_resume_do_not_infer_labels(application, tmp
 def test_empty_annotation_review_can_switch_to_unlabeled_import(application, tmp_path, adjust_path):
     images, _ = source(tmp_path)
     owner, send = session(application)
-    reply, _ = send(f'导入 "{images}"')
+    reply, _ = send(f'先检查 "{images}"')
     assert reply['data_intake']['stage'] == 'choose_mode'
     identifier = reply['data_intake']['id']
     reply, _ = send(f'检查同目录标注 {identifier}')
@@ -249,7 +249,7 @@ def test_failed_intake_shows_first_reason_and_retry_replaces_issues(application,
         other = projects.Projects(database).create('不可见项目')['id']
         with projects.bind(other):
             foreign = application.state.dataset_registry.import_path(str(images)).datasets
-        reason = '资源不存在或不属于当前项目'
+        reason = '此路径已在其他项目登记，请切换到原项目或另选来源'
     else:
         for path in images.glob('*.hdr'):
             path.write_text('ENVI\nmissing-equals\n', 'utf-8')
@@ -267,7 +267,7 @@ def test_failed_intake_shows_first_reason_and_retry_replaces_issues(application,
     assert '共 2 条异常' in reply['content'] and '。。' not in reply['content']
     assert str(images) not in reply['content'] and '不可见项目' not in reply['content']
     assert reply['data_intake']['issue_count'] == 2
-    assert reply['data_intake']['stage'] == ('need_images' if from_annotation_choice else 'choose_mode')
+    assert reply['data_intake']['stage'] == 'need_images'
     assert reply['data_intake']['imported_count'] == 0
 
     client = TestClient(application, headers={'Authorization': 'Bearer ' + application.state.testing_identity.token})
@@ -302,7 +302,7 @@ def test_training_prerequisite_keeps_failed_intake_out_of_reply(application, tmp
     intake = application.state.agent_tools.data_intake
     failed_card = intake.read(sid)
     reply, _ = send('使用当前已标注数据新建训练方案')
-    assert reply['content'] == '暂无法建立训练方案：请先保存至少一张图片的区域标注。'
+    assert '已保存有效标注 0 张' in reply['content'] and '请指定含有已登记图片' in reply['content']
     assert '数据接入未完成' not in reply['content'] and '。。' not in reply['content']
     assert 'data_intake' not in reply
     assert intake.read(sid) == failed_card
@@ -385,7 +385,7 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     (annotations / 'duplicate.json').write_text(json.dumps(duplicate))
     _, send = session(application)
     seed_roi_labels(application)
-    reply, _ = send(f'导入 "{images}"')
+    reply, _ = send(f'先检查 "{images}"')
     intake = reply['data_intake']['id']
     send(f'选择导入方式 {intake} 已有标注')
     reply, _ = send(f'标注 "{annotations}"')
@@ -394,7 +394,7 @@ def test_partial_batch_ambiguity_and_single_annotation_path(application, tmp_pat
     reply, _ = send(f'使用已配对标注 {intake}')
     assert reply['data_intake']['ready_count'] == 1
     reply, _ = send(f'配置预处理与训练 {intake}')
-    assert '至少' in reply['content'] and '类别' in reply['content']
+    assert '有效前景类别 1 个' in reply['content'] and '2 张未保存' in reply['content']
     assert card['missing_count'] == 2
     assert sorted(r['workflow_status'] for r in application.state.dataset_registry.catalog()['datasets']) == ['need_annotation', 'need_annotation', 'need_preprocess']
     # A single JSON can be attached to one explicitly selected image.
@@ -445,8 +445,8 @@ def test_http_cards_survive_history_and_stale_actions_are_rejected(application, 
             response = client.post(f'/api/v1/agent/sessions/{sid}/messages', json={'content':text, 'request_id':str(uuid4())})
             assert response.status_code == 200, response.text
             return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')][-1]
-        first = send(f'导入 "{images}"')['data_intake']
-        second = send(f'导入 "{images}"')['data_intake']
+        first = send(f'先检查 "{images}"')['data_intake']
+        second = send(f'先检查 "{images}"')['data_intake']
         assert first['id'] != second['id']
         reply = send(f'选择导入方式 {first["id"]} 未标注')
         assert '失效' in reply['content']
@@ -472,7 +472,7 @@ def test_intake_does_not_capture_questions_npz_or_explicit_training_roles(applic
     folder = tmp_path / '训练数据'
     folder.mkdir()
     events = list(intake.route(machine, f'导入 "{folder}"'))
-    assert events[-1][1]['data_intake']['stage'] == 'choose_mode'
+    assert events[-1][1]['data_intake']['stage'] == 'need_images'
 
 
 @pytest.mark.parametrize('signature', [None, {'hdr_sha256': 'bad-signature'}, {'img_bytes': True}])

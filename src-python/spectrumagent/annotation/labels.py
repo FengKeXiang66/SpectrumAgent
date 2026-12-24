@@ -323,13 +323,15 @@ class LabelStore:
             raise invalid("label_id", "标签不存在")
         return {key: row[key] for key in row.keys() if key != 'deleted_at'}
 
-    def update(self, label_id, **changes):
+    def update(self, label_id, *, guard=None, **changes):
         try:
             patch = LabelPatch.model_validate(changes)
         except ValidationError as error:
             raise invalid("patch", str(error)) from None
         with self.lock, connect_database(self.database, timeout=10) as db:
             db.execute("BEGIN IMMEDIATE")
+            if guard is not None:
+                guard(db)
             row = self.require_label(db, label_id)
             row.update(patch.model_dump(exclude_unset=True))
             if 'name' in changes and any(r[0].casefold() == row['name'].strip().casefold() for r in db.execute('SELECT name FROM label WHERE project_id=? AND id<>? AND deleted_at IS NULL', (row['project_id'],row['id']))):

@@ -208,7 +208,7 @@ def resolve_root(turn,db,args,draft):
         elif memory.get('annotation_scope_expired') or browse:
             raise invalid('原操作范围失效或仅浏览过查询结果，请重新选择图片。')
         elif turn.intake.get('imported_ids') and turn.intake.get('stage')=='imported' and re.search(
-                '导入批次|本批|整批|剩余图片|刚导入', text):
+                '导入批次|本批|整批|剩余图片|刚导入|^开始自动标注[。！!]?$', text):
             scope='intake'
         else:
             raise invalid('请明确选择图片、当前导入批次或整个项目。')
@@ -243,7 +243,7 @@ def resolve_root(turn,db,args,draft):
             if not re.search('当前项目|整个项目|全项目|项目中|项目内|本项目',text) or turn.machine.tools.work:
                 raise invalid('请明确说明是否处理当前项目内的图片。')
         elif scope=='intake':
-            if not re.search('导入批次|本批|整批|剩余图片|刚导入',text):
+            if not re.search('导入批次|本批|整批|剩余图片|刚导入|^开始自动标注[。！!]?$',text):
                 raise invalid('请明确选择当前批次或操作范围。')
             kind='intake'
         if requested==[]:

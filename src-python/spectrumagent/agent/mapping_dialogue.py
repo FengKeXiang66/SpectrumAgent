@@ -14,6 +14,7 @@ from spectrumagent.data import DataError
 from .annotation_dialogue import full_batch, mapping_request
 from .annotation_selection import invalid
 from .mapping_tools import _directory_targets, clean
+from .intake_support import FOLDER_LABELS
 
 REASONS = dict(unmatched='未匹配', missing='空值或未知', multiple='多值', conflict='冲突',
                invalid='无效', uncertain='待核对', excluded='排除', protected='人工设置失效')
@@ -135,6 +136,20 @@ def edit(turn,scope,old,args,rows):
     if op=='basis':
         selected = choose_basis(turn,scope,old,args.basis)
         basis = scope.basis(selected)
+        # Use a directory override only on an explicit user request. Discovery
+        # still treats sample numbers as ambiguous. Preserve edits and exclusions.
+        if args.basis=='directory' and FOLDER_LABELS.fullmatch(text.strip(' 。！!')):
+            base = old if basis==old.basis else selected.model_copy(update=dict(basis=basis))
+            overrides = {o.ref:o for o in base.overrides}
+            protected = {i.group for i in scope.items if i.cube in scope.protected or i.ref in overrides}
+            for item in scope.items:
+                name = item.folder(0)
+                if (name.isdecimal() and len(name)<=100 and item.group not in protected
+                        and item.group not in overrides and not base.keep and not base.merge):
+                    overrides[item.group] = Override(ref=item.group,basis=basis,name=name)
+            if len(overrides)>1000:
+                raise invalid('目录过多，请分批设置标签。')
+            return base.model_copy(update=dict(overrides=list(overrides.values())))
         if basis==old.basis:
             return old
         return selected.model_copy(update=dict(basis=basis,overrides=[],merge=[],keep=[],unresolved='review'))
@@ -309,8 +324,11 @@ def plan(turn,args):
     stats = result['stats']
     basis = clean(result['inspection']['fields'][new.target-1]['name']) if new.table else (
         '文件名' if new.rule.source=='file' else '目录名')
-    totals = '、'.join(f"{clean(c['name'])} {c['count']} 张" for c in result['categories'][:8])
-    note = '涉及人工设置，请单独核对更改。' if turn.state.pending.card['manual'] else '可回复“确认映射”。'
+    note = '请核对人工设置。' if turn.state.pending.card['manual'] else '核对后可说“确认设置标签”。'
+    if not stats['matched']:
+        note = '没有匹配的类别，请调整分类方式。'
+    elif stats['pending']:
+        note = f"另有 {stats['pending']} 张待核对。" + note
     return dict(stage='preview',kind='mapping',basis_name=basis,total=stats['total'],matched=stats['matched'],
-        pending=stats['pending'],affected=affected,message=f"按{basis}预览整个导入批次 {stats['total']} 张。{totals}。"
-        f"待核对或排除 {stats['pending']} 张。相对上个方案变化 {affected} 张，保存影响 {stats['affected']} 张。{note}")
+        pending=stats['pending'],affected=affected,
+        message=(f"按{basis}预览：{len(result['categories'])} 个标签，匹配 {stats['matched']} 张。" + note))

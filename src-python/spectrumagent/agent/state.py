@@ -542,7 +542,12 @@ class StateMachine:
                 request = step_plan.StepRequest(self.session_id, step_plan.read(self.store.database,self.session_id),
                     control=getattr(self,'control',None), project=project, desktop=selected, scope=binding)
                 return bound_stream(project,respond(self,original,handoff),request)
-            task_read = ((command(original,self) or task_hint(original, self)) if original and not edit_reply and not bound_reply(original)
+            # Explicit local ENVI imports must not be consumed by an incidental
+            # query signal in a filename or in the word “已有标注”.
+            from .data_intake import IMPORT_REQUEST, PATHS
+            local_import = bool(original and PATHS.search(original) and
+                                IMPORT_REQUEST.search(PATHS.sub(' ', original).strip()))
+            task_read = ((command(original,self) or task_hint(original, self)) if original and not local_import and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
@@ -629,7 +634,7 @@ class StateMachine:
             transfer = not task_read and not bound and not image and requested(kwargs.get('content'),self.tools)
             sam = not task_read and not bound and not image and sam_read(kwargs.get('content'), self.tools)
             eligibility = not task_read and not bound and not sam and not transfer and relevant(kwargs.get('content'), self)
-            query = task_read or (None if bound or eligibility or sam or transfer or image else inquiry(kwargs.get('content'), self))
+            query = task_read or (None if local_import or bound or eligibility or sam or transfer or image else inquiry(kwargs.get('content'), self))
             trial = image or sam or not (bound or query or transfer) and restricted(kwargs.get('content'), self)
             if auto_control and not image:
                 from .annotation_dialogue import generate as control_events
@@ -783,7 +788,9 @@ class StateMachine:
             foreground = getattr(self.tools, "foreground_turn", False)
             image = foreground or not admitted_query and image_read(content, self.tools)
             sam = not admitted_query and not image and sam_read(content, self.tools)
-            if query := admitted_query or (not image and not sam and not bound_reply(content) and not relevant(content, self) and inquiry(content, self)):
+            from .data_intake import IMPORT_REQUEST, PATHS
+            local_import = PATHS.search(content) and IMPORT_REQUEST.search(PATHS.sub(' ',content).strip())
+            if query := admitted_query or (not local_import and not image and not sam and not bound_reply(content) and not relevant(content, self) and inquiry(content, self)):
                 self.store.preflight(self.session_id)
                 from .task_commands import Command
                 route_trace.mark('workflow_control' if isinstance(query,Command) else 'workflow_query')
@@ -792,7 +799,7 @@ class StateMachine:
                 return generate(self, content=content.removeprefix('切换到普通对话：'), inquiry=query)
             from .band_trials import restricted
             plain = content.removeprefix('切换到普通对话：')
-            if not bound_reply(content) and plain == self.tools.annotation_original and (image or sam or restricted(plain, self)):
+            if not local_import and not bound_reply(content) and plain == self.tools.annotation_original and (image or sam or restricted(plain, self)):
                 self.store.preflight(self.session_id)
                 route_trace.mark('workflow_query')
                 route_trace.observation('admitted', origin='natural', topic='foreground' if foreground else 'preprocess' if image else 'sam' if sam else 'bands')
