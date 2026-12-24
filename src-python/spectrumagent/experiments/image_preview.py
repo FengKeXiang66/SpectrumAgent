@@ -32,10 +32,24 @@ def _require_session(db, owner):
 
 def latest(db, owner, preview_id=None):
     _require_session(db, owner)
-    row = db.execute("SELECT tool,result_summary FROM agent_step WHERE session_id=? "
-                     "AND tool IN (?,?,'experiments.draft_cancelled') AND status='ok' ORDER BY seq DESC LIMIT 1",
-                     (owner, TOOL, CLOSED)).fetchone()
-    card = json.loads(row[1]) if row and row[0] == TOOL else {}
+    # A diagnostic audit or a failed attempt does not replace a pending candidate.
+    # The last audit can still be used as the parent of a UI re-preview.
+    rows = db.execute('''SELECT tool,result_summary FROM agent_step WHERE session_id=?
+        AND tool IN (?,?,'experiments.draft_cancelled') AND status='ok'
+        AND (tool<>? OR json_extract(result_summary,'$.discarded')=1
+             OR json_extract(result_summary,'$.split_details_json') IS NOT NULL)
+        ORDER BY seq DESC''', (owner, TOOL, CLOSED, TOOL))
+    card = {}
+    for index, (tool, summary) in enumerate(rows):
+        if tool != TOOL:
+            break
+        current = json.loads(summary)
+        if current.get('discarded'):
+            break
+        if current.get('preview_mode') != 'audit' or (
+                index == 0 and preview_id and current.get('split_preview_id') == preview_id):
+            card = current
+            break
     if preview_id and card.get('split_preview_id') != preview_id:
         raise DataError('INVALID_SPLIT', STALE)
     return card
@@ -75,6 +89,31 @@ def _binding(state, files, details):
     record, identity = state
     payload = [identity, record['revision'], record['document'], record['sources'], files, details]
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _continuation(state, files, details):
+    # Reading or revising a candidate cannot invalidate a parallel Study.
+    # Application still requires the full original binding, including its Study.
+    record, identity = state
+    return _binding((record, identity[:-1]), files, details)
+
+
+def _matches(card, state, files, details):
+    if 'continuation_binding' in card:
+        return card['continuation_binding'] == _continuation(state, files, details)
+    return card.get('split_binding') == _binding(state, files, details)
+
+
+def check_discard(dialogue, db, owner, *, preview_id=None, based_on=None, revision=None):
+    card = latest(db, owner, preview_id)
+    state = _state(dialogue, db, owner, inspect=True)
+    record = state[0]
+    if (not card.get('split_details_json') or card.get('preview_mode') == 'audit'
+            or not preview_id and not based_on or based_on and card.get('plan_ref') != based_on
+            or time() >= card['expires_at'] or card['split_revision'] != record['revision']
+            or revision is not None and revision != record['revision']
+            or not _matches(card, state, _metadata_files(record, None), json.loads(card['split_details_json']))):
+        raise DataError('WORKSPACE_PLAN_EXPIRED', STALE)
 
 
 def _metadata_files(record, check):
@@ -121,7 +160,7 @@ def query_parameters(dialogue, owner, query, check=None):
             details = json.loads(card['split_details_json'])
             request = details['request']
             if (request['mode'] not in ('images', 'group', 'keep') or
-                    card.get('split_binding') != _binding(state, files, details)):
+                    not _matches(card, state, files, details)):
                 raise DataError('WORKSPACE_PLAN_EXPIRED', STALE)
             params = request.get('params', {})
         document = deepcopy(original)
@@ -247,13 +286,14 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
     try:
         with connect_database(dialogue.database) as db:
             db.execute('BEGIN')
+            if mode == 'discard':
+                check_discard(dialogue, db, owner, based_on=based_on, revision=expected_revision)
+                return dict(discarded=True, can_apply=False)
             if based_on:
                 previous = latest(db, owner)
                 if previous.get('plan_ref') != based_on:
                     raise DataError('WORKSPACE_PLAN_EXPIRED', STALE)
                 parent = previous['split_preview_id']
-                if mode == 'discard':
-                    return dict(discarded=True, can_apply=False)
             state = _state(dialogue, db, owner, inspect=mode == 'audit' or
                            mode is None and test_numbers is None and not changes and not based_on)
         record, identity = state
@@ -265,7 +305,7 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
             with connect_database(dialogue.database) as db:
                 previous = latest(db, owner, parent)
             if (not previous.get('split_details_json') or time() >= previous['expires_at'] or
-                    previous.get('split_binding') != _binding(state, files, json.loads(previous['split_details_json']))):
+                    not _matches(previous, state, files, json.loads(previous['split_details_json']))):
                 raise DataError('WORKSPACE_PLAN_EXPIRED', STALE)
             prior = json.loads(previous['split_details_json'])['request']
             if based_on and prior['mode'] not in ('images', 'keep', 'group'):
@@ -304,7 +344,8 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
                                  and details['audit']['goal'] == record['document'].get('isolation_goal', 'object'))
         if record['run_status'] != 'idle':
             card['inspect_only'] = True
-        card.update(preview_mode=mode, split_binding=_binding(state, files, details))
+        card.update(preview_mode=mode, split_binding=_binding(state, files, details),
+                    continuation_binding=_continuation(state, files, details))
         if report := details.get('audit'):
             card.update(independence=report['summary'], risk=report['level'], goal=report['goal'],
                         group_count=len(report['groups']), missing_objects=len(report['unknown']),

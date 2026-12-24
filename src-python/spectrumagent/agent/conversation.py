@@ -65,7 +65,7 @@ def _workbench_summary(tool, result):
         return {key: value for key, value in result.items() if key != 'latest_study_id'}
     if tool == 'experiments.workspace_split_preview':
         return {k: v for k, v in result.items()
-                if k not in {'split_preview_id', 'split_binding', 'split_details_json', 'expires_at'}
+                if k not in {'split_preview_id', 'split_binding', 'continuation_binding', 'split_details_json', 'expires_at'}
                 and not (k == 'issue' and v == result.get('problem_1'))}
     if tool == 'preprocess.recipes':
         summary = {}

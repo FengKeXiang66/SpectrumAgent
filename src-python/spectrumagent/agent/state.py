@@ -531,17 +531,19 @@ class StateMachine:
             from .task_intent import hint as task_hint
             from .task_commands import Command, command
             from .clarification_flow import bound_reply
-            task_read = ((command(original,self) or task_hint(original, self)) if original and not bound_reply(original)
+            from .experiment_authorization import confirmation as edit_confirmation
+            edit_reply = bool(dialogue and original and edit_confirmation(original))
+            task_read = ((command(original,self) or task_hint(original, self)) if original and not edit_reply and not bound_reply(original)
                          and all(v is None for k,v in kwargs.items() if k not in ('content','workspace')) else None)
             if isinstance(task_read,Command):
                 from .task_control import pin
                 task_read = pin(self,original,task_read)
             from . import preprocess_adoption
             from . import foreground_intent
-            foreground = not task_read and not kwargs.get('ui_action') and (
+            foreground = not edit_reply and not task_read and not kwargs.get('ui_action') and (
                 foreground_intent.admit(self,original) or foreground_intent.relevant(original, self.tools))
             self.tools.foreground_turn = foreground
-            adoption = not task_read and not foreground and preprocess_adoption.admit(self, original)
+            adoption = not edit_reply and not task_read and not foreground and preprocess_adoption.admit(self, original)
             from . import automatic_dialogue as automatic
             from .annotation_dialogue import LOCK as annotation_lock
             with annotation_lock:
@@ -625,7 +627,7 @@ class StateMachine:
                 annotation = control_events(self,original.strip(),auto_control)
                 trial,query = False,None
             else:
-                annotation = None if bound or query or eligibility or sam or image else annotation_route(self, kwargs.get('content'))
+                annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(self, kwargs.get('content'))
             configuration = None if query else active_configuration(self)[1]
             direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
@@ -759,6 +761,11 @@ class StateMachine:
                 raise _failure(code, describe(gate), 409)
 
         if content is not None and all(v is None for v in (ui_action, check_id, decision, plan_id, action, step_ref, reason)):
+            from .experiment_authorization import confirmation
+            if confirmation(content):
+                self.store.preflight(self.session_id)
+                from .workflow import generate
+                return generate(self, content=content, workspace=workspace)
             from .router import inquiry
             from .clarification_flow import bound_reply
             from .band_eligibility import relevant
@@ -1033,6 +1040,18 @@ class StateMachine:
             if error.code in {'SESSION_RESULT_SCOPE_MISMATCH', 'TOOL_RESULT_INVALID'}:
                 summary.update(handler_completed=True, effects_rolled_back=False)
         elapsed = (perf_counter_ns() - started) // 1_000_000
+        if status == 'ok' and call['name'] == 'experiments.workspace_split_preview' and summary.get('discarded'):
+            # Closing the candidate IS the business mutation. Compare and append under one lock.
+            from spectrumagent.experiments import image_preview
+            from .tool_context import experiment_inputs
+            context = experiment_inputs.get()
+            with connect_database(self.store.database) as db, _write(db):
+                context.edit.verify(db)
+                args = call['arguments']
+                image_preview.check_discard(context.dialogue, db, self.session_id, based_on=args['based_on'],
+                                            revision=args['expected_revision'])
+                step = self.store.add_step_in(db, round_, call['name'], args, status, summary, elapsed, call['id'])
+                return step, None
         if pending is None:
             step = self.store.add_step(round_, call["name"], call["arguments"], status, summary, elapsed, tool_call_id=call["id"])
         else:

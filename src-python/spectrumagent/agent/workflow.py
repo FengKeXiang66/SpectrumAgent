@@ -17,7 +17,7 @@ from .local_admin import require_agent_access
 from .tool_catalog import ToolOffer, missing_kit, tool_kits
 from .tool_context import experiment_inputs
 from .effects import check_repeat, decide_group, prior_effect, review_calls
-from .experiment_arguments import IMAGE_PREVIEW, IMAGE_READS, parameter_call
+from .experiment_arguments import IMAGE_PREVIEW, IMAGE_READS, parameter_call, preview_call
 from .task_evidence import artifacts, draft_parameter_stall
 from .workflow_messages import RequestMessages, instructions, readable, request_hints
 
@@ -69,7 +69,8 @@ def _messages(machine, version, state, content, turn_id, *, reasoning_by_round, 
 
 
 def generate(machine, *, content=None, workspace=None, continuation=None, decision=None, plan=None, guard=None,
-             planning=None, inquiry=None, trial_only=False):
+             planning=None, inquiry=None, trial_only=False, edit_action=None):
+    from . import experiment_authorization as edits
     from . import sam_intent
     from .state import State
     from .task_commands import Command
@@ -284,6 +285,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             return True
         return False
 
+    def propose(edit):
+        nonlocal row, turn_id
+        row = store.new_round(session_id, content, [], 'running', turn_id=turn_id)
+        turn_id = row['turn_id']
+        store.add_step(row, edits.REVIEW, edit.proposal, 'ok', {'proposed': True}, 0)
+        from .experiment_receipts import Reply
+        yield from present([Reply(edit.question, True)])
+
     def parameter_reply(error):
         # End this request immediately. A later user correction is a new request;
         # no model retry can repeat an invalid call or run dependent writes.
@@ -416,12 +425,16 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 route_trace.observation('resolved', topic=inquiry.topic, reason=(
                     'multiple' if len(inquiry.options) > 1 else 'unique' if inquiry.options else 'absent'))
         prior_steps = [] if observing else store.steps(session_id)
-        single = None
+        single = review = requested_edit = None
+        source_text = continuation[0]['user_message'] if continuation else content
+        if not observing and not continuation:
+            if name := edits.confirmation(content):
+                review, source_text = edits.previous(machine, name)
+                requested_edit = name, review['arguments']
+            elif edit_action:
+                requested_edit = edit_action
         if not trial_only and not task_read and not (planning and planning.sam_transfer) and getattr(machine.tools, 'experiment_dialogue', None):
-            single = SingleLoop(machine, tools, continuation[0]['user_message'] if continuation else content,
-                                facts.workflow, observation=observing,
-                                annotation_followup=bool(planning and planning.before and prior_steps
-                                    and prior_steps[-1]['tool'] in PLANNING))
+            single = SingleLoop(machine, tools, source_text, facts.workflow, observation=observing)
         state = {} if observing else memory.upgrade_context(store.context(session_id))
         if not observing and hasattr(machine.tools, 'hydrate'):
             state = machine.tools.hydrate(state)
@@ -437,7 +450,31 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             previous = (earlier[-1].get('turn_id') or earlier[-1]['id']) if earlier else None
             recent_ids = {r['id'] for r in earlier if (r.get('turn_id') or r['id']) == previous}
         followup_kit = workbench.editor_followup(machine.tools, state, prior_steps, recent_ids)
-        if observing:
+        if requested_edit:
+            name, args = requested_edit
+            if edit_action and name == edits.RESUME and 'revision' in args:
+                expected = args.pop('revision')
+                edits.require(expected is None or expected == facts.workflow.training_revision)
+            edits.require(single and name in single.context.names and name not in single.context.blocked)
+            policy = machine.tools.resolve(name).policy
+            expand(('experiment', policy.groups[0]))
+            offer = current_offer()
+            edits.require(name in offer.names)
+            single.context.project_sources(offer.kits)
+            args = validated_arguments(machine.tools, name, args)
+            single.prepare(name, args, source_text, offer)
+            call = dict(id='local_experiment_edit', name=name, arguments=args)
+            calls, offset = [call], 0
+            group = decide_group(machine.tools, calls, experiment=True)
+            edit = edits.Edit(machine, single.context, call, content, review=review,
+                              ui=bool(edit_action and machine.tools.annotation_original is None))
+            if not edit.authorized:
+                yield from propose(edit)
+                return
+            single.context.edit = edit
+            row = store.new_round(session_id, content, calls, 'running')
+            turn_id = row['turn_id']
+        elif observing:
             from .annotation_planner import offline_reason
             offer = current_offer()
             if reason := offline_reason(machine.llm):
@@ -447,9 +484,6 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
         elif continuation is None and planning and planning.sam_transfer:
             context_pending = True
             calls, offset, followup_kit = None, 0, None
-        elif continuation is None and single and single.context.image_read_only:
-            calls, offset = None, 0
-            followup_kit = None
         elif continuation is None:
             action = workbench.initial_action(machine.tools, state, content, workspace)
             if isinstance(action, workbench.Answer):
@@ -727,8 +761,10 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                         return
                 if single and any(parameter_call(c) for c in reply.tool_calls):
                     single.context.parameter_read_only = single.context.image_read_only = True
-                split_writes = {'experiments.workspace_split', 'experiments.draft_update'} <= selected
-                if single and (IMAGE_PREVIEW in selected or split_writes and single.context.workspace_revision is not None):
+                if single and len(reply.tool_calls) > 1 and selected.intersection(edits.LABELS):
+                    route_trace.discovery('mixed_experiment_edit')
+                    raise edits.EditDenied('训练方案编辑、寻优变更和工作台预检须单独提出，本组未执行。')
+                if single and any(preview_call(c) for c in reply.tool_calls):
                     single.context.image_read_only = True
                 model_note = (reply.content or '').strip()
                 if not reply.tool_calls:
@@ -742,7 +778,8 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                             yield from planning_reply('本轮没有取得标注操作回执。请核对当前卡片或明确要预览的操作。',
                                                       {'stage': 'blocked'})
                             return
-                    commit_context()
+                    if not (single and single.context.image_read_only):
+                        commit_context()
                     if row is None:
                         creation_attempted = True
                         row = store.new_round(session_id, content, [], "done")
@@ -885,9 +922,19 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                 retryable_parameter = SingleLoop.correction_error(rejected) if (single or observing) and not missing else None
                 if rejected:
                     calls = []
-                if not observing and not selected_plan and any(call['name'] != ENABLE_KIT for call in calls):
+                if (not observing and not selected_plan and not (single and single.context.image_read_only)
+                        and not any(edits.protected(c['name'], c['arguments']) for c in calls)
+                        and any(call['name'] != ENABLE_KIT for call in calls)):
                     commit_context()
                 group = decide_group(machine.tools, calls, experiment=bool(single) or observing)
+                if calls and edits.protected(calls[0]['name'], calls[0]['arguments']):
+                    edits.require(single and not (observing or continuation or write_attempted or
+                                  single.context.image_read_only), edits.DENIED)
+                    edit = edits.Edit(machine, single.context, calls[0], content)
+                    if not edit.authorized:
+                        yield from propose(edit)
+                        return
+                    single.context.edit = edit
                 needs_plan = authorization.plan_required(group, open_access=OPEN_ACCESS)
                 creation_attempted = True
                 row = store.new_round(session_id, content, calls, "plan_check" if needs_plan else "running",
@@ -899,6 +946,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     reasoning_by_round[row["id"]] = reply.reasoning_content
                 for name, arguments, error, elapsed in rejected:
                     summary = safe_error(error)
+                    route_trace.experiment('not_offered' if name in missing else 'invalid_arguments', name)
                     if selected_plan:
                         from spectrumagent.parameter_feedback import issue_summary
                         summary.update(issue_summary(getattr(planning, 'issues', [])))
@@ -1061,6 +1109,14 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                     if error or last:
                         return
                     continue
+                if single and single.context.edit:
+                    edit = single.context.edit
+                    if error:
+                        route_trace.experiment('conflict' if error.code in REVISION_CONFLICTS else 'blocked',
+                                               edit.name, edit.revision)
+                    else:
+                        edit.readback(json.loads(step['result_summary']))
+                    model_note = ''
                 result, stop = yield from observe_step(call, effect, step, error)
                 if stop:
                     return
@@ -1070,6 +1126,11 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                               call['name'] == 'experiments.draft_get' and call['arguments'].get('query')):
                     yield from parameter_reply(error)
                     return
+                if error and single and single.context.edit:
+                    if (yield from present(single.after_tool(call, result, error, last=True,
+                                          turn=turn_id, note='', check=check_request))):
+                        return
+                    raise error
                 if error and error.code in REVISION_CONFLICTS:
                     if call['name'] in retried_revisions:
                         raise error
@@ -1104,6 +1165,15 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
             store.cancel_running(row["id"])
         raise
     except Exception as exc:
+        if isinstance(exc, edits.EditDenied):
+            route_trace.discovery('binding_changed' if exc.payload.detail == edits.STALE else 'authorization_denied')
+            if not continuation and not observing and not write_attempted:
+                from .experiment_receipts import Reply
+                if row:
+                    store.cancel_running(row['id'])
+                row = None
+                yield from present([Reply(exc.payload.detail, True)])
+                return
         if observing:
             route_trace.observation('failed', reason='scope' if getattr(exc, 'code', '') == 'SESSION_SCOPE_MISMATCH'
                                     else 'execution', conclusion='blocked')

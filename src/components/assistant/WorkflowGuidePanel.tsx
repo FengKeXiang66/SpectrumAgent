@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import type {AssistantSession} from './useSession';
 import {objectFor,showInteraction} from './workflow-actions';
-import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
+import {samplingLabel,guideFill,guideUndo,isManualIntakeReply,regressionGroups,operatorGroups,imagePreviewGuide,experimentGuide,foregroundGuide,spectralPreviewGuide,taskQueryGuide,workflowGuide,type GuideAction,type GuideFill,type GuideTaskStatuses} from './workflow-guide';
 
 export function GuideActions({items,disabled,fill,onSampling}:{items:GuideAction[];onSampling?():void;disabled:boolean;fill(prompt:string):void}){
  return <div className="guide-actions">{items.map(item=><button type="button" key={item.label} disabled={disabled} onClick={()=>fill(item.prompt)}><span>{item.label}</span>{item.badge&&<small>{item.badge}</small>}</button>)}
@@ -98,6 +98,9 @@ export default function WorkflowGuidePanel({session,tasks,onFill,onSampling,samp
   </section>}
   {editing&&<section className="guide-operators" aria-label="当前阶段可用算子与模型"><h3>当前阶段可用算子与模型</h3>{groups}</section>}
   <details className="guide-operators"><summary>全部已支持算子与模型速查</summary>
+    <section className="guide-group"><h4>训练草稿、划分与寻优候选</h4>
+      {experimentGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
+    </section>
     <section className="guide-group"><h4>任务进度与断线核实</h4>
       {taskQueryGuide.map(note=><p key={note} className="guide-note">{note}</p>)}
     </section>

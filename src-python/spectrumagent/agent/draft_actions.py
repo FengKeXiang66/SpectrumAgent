@@ -31,9 +31,9 @@ def reuse_ranked_bands(dialogue, owner, args, *, check):
                                          'unapplied_notes') if key in updated}
 
 
-def resume_for_edit(dialogue, owner, *, expected_revision=None):
+def resume_for_edit(dialogue, owner, *, expected_revision=None, verify=None):
     summary = {}
-    dialogue.resume_training(owner, require_edit=True, summary=summary, expected_revision=expected_revision)
+    dialogue.resume_training(owner, require_edit=True, summary=summary, expected_revision=expected_revision, verify=verify)
     return summary
 
 

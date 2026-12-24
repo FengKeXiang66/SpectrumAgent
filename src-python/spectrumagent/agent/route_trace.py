@@ -121,6 +121,15 @@ def discovery(outcome, *, kit=None, group=None):
                    kit=kit if kit in KIT_NAMES else None, group=group if group in EXPERIMENT_GROUPS else None)
 
 
+def experiment(stage, name, before=None, after=None):
+    from .tool_policy import V2_POLICIES
+    policy = V2_POLICIES.get(name)
+    if (trace := _current.get()) and policy and policy.experiment:
+        trace.emit('agent_experiment_edit', stage=stage, tool=name,
+                   before=before if type(before) is int else None,
+                   after=after if type(after) is int else None)
+
+
 def selected(reply, tools):
     if trace := _current.get():
         visible = {t['function']['name'] for t in tools}

@@ -78,6 +78,10 @@ class ToolPolicy:
 
     def effect(self, arguments, current: DraftFact | None = None) -> Effect:
         """Use validated arguments only. Missing draft facts never imply reuse."""
+        if self.name == 'experiments.workspace_split_preview':
+            return Effect.WRITE if arguments.get('mode') == 'discard' else Effect.READ
+        if self.name == 'experiments.workspace_split' and arguments.get('spatial') is not None:
+            return Effect.PREVIEW
         if self.count_as == 'planning':
             if self.name == 'annotation.guide' or arguments.get('operation') == 'clarify':
                 return Effect.GUIDE

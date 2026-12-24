@@ -882,6 +882,11 @@ class ScopedToolRegistry:
                 submission = submissions.Submission(reference, str(slot), self.session_id, source)
             with submissions.execution_context(submission):
                 inputs = experiment_inputs.get()
+                from .experiment_authorization import protected
+                if protected(name, args):
+                    if inputs is None or inputs.owner != self.session_id or not inputs.edit:
+                        raise DataError('OPERATION_NOT_AUTHORIZED', '缺少本次实验编辑的独立授权。')
+                    inputs.edit.consume(self, name, args)
                 if inputs is not None and inputs.owner == self.session_id and self.base.resolve(name).policy.experiment:
                     if restart := inputs.bind(name, args):
                         return restart

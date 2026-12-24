@@ -403,7 +403,7 @@ def _partition(original, selected, plans):
     return document
 
 
-def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None):
+def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
@@ -455,16 +455,19 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
         raise DataError('INVALID_SPLIT', '划分未变化，原方案已保留。请调整分界线或测试集。')
 
     def verify(db):
+        if authorize:
+            authorize(db)
         from .inputs import file_snapshot
         if any(file_snapshot(path) != stamp for path, (stamp, _) in files.items()):
             raise DataError('EXPERIMENT_INPUT_CHANGED', workspace_evidence.CHANGED)
 
-    save_split(dialogue, owner, original, record, document, verify=verify)
+    saved = save_split(dialogue, owner, original, record, document, verify=verify)
+    receipt = dict(revision=saved['revision'], draft_changed=saved != original)
     if plans:
-        return dict(training_count=len(rows), test_count=len(rows),
+        return dict(**receipt, training_count=len(rows), test_count=len(rows),
                     test_regions=sum(len(p['test_ids']) for p in plans.values()),
                     training_regions=sum(p['total']-len(p['test_ids']) for p in plans.values()))
-    return {'training_count': len(rows)-len(selected), 'test_count': len(selected)}
+    return {**receipt, 'training_count': len(rows)-len(selected), 'test_count': len(selected)}
 
 
 def save_split(dialogue, owner, original, record, document, *, verify=None):

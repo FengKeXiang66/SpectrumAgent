@@ -283,12 +283,15 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             preview_id = ui_action['preview_id']
             if kind == 'workspace_split_discard':
                 with connect_database(dialogue.database) as db:
-                    image_preview.latest(db, session, preview_id)
+                    db.execute('BEGIN IMMEDIATE')
+                    image_preview.check_discard(dialogue, db, session, preview_id=preview_id)
+                    step = store.add_step_in(db, row, image_preview.CLOSED, {}, 'ok',
+                                             {'split_applied': False}, 0, None)
                 updated = None
             else:
                 updated = image_preview.apply(dialogue, session, preview_id, check)
-            yield machine._step_event(store.add_step(row, image_preview.CLOSED, {}, 'ok',
-                {'split_applied': bool(updated)}, 0))
+                step = store.add_step(row, image_preview.CLOSED, {}, 'ok', {'split_applied': True}, 0)
+            yield machine._step_event(step)
             if updated:
                 try:
                     yield from present(updated)
@@ -406,11 +409,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                     else:
                         yield from finish('已取消待确认的寻优方案。', outcome='cancelled')
                     return
-                if kind == 'study_adopt':
-                    adoption = manager.adopt(session, ui_action['study_id'], ui_action.get('candidate_id'))
-                    yield from present(adoption)
-                    return
-                elif kind == 'study_confirm':
+                if kind == 'study_confirm':
                     state = manager.submit_action(session, row['turn_id'], ui_action['study_preview_id'],
                                                   confirmation=confirmation)
                 elif not ui_action and (STUDY_CONFIRM.fullmatch(text) or CONFIRM.fullmatch(text)):
@@ -534,10 +533,6 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
                 yield from finish('已关闭当前未提交的训练方案草稿（历史归档保留）。', outcome='cancelled')
             else:
                 yield from finish('当前没有可关闭的未提交训练方案草稿。')
-            return
-        if kind == 'experiment_resume':
-            from .draft_actions import resume_for_edit
-            yield from present(resume_for_edit(dialogue, session, expected_revision=ui_action.get('revision')))
             return
         if CONFIRM.fullmatch(content.strip()):
             yield from confirm_training()

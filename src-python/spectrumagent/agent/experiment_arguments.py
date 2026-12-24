@@ -26,56 +26,14 @@ def parameter_call(call):
     return isinstance(args, dict) and 'query' in args
 
 
-def parameter_question(raw, pending):
-    """Narrow inquiry turns to reads. Never derive parameter values or grant an edit."""
-    text = PATHS.sub(' ', raw or '').lower()
-    if re.search(r'寻优|归档|推理|配方|试算|重新预览|改成|改为|设为|换成|作为测试|做测试|预检|'
-                 r'(?:窗口|步长|树数|半径|深度|叶节点)\s*(?:用|=|调到)?\s*\d+.*(?:先看|预览)', text):
+def preview_call(call):
+    if call.name != IMAGE_PREVIEW:
         return False
-    topic = re.search(r'窗口|sg|阶数|导数|间距|主成分|pca|选带|波段选择|top_k|随机森林|树数|树深|'
-                      r'svm|核函数|gamma|参数|取谱|腐蚀|步长|邻域|无重叠|每类上限', text)
-    return bool((topic or pending and re.search(r'这两个|这俩|这两种|两个值|选项|修正', text)) and re.search(
-        r'最大|最小|多少|范围|支持|合法|为什么|为何|哪些|区别|差别|怎么选|如何选|能否|能一起|'
-        r'可以.*吗|默认值|上限是多少|下限是多少|有什么不同|解释|能用吗', text))
-
-
-def image_read_only(raw, *, workspace, pending=False, study=False):
-    """A negative permission boundary, never a parser for members or a write grant."""
-    text = PATHS.sub(' ', raw or '').strip().lower()
-    if not text or any(word in text for word in ('csv', 'npz', '.mat', '外部目录')):
-        return False
-    # This gate only removes write access. The model supplies all actual edits.
-    groups = (('窗口', 'sg', '阶数', '导数', '预处理', '平滑', '标准化', 'snv', 'pca', '聚合'),
-              ('模型', '随机森林', '棵', '树深', 'svm', '核函数', '潜变量', 'pls', 'cnn', '超参数'),
-              ('取谱', '邻域', '步长', '采样', '区域均值', '区域中位数', '腐蚀均值'))
-    fields = sum(any(term in text for term in group) for group in groups)
-    partition = any(term in text for term in ('划分', '测试', '留出', '分组', 'test', 'split'))
-    if pending and ('不变' in text or '刚才' in text or '放弃' in text or '算了' in text):
+    try:
+        args = json.loads(call.arguments_json)
+    except ValueError:
         return True
-    if not partition and any(term in text for term in ('寻优', 'study', '历史实验', '归档', '推理')):
-        return False
-    # A pending plan restricts its own edits, not unrelated turns or a parallel Study.
-    if pending and fields and not study:
-        return True
-    if fields and (workspace or partition and ('张' in text or '图片' in text)) and (
-            (fields > 1 and not study) or partition or any(term in text for term in (
-                '先看', '看看', '预览', '预检', '试算', '试试', '比较', '对比', '不改', '别改',
-                '不保存', '不要保存', '先别', '暂不', '怎么样', '能否', '？', '?', 'preview'))):
-        return True
-    if any(word in text for word in ('空间', '分界线', '区域划分', '图内', '随机区域', 'roi')):
-        return False
-    image = bool(re.search(r'图片|整图|[\d一二三四五六七八九十两]+\s*(?:张|幅|号图)|\bimages?\b', text))
-    split = any(term in text for term in ('划分', '留出', '测试', '训练集', 'split', 'test'))
-    if pending and not split and (image or re.fullmatch(r'(?:好[的啊]?|可以|就这个|应用|确认)[。！! ]*', text)):
-        return True
-    if pending and not image and ('划分' in text or '预览' in text):
-        return True
-    if not (image and split or workspace and ('划分' in text or '留出' in text or
-            image and '换' in text or split and not any(w in text for w in ('指标', '结果', '寻优', '精度')))):
-        return False
-    return bool(re.search(r'只读|预览|试算|试试|试一|看看|先看|看下|看一下|比较|对比|假设|如果|会怎样|怎么样|'
-                          r'(?:不(?:要|用)?|别|勿)(?:直接|先|再)?(?:改|动|保存|写|应用|提交)|'
-                          r'查看|查询|当前.{0,8}(?:怎么|哪些|几张)|[？?]|preview|what if|compare|dry run', text))
+    return not isinstance(args, dict) or args.get('mode') != 'discard'
 
 
 RESULT_TOPIC_HINT = ('训练归档的成绩、过拟合或可靠性请用 topic="result" 并保留 experiment_id。'
@@ -97,10 +55,9 @@ def validate_arguments(context, name, arguments, raw):
     if name == 'experiments.draft_get' and (query := arguments.get('query')):
         if query.get('expected_revision') is None and context.workspace_revision is not None:
             query['expected_revision'] = context.workspace_revision
-        if (query.get('target', 'draft') == 'draft' and '正式' not in raw and
-                (re.search(r'刚才.*预览|预览里|候选里|上次.*预览', raw) or
-                 context.pending_split and re.search(r'这两个|这俩|这两种|刚才|上次|候选', raw))):
-            raise DataError('WORKSPACE_PLAN_REFERENCE_REQUIRED', '请明确引用当前候选。')
+        if query.get('target') == 'candidate' and (
+                not query.get('plan_ref') or query['plan_ref'] != (context.pending_split or {}).get('plan_ref')):
+            raise DataError('WORKSPACE_PLAN_EXPIRED', '候选已失效，请核对当前预览。')
     if name == IMAGE_PREVIEW:
         pending = context.pending_split or {}
         if context.workspace_revision is not None and arguments.get('expected_revision') is None:
@@ -111,38 +68,14 @@ def validate_arguments(context, name, arguments, raw):
             raise DataError('WORKSPACE_PLAN_EXPIRED', '上一份候选已过期，请基于当前草稿重新预览完整要求。')
         if arguments.get('mode') not in ('mapping', 'audit', 'discard'):
             _check_explicit_values(raw, arguments, pending)
-        if pending.get('plan_ref') and (pending.get('combined') or arguments.get('changes')) and (
-                not arguments.get('based_on') and arguments.get('mode') not in ('audit', 'mapping')):
+        if pending.get('plan_ref') and not arguments.get('based_on') and arguments.get('mode') != 'audit':
+            if arguments.get('mode') == 'mapping':
+                raise DataError('WORKSPACE_PLAN_REFERENCE_REQUIRED', '当前还有划分候选，请先处理后再预览映射。')
             raise DataError('TOOL_ARGS_INVALID', '续改请引用当前候选。')
-        if arguments.get('mode') == 'discard':
-            from .authorization import unquoted
-            text = unquoted(raw)
-            if not re.search(r'放弃|算了|取消|丢弃|discard', text, re.I) or re.search(
-                    r'别|不|不要|[?？]|是否', text):
-                raise DataError('INVALID_SPLIT', '请在当前卡片明确选择放弃预览。')
+        if arguments.get('mode') == 'discard' and not arguments.get('based_on'):
+            raise DataError('WORKSPACE_PLAN_REFERENCE_REQUIRED', '请指定当前预览。')
     if name == 'experiments.workspace_split' and arguments.get('test_numbers') is not None:
-        from .authorization import unquoted
-        text = unquoted(PATHS.sub(' ', raw))
-        if (image_read_only(text, workspace=True, pending=bool(context.pending_split)) or
-                context.pending_split and not re.search(r'测试|训练|留出|\b(?:test|train|holdout)\b', text, re.I)):
-            raise DataError('TOOL_ARGS_INVALID', '未授权直接改写整图划分。请单独试算，应用已有预览须点击卡片。')
-    if name in {'experiments.draft_resume', 'experiments.study_adopt'}:
-        from .authorization import unquoted
-        text = unquoted(PATHS.sub(' ', raw))
-        if name == 'experiments.draft_resume':
-            intent = r'恢复|继续编辑|回到|返回|切回|重新打开|重新审阅|重新核对|重新编辑|重开|重新激活|回去改'
-        else:
-            intent = r'采用|采纳|选用|应用|就用|选择|换用|使用|加载|(?:选|用|按)(?=.{0,12}(?:候选|最佳|最优|最高分|第?\d+号))'
-        directives = re.split(r'[，,。；;\n]', text)
-        if not any(re.search(intent, part) and not re.search(
-                r'是否|如何|怎么|哪个|哪些|哪一|有没有|了吗|[？?]|查询|查看|展示|查一下|回顾|解释|告诉我|'
-                r'(?:不|别|勿|未)(?:要|用|再)?(?:' + intent + ')', part) for part in directives):
-            raise DataError('TOOL_ARGS_INVALID', '查询不会恢复训练或采用候选。请明确选择恢复原训练方案或采用指定候选。')
-        if name == 'experiments.study_adopt':
-            best = re.search(r'最高分|最佳|最优|最好|第一名|排名第一|最低误差|best', text, re.I)
-            if not best and (arguments.get('candidate_id') is None or not re.search(
-                    r'候选|方案|推荐|第[一二三四五六七八九十\d]+|#\d+|\d+号', text)):
-                raise DataError('TOOL_ARGS_INVALID', '请指定有效候选编号，或明确采用最高分候选。')
+        _check_explicit_values(raw, arguments, {})
     identifiers = [arguments.get(key) for key in ('experiment_id', 'base_experiment_id') if arguments.get(key)]
     if identifiers:
         with connect_database(context.dialogue.database) as db:
@@ -170,12 +103,20 @@ def validate_arguments(context, name, arguments, raw):
     if name == 'experiments.draft_update':
         if context.workspace_revision is not None and not arguments.get('reset'):
             # A mixed write is never an acceptable substitute for a single preview.
-            parts = (bool(arguments.get('model')),
+            parts = ('model' in arguments,
                      any(key in arguments for key in ('preprocessing', 'preprocessing_edit', 'preprocessing_edits')),
-                     any(key in arguments for key in ('train', 'test')))
-            if sum(parts) > 1 or len(arguments.get('preprocessing_edits') or []) > 1:
+                     'train' in arguments or 'test' in arguments and not (
+                         arguments.get('test_usage') == 'none' and arguments['test'] is None))
+            if sum(parts) > 1 or len(arguments.get('preprocessing_edits') or []) > 1 or (
+                    arguments.get('test_usage') is not None and any(parts)):
                 context.image_read_only = True
                 raise DataError('TOOL_ARGS_INVALID', '工作台组合修改必须先预检。')
+        changes = dict(arguments)
+        if edit := arguments.get('preprocessing_edit'):
+            changes['preprocessing_edits'] = [edit]
+        elif arguments.get('preprocessing'):
+            changes['preprocessing_edits'] = [dict(step=step) for step in arguments['preprocessing']]
+        _check_explicit_values(raw, {'changes': changes}, {})
         from .experiment_flow import validate_preprocessing_edit
         validate_preprocessing_edit(context.dialogue, context.owner, context.redact(raw), [
             {'name': name, 'arguments': arguments}])

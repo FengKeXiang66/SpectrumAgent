@@ -105,6 +105,13 @@ def hint(text, machine=None):
                 or re.search('历史任务|任务列表|上次重试|查.*原批次|查.*任务|查.*失败',plain))
     if not relevant:
         return None
+    # Study scores and rankings belong to study_result. Keep explicit task
+    # status and pinned task follow-ups in the terminal observation flow.
+    if (domain == 'study' and detail == 'results' and not (bound or ordinal or revision or adoption
+            or STATUS.search(plain) or '任务' in plain or '状态' in plain)):
+        from .annotation_planner import offline_reason
+        if machine is None or not offline_reason(getattr(machine, 'llm', None)):
+            return None
     if ACTION.search(plain) and not re.search(r'停止成功|取消成功|提交成功|执行了',plain):
         return Inquiry('natural','task',blocked=LIMIT)
     if adoption:

@@ -289,8 +289,9 @@ def direct(machine, dialogue, content):
             # without a draft needs the agent's workspace preparation tool.
             if getattr(machine, 'llm', None) is not None and not (dialogue._read(owner) or {}).get('document'):
                 return None
-            from .ui_actions import dispatch
-            return dispatch(machine, {'kind': 'experiment_resume'})
+            from .workflow import generate
+            from .experiment_authorization import RESUME
+            return generate(machine, content=content, edit_action=(RESUME, {}))
         if re.fullmatch(r'(?:请)?(?:查看|展示|显示|看看)(?:原来?的?|之前的|当前|历史)?训练(?:方案|草稿|方案草稿)', bare):
             return experiment(machine, content, view_training=True)
     if (wavelength_proposal.ADOPT.fullmatch(text)

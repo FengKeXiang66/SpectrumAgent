@@ -5,7 +5,7 @@ from .experiment_arguments import IMAGE_PREVIEW
 
 WORKSPACE_PLAN = """仅对工作台训练草稿的组合修改、预检或续改候选单独调用 experiments.workspace_split_preview。不拆写、不应用、不启动，不推断准确率。以当前 revision 为准，首次传完整 test_numbers（其余训练）或 mode=group，仅参数用 mode=keep。
 changes 支持 extraction（两侧共用，region_method 可选 region_mean、region_median、eroded_mean）、model 和 preprocessing_edits。模型同类增量，换型传 kind，svm 需 kernel 和 C，rf 用 n_estimators。区域单谱保持 neighborhood=1、sampling_stride=1，关闭 non_overlapping。按候选步骤从 1 编号，依次 update、insert、append 或 remove。仅明确清空才传 clear_preprocessing。保留零、false、清空及越界要求，无法完整表达先追问。
-续改必须传 pending_image_preview.plan_ref 作为 based_on，只传本轮变化，省略 mode 和 test_numbers 继承候选。明确恢复正式划分才用 keep，恢复原参数用 changes.restore 指定 preprocessing、model 或 extraction。仅明确放弃候选用 mode=discard 加 based_on，保留正式草稿。过期或版本变化须重新预览，禁止猜引用或从历史拼回候选。口头同意不提交，应用须用户点击最新有效卡片。"""
+续改必须传 pending_image_preview.plan_ref 作为 based_on，只传本轮变化，省略 mode 和 test_numbers 继承候选。明确恢复正式划分才用 keep，恢复原参数用 changes.restore 指定 preprocessing、model 或 extraction。明确放弃当前工作台候选时单独用 mode=discard 加 based_on，待授权后仅关闭候选。过期或版本变化须重新预览，禁止猜引用或从历史拼回候选。口头同意不提交，应用须用户点击最新有效卡片。"""
 
 WORKSPACE_AUDIT = """查漏、独立性或缺编号用 mode=audit。按实物或批次重划用 mode=group、goal=object 或 batch。映射预览用 mode=mapping，rows 仅传明确的 number、object_id、batch、region_id，图级省略 region_id。明确整图同物但无编号用 same_numbers，已有冲突请用户修正，其他缺号可打开空映射表单。一图一物用 declaration=single，仅明确互异才用 distinct。不可从文件、类别、编号、批次或取谱方式推断实物。映射、试算与应用分轮。"""
 
@@ -68,7 +68,7 @@ def _draft(request, facts):
     names, add = request.names, request.add
     add('draft', '以 experiment_draft 为准，已有修订和参数无需重复读取。分类和回归在训练方案内配置预处理。修改后旧审阅与寻优确认需重新核对。')
     if 'experiments.draft_resume' in names:
-        add('draft.resume', '明确返回已有方案编辑用 experiments.draft_resume。仅有归档焦点时保留原归档。')
+        add('draft.resume', '用户明确回到原方案才用 experiments.draft_resume，保留归档，不采用候选。恢复会影响待确认的寻优预览。')
     if 'experiments.draft_cancel' in names:
         add('draft.cancel', '放弃未提交训练草稿用 experiments.draft_cancel，不用 reset 清空。')
     if 'experiments.draft_update' in names:
@@ -105,11 +105,11 @@ def _study(request):
     names, add = request.names, request.add
     add('study', '只用训练侧交叉验证，按实物、批次或区域保持组内不拆分。分折核对类别和组数，实物排序须有明确映射，不能从 NPZ groups 推断实物。不可用独立测试集选参。回归按验证 RMSE 最小和 1-SE 推荐。寻优与正式训练分别确认，运行中可单独说“停止后台寻优”。')
     if 'experiments.study_prepare' in names:
-        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC，二者组合时保留用户要求的未归一化候选。当前寻优的候选及取谱修改用本工具，不走工作台划分预检。sampling 为 pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit，采纳才同步。SVM 用 svm_kernels 和 svm_c 数组。重用本会话已结束或取消的寻优用 reuse_study_id 传已核实的完整任务编号，按当前训练数据新建预览。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
+        add('study.prepare', '用 experiments.study_prepare 仅制审阅卡。新建省略 edit，调整当前 study_draft 传 edit=true 和变化项。只有明确指定归档才传完整 archive_id。省略模型候选时沿用当前模型族，明确比较 1D-CNN 才加 cnn1d、cnn_epochs、cnn_learning_rates。profiles 放原谱、SG1/2、吸光度、连续统，normalizations 放 none、L2、SNV、MSC，二者组合时保留用户要求的未归一化候选。调整寻优候选和取谱用本工具。追加模型时保留原 model_kinds。并存的工作台预检独立，目标不明只问改哪份。sampling 为 pixel、block_3x3、block_5x5、region_mean、region_median、eroded_mean 或 inherit，采纳才同步。SVM 用 svm_kernels 和 svm_c 数组。重用本会话已结束或取消的寻优用 reuse_study_id 传已核实的完整任务编号，按当前训练数据新建预览。步长、每类上限和种子继承训练草稿，修改须先单独更新训练方案，再重新发起寻优。')
     if 'experiments.study_result' in names:
         add('study.result', '用 experiments.study_result 查排行和采纳记录。best 仅表示排名，明确打开排行榜才传 show_card=true。')
     if 'experiments.study_adopt' in names:
-        add('study.adopt', '用户明确选择真实候选或最佳项才用 experiments.study_adopt，保留原候选编号。采用不启动训练。')
+        add('study.adopt', '先用 study_result 核对实际 study_id 和 candidate_id，分别按 best、recommended 或指定编号选择。只有明确采用才单独调用 experiments.study_adopt，假设和比较不采用。')
     if 'experiments.study_cancel' in names:
         add('study.cancel', 'experiments.study_cancel 仅取消待确认的寻优预览。')
 
@@ -165,7 +165,7 @@ def rules(request, context, facts):
     if 'experiments.input_inspect' in names:
         add('sources', '用 experiments.input_inspect 核对 S 引用的实际字段和维度，不从名称猜单位、处理阶段或材质。')
     if names & {'experiments.draft_update', 'experiments.study_prepare', 'experiments.inference_update'}:
-        add('edit', '每次最多一个草稿写操作且放最后。同轮改方案并提问时在 advice 简答，写入会直接返回卡片。建议与确认值分开。')
+        add('edit', '训练方案和寻优变更单独调用。提问、比较和假设只查询。区分工作台预检、寻优预览与正式草稿，续改沿用原目标。服务端核对授权，按真实回执说明是否生效。')
     if groups & {'draft', 'workspace', 'study', 'inputs'}:
         add('isolation', 'test_usage 要区分 independent_test 和 development_regression；仅当用户明确不设测试集、只训练拟合导出模型时才设 test_usage=none。参与选参或已使用的数据不能冒充新独立测试。')
     if 'inputs' in groups:

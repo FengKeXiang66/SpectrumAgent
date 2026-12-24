@@ -746,9 +746,11 @@ class ExperimentDialogue:
             return not re.search(r'标注|超像素|分割|删除数据|查看数据列表|模型设置', content)
         return bool(START.search(content) and (PATHS.search(content) or '数值实验' in content))
 
-    def capture(self, session_id, content, *, pairing=False, expected_sources=None):
+    def capture(self, session_id, content, *, pairing=False, expected_sources=None, edit=None):
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            if edit:
+                edit.verify(db)
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id,active) VALUES (?,?)', (session_id,int(not pairing)))
             record = self._read(session_id, db)
             paths = (match['quoted'] or match['bare'] for match in PATHS.finditer(content))
@@ -760,6 +762,8 @@ class ExperimentDialogue:
                                          bool(START.search(content) or re.search(r'继续(?:数值)?实验', content)))
             db.execute('UPDATE experiment_dialogue SET sources_json=?,active=? WHERE session_id=?',
                        (json.dumps(record['sources'], ensure_ascii=False), int(active), session_id))
+            if edit:
+                edit.sources_bound(db)
         return self.redact(session_id, content)
 
     def redact(self, session_id, content):
@@ -1268,7 +1272,7 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_BUSY', '训练或寻优尚未结束，请先查看任务卡。')
 
     def resume_training(self, session_id, *, archive_id=None, study_only=False, require_edit=False, summary=None,
-                        expected_revision=None, on_copy=None, archive_config=None):
+                        expected_revision=None, on_copy=None, archive_config=None, verify=None):
         state = self._training_state(session_id)
         previous, claimed, preview, _ = state
         if on_copy and (not archive_id or any(state)):
@@ -1277,6 +1281,9 @@ class ExperimentDialogue:
             raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练修订已变化，请核对当前方案。')
         record = self._resumed_training(session_id, previous, archive_id=archive_id, study_only=study_only,
                                         archive_config=archive_config)
+        if verify:
+            # Compare the resolved target before adding the pending-edit flag.
+            resolved = deepcopy(record)
         needs_edit = require_edit and record['base_experiment_id'] and (
             not previous or previous['run_status'] == 'succeeded' or previous['revision'] != record['revision'])
         if needs_edit:
@@ -1286,6 +1293,8 @@ class ExperimentDialogue:
             self._check_training_change(db, session_id)
             if self._training_state(session_id, db) != state:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案或寻优预览已更新，请重新核对。')
+            if verify:
+                verify(db, resolved)
             if on_copy:
                 on_copy(db,record)
             self._save_resumed_training(db, session_id, previous, record)
@@ -1755,7 +1764,7 @@ class ExperimentDialogue:
         steps.insert(index, selection.model_dump(exclude_none=True))
         return self.update(session_id, DraftUpdate(expected_revision=record['revision'], preprocessing=steps), check=check)
 
-    def update(self, session_id, arguments, *, check=None, resume_focused=False):
+    def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None):
         if self.tasks.active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，不能修改正在运行的方案')
         patch = arguments.model_dump(mode='json', exclude_unset=True)
@@ -1869,6 +1878,8 @@ class ExperimentDialogue:
             check()
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            if verify:
+                verify(db, document)
             current = self._read(session_id, db)
             self._check_update_revision(current, revision)
             if any(current[key] != original[key] for key in ('run_status', 'experiment_id', 'active')):
@@ -1974,11 +1985,13 @@ class ExperimentDialogue:
         sources[str(path.resolve())] = reference.sha256
         return sources, checks
 
-    def cancel(self, session_id, *, expected_revision=None) -> bool:
+    def cancel(self, session_id, *, expected_revision=None, verify=None) -> bool:
         if self.tasks.active(session_id):
             raise DataError('EXPERIMENT_BUSY', '后台训练正在运行，请使用任务卡取消。')
         with connect_database(self.database) as db:
             db.execute('BEGIN IMMEDIATE')
+            if verify:
+                verify(db)
             closed = db.execute("UPDATE experiment_dialogue SET active=0,reviewed_revision=NULL,review_turn=NULL,"
                                 "review_sources_json=NULL WHERE session_id=? AND active=1 AND run_status!='running' "
                                 "AND (? IS NULL OR revision=?)", (session_id, expected_revision, expected_revision))

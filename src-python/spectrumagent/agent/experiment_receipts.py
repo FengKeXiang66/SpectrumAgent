@@ -112,6 +112,10 @@ class ExperimentReceipts:
                           'experiments.study_result', 'experiments.data_profile'} and result.get('detail'):
                 yield Reply(self.context.redact(result['detail']), True)
             return
+        if name in ('experiments.workspace_split', 'experiments.draft_update') and result.get('draft_changed') is False:
+            answer = result.get('unapplied_notes') or '与原草稿一致，修订和原确认未变。'
+            yield Reply(self.context.redact(answer), bool(result.get('unapplied_notes')))
+            return
         if name == 'experiments.workspace_split' and result.get('spatial_id'):
             from spectrumagent.experiments.spatial_split import answer
             yield Reply(answer(result), True)

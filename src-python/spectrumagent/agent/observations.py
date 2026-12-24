@@ -245,8 +245,10 @@ def check_resume(batches, steps):
     from .router import inquiry
     from .experiment_arguments import IMAGE_PREVIEW
 
+    from .experiment_authorization import protected
+
     def restricted(name, args):
-        return (is_read(name, args) or name in (IMAGE_PREVIEW, 'references.catalog','task.control')
+        return (protected(name, args) or name == 'experiments.workspace_split' or is_read(name, args) or name in (IMAGE_PREVIEW, 'references.catalog','task.control')
                 or name in ('annotations.task','modeling.training_task','modeling.classification_task')
                 and args.get('action')=='cancel'
                 or name in PLANNING | TRIAL_READS or name == 'annotation.review'

@@ -868,11 +868,13 @@ class StudyService:
         self.dialogue.clear_confirmation(db, owner, 'study')
         return bool(deleted)
 
-    def cancel_preview(self, owner, *, expected_id=None):
+    def cancel_preview(self, owner, *, expected_id=None, verify=None):
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
             preview = self._active_preview(owner, db)
+            if verify:
+                verify(db)
             if preview and (expected_id is None or preview['id'] == expected_id):
                 return self.discard_preview(db, owner)
         return False
@@ -905,7 +907,7 @@ class StudyService:
             raise ValueError('折数须为 2 至 10')
         return self.prepare_structured(owner, turn, {**spec, 'edit': edit}, structured=structured)
 
-    def prepare_structured(self, owner, turn, spec, *, structured=False, expected_preview=None, expected_revision=None):
+    def prepare_structured(self, owner, turn, spec, *, structured=False, expected_preview=None, expected_revision=None, verify=None):
         spec = StudySpec.model_validate(spec)
         if not turn:
             raise DataError('STUDY_CONFIRMATION_REQUIRED', '缺少当前会话回合，无法生成寻优确认方案。')
@@ -1050,6 +1052,8 @@ class StudyService:
         with connect_database(self.dialogue.database) as db:
             db.execute('BEGIN IMMEDIATE')
             projects.require(db, 'session', owner)
+            if verify:
+                verify(db)
             if self._active_preview(owner, db) != previous:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '寻优方案已更新，请查看最新方案再修改。')
             if resumed:
@@ -1411,11 +1415,11 @@ class StudyService:
                         row.setdefault('cv_' + metric, metrics['macro_' + metric])
         return result
 
-    def adopt(self, owner, identifier, choice):
+    def adopt(self, owner, identifier, choice, *, edit=None):
         previous = self.dialogue._training_state(owner)
         result = self.result(owner,identifier)
         if choice is None:
-            choice = result.get('best') or result.get('recommended')
+            choice = result.get('best')
             if choice is None:
                 raise DataError('STUDY_CHOICE_INVALID', '本次寻优没有有效候选可供采用。')
         candidate = next((row for row in result['candidates'] if row['id'] == choice
@@ -1484,6 +1488,8 @@ class StudyService:
             db.execute('BEGIN IMMEDIATE')
             self.dialogue._check_training_change(db, owner)
             projects.require(db, 'study', identifier)
+            if edit:
+                edit.verify_candidate(db, state, result)
             if self.dialogue._training_state(owner, db) != previous:
                 raise DataError('EXPERIMENT_DRAFT_CONFLICT', '训练方案已更新，请重新核对后采用候选。')
             db.execute('INSERT OR IGNORE INTO experiment_dialogue(session_id) VALUES (?)',(owner,))

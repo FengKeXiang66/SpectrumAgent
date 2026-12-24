@@ -414,13 +414,24 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
         entry.data.tool==='experiments.study_preview_retained')?.data.result_summary.retained_study_preview_id;
       let latestSpatial = -1;
       let latestImageSplit = -1;
+      let latestAudit = -1;
       const latestCsvBySource = new Map<Scalars[string], number>();
       state.entries.forEach((entry, index) => {
         if (entry.event === 'step' && entry.data.status === 'ok') {
           if (entry.data.tool === 'experiments.workspace_split' && entry.data.result_summary.spatial_id) latestSpatial = index;
-          if (entry.data.tool === 'experiments.workspace_split_preview') latestImageSplit = index;
+          if (entry.data.tool === 'experiments.workspace_split_preview') {
+            const result = entry.data.result_summary;
+            if (result.discarded) latestImageSplit = latestAudit = -1;
+            else if (result.split_details_json) {
+              if (result.preview_mode === 'audit') latestAudit = index;
+              else {
+                latestAudit = -1;
+                latestImageSplit = index;
+              }
+            }
+          }
           if (entry.data.tool === 'experiments.workspace_split_closed' || entry.data.tool === 'experiments.draft_cancelled')
-            latestImageSplit = -1;
+            latestImageSplit = latestAudit = -1;
           if (entry.data.tool === 'experiments.draft_presentation' && latestImageSplit >= 0) {
             const previous = state.entries[latestImageSplit];
             if (previous.event === 'step' && entry.data.result_summary.draft_revision !== previous.data.result_summary.split_revision)
@@ -625,7 +636,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
             typeof entry.data.result_summary.split_details_json==='string'&&session.active&&
             <li key={String(entry.data.result_summary.split_preview_id)} className="agent-msg agent-msg-ai">
               <ImageSplitCard card={entry.data.result_summary} send={sendAction}
-                current={index===latestImageSplit && (!workflow || (!!workflow.training_draft?.active &&
+                current={(index===latestImageSplit || index===latestAudit) && (!workflow || (!!workflow.training_draft?.active &&
                   workflow.training_draft.revision===entry.data.result_summary.split_revision))}
                 disabled={!draftEnabled||!actionsEnabled||!!workflow?.stage.endsWith('_running')}/>
             </li>,

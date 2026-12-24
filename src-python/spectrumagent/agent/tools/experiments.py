@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Union
 from pydantic import Field, FiniteFloat, ValidationError, model_validator
 
 from . import ToolInput, NoArguments, Reference
-from ..tool_context import owner_session, owner_turn, request_control
+from ..tool_context import owner_session, owner_turn, request_control, experiment_inputs
 from spectrumagent.data import DataError
 from spectrumagent.experiments.data_profile import SourceKind
 from spectrumagent.experiments.schema import Absorbance, CNNChannels, CNNKernels, Center, Continuum, DraftAdvice, L2, MSC, Metric, RegionMethod, SampleDefinition, SNV, Standard, StudySpec, WavelengthInterval
@@ -531,14 +531,23 @@ def archive_split(dialogue, args):
     return prepare(dialogue, owner_session.get(), args, check=control.check if control else None)
 
 
+def _edit():
+    context = experiment_inputs.get()
+    if not context or not context.edit or not context.edit.used:
+        raise DataError('OPERATION_NOT_AUTHORIZED', '请先核实本次实验修改。')
+    return context.edit
+
+
 def workspace_split_preview(dialogue, args):
     from spectrumagent.experiments.image_preview import preview
 
     control = request_control.get()
+    if args.mode == 'discard':
+        _edit()
     card = preview(dialogue, owner_session.get(), check=control.check if control else None,
                    **args.model_dump(mode='json', exclude_unset=True))
     # A failed reference/version check must not become the latest successful receipt.
-    if card.get('issue_code') and 'split_details_json' not in card and card['issue_code'] != 'INVALID_SPLIT':
+    if card.get('issue_code') and 'split_details_json' not in card and (args.mode == 'discard' or card['issue_code'] != 'INVALID_SPLIT'):
         raise DataError(card['issue_code'], card['issue'])
     return card
 
@@ -549,7 +558,7 @@ def workspace_split(dialogue, args):
     if args.spatial:
         from spectrumagent.experiments.spatial_split import preview
         return preview(dialogue, owner_session.get(), args.spatial.model_dump(exclude_none=True))
-    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed, goal=args.goal)
+    return split(dialogue, owner_session.get(), args.test_numbers, region_test_fraction=args.region_test_fraction, seed=args.seed, goal=args.goal, authorize=_edit().verify)
 
 
 def study_prepare(dialogue, args):
@@ -557,7 +566,7 @@ def study_prepare(dialogue, args):
     if not owner or not turn:
         raise DataError('STUDY_CONFIRMATION_REQUIRED', '缺少当前会话回合，无法生成寻优确认方案。')
     try:
-        reply, card = dialogue.study.prepare_structured(owner, turn, args, structured=True)
+        reply, card = dialogue.study.prepare_structured(owner, turn, args, structured=True, verify=_edit().verify)
     except ValidationError:
         raise DataError('STUDY_PREPARE_INVALID', '请核对训练输入、波长轴、类别定义与实物评价参数。') from None
     except DataError as error:
@@ -633,7 +642,7 @@ def register_experiments(registry, dialogue):
         if not ((record and record['document']) or (focus and focus[0] == 'experiment') or dialogue.selected(owner)):
             raise DataError('EXPERIMENT_DRAFT_REQUIRED', '当前没有训练方案。请先新建方案或打开已归档的实验。')
         from ..draft_actions import resume_for_edit
-        return {**resume_for_edit(dialogue, owner), 'draft_advice': args.advice}
+        return {**resume_for_edit(dialogue, owner, verify=_edit().verify_resume), 'draft_advice': args.advice}
 
     def study_cancel(args):
         owner = owner_session.get()
@@ -641,7 +650,7 @@ def register_experiments(registry, dialogue):
         with manager.lock:
             if manager.has_active(owner):
                 raise DataError('STUDY_RUNNING', '后台寻优正在运行，可单独说“停止后台寻优”。')
-            cancelled = manager.cancel_preview(owner)
+            cancelled = manager.cancel_preview(owner, verify=_edit().verify)
         return {'cancelled_preview': cancelled, 'draft_advice': args.advice}
 
     def study_result(args):
@@ -673,13 +682,9 @@ def register_experiments(registry, dialogue):
     def study_adopt(args):
         owner = owner_session.get()
         manager = dialogue.study
-        identifier = args.study_id
-        if identifier is None:
-            latest = manager.latest(owner, succeeded=True)
-            if latest is None:
-                raise DataError('STUDY_NOT_FOUND', '当前会话尚无成功的寻优结果。')
-            identifier = latest['study_id']
-        return {**manager.adopt(owner, identifier, args.candidate_id), 'draft_advice': args.advice}
+        if not args.study_id or args.candidate_id is None:
+            raise DataError('STUDY_CHOICE_INVALID', '请指定已核对的寻优任务和候选。')
+        return manager.adopt(owner, args.study_id, args.candidate_id, edit=_edit())
 
     def reuse_bands(args):
         from ..draft_actions import reuse_ranked_bands
@@ -704,9 +709,9 @@ def register_experiments(registry, dialogue):
                       '用项目光谱表建立待审阅训练方案，可另指定测试表，不启动训练。', csv_training_prepare)
     registry.register('experiments.draft_cancel', AdviceOnly,
                       '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。停止后台训练须由用户单独提出，不能调用本工具。',
-                      lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get())})
+                      lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get(), verify=_edit().verify)})
     registry.register('experiments.draft_resume', AdviceOnly,
-                      '仅用户明确要求恢复或返回编辑时调用。恢复原训练草稿并重新审阅，不采用候选。已完成的归档恢复后须先编辑。', draft_resume)
+                      '恢复当前原训练方案并重新审阅，可能使待确认寻优失效。不用于查看或采用候选。已完成的归档恢复后须先编辑。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,
                       '只取消本会话待确认的寻优预览。停止后台寻优须单独提出，不能调用本工具。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
@@ -715,7 +720,7 @@ def register_experiments(registry, dialogue):
                       '用已保存波段更新训练草稿，不训练。key_bands、frozen_bands 用 experiment_id 派生方案；'
                       'diff_bands 用本会话 profile_id 的原始差异排名更新活跃方案。除冻结整组外须指定 top_n，容差默认 1 nm。', reuse_bands)
     registry.register('experiments.study_adopt', StudyAdoptDraft,
-                      '仅在用户明确采用已评测候选时生成待审阅训练草稿。仅明确采用最佳候选时可省略候选号。查询和恢复原方案不得调用，不启动训练。', study_adopt)
+                      '明确采用后单独提交已核实的 study_id 和 candidate_id，按该次寻优输入替换训练草稿。最佳用 best，推荐用 recommended，不能互换。不训练。', study_adopt)
     from ..sample_evaluation import register as register_sample_evaluation
     register_sample_evaluation(registry, dialogue)
     from .inference import register_inference
@@ -743,10 +748,10 @@ def register_experiments(registry, dialogue):
                       '空参数读草稿。query 单独只读查工作台正式或候选参数、合法范围、依赖和修正依据，不生成预览。',
                       get_draft)
     registry.register('experiments.workspace_split_preview', WorkspaceSplitPreview,
-                      '工作台只读，单独调用。audit 查数据泄漏、独立性、缺号、不可拆组；mapping 预览用户声明或打开分组表单；group 按实物或采集批次重划预览；test_numbers 试算固定图片。组合修改或参数预检传 changes，续改传 based_on，禁止拆成多个写操作。仅卡片可应用。',
+                      '单独调用，不改正式草稿。放弃当前候选用 mode=discard 和 based_on，需独立授权。audit 查数据泄漏、独立性、缺号、不可拆组；mapping 预览用户声明或打开分组表单；group 按实物或采集批次重划预览；test_numbers 试算固定图片。组合修改或参数预检传 changes，续改传 based_on，禁止拆成多个写操作。仅卡片可应用。',
                       lambda args: workspace_split_preview(dialogue, args))
     registry.register('experiments.workspace_split', WorkspaceSplit,
-                      '用户明确直接修改时用 test_numbers 写入工作台整图划分。试算用 workspace_split_preview。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',
+                      '单独保存整图划分用 test_numbers，其余训练。先看效果用 workspace_split_preview，不用此工具应用旧预览。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',
                       lambda args: workspace_split(dialogue, args))
     registry.register('experiments.csv_split', CsvSplit,
                       '仅对当前项目 CSV 草稿划分测试集。指定分组编号、0 到 1 之间的比例或另一张已知项目表 ID。不会训练。',
@@ -755,7 +760,7 @@ def register_experiments(registry, dialogue):
                       '从用户指定的单个 NPZ 或 MAT 切分训练测试快照并生成审阅草稿。单位和测试比例必须明确，不启动训练。',
                       lambda args: archive_split(dialogue, args))
     registry.register('experiments.study_prepare', StudySpec,
-                      '仅生成待确认的训练集寻优预览。发起用 edit=false，调整用 edit=true 且只传变化项，始终由用户另行确认。',
+                      '单独准备训练侧寻优预览，不启动任务。新建 edit=false，调整现有预览用 edit=true 和变化项。会替换旧确认，可能恢复训练方案。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
     registry.register('experiments.sampling_draft', SamplingDraft, 'ENVI 采样参数均有安全默认值。参数不全也直接传已明确项或 {} 打开交互式采样表单，不要长篇追问。工作台默认全部已保存标注，可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。仅供审阅调整，不得启动采样。',
@@ -771,11 +776,11 @@ def register_experiments(registry, dialogue):
         owner = owner_session.get()
         # Enabling the kit and inspecting its options must not create a draft.
         if not dialogue._read(owner) and args.expected_revision == 0:
-            dialogue.capture(owner, '', pairing=True)
-        return dialogue.update(owner, args, resume_focused=True)
+            dialogue.capture(owner, '', pairing=True, edit=_edit())
+        return dialogue.update(owner, args, resume_focused=True, verify=_edit().verify_update)
 
     registry.register('experiments.draft_update', DraftUpdate,
-                      '直接保存单项修改。工作台组合修改或预检只用 workspace_split_preview。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
+                      '单独修改正式训练草稿，须核对 expected_revision。参数解释用 draft_get(query)，工作台组合预检和候选续改用 workspace_split_preview。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
                       'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
                       'SG缺参允许留空以便追问。波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）'
                       '取均值或中位数。不得猜测聚合基准或缺失参数。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',

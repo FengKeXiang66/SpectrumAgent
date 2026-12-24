@@ -262,7 +262,7 @@ export default function ImageSplitCard({card, current, disabled, send}:{
       <div className="work-actions intake-actions">
         {mode!=='audit' && <button className="draft-primary" disabled={disabled || card.can_apply!==true}
           onClick={()=>void submit('workspace_split_apply')}>{card.combined?'应用到训练草稿':mapping?'确认映射':'应用此划分'}</button>}
-        <button disabled={disabled} onClick={()=>void submit('workspace_split_discard')}>放弃预览</button>
+        {mode!=='audit' && <button disabled={disabled} onClick={()=>void submit('workspace_split_discard')}>放弃预览</button>}
       </div>
     </> : <details className="draft-history">
       <summary>{title} · 修订 {card.split_revision} · {current?'已过期，请重新预览':'历史记录'}</summary>

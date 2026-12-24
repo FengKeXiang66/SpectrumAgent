@@ -250,7 +250,7 @@ function deriveLegacyStage(records: readonly GuideRecord[], catalogPhase: string
     return guide('training_draft_incomplete', 2, todo || '请核对训练方案缺项。', ...suggestions);
   }
   if (cards.studyId) return guide('archived_result', 4, '寻优结果已保存。可核对候选后配置正式训练。',
-    action('查询寻优结果'), action('采用最高分方案新建正式训练'), backToTraining);
+    action('查询寻优结果'), action('采用最佳候选，先不要训练'), backToTraining);
   if (cards.experimentId) return guide('archived_result', 4, '归档实验 ' + cards.experimentId.slice(0, 8) + ' 可供分析。',
     action('解读关键波段与模型权重', '解读刚才实验的关键波段重要性和模型权重'),
     backToTraining,
@@ -429,6 +429,13 @@ export function guideFill(current: string, prompt: string, last: GuideFill | nul
 export function guideUndo(current: string, last: GuideFill | null): string | undefined {
   return current === last?.prompt ? last.previous : undefined;
 }
+export const experimentGuide = [
+  '有工作台训练草稿时，可问“SG 窗口最大是多少”，或说“第 2 张设为测试，先看看效果”。预检能同时比较划分、取谱、预处理和模型设置，不计算精度。续改可说“窗口换成 9，其他保持不变”。',
+  '只改正式划分可说“直接把第 2 张设为测试，其余训练”。放弃工作台预览只撤销这份候选。应用整份预览仍用原卡核对。仅训练可说“不要测试集，仅训练”，没有独立测试成绩。',
+  '寻优结果可问“刚才最佳模型怎么样”。最佳和推荐可能不同。采用候选会带入原寻优数据与配置，恢复原方案不会采用候选。训练、寻优和推理需要分别确认。',
+  '需要确认时请核对本轮对象和影响，下一条直接回复对应操作，如“确认修改训练草稿”或“确认采用寻优候选”。只说“好”不会提交这类修改。',
+];
+
 export const taskQueryGuide = [
   '在原项目和会话中问“刚才断线了，跑到哪了？”或“列出历史任务”。按上次列出的顺序说“第二个任务”“早一点那个”或“任务下一页”。切换会话、重启或编号过期后请重新查询。',
   '训练可查修订和阶段，寻优可查候选与折次，推理可查文件检查、预测和报告进度。可以问“第 8 版训练完成了吗？”或“刚才那次推理成功了吗？”',

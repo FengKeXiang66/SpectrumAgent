@@ -546,6 +546,12 @@ def dispatch(machine, action):
                     action['study_preview_id'] = target.reference
         elif not (kind == 'study_adopt' or kind == 'experiment_resume' and action.get('revision') is None):
             return _answer(machine, content, '原方案已变化或关闭，请核对当前卡片。')
+        if kind in ('experiment_resume', 'study_adopt'):
+            from .workflow import generate
+            from .experiment_authorization import RESUME, ADOPT
+            edit = (RESUME, {'revision': action.get('revision')}) if kind == 'experiment_resume' else (ADOPT, {
+                'study_id': action['study_id'], 'candidate_id': action.get('candidate_id')})
+            return generate(machine, content=content, edit_action=edit)
         # Older Study archives are outside the live window. Their exact ID
         # still goes through result ownership and candidate verification.
     if kind == 'inference_cancel':

@@ -6,9 +6,9 @@ from time import time
 
 from backend.database import connect_database
 from spectrumagent.data import DataError
-from spectrumagent.experiments.language import PATHS, INFERENCE_INTENT, plain_csv_request
+from spectrumagent.experiments.language import PATHS
 from .llm import ABSOLUTE_FRAGMENT, _json
-from .experiment_arguments import IMAGE_PREVIEW, image_read_only, parameter_question
+from .experiment_arguments import IMAGE_PREVIEW
 from .session_summary import draft_status, workflow_facts, workflow_state
 
 
@@ -231,9 +231,8 @@ def recent_form(store, owner):
     return None
 
 class ExperimentContext:
-    def __init__(self, machine, tools, content, workflow, *, observation=False, annotation_followup=False):
+    def __init__(self, machine, tools, content, workflow, *, observation=False):
         self.observation = observation
-        self.annotation_followup = annotation_followup
         self.dialogue = machine.tools.experiment_dialogue
         self.inference = self.dialogue.inference
         self.owner = machine.session_id
@@ -254,6 +253,15 @@ class ExperimentContext:
         self.captured = set()
         self.image_read_only = False
         self.parameter_read_only = False
+        self.edit = self.initial_training = None
+        if not observation and not machine.tools.work and 'experiments.draft_get' in self.names:
+            from .experiment_authorization import pin
+            state = pin(self)
+            # A concurrent replacement after machine_facts cannot reuse displayed numbering.
+            if (state['record'].get('revision', 0) == workflow.training_revision and
+                    state['record'].get('document', {}) == (workflow.training_document or {}) and
+                    state['record'].get('sources', {}) == (workflow.training_sources or {})):
+                self.initial_training = state
         self.refresh(workflow)
         self.previous_inference = (self.infer or {}).get('document', {})
 
@@ -311,33 +319,26 @@ class ExperimentContext:
             self.blocked.update({IMAGE_PREVIEW, 'experiments.workspace_split', 'experiments.workspace_training_prepare',
                                  'experiments.csv_training_prepare', 'experiments.csv_split', 'experiments.archive_split',
                                  'experiments.study_prepare', 'experiments.paired_training_prepare'})
-        if 'training' in busy:
-            self.blocked.update({'experiments.draft_update', 'experiments.draft_resume',
-                                 'experiments.study_adopt', 'experiments.reuse_bands'})
+            self.blocked.update({'experiments.draft_update', 'experiments.draft_resume', 'experiments.draft_cancel',
+                                 'experiments.study_adopt', 'experiments.reuse_bands', 'experiments.study_cancel'})
         if (self.pending_split or {}).get('plan_ref'):
             self.reasons.add('candidate')
-        pending = None if self.observation else self.pending_split
-        # Ellipsis belongs to the training candidate only in the absence of
-        # an explicit annotation target. Keep the independent split/SG gates.
-        raw = self.raw
-        if not self.observation:
-            from .reference_dialogue import region_codes, registration_requested
-            if region_codes(raw) and registration_requested(raw):
-                raw = raw.replace('独立测试', '')
-                pending = None
-            elif (re.search(r'自动标注|标注方案|最小面积|搜索密度|内缩|参考|预期类别|标签|映射|重试', raw)
-                  or self.annotation_followup and re.fullmatch(r'(?:那|还是|就|请|调到|改成|改为|用|换成|设为|\s)*[-+]?\d+\s*[呢吧？?。！! ]*', raw)):
-                pending = None
-        elif '区域' in raw:
-            raw = raw.replace('独立测试', '')
-        self.parameter_read_only |= workspace and parameter_question(raw, pending)
-        self.image_read_only |= self.parameter_read_only or image_read_only(
-            raw, workspace=workspace, pending=pending, study=bool(facts.preview))
+
+        # Admission is based on live objects. Only a typed operation narrows the turn.
+        from .workflow_rules import training_editable
+        editable = training_editable(dict(active=train.active, run_status=train.run_status,
+                                          revision=train.revision, document=document)) if train else False
+        if document and not editable:
+            self.blocked.update({'experiments.workspace_split', 'experiments.reuse_bands'})
+        if not train or not train.active:
+            self.blocked.add('experiments.draft_cancel')
+        if not document and not (facts.focus and facts.focus[0] == 'experiment') and not (
+                self.initial_training and self.initial_training['selected']):
+            self.blocked.add('experiments.draft_resume')
+        if not facts.preview:
+            self.blocked.add('experiments.study_cancel')
         if self.image_read_only:
-            self.kits.add('experiment')
-            self.groups.add('workspace')
-            self.reasons.add('image_read_only')
-            return
+            self.reasons.add('parameter_query' if self.parameter_read_only else 'workspace_preview')
 
         def select(group, reason):
             self.groups.add(group)
@@ -350,8 +351,9 @@ class ExperimentContext:
                 select('workspace', 'workspace')
             if train.input_kind == 'csv':
                 select('inputs', 'csv_draft')
-        if facts.preview or facts.latest_study and (train and train.active or
-                                                  facts.latest_study.status in ('queued', 'running')):
+        if train and document and not train.active:
+            select('draft', 'inactive_training')
+        if facts.preview or facts.latest_study:
             select('study', 'study')
         if facts.sampling == 'review' or facts.pairing_pending or facts.split_pending:
             select('sampling', 'sampling' if facts.sampling == 'review' else 'external')
@@ -359,10 +361,8 @@ class ExperimentContext:
             select('inputs', 'csv_import')
         if not document and any(not path.lower().endswith('.csv') for path in self.sources['experiment'].values()):
             select('inputs', 'inspection')
-        text = PATHS.sub(' ', self.raw)
-        if self.paths and not INFERENCE_INTENT.search(text):
-            if plain_csv_request(text, self.paths) or all(Path(p).suffix.lower() in ('.npz', '.mat') for p in self.paths):
-                select('inputs', 'attachment')
+        if self.paths:
+            select('inputs', 'attachment')
         if self.groups:
             self.kits.add('experiment')
         if self.form or facts.focus or train and train.experiment_id and not train.active:
@@ -376,7 +376,7 @@ class ExperimentContext:
         # checks still decide whether a particular mode, source or revision is valid.
         if not workspace and not (focus and not document):
             self.blocked.add('experiments.workspace_split')
-        if not (train and train.run_status == 'idle' and document.get('csv_selection')):
+        if not (editable and train.run_status == 'idle' and document.get('csv_selection')):
             self.blocked.add('experiments.csv_split')
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
@@ -428,7 +428,7 @@ class ExperimentContext:
         if name in TRAINING_INPUT_TOOLS:
             refs = self.sources['experiment']
             if any(refs.get(ref) in self.paths for ref in input_references(arguments)):
-                self.dialogue.capture(self.owner, self.raw, pairing=True, expected_sources=refs)
+                self.dialogue.capture(self.owner, self.raw, pairing=True, expected_sources=refs, edit=self.edit)
                 self.captured.add('experiment')
 
     def _candidate(self):

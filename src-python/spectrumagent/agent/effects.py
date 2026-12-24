@@ -130,6 +130,14 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=Fa
         raise DataError('OPERATION_NOT_AUTHORIZED', '查询和试算仅限本轮单独执行。')
     if any(c['name'] in PLANNING for c in calls) and (resumed or len(calls) != 1):
         raise DataError('OPERATION_NOT_AUTHORIZED', '标注规划只能在本轮单独提出，不能混合执行或从审批恢复。')
+    from .experiment_authorization import protected
+    from .experiment_arguments import IMAGE_PREVIEW
+    for call in calls:
+        name, args = call['name'], call['arguments']
+        if (protected(name, args) or name in (IMAGE_PREVIEW, 'experiments.workspace_split')
+                or name == 'experiments.draft_get' and 'query' in args):
+            if resumed or len(calls) != 1:
+                raise DataError('OPERATION_NOT_AUTHORIZED', '实验编辑、参数查询和预检须分开执行，本组未执行。')
     effective = (list(tools.preflight_group(calls)) if hasattr(tools, "preflight_group")
                  else [c["arguments"] for c in calls])
     effects, bindings = [], {}
@@ -206,9 +214,6 @@ def decide_group(tools, calls, *, resumed=None, start=0, steps=(), experiment=Fa
     from .observations import check_group
     check_group(calls, effective, effects)
     if experiment:
-        from .experiment_arguments import IMAGE_PREVIEW
-        if len(calls) > 1 and any(call['name'] == IMAGE_PREVIEW for call in calls):
-            raise DataError('EXPERIMENT_TOOL_PROTOCOL', '工作台训练方案预览必须单独执行。')
         for index, (call, effect) in enumerate(zip(calls, effects)):
             policy = tools.resolve(call["name"]).policy
             if policy.experiment and effect.writes and (
