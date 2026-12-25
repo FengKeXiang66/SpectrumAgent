@@ -107,7 +107,8 @@ def _label_map(snapshot):
         return archive['label_map']
 
 
-def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False, authorize=None, request_id=None, refresh=None):
+def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *, no_defaults=False,
+            fit_only=False, authorize=None, request_id=None, refresh=None):
     """Copy confirmed raster truth, never polygon projections or processed spectra."""
     if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，请等待结束后再建立方案。')
@@ -246,7 +247,8 @@ def prepare(dialogue, registry, sessions, owner, cube_ids, check=lambda: None, *
     document = dict(name='当前标注 PLS-DA', train=settings, classes=[dict(label=i, name=name) for i, name in enumerate(names, 1)],
                     class_colors={class_numbers[key]: catalog[key][2] for key in used},
                     preprocessing=[], model=dict(n_components=1, scale=False, max_iter=1000), additional_metrics=['kappa'],
-                    test_usage='development_regression', workspace_selection=summaries, mapping_version=0,
+                    test_usage='none' if fit_only else 'development_regression',
+                    workspace_selection=summaries, mapping_version=0,
                     notes='从已保存像素标注建立；默认单像元、步长1、无附加预处理。可在对话中修改或进行Study。')
     if no_defaults:
         document.pop('preprocessing', None)
@@ -438,7 +440,7 @@ def _partition(original, selected, plans, *, no_test=False):
 def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed=42, spatial_id=None, goal=None, authorize=None):
     original = dialogue._read(owner)
     record = dialogue.focused_training(owner, original)
-    if dialogue.tasks.active(owner) or dialogue.study.has_active(owner):
+    if dialogue.tasks.active(owner) or dialogue.study.has_active(owner) or (record and record['run_status'] == 'running'):
         raise DataError('EXPERIMENT_BUSY', '训练或寻优正在运行，暂不能修改划分。')
     if record is not original and not record['document'].get('workspace_selection'):
         record['document']['workspace_selection'] = restore_selection(dialogue, record)
@@ -474,8 +476,10 @@ def split(dialogue, owner, test_numbers=None, *, region_test_fraction=None, seed
     else:
         used = workspace_evidence.history_for_goal(dialogue.database, source_doc, goal)
         document, details, reason = image_plan(source_doc, selected, goal=goal, exposed=used)
-        if document and details['audit']['band_tuned'] and not document.get('development_only'):
-            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '请在预览中明确确认开发用途。')
+        if (document and details['audit']['band_tuned']
+                and source_doc.get('test_usage') == 'independent_test'
+                and not source_doc.get('development_only')):
+            raise DataError('INVALID_SPLIT', details['audit']['summary'] + '原方案为独立测试，请先明确改为开发验证用途或另选未参与开发的测试图片。')
         if reason:
             if details.get('alternatives'):
                 reason += '请先预览，核对冲突组和可选的测试图片。'

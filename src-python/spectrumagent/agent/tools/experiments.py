@@ -33,9 +33,33 @@ class AdviceOnly(ToolInput):
     advice: DraftAdvice | None = None
 
 
+class DraftResume(AdviceOnly):
+    archive_id: ExperimentId | None = Field(
+        default=None,
+        description='仅当用户明确指定要恢复的归档实验编号时传入；默认省略，按当前会话训练方案或同源归档解析。',
+    )
+    revision: Annotated[int, Field(ge=1)] | None = Field(
+        default=None,
+        description='仅当用户或恢复按钮明确指定要恢复的训练修订号时传入。',
+    )
+
+
 class CsvTrainingPrepare(AdviceOnly):
+    continue_planning: bool = Field(default=False, strict=True,
+        description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
     table_id: ExperimentId
     test_table_id: ExperimentId | None = None
+    test_fraction: Annotated[FiniteFloat, Field(gt=0, lt=1, strict=True)] | None = Field(
+        default=None, description='明确要求按比例划分时填写测试占比小数，沿用项目表分组。与测试表互斥。')
+    seed: Annotated[int, Field(strict=True, ge=0, le=2**32-1)] | None = None
+
+    @model_validator(mode='after')
+    def check_partition(self):
+        if self.test_table_id is not None and self.test_fraction is not None:
+            raise ValueError('只能指定独立测试表或测试比例之一。')
+        if self.seed is not None and self.test_fraction is None:
+            raise ValueError('随机种子仅用于按比例划分，请指定测试比例。')
+        return self
 
 
 class StudyResultQuery(ToolInput):
@@ -109,10 +133,11 @@ class ImageDraft(ToolInput):
 
 
 class SGDraft(ToolInput):
+    """新增 SG 默认平滑（derivative=0），局部更新省略 derivative 时沿用原阶数。"""
     op: Literal['savgol']
     window: int | None = None
-    polyorder: int | None = None
-    derivative: int | None = None
+    polyorder: int | None = Field(default=None, description='局部拟合多项式的阶数。二阶平滑取 2。')
+    derivative: int | None = Field(default=None, description='求导次数。平滑取 0，只有明确要求求导时才取正数。')
     delta_nm: FiniteFloat | None = None
     mode: Literal['interp', 'mirror', 'constant', 'nearest', 'wrap'] | None = None
 
@@ -160,6 +185,7 @@ class ArchiveAxis(ToolInput):
 
 
 class CropAxis(ToolInput):
+    """只保留范围内已有通道，不改变采样位置。续改等距网格起止点请使用 grid。"""
     kind: Literal['crop']
     start_nm: FiniteFloat
     stop_nm: FiniteFloat
@@ -185,6 +211,7 @@ class UnappliedRequest(ToolInput):
 
 
 class GridAxis(ToolInput):
+    """等距网格。续改范围时沿用 current_grid 的步长和方法，以新起点对齐采样。"""
     kind: Literal['grid']
     start_nm: FiniteFloat
     stop_nm: FiniteFloat
@@ -217,17 +244,22 @@ PreprocessingStep = Annotated[Union[SGDraft, L2, Center, Standard, SNV, PCADraft
 
 
 class PreprocessingEdit(ToolInput):
-    action: Literal['update', 'insert', 'remove', 'append']
+    action: Literal['update', 'insert', 'remove', 'append', 'move']
     index: Annotated[int, Field(ge=1, description='从 1 开始的步骤序号；append 时可省略')] | None = None
+    to_index: Annotated[int, Field(ge=1, description='仅 move 使用，目标步骤序号（从 1 开始）')] | None = None
     step: PreprocessingStep | None = Field(default=None, description='修改同一算子时合并参数；换成另一算子时替换该步')
 
     @model_validator(mode='after')
     def step_required(self):
         if self.action == 'append':
-            if self.index is not None:
+            if self.index is not None or self.to_index is not None:
                 raise ValueError('末尾追加无需提供步骤序号')
-        elif self.index is None:
-            raise ValueError('修改、插入或删除须提供步骤序号')
+        elif self.action == 'move':
+            if self.index is None or self.to_index is None or self.step is not None:
+                raise ValueError('调整顺序须提供原序号 index 和目标序号 to_index，且无需传 step')
+            return self
+        elif self.index is None or self.to_index is not None:
+            raise ValueError('修改、插入或删除须提供步骤序号，无需目标序号')
         if (self.step is None) != (self.action == 'remove'):
             raise ValueError('修改、插入或追加须提供步骤，删除只需要序号')
         return self
@@ -239,11 +271,19 @@ class DraftUpdate(ToolInput):
     target_unit: str | None = None
     expected_revision: Annotated[int, Field(ge=0)]
     reset: bool = False
+    undo: bool = Field(
+        default=False,
+        description='仅当用户明确要求撤销上一步训练草稿修改时设为 true，恢复上一版已保存草稿；不可与其他修改字段或 reset 同传。',
+    )
     name: str | None = None
     train: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     test: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     classes: list[ClassName] | None = None
     preprocessing: list[PreprocessingStep] | None = None
+    replace_preprocessing: bool = Field(
+        default=False,
+        description='仅在明确替换完整预处理链或清空全部预处理步骤时设为 true；对已有预处理做局部修改、新增、移除或调整顺序请使用 preprocessing_edit / preprocessing_edits。',
+    )
     preprocessing_edit: PreprocessingEdit | None = None
     preprocessing_edits: Annotated[list[PreprocessingEdit], Field(min_length=1)] | None = None
     model: ModelDraft | None = None
@@ -253,13 +293,36 @@ class DraftUpdate(ToolInput):
     additional_metrics: list[Metric] | None = None
     test_usage: Literal['independent_test', 'development_regression', 'none'] | None = None
     sample_evaluation: SampleDefinition | None = None
+    test_numbers: Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=1)] | None = Field(
+        default=None,
+        description='仅工作台草稿使用：直接按整图编号指定测试图片（其余训练），可与预处理、模型、波段、取谱同次原子更新。',
+    )
+    isolation_goal: Literal['object', 'batch'] | None = Field(
+        default=None,
+        description='仅工作台草稿配合 test_numbers 使用：指定按实物或按批次隔离目标。',
+    )
 
     @model_validator(mode='after')
     def one_preprocessing_operation(self):
+        if self.undo and (self.model_fields_set - {'expected_revision', 'undo', 'advice'}):
+            raise ValueError('撤销上一步修改须单独提交，不能同时修改其他参数或重置方案')
+        if self.test_numbers is not None and self.test_usage == 'none':
+            raise ValueError('同时指定测试图片编号时不能将测试用途设为 none')
+        if self.isolation_goal is not None and self.test_numbers is None:
+            raise ValueError('仅指定 test_numbers 时可设置隔离目标')
+        if self.replace_preprocessing and 'preprocessing' not in self.model_fields_set:
+            raise ValueError('replace_preprocessing=true 须同时提供完整的 preprocessing 列表（清空时传空列表 []）')
         modes = (self.preprocessing_edit is not None, self.preprocessing_edits is not None,
                  'preprocessing' in self.model_fields_set, self.reset)
         if sum(modes) > 1:
             raise ValueError('单项编辑、批量编辑、替换预处理清单和重置只能选一种')
+        # Materialize defaults before review and execution. A partial update
+        # must never turn an existing derivative into smoothing.
+        edits = [self.preprocessing_edit] if self.preprocessing_edit else self.preprocessing_edits or []
+        added = [edit.step for edit in edits if edit.action in ('append', 'insert')]
+        for step in [*(self.preprocessing or []), *added]:
+            if isinstance(step, SGDraft) and 'derivative' not in step.model_fields_set:
+                step.derivative = 0
         return self
 
 
@@ -609,6 +672,8 @@ def register_experiments(registry, dialogue):
         from spectrumagent import projects
         from spectrumagent.api.registry import safe_name
         from spectrumagent.csv_store.store import safe_path, sha
+        from spectrumagent.contracts.schema_v3 import DataModelV3
+        from spectrumagent.experiments.csv_training import _group_kind
 
         with connect_database(dialogue.database) as db:
             projects.require(db, 'session', owner_session.get())
@@ -622,35 +687,44 @@ def register_experiments(registry, dialogue):
             waves = record.get('wavelengths_nm')
             storage = record.get('storage_kind', 'legacy_readonly')
             target = record.get('target_kind')
-            # Older registrations only carry the target kind in the hash-verified metadata.
-            if storage == 'csv_v3' and not target and record.get('metadata_sha256'):
+            # sample_grouped only describes the sample column. Sources and
+            # acquisition batches are independent partition keys.
+            group_kind = None
+            if storage == 'csv_v3' and record.get('metadata_sha256'):
                 try:
                     root = root or dialogue.data_profiles.csv_store.root()
                     raw = safe_path(root, f'spectra/{identifier}/metadata.json').read_bytes()
                     if sha(raw) == record['metadata_sha256']:
-                        target = json.loads(raw)['targets']['kind']
+                        metadata = DataModelV3.model_validate_json(raw)
+                        target = metadata.targets.kind
+                        group_kind = _group_kind(metadata.rows)
                 except (DataError, OSError, ValueError, KeyError, TypeError):
                     pass
             item = {key: record.get(key) for key in ('n_samples', 'n_bands', 'stage', 'has_target', 'sample_grouped')}
             tables.append(dict(item, table_id=identifier, name=safe_name(record.get('name')), created_at=created,
-                               storage_kind=storage, target_kind=target,
+                               storage_kind=storage, target_kind=target, group_kind=group_kind,
                                wavelength_range_nm=[min(waves), max(waves)] if waves else None))
         return {'tables_json': _json(tables)}
 
     def csv_training_prepare(args):
         from spectrumagent.experiments.csv_training import prepare_from_csv
-        prepare_from_csv(dialogue, dialogue.service.paths, owner_session.get(), args.table_id,
-                         test_table_id=args.test_table_id)
-        return {'draft_changed': True, 'draft_advice': args.advice}
+        edit = _edit()
+        revision = prepare_from_csv(dialogue, dialogue.service.paths, owner_session.get(), args.table_id,
+                                    test_table_id=args.test_table_id, test_fraction=args.test_fraction,
+                                    seed=args.seed if args.seed is not None else 42, verify=edit.verify,
+                                    request_id=edit.tools.request_id)
+        return {'draft_changed': True, 'draft_advice': args.advice, 'revision': revision}
 
     def draft_resume(args):
         owner = owner_session.get()
+        edit = _edit()
         record = dialogue._read(owner)
         focus = dialogue.focus(owner)
-        if not ((record and record['document']) or (focus and focus[0] == 'experiment') or dialogue.selected(owner)):
-            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '当前没有训练方案。请先新建方案或打开已归档的实验。')
+        if not (args.archive_id or (record and record['document']) or (focus and focus[0] == 'experiment') or dialogue.selected(owner)):
+            raise DataError('EXPERIMENT_DRAFT_REQUIRED', '当前会话没有可恢复的训练方案。请新建训练方案，或指定要作为起点的历史训练归档。')
         from ..draft_actions import resume_for_edit
-        return {**resume_for_edit(dialogue, owner, verify=_edit().verify_resume), 'draft_advice': args.advice}
+        return {**resume_for_edit(dialogue, owner, archive_id=args.archive_id,
+                                 expected_revision=args.revision, verify=edit.verify_resume), 'draft_advice': args.advice}
 
     def study_cancel(args):
         owner = owner_session.get()
@@ -692,7 +766,10 @@ def register_experiments(registry, dialogue):
         manager = dialogue.study
         if not args.study_id or args.candidate_id is None:
             raise DataError('STUDY_CHOICE_INVALID', '请指定已核对的寻优任务和候选。')
-        return manager.adopt(owner, args.study_id, args.candidate_id, edit=_edit())
+        result = manager.adopt(owner, args.study_id, args.candidate_id, edit=_edit())
+        if args.advice:
+            result['draft_advice'] = dialogue.redact(owner, args.advice)
+        return result
 
     def reuse_bands(args):
         from ..draft_actions import reuse_ranked_bands
@@ -714,12 +791,12 @@ def register_experiments(registry, dialogue):
     registry.register('experiments.tables_list', NoArguments,
                       '只读列出本项目光谱表及采样表的编号、目标和波长范围，不包含路径或光谱数据。', tables_list)
     registry.register('experiments.csv_training_prepare', CsvTrainingPrepare,
-                      '用项目光谱表建立待审阅训练方案，可另指定测试表，不启动训练。', csv_training_prepare)
+                      '从项目光谱表建立分类或回归草稿，可同时按比例划分或另指定测试表，不启动训练。', csv_training_prepare)
     registry.register('experiments.draft_cancel', AdviceOnly,
                       '只关闭或退出当前尚未提交的训练方案草稿，不删除历史归档，也不重置为空白草稿。停止后台训练须由用户单独提出，不能调用本工具。',
                       lambda args: {'cancelled_draft': dialogue.cancel(owner_session.get(), verify=_edit().verify)})
-    registry.register('experiments.draft_resume', AdviceOnly,
-                      '恢复当前原训练方案并重新审阅，可能使待确认寻优失效。不用于查看或采用候选。已完成的归档恢复后须先编辑。', draft_resume)
+    registry.register('experiments.draft_resume', DraftResume,
+                      '恢复当前原训练方案并重新审阅，可能使待确认寻优失效。不用于查看或采用候选。已完成的归档恢复后须先编辑；用户明确指定归档编号或修订号时对应传入 archive_id 或 revision。', draft_resume)
     registry.register('experiments.study_cancel', AdviceOnly,
                       '只取消本会话待确认的寻优预览。停止后台寻优须单独提出，不能调用本工具。', study_cancel)
     registry.register('experiments.study_result', StudyResultQuery,
@@ -756,7 +833,7 @@ def register_experiments(registry, dialogue):
                       '空参数读草稿。query 单独只读查工作台正式或候选参数、合法范围、依赖和修正依据，不生成预览。',
                       get_draft)
     registry.register('experiments.workspace_split_preview', WorkspaceSplitPreview,
-                      '单独调用，不改正式草稿。放弃当前候选用 mode=discard 和 based_on，需独立授权。audit 查数据泄漏、独立性、缺号、不可拆组；mapping 预览用户声明或打开分组表单；group 按实物或采集批次重划预览；test_numbers 试算固定图片。组合修改或参数预检传 changes，续改传 based_on，禁止拆成多个写操作。仅卡片可应用。',
+                      '仅在用户主动要求先预览/先看看效果（不改草稿）、补录实物/批次映射（mapping）、按组自动试算（group）、或查看数据独立性与冲突详情（audit）时调用，不改正式草稿。普通参数或组合修改请直接调用 experiments.draft_update。放弃已有预览候选用 mode=discard 和 based_on。',
                       lambda args: workspace_split_preview(dialogue, args))
     registry.register('experiments.workspace_split', WorkspaceSplit,
                       '单独保存整图划分用 test_numbers，其余训练。先看效果用 workspace_split_preview，不用此工具应用旧预览。空间分界线用 spatial 仅预览。图内完整区域随机留出用 region_test_fraction（同图探索性）。不训练或寻优。',
@@ -773,7 +850,7 @@ def register_experiments(registry, dialogue):
                       '单独准备训练侧寻优预览，不启动任务。新建 edit=false，调整现有预览用 edit=true 和变化项。会替换旧确认，可能恢复训练方案。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, 'ENVI 采样参数均有安全默认值。参数不全也直接传已明确项或 {} 打开交互式采样表单，不要长篇追问。工作台默认全部已保存标注，可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。仅供审阅调整，不得启动采样。',
+    registry.register('experiments.sampling_draft', SamplingDraft, '工作台回归采样用 target_kind=regression，实测值仅在本地卡片填写。参数不全也直接传已明确项或 {} 打开交互式采样表单，不要长篇追问。工作台默认全部已保存标注，可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。仅供审阅调整，不得启动采样。',
                       lambda args: dialogue.sampling.draft(owner_session.get(), args))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args))
@@ -790,8 +867,9 @@ def register_experiments(registry, dialogue):
         return dialogue.update(owner, args, resume_focused=True, verify=_edit().verify_update)
 
     registry.register('experiments.draft_update', DraftUpdate,
-                      '单独修改正式训练草稿，须核对 expected_revision。参数解释用 draft_get(query)，工作台组合预检和候选续改用 workspace_split_preview。局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits；'
-                      'preprocessing 和 classes 整组替换，仅用于明确提供整组时。'
-                      'SG缺参允许留空以便追问。波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）'
-                      '取均值或中位数。不得猜测聚合基准或缺失参数。改变步骤时保留已确认参数，reset仅用于用户要求新实验。',
+                      '直接原子更新正式训练草稿，须核对 expected_revision；支持同时修改预处理、模型、波段、取谱、抽样上限及工作台整图划分（test_numbers），无需额外工作台预检；撤销上一步修改可单独传 undo=true。'
+                      '局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits（支持 update、insert、append、remove、move）；'
+                      '仅当明确要求替换完整预处理链或清空全部预处理时，才传 preprocessing 并同时设 replace_preprocessing=true。'
+                      '已有 current_grid 时，改范围用 axis.kind=grid 继承步长。非等距轴添加 SG 时，收齐网格步长、窗口和多项式阶数后同时提交网格与全部预处理。'
+                      '波段聚合支持按目标波段数（count）、固定宽度（width_nm）或自定义区间（intervals）取均值或中位数。不得猜测缺失参数，reset 仅用于用户明确要求重置方案。',
                       update_draft)

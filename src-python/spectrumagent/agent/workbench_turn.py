@@ -178,11 +178,11 @@ class Observations:
         return _workspace(state)
 
     def reply_status(self, tools, state, count, outcome):
-        if not count and not any(state.get(k) for k in (
-                'requested_stages','candidate_ref','annotation_version_id','last_run_id','task_target')):
-            outcome = 'succeeded'
         target = tools.annotation_choice_target(state) if hasattr(tools,'annotation_choice_target') else None
         needs_input = target is not None or self.last_status in {'need_seed','need_version','need_annotation'}
+        if not count and not needs_input:
+            # Text alone reports a reply. Earlier artifacts cannot prove a new operation.
+            return {'reply_status': 'replied'}
         return {'task_result':'needs_input' if target is not None else outcome,
                 'reply_status':'needs_input' if needs_input else 'replied',
                 **({'annotation_target_cube_ids':target} if target is not None else {})}

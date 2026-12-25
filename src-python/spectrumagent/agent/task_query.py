@@ -192,9 +192,11 @@ def _absent(q, facts, tools):
         return '没有找到能核实关联的历史尝试。'
     notes = []
     if not tools.work:
-        if (w.training and w.training.active and w.training.run_status == 'idle'
+        from .workflow_rules import training_inspectable
+        if (w.training and training_inspectable(active=w.training.active, status=w.training.run_status)
                 and q.domain in ('','training') and q.revision in (None, w.training.revision)):
-            notes.append(f'训练草稿第 {w.training.revision} 版'+('待确认' if w.training.ready else '已保存'))
+            label = '待确认' if w.training.ready else ('已恢复待修改' if w.training.awaiting_edit else '已保存')
+            notes.append(f'训练草稿第 {w.training.revision} 版' + label)
         if w.preview and q.domain in ('','study'):
             notes.append('寻优方案待确认')
         if (w.inference and w.inference.active and not w.inference.run_id

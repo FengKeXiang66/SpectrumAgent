@@ -24,7 +24,6 @@ FOLDER = re.compile(r'(?:只|仅)?(?:自动标注|标注|处理)?(?:文件夹|�
 NUMBERS = re.compile(r'(?:只|仅)?(?:自动标注|标注|处理)?\s*(D\d+(?:[、，, ]+D\d+)*)',re.I)
 TRIM = re.compile(r'(剪边|去边|裁边|内缩|边缘内缩|最小面积|最小区域)(?:设置为|改为|改成|设为)?\s*(\d{1,6})\s*(?:px|像素)?',re.I)
 
-
 def parse(content, state):
     """Recognize complete instructions only. No execution command is produced here."""
     text = content.strip(' 。！!')
@@ -75,9 +74,14 @@ def parse(content, state):
 
 
 def guiding(turn, args):
-    raw = turn.text.strip(' 。！!')
     if turn.ui_action:
+        op = turn.ui_action.get('operation')
+        if op == 'scope':
+            return 'scope'
+        return 'method' if args.scope in ('intake', 'chosen', 'project') and not args.method else None
+    if getattr(turn, 'model_planned', False):
         return None
+    raw = turn.text.strip(' 。！!')
     if raw in START:
         return 'scope'
     if raw in SCOPE or args.scope=='intake' and (args.directory or args.images):

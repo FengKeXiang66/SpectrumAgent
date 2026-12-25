@@ -18,6 +18,7 @@ from spectrumagent.experiments.schema import ExperimentConfig
 from test_experiment_conversation import ChatResult, ScriptedModel, enable_kit, machine_for, tool, wait_task
 from test_experiment_inference import wait
 from test_experiment_study import until
+from test_model_planning import run as run_dialogue
 from test_experiments import config_for
 from test_spectral_extraction import saved, body as extraction_body
 
@@ -84,8 +85,8 @@ def test_project_csv_split_modes(csv_env,tmp_path,method):
         params = dict(test_table_id=publish(csv_env,tmp_path,group=group,unit='um',seed=29))
     else:
         # Exercise the structured main-loop tool and its receipt at least once.
-        events = list(machine_for(app,owner,ScriptedModel(tool('experiments.csv_split',params))).message(
-            content='设置当前 CSV 的测试集'))
+        app.state.agent_sessions.activate(owner)
+        events = run_dialogue(app, owner, '设置当前 CSV 的测试集', ScriptedModel(tool('experiments.csv_split', params)))
         assert step(events,'experiments.draft_presentation')['draft_ready'],events
     record = base._read(owner)
     if method == 'test_table':
@@ -243,9 +244,9 @@ def test_reopened_csv_crop_and_resplit(csv_env, tmp_path, change):
     with pytest.raises(DataError, match='测试集未变化'):
         split_csv(base, worker.paths, owner, test_numbers=[5,6])
     if change == 'study':
-        events = list(machine_for(app,owner,ScriptedModel(
-            enable_kit('experiment','study'), tool('experiments.study_prepare',{'folds':2}))).message(
-            content='基于当前方案重新发起两折寻优'))
+        app.state.agent_sessions.activate(owner)
+        events = run_dialogue(app, owner, '基于当前方案重新发起两折寻优', ScriptedModel(
+            enable_kit('experiment','study'), tool('experiments.study_prepare',{'folds':2})))
         assert step(events,'experiments.study_preview')['study_preview_id']
         assert base._read(owner)['document']['csv_selection'] == before['document']['csv_selection']
         assert not base.view(owner)['can_run']
@@ -478,13 +479,15 @@ def test_project_table_tools_only_offer_current_metadata_and_prepare(csv_env, tm
         assert len(rows) == 1
         row = rows[0]
         assert set(row) == {'table_id','name','n_samples','n_bands','stage','has_target','target_kind',
-                            'storage_kind','wavelength_range_nm','sample_grouped','created_at'}
+                            'storage_kind','wavelength_range_nm','sample_grouped','group_kind','created_at'}
+        assert row['group_kind'] == 'source' and row['sample_grouped'] is False
         assert row['table_id'] == table and row['target_kind'] == 'classification'
         assert row['wavelength_range_nm'] == [1200, 1685] and row['n_samples'] == 48
         assert str(tmp_path) not in str(rows) and 'sha256' not in str(rows)
         return tool('experiments.csv_training_prepare', {'table_id':row['table_id']})
     model = ScriptedModel(enable_kit('experiment', 'inputs'), tool('experiments.tables_list', {}), prepare)
-    events = list(machine_for(app, owner, model).message(content='用项目光谱表建立训练方案'))
+    app.state.agent_sessions.activate(owner)
+    events = run_dialogue(app, owner, '用项目光谱表建立训练方案', model)
     assert step(events,'experiments.draft_presentation')['csv_selection']
     assert base._read(owner)['document']['csv_selection']['table_id'] == table
     assert not base.tasks.latest(owner)
@@ -507,9 +510,10 @@ def test_inference_tool_rejects_complete_but_uncovered_wavelengths(csv_env, tmp_
     view = base.inference.presented(owner, str(uuid4()))
     assert not view['can_run'] and '不包含模型所需的全部波长' in view['question']
     model = ScriptedModel(tool('experiments.inference_get', {}), ChatResult(content='请检查波长。',finish_reason='stop'))
-    events = list(machine_for(app,owner,model).message(content='检查推理方案是否就绪'))
+    app.state.agent_sessions.activate(owner)
+    events = run_dialogue(app, owner, '检查推理方案是否就绪', model)
     read = step(events,'experiments.inference_get')
-    assert read['fields_complete'] and not read['ready'] and not read['can_run']
+    assert read.get('fields_complete') and not read['ready'] and not read['can_run'], read
     assert '尚未通过' in read['question'] and '单独回复' not in read['question']
     assert '尚未通过' in str(model.requests[1][0])
     assert not base.confirmation(owner, 'inference')

@@ -127,39 +127,8 @@ def instructions(request, tools):
 
 
 def validate(content, call, arguments, tools):
-    text = annotation_text(content).strip()
-    if len(call.arguments_json.encode()) > 4096 or len(text) > 4096 or re.search(
-            r'\d{12}|[DR][0-9a-f]{10}|[DR]\d+|旧组|上一组|第\s*\d+\s*组|不要|除了|别用|排除第|\d\s*[-至到]\s*\d', text, re.I):
+    if len(call.arguments_json.encode()) > 4096:
         raise DataError('OPERATION_NOT_AUTHORIZED', STALE)
-    letters = re.findall(r'(?<![a-zA-Z0-9])[ABC](?![a-zA-Z0-9])', text.upper())
-    numbers = [int(n) for block in eligibility.NUMBERS.findall(text) for n in re.findall(r'\d+', block)]
-    if SAME.search(text):
-        # An explicit same-object clarification may repeat the two already selected numbers.
-        main = SAME.sub('', text)
-        selected = [int(n) for block in eligibility.NUMBERS.findall(main) for n in re.findall(r'\d+', block)]
-        if selected and all(int(n) in selected for pair in SAME.findall(text) for n in pair):
-            numbers = selected
-    scopes = [kind for kind, words in (
-        ('session', '会话清单|会话图片|项目清单|绑定版本'), ('workspace', '训练清单|训练草稿|工作台清单'),
-        ('intake', '导入清单|本次导入|导入批次')) if re.search(words, text)]
-    report = arguments.get('mode') == 'report'
-    groups = re.findall(r'(?<![A-Z0-9])G\d+', text.upper())
-    goals = [k for k, pattern in [('object', OBJECT), ('batch', BATCH)] if re.search(pattern, text)]
-    if 'batch' in goals and not re.search(r'按(?:照)?实物', text):
-        goals = ['batch']
-    leaving = bool(re.search(LEAVE, text, re.I))
-    metrics = [m for m, pattern in METRIC_WORDS.items() if re.search(pattern, text, re.I)]
-    if (not relevant(text, tools) or letters != arguments.get('schemes', [])
-            or numbers != arguments.get('images', []) or len(scopes)>1
-            or (scopes or [None])[0] != arguments.get('scope') or '第' in text and '张' in text and not numbers
-            or len(groups)>1 or (groups or [None])[0] != arguments.get('group')
-            or report and (re.search(r'按(?:照)?(?:实物|(?:采集)?批次).*分组|准备', text) or
-                           leaving and not re.search('报告|哪一折|为什么|不可算', text) or
-                           not re.search('报告|逐图结果', text) and prior_read(tools).get('stage') not in ('prepare', 'report'))
-            or not report and (len(goals)>1 or (goals or [None])[0] != arguments.get('grouping')
-                               or leaving != (arguments.get('protocol') == 'leave_one_group_out')
-                               or leaving and (len(metrics)>1 or (metrics or [None])[0] != arguments.get('objective')))):
-        raise DataError('OPERATION_NOT_AUTHORIZED', '请按原文列出分组方式、清单、字母和图片。报告追问用 G2 表示组号，第2张表示图片。')
 
 
 def query(tools, args, check):

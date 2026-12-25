@@ -2,9 +2,10 @@ import type { AssistantSession } from './useSession';
 import { currentProjectName } from './SessionScope';
 import SidebarIcon from './SidebarIcon';
 
-export default function ProjectWelcome({session, pickerId, onImport, onImportFile, onEdit, conversationTitle}: {
+export default function ProjectWelcome({session, pickerId, onImport, onImportFile, onEdit, conversationTitle, onSelectTraining}: {
   session: AssistantSession; pickerId: string; onImport(): void; onImportFile(): void; onEdit(text: string): void;
   conversationTitle?: string;
+  onSelectTraining?(): void;
 }) {
   const welcome = conversationTitle === undefined;
   const disabled = !session.canSend || !!session.state.pending || !session.projectId;
@@ -39,7 +40,7 @@ export default function ProjectWelcome({session, pickerId, onImport, onImportFil
         </svg>
         <strong>手动标注</strong>
       </button>
-      <button type="button" disabled={disabled} onClick={()=>suggest('使用当前已标注数据新建训练方案')}>
+      <button type="button" disabled={disabled} title="选择已标注图片建方案" onClick={onSelectTraining??(()=>suggest('使用当前已标注数据新建训练方案'))}>
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
           <path d="M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zM12 8v4m-6 4v-4h12v4"/>
         </svg>
@@ -56,6 +57,8 @@ export default function ProjectWelcome({session, pickerId, onImport, onImportFil
         {welcome ? '选择文件导入（ENVI / CSV / NPZ / MAT）' : '选择文件'}</button>
       <button type="button" disabled={disabled} popoverTarget={pickerId} popoverTargetAction="hide"
         onClick={()=>suggest('查看已导入的数据')}>查看项目数据 · {currentProjectName(session)}</button>
+      {onSelectTraining&&<button type="button" disabled={disabled} popoverTarget={pickerId} popoverTargetAction="hide"
+        onClick={onSelectTraining}>选择已标注图片建方案</button>}
       <p>也可把 CSV / ENVI / NPZ / MAT 文件或目录拖入对话区，核对路径后点击发送。</p>
     </div>
   </header>;

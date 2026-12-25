@@ -1,7 +1,7 @@
 """Experiment adapter for one conversational request. No registration or execution."""
 from spectrumagent.data import DataError
 from spectrumagent.data.validation import parameter_answer
-from .experiment_arguments import IMAGE_READS, RESULT_TOPIC_HINT, validate_arguments
+from .experiment_arguments import IMAGE_READS, MODEL_HINT, RESULT_TOPIC_HINT, TABLE_HINT, validate_arguments
 from .experiment_context import TRAINING_INPUT_TOOLS, ExperimentContext, input_references
 from .experiment_receipts import ExperimentReceipts
 from .tool_policy import V2_POLICIES
@@ -42,7 +42,14 @@ class SingleLoop:
             else:
                 return
             if any(ref not in refs for ref in input_references(arguments)):
-                raise DataError('TOOL_ARGS_INVALID', '输入引用不属于当前来源，请核对本轮输入编号。')
+                # This call stops before the handler. Return only local aliases
+                # in the correction prompt, never the paths or a fake receipt.
+                prefix = 'I' if name.startswith('experiments.inference_') else 'S'
+                aliases = [key for key in refs if key.startswith(prefix) and key[1:].isdecimal()]
+                hint = '输入引用不属于当前来源，请核对本轮输入编号。'
+                if aliases:
+                    hint += '可用引用包含 ' + '、'.join(aliases[:16]) + '。'
+                raise DataError('TOOL_ARGS_INVALID', hint)
 
     @staticmethod
     def correction_error(rejected):
@@ -55,8 +62,8 @@ class SingleLoop:
     @staticmethod
     def correction_hint(error):
         detail = parameter_answer(error)
-        if (error.payload.detail in (RESULT_TOPIC_HINT, '续改请引用当前候选。') or
-                error.payload.detail.startswith(('请勿将 experiment_task_id 当作实验编号。', '输入引用不属于当前来源'))):
+        if (error.payload.detail in (RESULT_TOPIC_HINT, MODEL_HINT, TABLE_HINT, '续改请引用当前候选。') or
+                error.payload.detail.startswith(('请勿将 experiment_task_id 当作实验编号。', '输入引用不属于当前来源', '当前草稿已有 '))):
             detail = error.payload.detail
         return '上一组工具参数未通过校验，业务操作未执行。仅重试一次，请按字段修正：' + detail
 

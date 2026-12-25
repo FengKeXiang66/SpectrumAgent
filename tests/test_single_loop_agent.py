@@ -9,7 +9,7 @@ import pytest
 from test_experiment_conversation import config_for, machine_for, patch_for, tool, wait_task, workspace
 
 from backend.identity import EngineIdentity
-from spectrumagent.agent import single_loop
+from spectrumagent.agent import observations, single_loop
 from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT, ChatResult, _egress_blocked, _hide_user_paths
 from spectrumagent.agent.state import AgentStore
 from spectrumagent.agent.tool_catalog import KIT_MEMBERS, WORKSPACE_KITS
@@ -50,17 +50,22 @@ def say(text):
 
 
 def send(app, sid, text, model):
-    return list(machine_for(app, sid, model).message(content=text))
+    # A model-selected edit needs a real, journaled user request and control.
+    return send_request(app, sid, text, model)
 
 
 def send_request(app, sid, text, model):
+    return journaled(app, sid, dict(content=text), model)
+
+
+def journaled(app, sid, body, model):
     from spectrumagent.agent.session_history import SessionHistory
     def create(request_id):
         machine = machine_for(app, sid, model)
         machine.tools.request_id = request_id
         return machine
 
-    return list(SessionHistory(app.state.agent_sessions).execute(sid, dict(content=text), create, str(uuid4())))
+    return list(SessionHistory(app.state.agent_sessions).execute(sid, body, create, str(uuid4())))
 
 
 def card(events, name):
@@ -77,7 +82,9 @@ def system_messages(messages):
 
 
 def owner(app):
-    return AgentStore(app.state.experiments.paths.database).create_session()['id']
+    sid = AgentStore(app.state.experiments.paths.database).create_session()['id']
+    app.state.agent_sessions.activate(sid)
+    return sid
 
 
 def seeded(app, root):
@@ -100,13 +107,13 @@ def test_archive_focus_can_be_edited_in_a_new_session(single_app, tmp_path):
     assert card(send(single_app, sid, '打开这个归档实验', selected), 'experiments.history_select')
     assert not (base._read(sid) or {}).get('document')
     bad_revision = tool('experiments.draft_update', {'expected_revision': 9, 'model': {'n_components': 1}})
-    stale = Model(enable('experiment'), bad_revision, tool('experiments.draft_update', {
+    stale = Model(enable('experiment', 'draft'), bad_revision, tool('experiments.draft_update', {
         'expected_revision': 10, 'model': {'n_components': 1},
     }))
     events = send(single_app, sid, '改成 1 个潜变量再训', stale)
-    assert events[-1][1]['code'] == 'EXPERIMENT_DRAFT_CONFLICT' and not base._read(sid)['document']
+    assert events[-1][1]['code'] == 'EXPERIMENT_DRAFT_CONFLICT' and base._read(sid) is None
 
-    edit = Model(enable('experiment'), tool('experiments.draft_update', {
+    edit = Model(enable('experiment', 'draft'), tool('experiments.draft_update', {
         'expected_revision': 0, 'additional_metrics': ['balanced_accuracy'],
     }))
     events = send(single_app, sid, '加上均衡准确率后再训一次', edit)
@@ -132,11 +139,22 @@ def test_silent_experiment_activation_binds_before_validation(single_app, tmp_pa
                   tool('experiments.draft_update', patch))
     events = send(single_app, sid, f'训练 "{path}"，测试 "{test}"', model)
     assert card(events, 'experiments.draft_presentation')['draft_ready'], events
-    assert len(model.requests) == 2 and names(model.requests[0][1]) == CORE_TOOLS
+    assert len(model.requests) == 2
+    assert names(model.requests[0][1]) == CORE_TOOLS | observations.READS | {
+        'experiments.archive_split', 'experiments.csv_training_prepare', 'experiments.data_profile',
+        'experiments.group_split_preview', 'experiments.history_list',
+        'experiments.inference_inspect', 'experiments.inference_update', 'experiments.input_inspect',
+        'experiments.pairing_preview', 'experiments.sampling_draft', 'experiments.tables_list',
+        'experiments.workspace_training_prepare', 'preprocess.operators'}
+    assert next(row['result_summary'] for event, row in events if event == 'step' and
+                row['status'] == 'rejected')['reload_group'] == 'draft'
     messages, tools = model.requests[1]
     assert 'experiments.draft_update' in names(tools)
-    assert '最新 expected_revision' in system_messages(messages)
-    assert '"input_sources":{"S1":"npz","S2":"npz"}' in str(messages)
+    assert 'TOOL_KIT_NOT_ENABLED' in system_messages(messages)
+    assert '最新 expected_revision 为 0' in system_messages(messages)
+    assert next(json.loads(m['content'])['input_sources'] for m in messages
+                if m['role'] == 'system' and '"input_sources":' in m['content']) == {
+                    'S1':'npz', 'S2':'npz', 'I1':'npz', 'I2':'npz'}
     assert all('tools.enable_kit' != row['tool'] for event, row in events if event == 'step')
 
 
@@ -201,12 +219,25 @@ def test_cold_experiment_activation_binds_paths_and_keeps_confirmations(single_a
     assert state['active_confirmation'] is None
 
 
+def workspace_draft(app, tmp_path, count=6):
+    """Import the paired files locally, then exercise the online training tool."""
+    sid, base, _ = imported(app, tmp_path, count=count, prepare_training=False)
+    model = Model(enable('experiment', 'inputs'), tool('experiments.workspace_training_prepare', {}))
+    events = send(app, sid, '用项目全部已保存标注准备训练方案，接下来对数据进行预处理', model)
+    assert card(events, 'experiments.draft_presentation'), events
+    assert len(base._read(sid)['document']['workspace_selection']) == count
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+    return sid, base
+
+
 def test_active_workspace_numbered_split(single_app, tmp_path):
-    sid, base, _ = imported(single_app, tmp_path, count=12)
+    sid, base = workspace_draft(single_app, tmp_path, count=12)
     model = Model(tool('experiments.workspace_split', {'test_numbers': [4, 8, 12]}))
     events = send(single_app, sid, '4、8、12测试，其他用来训练', model)
     assert card(events, 'experiments.draft_presentation'), events
     assert 'workspace_selection' in str(model.requests[0][0])
+    get = next(t['function'] for t in model.requests[0][1] if t['function']['name'] == 'experiments.draft_get')
+    assert 'query' in get['parameters']['properties']
     view = base._read(sid)['document']
     assert len(view['test']['members']) == 3 and len(view['train']['members']) == 9
     assert base.tasks.latest(sid) is None
@@ -250,13 +281,15 @@ def test_inference_inspect_recovers_with_safe_header_summary(single_app, tmp_pat
         return inspect('S1')
 
     def recover(messages, _):
-        summary = next(json.loads(m['content']) for m in messages if m['role'] == 'tool')
-        assert summary['error'] == 'INFERENCE_INPUT_INVALID' and summary['available_refs'] == 'I1'
+        assert not any(m['role'] == 'tool' for m in messages)
+        assert '可用引用包含 I1' in system_messages(messages)
         return inspect('I1')
 
     model = Model(wrong_ref, recover, say('已核验输入。'))
     events = send(single_app, sid, f'请检查 "{directory}" 的推理输入', model)
     assert events[-1][0] == 'done' and not any(event == 'error' for event, _ in events), events
+    assert [d['status'] for k, d in events if k == 'step' and
+            d['tool'] == 'experiments.inference_inspect'] == ['rejected', 'ok']
     metadata = card(events, 'experiments.inference_inspect')
     assert metadata['envi_files'] == 2 and metadata['envi_bands'] == 9
     assert metadata['envi_wavelength_min'] == 1100 and metadata['envi_wavelength_max'] == 1140
@@ -312,7 +345,10 @@ def test_closed_draft_is_not_a_pending_task_even_after_followups(single_app, tmp
         result = card(events, 'experiments.session_summary')
         assert result['pending_count'] == 0 and json.loads(result['pending_json']) == []
         assert result['training_draft_state'] == 'closed' and result['running_json'] == '[]'
-        assert names(model.requests[0][1]) == CORE_TOOLS
+        assert names(model.requests[0][1]) == observations.READS | {
+            'datasets.describe', 'tools.enable_kit', 'workspace.current', 'experiments.data_profile',
+            'experiments.draft_resume', 'experiments.draft_update', 'experiments.history_list',
+            'preprocess.operators'}
         assert 'experiments.session_summary' in names(model.requests[1][1])
         wire = next(json.loads(m['content']) for m in reversed(model.requests[-1][0]) if m['role'] == 'tool')
         assert wire['training_draft_state'] == 'closed' and wire['pending_json'] == '[]'
@@ -344,7 +380,8 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
     monkeypatch.setattr('io.open', checked_open(io_open))
     monkeypatch.setattr(np, 'load', lambda *_args, **_kwargs: pytest.fail('draft metadata opened spectral data'))
 
-    metadata = single_loop.draft_metadata(base, sid)
+    from spectrumagent.agent.experiment_context import draft_metadata
+    metadata = draft_metadata(base, sid)
     assert metadata['revision'] == revision
     assert all(metadata[key] == document[key] for key in ('preprocessing', 'model', 'classes', 'test_usage'))
     assert not any(str(path) in str(metadata) for path in sources)
@@ -352,7 +389,10 @@ def test_active_draft_metadata_reads_only_sqlite(single_app, tmp_path, monkeypat
     def answer(messages, tools):
         context = next(json.loads(message['content']) for message in messages
                        if message['role'] == 'system' and message['content'].startswith('{"experiment_draft":'))
-        assert context['experiment_draft'] == metadata
+        assert context['experiment_draft'] == draft_metadata(base, sid, compact=True)
+        assert all(context['experiment_draft'][key] == value for key, value in metadata.items() if key != 'plan')
+        assert 'plan' not in context['experiment_draft']
+        assert not any(str(path) in str(messages) for path in sources)
         assert '无需先调用 experiments.draft_get' in system_messages(messages)
         assert '先读draft_get获得真实revision' not in system_messages(messages)
         return tool('experiments.draft_get', {})
@@ -513,6 +553,7 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
         missing = Model(enable('results'), tool('experiments.explain_result', {'topic':'inference'}), say('请先打开推理结果。'))
         other = send(single_app, owner(single_app), '上次推理效果如何？', missing)
         assert '没有可定位' in card(other, 'experiments.explain_result')['answer']
+        single_app.state.agent_sessions.activate(sid)
     model = Model(enable('inference'), tool('experiments.inference_update', {
         'expected_revision': previous['revision'], 'reset': True}))
     events = send(single_app, sid, '修改已完成的推理参数', model)
@@ -523,8 +564,10 @@ def test_inference_binds_paths_and_previews_only(single_app, tmp_path, kind):
     new_path.write_bytes(path.read_bytes())
     direct = Model(tool('experiments.inference_inspect', {'source_ref': 'I1'}))
     events = send(single_app, sid, f'用模型 {identifier} 对 "{new_path}" 再次推理', direct)
-    assert len(direct.requests) == 1 and 'experiments.inference_inspect' not in names(direct.requests[0][1])
-    assert card(events, 'experiments.inference_inspect') is None
+    assert len(direct.requests) == 1 and 'experiments.inference_inspect' in names(direct.requests[0][1])
+    assert 'I1' in str(direct.requests[0][0][-1]) and 'I2' not in str(direct.requests[0][0][-1])
+    assert card(events, 'experiments.inference_inspect') == {'restart_requested': True}
+    assert inference.read(sid) == previous
     assert json.loads(card(events, 'experiments.inference_presentation')['inference_card_json'])['restart_token']
     assert inference.read(sid)['run_id'] == previous['run_id']
     no_model = Model()
@@ -545,21 +588,25 @@ def test_external_pairing_and_group_split_preview_through_model_tools(single_app
     groups = ('训练原图', '训练标注', '测试原图', '测试标注')
     message = '检查外部 ENVI ROI 配对，' + '，'.join(
         f'{name} "{fields[name][0]}"' for name in groups)
-    model = Model(enable('experiment'), tool('experiments.pairing_preview', {
+    model = Model(tool('experiments.pairing_preview', {
         'train_images': ['S1'], 'train_annotations': ['S2'], 'test_images': ['S3'], 'test_annotations': ['S4']}))
     events = send(single_app, sid, message, model)
     paired = card(events, 'experiments.pairing_preview')
     assert paired and paired['pairing_preview_id'], events
+    assert 'experiments.pairing_preview' in names(model.requests[0][1])
 
     split_root = tmp_path / 'split'
     split_root.mkdir()
     _, mapping = demo_data(split_root)
     sid = owner(single_app)
-    model = Model(enable('experiment'), tool('experiments.group_split_preview', {
+    single_app.state.agent_sessions.activate(sid)
+    model = Model(tool('workspace.current', {}), tool('experiments.group_split_preview', {
         'images': ['S1'], 'annotations': ['S2'], 'groups': 'S3', 'test_percent': 33}))
-    events = send(single_app, sid, f'核对外部原图 "{split_root / "原图"}" 和标注 "{split_root / "标注"}"，按 "{mapping}" 做分组划分，测试比例 33%。', model)
+    events = send_request(single_app, sid, f'核对外部原图 "{split_root / "原图"}" 和标注 "{split_root / "标注"}"，按 "{mapping}" 做分组划分，测试比例 33%。', model)
     preview = card(events, 'experiments.group_split')
     assert preview and preview['split_ready'] and preview['split_id'], events
+    assert 'experiments.group_split_preview' in names(model.requests[0][1])
+    assert any(m['role'] == 'tool' and 'annotated_count' in m['content'] for m in model.requests[1][0])
 
 
 def test_training_operator_discovery_uses_live_catalog_without_a_draft(single_app):
@@ -581,11 +628,11 @@ def test_training_operator_discovery_uses_live_catalog_without_a_draft(single_ap
     model = Model(enable('experiment'), discover, detail, say('已核对训练算子和 SNV 参数。'))
     events = send(single_app, sid, '介绍一下我们现有的能用的算子', model)
     assert events[-1][0] == 'done', events
-    assert names(model.requests[0][1]) == CORE_TOOLS
-    assert 'preprocess.operators(adapter="experiments.pipeline")' in system_messages(model.requests[0][0])
+    assert names(model.requests[0][1]) == CORE_TOOLS | observations.READS | {'experiments.data_profile'}
+    assert 'preprocess.operators(adapter="experiments.pipeline")' in system_messages(model.requests[1][0])
     assert json.loads(model.requests[-1][0][-1]['content'])['operator_1_default_ddof'] == 1
     draft = single_app.state.agent_tools.experiment_dialogue._read(sid)
-    assert not draft['active'] and not draft['document'] and draft['revision'] == 0
+    assert draft is None
 
 
 def test_training_catalog_stays_default_alongside_workbench_recipes(single_app):
@@ -627,7 +674,7 @@ def test_workspace_reports_current_facts_without_recipe_catalog(single_app, tmp_
     assert local['current_recipe_result_count'] == 0 and local['requires_recipe_before_training'] is False
     assert local['truncated'] and local['next_offset'] == 1
     assert local['sample_1_status'] == 'need_preprocess'
-    data = json.loads(model.requests[-1][0][-1]['content'])
+    data = json.loads(next(m['content'] for m in reversed(model.requests[-1][0]) if m['role'] == 'tool'))
     assert data['sample_1_status'] == '已标注，可配置训练'
     assert 'sample_1_run_id' not in data and 'sample_2_status' not in data
     assert not any(key.startswith('recipe_') for key in data)
@@ -799,7 +846,7 @@ def test_provider_wire_names_recover_unloaded_kit_and_short_id(single_app, tmp_p
 @pytest.mark.parametrize('prefix', ['删除','清除','移除'])
 def test_label_management_never_opens_annotation_selection(single_app, prefix):
     sid = owner(single_app)
-    model = Model(say('请明确要处理的标签。'))
+    model = Model(say('请明确要处理的标签。'), say('请核对排除范围。'))
     machine = machine_for(single_app, sid, model)
     [last] = list(machine.message(content=prefix + '这个标签，我要重新添加标签'))[-1:]
     assert last[0] == 'done' and 'annotation_target_cube_ids' not in last[1]
@@ -830,11 +877,12 @@ def test_draft_tool_recovers_stale_revision_in_the_same_turn(single_app, tmp_pat
     assert events[-1][0] == 'clarify', events
 
 
-def test_sampling_update_invalidates_study_and_submission_releases_kit(single_app, tmp_path):
+def test_sampling_update_invalidates_study_and_submission_releases_kit(single_app, tmp_path, monkeypatch):
+    from threading import Event
     from test_experiment_study import until
     from backend.database import connect_database
 
-    sid, base, _ = imported(single_app, tmp_path, count=6)
+    sid, base = workspace_draft(single_app, tmp_path)
     spec = {'folds': 2, 'profiles': ['raw'], 'normalizations': ['none'], 'components_min': 1, 'components_max': 1}
     _, review = base.study.prepare_structured(sid, str(uuid4()), spec, structured=True)
     revision = base._read(sid)['revision']
@@ -847,19 +895,38 @@ def test_sampling_update_invalidates_study_and_submission_releases_kit(single_ap
     assert not base.study.draft_summary(sid) and not base.confirmation(sid)
     with connect_database(base.database) as db:
         assert base.study._draft(sid, db) is None
-    assert '请先审阅' in send(single_app, sid, '确认探索性寻优', Model())[-1][1]['question']
-    base.study.prepare_structured(sid, str(uuid4()), spec)
-    cancelled = list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'study_cancel'}))
+    missing = send(single_app, sid, '确认探索性寻优', Model())
+    assert '当前没有可确认的寻优预览' in missing[-1][1]['question']
+    assert not card(missing, 'experiments.study') and base.study.latest(sid) is None
+    _, pending = base.study.prepare_structured(sid, str(uuid4()), spec, structured=True)
+    cancelled = journaled(single_app, sid, {'ui_action':dict(kind='study_cancel',
+                           study_preview_id=pending['study_preview_id'])}, Model())
     assert '已取消待确认' in cancelled[-1][1]['question']
     assert card(cancelled, 'experiments.draft_presentation')['draft_revision'] == base._read(sid)['revision']
     assert base.study.draft_summary(sid) is None
-    base.study.prepare_structured(sid, str(uuid4()), spec)
-    events = send(single_app, sid, '确认探索性寻优', Model())
-    identifier = card(events, 'experiments.study')['study_id']
-    assert base.study.draft_summary(sid) is None
-    ordinary = Model(say('收到。'))
-    send(single_app, sid, '解释一下什么是光谱。', ordinary)
-    assert names(ordinary.requests[0][1]) == CORE_TOOLS
+    _, pending = base.study.prepare_structured(sid, str(uuid4()), spec, structured=True)
+    # Keep the job in flight until the offer is captured, even on a fast CPU.
+    release = Event()
+    run_study = base.study.run
+
+    def wait_for_offer(*args, **kwargs):
+        release.wait(30)
+        return run_study(*args, **kwargs)
+
+    monkeypatch.setattr(base.study, 'run', wait_for_offer)
+    try:
+        events = journaled(single_app, sid, {'ui_action':dict(kind='study_confirm',
+                            study_preview_id=pending['study_preview_id'])}, Model())
+        identifier = card(events, 'experiments.study')['study_id']
+        assert base.study.draft_summary(sid) is None
+        ordinary = Model(say('收到。'))
+        reply = send(single_app, sid, '解释一下什么是光谱。', ordinary)
+        assert not any(kind == 'step' for kind, _ in reply)
+        assert names(ordinary.requests[0][1]) == observations.READS | {
+            'datasets.describe', 'tools.enable_kit', 'experiments.data_profile',
+            'experiments.history_list', 'experiments.study_result'}
+    finally:
+        release.set()
     assert until(base.study, sid, identifier)['status'] == 'succeeded'
     assert review['study_preview_id'] != identifier
 
@@ -897,10 +964,11 @@ def test_resume_completed_training_requires_edit_before_reconfirmation(single_ap
 
 
 def test_resume_training_discards_study_preview_and_keeps_inference(single_app, tmp_path, monkeypatch):
-    sid, base, _ = imported(single_app, tmp_path, count=6)
+    sid, base = workspace_draft(single_app, tmp_path)
     base.study.prepare_structured(sid, str(uuid4()), {'folds': 2})
     assert base.study.draft_summary(sid)
-    events = list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'experiment_resume'}))
+    action = {'ui_action':dict(kind='experiment_resume', revision=base._read(sid)['revision'])}
+    events = journaled(single_app, sid, action, Model())
     assert card(events, 'experiments.draft_presentation')['study_preview_invalidated'] is True
     assert card(events, 'experiments.draft_presentation')['draft_changed'] is False
     assert base.study.draft_summary(sid) is None
@@ -909,13 +977,19 @@ def test_resume_training_discards_study_preview_and_keeps_inference(single_app, 
     assert card(send(single_app, sid, '返回预处理方案', Model(tool('experiments.draft_resume', {}))), 'experiments.draft_presentation')
     assert base.inference.read(sid)['active']
     monkeypatch.setattr(base.tasks, 'active', lambda _sid: True)
-    assert list(machine_for(single_app, sid, Model()).message(ui_action={'kind':'experiment_resume'}))[-1][1]['code'] == 'EXPERIMENT_BUSY'
+    action['ui_action']['revision'] = base._read(sid)['revision']
+    assert journaled(single_app, sid, action, Model())[-1][1]['code'] == 'EXPERIMENT_BUSY'
 
 
 def test_resume_training_from_saved_workspace_without_chat_draft(single_app, tmp_path):
     imported(single_app, tmp_path, count=6, prepare_training=False)
     sid = owner(single_app)
-    events = send(single_app, sid, '回到训练方案编辑', Model(tool('experiments.workspace_training_prepare', {})))
+    events = send(single_app, sid, '回到训练方案编辑', Model(enable('experiment', 'inputs'),
+                  tool('experiments.workspace_training_prepare', {})))
+    assert '整个项目' in events[-1][1]['question'] and '指定' in events[-1][1]['question']
+    assert not single_app.state.agent_tools.experiment_dialogue._read(sid)
+    events = send(single_app, sid, '用整个项目的已保存标注建稿', Model(enable('experiment', 'inputs'),
+                  tool('experiments.workspace_training_prepare', {})))
     assert card(events, 'experiments.draft_presentation')
     assert single_app.state.agent_tools.experiment_dialogue._read(sid)['document']['workspace_selection']
 
@@ -1052,10 +1126,10 @@ def test_draft_resume_tool_restores_archive_for_editing(single_app, tmp_path):
 
     def restore(messages, tools):
         assert 'experiments.draft_resume' in names(tools)
-        assert WORKSPACE_KITS['preprocess_recipe'] & names(tools) == {'preprocess.operators'}
+        assert WORKSPACE_KITS['preprocess_recipe'] & names(tools) == {'preprocess.operators', 'tasks.observe'}
         return tool('experiments.draft_resume', {'advice': '可继续调整波长或模型。'})
 
-    result = send(single_app, sid, '回到预处理那一步，要改', Model(enable('experiment'), restore))
+    result = send(single_app, sid, '回到预处理那一步，要改', Model(enable('experiment', 'draft'), restore))
     preview = card(result, 'experiments.draft_presentation')
     assert not preview['draft_ready'] and preview['draft_advice'] == '可继续调整波长或模型。'
     assert '原归档结果保留' in result[-1][1]['question']
@@ -1072,8 +1146,11 @@ def test_native_study_cancel_only_closes_preview(single_app, tmp_path, monkeypat
     sid, base, _, _ = seeded(single_app, tmp_path)
     options = dict(folds=2, components_min=1, components_max=1)
     _, preview = base.study.prepare_structured(sid, str(uuid4()), options, structured=True)
-    events = send(single_app, sid, '刚才待确认的寻优就先别做了', Model(
+    proposal = send(single_app, sid, '刚才待确认的寻优就先别做了', Model(
         tool('experiments.study_cancel', {'advice':'可以继续修改训练设置。'})))
+    assert proposal[-1][0] == 'clarify' and '确认取消寻优预览' in proposal[-1][1]['question']
+    assert base.study.draft_summary(sid) is not None
+    events = send(single_app, sid, '确认取消寻优预览', Model())
     assert card(events, 'experiments.study_preview_cancelled') == {}
     assert card(events, 'experiments.draft_presentation')['draft_ready']
     assert '已取消待确认的寻优方案' in events[-1][1]['question']
@@ -1123,7 +1200,8 @@ def test_study_read_and_adopt_tools_use_saved_candidates(single_app, tmp_path):
     show = Model(enable('experiment'), tool('experiments.study_result', {'show_card':True}), say('已展开排行榜。'))
     assert card(send(single_app, sid, '打开排行榜', show), 'experiments.study_result')['show_card'] is True
     events = send(single_app, sid, '把刚才第一名装到正式方案里看看', Model(enable('experiment'),
-        tool('experiments.study_adopt', {'advice':'留出测试分数须待正式训练后查看。'})))
+        tool('experiments.study_adopt', {'study_id':study_id, 'candidate_id':saved['best'],
+                                        'advice':'留出测试分数须待正式训练后查看。'})))
     preview = card(events, 'experiments.draft_presentation')
     assert preview['draft_ready'] and '留出测试' in preview['draft_advice']
     assert preview['adopted_candidate_id'] == saved['best']
@@ -1154,7 +1232,10 @@ def test_inference_cancel_tool_never_cancels_background_work(single_app, tmp_pat
     sid = owner(single_app)
     path, _, _ = input_file(tmp_path)
     prepare(inference, sid, identifier, path)
-    events = send(single_app, sid, '这个未执行的推理方案先退出吧', Model(tool('experiments.inference_cancel', {})))
+    proposal = send(single_app, sid, '这个未执行的推理方案先退出吧', Model(tool('experiments.inference_cancel', {})))
+    assert proposal[-1][0] == 'clarify' and '确认关闭推理草稿' in proposal[-1][1]['question']
+    assert inference.read(sid)['active']
+    events = send(single_app, sid, '确认关闭推理草稿', Model())
     assert card(events, 'experiments.inference_draft_cancelled') == {}
     assert not inference.read(sid)['active'] and inference.base.confirmation(sid) is None
 
@@ -1168,10 +1249,12 @@ def test_inference_cancel_tool_never_cancels_background_work(single_app, tmp_pat
     assert '推理任务卡' in events[-1][1]['question']
 
 
-def test_cold_greeting_still_only_offers_five_core_tools(single_app):
+def test_cold_greeting_only_offers_scoped_discovery_and_read_tools(single_app):
     model = Model(say('你好。'))
     assert send(single_app, owner(single_app), '你好', model)[-1][0] == 'done'
-    assert len(CORE_TOOLS) == 5 and names(model.requests[0][1]) == CORE_TOOLS
+    assert CORE_TOOLS == {'datasets.list', 'datasets.resolve', 'datasets.describe', 'tools.enable_kit',
+                          'workspace.current', 'tasks.observe'}
+    assert names(model.requests[0][1]) == CORE_TOOLS | observations.READS | {'experiments.data_profile'}
 
 
 def test_results_corrects_only_own_task_id_once(single_app, tmp_path):
@@ -1207,10 +1290,12 @@ def test_results_corrects_only_own_task_id_once(single_app, tmp_path):
     foreign_id = str(uuid4())
     with projects.bind(foreign), connect_database(base.database) as db:
         projects.register(db, 'experiment', foreign_id)
-    loop = single_loop.SingleLoop(other_machine, other_machine.tools.snapshot())
+    from spectrumagent.agent.session_facts import machine_facts
+    loop = single_loop.SingleLoop(other_machine, other_machine.tools.snapshot(), '',
+                                  machine_facts(other_machine, include_document=True).workflow)
     for value in (task_id, foreign_id):
         args = {'experiment_id':value, 'topic':'coefficients'}
-        loop.validate_arguments('experiments.explain_result', args, '')
+        loop.prepare('experiments.explain_result', args, '', None)
         with pytest.raises(DataError) as error:
             other_machine.tools.preflight_group([dict(name='experiments.explain_result',arguments=args)])
         assert error.value.status_code == 404 and error.value.code == 'RESOURCE_NOT_FOUND'
@@ -1232,17 +1317,31 @@ def test_archive_source_keeps_kit_for_short_answer(single_app, tmp_path):
 def test_kit_retry_only_once(single_app):
     sid = owner(single_app)
     call = tool('settings.llm_get', {})
-    model = Model(call, tool('settings.llm_get', {}))
+    model = Model(call, tool('settings.llm_get', {}), say('已核对设置。'))
     events = send(single_app, sid, '请帮忙看看', model)
-    assert len(model.requests) == 2
-    assert events[-1][0] == 'clarify' and '套件' in events[-1][1]['question']
+    assert len(model.requests) == 3 and events[-1][0] == 'done', events
+    assert 'settings.llm_get' not in names(model.requests[0][1])
+    assert 'settings.llm_get' in names(model.requests[1][1])
+    assert [(d['tool'],d['status']) for k,d in events if k == 'step'] == [
+        ('settings.llm_get','rejected'), ('settings.llm_get','ok')]
 
 
-def test_legacy_confirmation_migrates_once(single_app):
+def test_legacy_confirmation_migrates_once(single_app, tmp_path):
     from backend.database import connect_database
     from spectrumagent.experiments.conversation import ExperimentDialogue
-    sid = owner(single_app)
+    from test_csv_primary_store import make_csv_env
+    from test_csv_unified_workflow import publish
+    env = make_csv_env(single_app, tmp_path)
+    sid, initial, config, _ = seeded(single_app, tmp_path)
     service = single_app.state.experiments
+    # Migrate genuinely reviewed revisions. Orphan tokens must remain unusable.
+    for revision in (1, 2):
+        initial.update(sid, DraftUpdate(expected_revision=revision, name=f'旧方案{revision}'))
+    assert initial.presented(sid, 'old')['can_run']
+    identifier = service.run(ExperimentConfig.model_validate(config))['experiment_id']
+    table = publish(env, tmp_path, kind='none', axis=np.asarray(config['wavelengths_nm']))
+    initial.inference.prepare_csv(sid, table, identifier)
+    assert initial.inference.presented(sid, 'new')['can_run']
     with connect_database(service.paths.database) as db:
         db.execute('DROP TABLE experiment_confirmation')
         db.execute('CREATE TABLE experiment_confirmation (session_id TEXT PRIMARY KEY, flow TEXT, revision INTEGER, plan_id TEXT)')
@@ -1252,6 +1351,9 @@ def test_legacy_confirmation_migrates_once(single_app):
     with connect_database(base.database) as db:
         base.set_confirmation(db, sid, 'inference', 1, 'new')
     assert ExperimentDialogue(service).confirmations(sid) == [('experiment', 3, 'old'), ('inference', 1, 'new')]
+    with connect_database(base.database) as db:
+        base.set_confirmation(db, sid, 'experiment', 3, 'stale')
+    assert ExperimentDialogue(service).confirmation(sid, 'experiment') is None
 
 
 @pytest.mark.parametrize('action', ['确认训练', '确认推理', '修改', '寻优'])
@@ -1502,20 +1604,174 @@ def test_read_then_inference_draft(single_app, tmp_path, reader, args):
 
 
 def test_parameter_consultation_stays_read_only(single_app, tmp_path):
-    sid, base, _, _ = seeded(single_app, tmp_path)
+    sid, base, config, _ = seeded(single_app, tmp_path)
     single_app.state.agent_sessions.activate(sid)
     before = base._read(sid)
+    # 1. Pure parameter inquiry still answers cleanly without mutating the draft.
     query = tool('experiments.draft_get', {'query': {'topic': 'model'}})
     model = Model(query, say('参数说明'))
-    send(single_app, sid, '模型有哪些可调参数？', model)
+    events = send_request(single_app, sid, '模型有哪些可调参数？', model)
     assert len(model.requests) == 2
-    visible = names(model.requests[1][1])
-    assert 'tools.enable_kit' in visible
-    assert not visible & {'experiments.draft_update', 'experiments.inference_update', 'experiments.sampling_draft'}
-    edit = tool('experiments.draft_update', {'expected_revision': before['revision'], 'name': '越权改名'})
-    events = send(single_app, sid, '模型参数有哪些？', Model(query, edit))
-    assert not card(events, 'experiments.draft_update')
+    assert events[-1][1].get('content') == '参数说明'
     assert base._read(sid) == before
+
+    # 2. High-impact operations remain protected even after parameter consultation:
+    #    - destructive cancel is blocked from offered tools after a read;
+    #    - active draft reset still requires explicit confirmation.
+    cancel_after_query = Model(query, tool('experiments.draft_cancel', {}))
+    cancel_events = send_request(single_app, sid, '模型参数有哪些？', cancel_after_query)
+    assert 'experiments.draft_cancel' not in names(cancel_after_query.requests[1][1])
+    assert base._read(sid)['active'] == 1 and base._read(sid)['revision'] == before['revision']
+
+    reset_after_query = tool('experiments.draft_update', {
+        'expected_revision': before['revision'], 'reset': True,
+    })
+    reset_events = send_request(single_app, sid, '查看模型参数并重置草稿', Model(query, reset_after_query))
+    assert reset_events[-1][0] == 'clarify' and '确认修改训练草稿' in reset_events[-1][1]['question'], reset_events
+    assert base._read(sid)['revision'] == before['revision']
+    assert base._read(sid)['document'] == before['document']
+
+    # 3. Ordinary reversible draft edits after parameter consultation apply directly in one turn
+    #    without nagging for a second "确认修改训练草稿" confirmation, and never start training.
+    good_write = tool('experiments.draft_update', {
+        'expected_revision': before['revision'], 'model': {'n_components': 3},
+    })
+    events = send_request(single_app, sid, '查一下模型参数范围，并把潜变量改成 3', Model(query, good_write))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    assert '确认修改训练草稿' not in str(events[-1]), events
+    assert base._read(sid)['revision'] == before['revision'] + 1
+    assert base._read(sid)['document']['model']['n_components'] == 3
+    assert base.tasks.latest(sid) is None
+
+    # 4. Real-world workspace scenario ("数据改为9×9像元取平均"):
+    #    querying neighborhood & non_overlapping first must NOT force extra confirmation;
+    #    ordinary edit updates directly with clear change summary, and undo=True reverts reliably.
+    ws_dir = tmp_path / 'ws_consult'
+    ws_dir.mkdir()
+    ws_sid, ws_base = workspace_draft(single_app, ws_dir, count=4)
+    single_app.state.agent_sessions.activate(ws_sid)
+    ws_before = ws_base._read(ws_sid)
+    assert ws_before['document']['train']['neighborhood'] == 1
+    assert not ws_base.can_undo_draft(ws_before)
+
+    q_neighbor = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'neighborhood'}})
+    q_non_overlap = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'non_overlapping'}})
+    apply_9x9 = tool('experiments.draft_update', {
+        'expected_revision': ws_before['revision'],
+        'train': {'kind': 'roi_images', 'neighborhood': 9, 'non_overlapping': True},
+    })
+    ws_events = send_request(
+        single_app, ws_sid, '数据改为9×9像元取平均',
+        Model(q_neighbor, q_non_overlap, apply_9x9),
+    )
+    pres_9x9 = card(ws_events, 'experiments.draft_presentation')
+    assert pres_9x9 is not None, ws_events
+    assert '确认修改训练草稿' not in str(ws_events[-1]), ws_events
+    assert '训练空间邻域 · 1 → 9' in pres_9x9.get('draft_changes', ''), pres_9x9
+    assert '训练无重叠邻域 · 关闭 → 开启' in pres_9x9.get('draft_changes', ''), pres_9x9
+    ws_after_9x9 = ws_base._read(ws_sid)
+    assert ws_after_9x9['revision'] == ws_before['revision'] + 1
+    assert ws_after_9x9['document']['train']['neighborhood'] == 9
+    assert ws_after_9x9['document']['train']['non_overlapping'] is True
+    assert ws_base.can_undo_draft(ws_after_9x9) is True
+    assert ws_base.tasks.latest(ws_sid) is None
+
+    # 4a. Reliable one-step undo restores previous_document_json cleanly and shows revert diff.
+    def check_can_undo_fact(messages, _tools):
+        assert '"can_undo":true' in system_messages(messages), system_messages(messages)
+        return tool('experiments.draft_update', {'expected_revision': ws_after_9x9['revision'], 'undo': True})
+
+    undo_events = send_request(single_app, ws_sid, '撤销刚才的修改', Model(check_can_undo_fact))
+    pres_undo = card(undo_events, 'experiments.draft_presentation')
+    assert pres_undo is not None, undo_events
+    assert '训练空间邻域 · 9 → 1' in pres_undo.get('draft_changes', ''), pres_undo
+    assert '训练无重叠邻域 · 开启 → 关闭' in pres_undo.get('draft_changes', ''), pres_undo
+    ws_reverted = ws_base._read(ws_sid)
+    assert ws_reverted['revision'] == ws_after_9x9['revision'] + 1
+    assert ws_reverted['document']['train']['neighborhood'] == 1
+    assert ws_reverted['document']['train'].get('non_overlapping', False) is False
+    assert ws_base.tasks.latest(ws_sid) is None
+
+    # 4b. Unknown parameter lookup (field='axis') also lets direct draft_update succeed in one turn.
+    bad_query = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'axis'}})
+    edit = tool('experiments.draft_update', {
+        'expected_revision': ws_reverted['revision'],
+        'axis': {'kind': 'grid', 'start_nm': 1105.0, 'stop_nm': 1135.0, 'step_nm': 5.0},
+    })
+    events = send_request(single_app, ws_sid, '波段用1105-1135', Model(bad_query, edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    assert '参数查询未授权修改' not in str(events[-1]), events
+    assert ws_base._read(ws_sid)['revision'] == ws_reverted['revision'] + 1
+
+
+def test_draft_undo_guards_and_boundaries(single_app, tmp_path, monkeypatch):
+    from pydantic import ValidationError
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.data import DataError
+
+    # 1. Structural guard: undo=True cannot be combined with other edits or reset.
+    with pytest.raises(ValidationError, match='撤销上一步修改须单独提交'):
+        DraftUpdate.model_validate({'expected_revision': 1, 'undo': True, 'model': {'n_components': 2}})
+    with pytest.raises(ValidationError, match='撤销上一步修改须单独提交'):
+        DraftUpdate.model_validate({'expected_revision': 1, 'undo': True, 'reset': True})
+
+    # 2. Fresh draft with no previous_document_json rejects undo cleanly without mutating revision.
+    ws_dir = tmp_path / 'ws_undo'
+    ws_dir.mkdir()
+    sid, base = workspace_draft(single_app, ws_dir, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    fresh = base._read(sid)
+    assert not base.can_undo_draft(fresh)
+    no_hist = send_request(single_app, sid, '撤销上一步', Model(
+        tool('experiments.draft_update', {'expected_revision': fresh['revision'], 'undo': True}),
+    ))
+    assert no_hist[-1][0] == 'clarify' and '没有可撤销' in no_hist[-1][1]['question'], no_hist
+    assert base._read(sid)['revision'] == fresh['revision']
+
+    # 3. Undo while a real training task is running is blocked with EXPERIMENT_BUSY.
+    assert card(send_request(single_app, sid, '第 2、5 张测试', Model(
+        tool('experiments.draft_update', {'expected_revision': fresh['revision'], 'test_numbers': [2, 5]}),
+    )), 'experiments.draft_presentation')
+    edited = base._read(sid)
+    assert base.can_undo_draft(edited)
+    with monkeypatch.context() as mp:
+        mp.setattr(base.tasks, 'active', lambda _sid: True)
+        with pytest.raises(DataError) as busy_err:
+            base.update(sid, DraftUpdate(expected_revision=edited['revision'], undo=True))
+        assert busy_err.value.code == 'EXPERIMENT_BUSY'
+
+    # 4. Undo on an already-resumed draft after its first edit restores original parameters
+    #    AND preserves the edit-before-retrain guard (cannot re-submit an unchanged archive).
+    started = send_request(single_app, sid, '确认训练', Model())
+    task = wait_task(base.tasks, sid, card(started, 'experiments.run')['experiment_task_id'])
+    assert task['status'] == 'succeeded'
+    assert card(send_request(single_app, sid, '回到训练方案编辑', Model(
+        tool('experiments.draft_resume', {}),
+    )), 'experiments.draft_presentation')
+    resumed = base._read(sid)
+    assert not base.can_undo_draft(resumed)
+
+    # First edit after resume: 1 -> 5x5 neighborhood.
+    assert card(send_request(single_app, sid, '改为 5×5 邻域', Model(
+        tool('experiments.draft_update', {
+            'expected_revision': resumed['revision'],
+            'train': {'kind': 'roi_images', 'neighborhood': 5, 'non_overlapping': True},
+        }),
+    )), 'experiments.draft_presentation')['draft_ready'] is True
+    after_first = base._read(sid)
+    assert base.can_undo_draft(after_first) is True
+
+    # Undo back to the unedited resumed archive state -> neighborhood reverts to 1,
+    # AND resume_pending_revision is preserved so duplicate training remains blocked!
+    reverted_ev = send_request(single_app, sid, '撤回刚才的修改', Model(
+        tool('experiments.draft_update', {'expected_revision': after_first['revision'], 'undo': True}),
+    ))
+    reverted_card = card(reverted_ev, 'experiments.draft_presentation')
+    assert reverted_card is not None and reverted_card['draft_ready'] is False, reverted_ev
+    reverted = base._read(sid)
+    assert reverted['document']['train']['neighborhood'] == 1
+    assert reverted['document'].get('resume_pending_revision') == reverted['revision']
+    assert card(send_request(single_app, sid, '确认训练', Model()), 'experiments.run') is None
 
 
 def test_read_does_not_replay_mixed_draft_or_admit_cancellation(single_app):
@@ -1723,3 +1979,331 @@ def test_closed_inference_shows_card_after_read_and_restarts_by_text(single_app,
     assert editable_card['editable'] and editable_card['ready'], editable_card
     after = inference.read(sid)
     assert after['revision'] == closed_row['revision'] + 1 and after['active'] == 1 and after['run_id'] is None
+
+
+def test_foreground_preview_allows_plain_phrasing_and_runs_after_reads(single_app, tmp_path):
+    from spectrumagent.agent.session_history import SessionHistory
+    from spectrumagent.agent.scope import ScopedToolRegistry
+    from spectrumagent.agent.state import StateMachine
+
+    def send_full(sid, text, model):
+        def create(request_id):
+            store = AgentStore(single_app.state.experiments.paths.database)
+            tools = ScopedToolRegistry(
+                single_app.state.agent_tools, single_app.state.agent_sessions, sid,
+                annotations=single_app.state.annotation_sessions, request_id=request_id,
+            )
+            return StateMachine(store, sid, model, tools)
+        return list(SessionHistory(single_app.state.agent_sessions).execute(sid, dict(content=text), create, str(uuid4())))
+
+    identifier, inference = train(single_app, tmp_path, image=True)
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    path = tmp_path / 'preview_scene.hdr'
+    envi_scene(path, np.arange(1100, 1145, 5))
+
+    # Build an active, editable ENVI inference draft with explicit foreground settings.
+    setup = Model(
+        enable('inference'),
+        tool('experiments.inference_update', {
+            'expected_revision': 1, 'model_id': identifier,
+            'input': {'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+                      'mapping_window_nm': 5, 'nearest_tolerance_nm': 2,
+                      'quality': {'min_mean': 0, 'min_std': 0, 'max_zero_fraction': 1, 'saturation': None},
+                      'foreground': {'mode': 'brightness_edges', 'wavelengths_nm': [1105.0, 1120.0, 1135.0],
+                                     'threshold': 0.1, 'left_min': 0, 'right_min': 0,
+                                     'edge_search_columns': 0, 'edge_bad_fraction': 0.5,
+                                     'edge_low': 0.0, 'edge_high': 10.0}}}),
+    )
+    events = send_full(sid, f'使用模型 {identifier} 推理 "{path}"', setup)
+    assert card(events, 'experiments.inference_presentation') is not None, events
+
+    # 1. Plain phrasing "给我看看前景预览图" (without the magic word "掩膜") must NOT be rejected by LAYER regex.
+    preview_model = Model(tool('experiments.inference_foreground_preview', {'mode': 'compare', 'show': 'mask'}))
+    events = send_full(sid, '给我看看前景预览图', preview_model)
+    fg_step = card(events, 'experiments.inference_foreground_preview')
+    assert fg_step is not None and fg_step.get('foreground_group'), events
+    assert '请明确要查看的图层' not in str(events[-1]), events
+
+    # 2. Reading inference_get + session_summary first, then calling inference_foreground_preview
+    #    must execute cleanly instead of dumping raw draft plan text + "已保留核对结果，其他操作尚未执行。".
+    read_batch = tool('experiments.inference_get', {})
+    read_batch.tool_calls.extend(tool('experiments.session_summary', {}).tool_calls)
+    after_read_model = Model(read_batch, tool('experiments.inference_foreground_preview', {'mode': 'parameters'}))
+    events = send_full(sid, '有什么图层', after_read_model)
+    assert card(events, 'experiments.inference_foreground_preview') is not None, events
+    assert '已保留核对结果，其他操作尚未执行' not in str(events[-1]), events
+    assert '推理草稿第' not in str(events[-1]), events
+
+
+def test_p02_preview_cannot_silently_cancel_inference_draft_and_explicit_confirm_works(single_app, tmp_path):
+    identifier, inference = train(single_app, tmp_path, image=True)
+    sid = owner(single_app)
+    single_app.state.agent_sessions.activate(sid)
+    path = tmp_path / 'cancel_guard_scene.hdr'
+    envi_scene(path, np.arange(1100, 1145, 5))
+
+    setup = Model(
+        enable('inference'),
+        tool('experiments.inference_update', {
+            'expected_revision': 1, 'model_id': identifier,
+            'input': {'kind': 'envi', 'source_refs': ['I1'], 'wavelength_unit': 'nm',
+                      'mapping_window_nm': 5, 'nearest_tolerance_nm': 2,
+                      'quality': {'min_mean': 0, 'min_std': 0, 'max_zero_fraction': 1, 'saturation': None}}}),
+    )
+    assert card(send(single_app, sid, f'使用模型 {identifier} 推理 "{path}"', setup), 'experiments.inference_presentation')
+    before = inference.read(sid)
+    assert before['active'] == 1
+
+    # 1. Erroneous inference_cancel during a foreground preview turn must NOT close the draft.
+    wrong_cancel = Model(tool('experiments.inference_cancel', {}))
+    events = send(single_app, sid, '给我看看前景预览图，先别改草稿。', wrong_cancel)
+    assert events[-1][0] == 'clarify' and '确认关闭推理草稿' in events[-1][1]['question'], events
+    assert inference.read(sid)['active'] == 1 and inference.read(sid)['revision'] == before['revision']
+
+    # 2. Post-read inference_cancel is blocked from the offered tools altogether.
+    after_read = Model(tool('experiments.inference_get', {}), tool('experiments.inference_cancel', {}))
+    events = send(single_app, sid, '先看一下推理方案，不要改动', after_read)
+    assert 'experiments.inference_cancel' not in names(after_read.requests[1][1])
+    assert inference.read(sid)['active'] == 1
+
+    # 3. Normal free-form cancel request succeeds cleanly once confirmed.
+    ask_cancel = send(single_app, sid, '把这份推理方案退掉吧', Model(tool('experiments.inference_cancel', {})))
+    assert ask_cancel[-1][0] == 'clarify' and '确认关闭推理草稿' in ask_cancel[-1][1]['question']
+    assert inference.read(sid)['active'] == 1
+    confirmed = send(single_app, sid, '确认关闭推理草稿', Model())
+    assert card(confirmed, 'experiments.inference_draft_cancelled') == {}, confirmed
+    assert inference.read(sid)['active'] == 0
+
+
+def test_p03_partial_preprocessing_list_cannot_overwrite_existing_chain(single_app, tmp_path):
+    sid, base = workspace_draft(single_app, tmp_path, count=4)
+    single_app.state.agent_sessions.activate(sid)
+    # Initial setup on empty preprocessing chain works directly without replace_preprocessing.
+    rev = base._read(sid)['revision']
+    assert (base._read(sid)['document'].get('preprocessing') or []) == []
+    initial = [
+        {'op': 'snv', 'ddof': 1},
+        {'op': 'savgol', 'window': 5, 'polyorder': 2, 'derivative': 0},
+        {'op': 'standard_scale'},
+    ]
+    events = send(single_app, sid, '加上 SNV、SG 5 窗口二阶平滑和标准化', Model(
+        tool('experiments.draft_update', {'expected_revision': rev, 'preprocessing': initial})))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    before = base._read(sid)
+    assert [s['op'] for s in before['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
+
+    # 1. Negative: sending an incomplete preprocessing=[savgol(7)] without replace_preprocessing=True is rejected.
+    bad = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'preprocessing': [{'op': 'savgol', 'window': 7, 'polyorder': 2}],
+    })
+    events = send(single_app, sid, '把 SG 窗口改为 7，保留其余步骤。', Model(bad, bad))
+    assert events[-1][0] == 'clarify' and 'replace_preprocessing=true' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == before['revision']
+    assert [s['op'] for s in base._read(sid)['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
+
+    # 2. Positive: local update via preprocessing_edit preserves SNV & standard_scale.
+    local_edit = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'preprocessing_edit': {'action': 'update', 'index': 2, 'step': {'op': 'savgol', 'window': 7}},
+    })
+    events = send(single_app, sid, '把 SG 窗口改为 7，保留其余步骤。', Model(local_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_edit = base._read(sid)
+    assert [s['op'] for s in after_edit['document']['preprocessing']] == ['snv', 'savgol', 'standard_scale']
+    assert after_edit['document']['preprocessing'][1]['window'] == 7
+
+    # 3. Positive: reorder via move preserves untouched steps.
+    move_edit = tool('experiments.draft_update', {
+        'expected_revision': after_edit['revision'],
+        'preprocessing_edit': {'action': 'move', 'index': 1, 'to_index': 2},
+    })
+    events = send(single_app, sid, '把第 1 步 SNV 调到第 2 步', Model(move_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_move = base._read(sid)
+    assert [s['op'] for s in after_move['document']['preprocessing']] == ['savgol', 'snv', 'standard_scale']
+
+    # 4. Positive: explicit full replacement & explicit clear work with replace_preprocessing=True.
+    replace_edit = tool('experiments.draft_update', {
+        'expected_revision': after_move['revision'],
+        'preprocessing': [{'op': 'l2'}], 'replace_preprocessing': True,
+    })
+    events = send(single_app, sid, '整条预处理链替换成只做 L2', Model(replace_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_replace = base._read(sid)
+    assert [s['op'] for s in after_replace['document']['preprocessing']] == ['l2']
+
+    clear_edit = tool('experiments.draft_update', {
+        'expected_revision': after_replace['revision'],
+        'preprocessing': [], 'replace_preprocessing': True,
+    })
+    events = send(single_app, sid, '清空全部预处理步骤', Model(clear_edit))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    assert base._read(sid)['document']['preprocessing'] == []
+
+
+def test_p11_parameter_consultation_cannot_discard_pending_workspace_preview(single_app, tmp_path):
+    from backend.database import connect_database
+    from spectrumagent.experiments import image_preview
+
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    preview_events = send(single_app, sid, '先把第 2 张设为测试看看效果', Model(
+        tool('experiments.workspace_split_preview', {'mode': 'images', 'test_numbers': [2]})))
+    preview_card = card(preview_events, 'experiments.workspace_split_preview')
+    assert preview_card and preview_card.get('plan_ref'), preview_events
+    plan_ref = preview_card['plan_ref']
+
+    # Model queries model parameters then erroneously tries to discard the active candidate.
+    query = tool('experiments.draft_get', {'query': {'topic': 'model'}})
+    discard = tool('experiments.workspace_split_preview', {'mode': 'discard', 'based_on': plan_ref})
+    events = send(single_app, sid, '模型参数有哪些？', Model(query, discard))
+    assert not any(e == 'step' and d['tool'] == 'experiments.workspace_split_preview' and d['status'] == 'ok'
+                   for e, d in events), events
+    with connect_database(base.database) as db:
+        still_active = image_preview.latest(db, sid)
+    assert still_active.get('plan_ref') == plan_ref, still_active
+
+
+def test_batch2_workspace_combined_edit_atomic_and_preserves_spatial_split(single_app, tmp_path):
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    before = base._read(sid)
+
+    # 1. Invalid combined edit (valid rf model + illegal even SG window=4) must fail atomically with zero mutation.
+    bad_combined = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'test_numbers': [2, 5],
+        'model': {'kind': 'rf', 'n_estimators': 200},
+        'preprocessing': [{'op': 'savgol', 'window': 4, 'polyorder': 2, 'derivative': 0}],
+    })
+    events = send(single_app, sid, '第2、5张测试，随机森林200棵，SG 窗口 4', Model(bad_combined))
+    assert events[-1][0] == 'clarify' and '奇数' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == before['revision']
+    assert (base._read(sid)['document'].get('model') or {}).get('kind', 'plsda') == 'plsda'
+    assert base._read(sid)['document'].get('preprocessing') == []
+
+    # 2. Valid combined edit (test_numbers + model + preprocessing + region_mean extraction) updates directly in 1 revision.
+    good_combined = tool('experiments.draft_update', {
+        'expected_revision': before['revision'],
+        'test_numbers': [2, 5],
+        'model': {'kind': 'svm', 'kernel': 'linear', 'C': 1.0},
+        'train': {'kind': 'roi_images', 'region_method': 'region_mean'},
+        'preprocessing': [
+            {'op': 'savgol', 'window': 5, 'polyorder': 2, 'derivative': 1},
+            {'op': 'snv', 'ddof': 1},
+        ],
+    })
+    events = send(single_app, sid, '第2、5张设为测试，区域均值取谱，SG 5 窗口一阶导加 SNV，线性 SVM C=1', Model(good_combined))
+    pres = card(events, 'experiments.draft_presentation')
+    assert pres is not None, events
+    assert '测试图片' in pres.get('draft_changes', ''), pres
+    after = base._read(sid)
+    assert after['revision'] == before['revision'] + 1
+    assert after['document']['model']['kind'] == 'svm'
+    assert after['document']['train']['region_method'] == 'region_mean'
+    assert [s['op'] for s in after['document']['preprocessing']] == ['savgol', 'snv']
+    assert len(after['document']['test']['members']) == 2
+    assert base.tasks.latest(sid) is None and base.study.latest(sid) is None
+
+    # 3. Stale/invalid preview reference is rejected without modifying draft.
+    stale_preview = tool('experiments.workspace_split_preview', {
+        'mode': 'keep', 'based_on': 'P000000000000',
+        'changes': {'model': {'kind': 'rf', 'n_estimators': 100}},
+    })
+    events = send(single_app, sid, '基于旧预览改成随机森林', Model(stale_preview))
+    assert events[-1][0] == 'clarify' and '已过期' in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == after['revision']
+
+    # 4. Non-split parameter update on a draft with region_split preserves region_split intact.
+    split_events = send(single_app, sid, '图内按区域随机留出 30%', Model(
+        tool('experiments.workspace_split', {'region_test_fraction': 0.3, 'seed': 42})))
+    assert card(split_events, 'experiments.draft_presentation') is not None, split_events
+    with_region = base._read(sid)
+    expected_splits = [m.get('region_split') for m in with_region['document']['train']['members']]
+    assert all(expected_splits), expected_splits
+
+    tweak = tool('experiments.draft_update', {
+        'expected_revision': with_region['revision'],
+        'model': {'C': 0.5},
+    })
+    events = send(single_app, sid, '把 SVM 的 C 改成 0.5', Model(tweak))
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    after_tweak = base._read(sid)
+    assert after_tweak['revision'] == with_region['revision'] + 1
+    assert after_tweak['document']['model']['C'] == 0.5
+    assert [m.get('region_split') for m in after_tweak['document']['train']['members']] == expected_splits
+
+
+def test_batch3_audit_backgrounded_and_high_risk_conflict_rejected(single_app, tmp_path):
+    from spectrumagent.experiments import workspace_audit
+
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    rev = base._read(sid)['revision']
+
+    # 1. Draft presentation surfaces concise risk notices & collapsible independence detail,
+    #    not the verbose "工作台审计：" paragraph.
+    events = send(single_app, sid, '不设测试集，仅训练定型', Model(
+        tool('experiments.draft_update', {'expected_revision': rev, 'test_usage': 'none'})))
+    pres = card(events, 'experiments.draft_presentation')
+    assert pres is not None, events
+    assert '工作台审计：' not in pres['draft_summary']
+    assert '仅训练定型，本次不产生留出测试成绩。' in pres.get('draft_warnings', '')
+    assert '未提供完整实物编号，暂无法验证实物独立性。' in pres.get('draft_warnings', '')
+    assert '检查结论：' in pres.get('draft_independence_detail', '')
+
+    # 2. High-risk data-usage conflict (claiming independent_test when objects are unverified) is rejected.
+    cur = base._read(sid)
+    conflict = tool('experiments.draft_update', {
+        'expected_revision': cur['revision'],
+        'test_numbers': [2, 5],
+        'test_usage': 'independent_test',
+    })
+    events = send(single_app, sid, '第2、5张作为独立测试', Model(conflict))
+    assert events[-1][0] == 'clarify', events
+    assert '数据独立性未验证' in events[-1][1]['question'] and '缺少完整实物编号' in events[-1][1]['question'], events
+    assert '划分无效或无法覆盖所需类别' not in events[-1][1]['question'], events
+    assert base._read(sid)['revision'] == cur['revision']
+    assert base._read(sid)['document']['test_usage'] == 'none'
+
+    # 3. Direct unit check on brief_notices for object crossing & shared image & exposed test.
+    crossed_notices = workspace_audit.brief_notices(
+        {'shared_objects': 1, 'crossed': [[1, 2]], 'conflicts': [{'kind': 'object', 'numbers': [1, 2]}],
+         'counts': {'test': {'images': 1}}},
+        {'test': {'members': [{}]}, 'test_usage': 'development_regression'},
+    )
+    assert '发现相同实物同时进入训练集和测试集，请调整划分。' in crossed_notices
+    shared_notices = workspace_audit.brief_notices(
+        {'shared': True, 'counts': {'test': {'images': 1}}},
+        {'test': {'members': [{}]}, 'test_usage': 'development_regression'},
+    )
+    assert '训练与测试共用原图，本次仅作探索性验证。' in shared_notices
+
+
+def test_batch4_study_extraction_structural_check_without_prose_regex(single_app, tmp_path):
+    from pydantic import ValidationError
+    from spectrumagent.experiments.schema import StudySpec
+
+    # 1. Structural rejection of training-side extraction options on StudySpec.
+    for forbidden in ({'sampling_stride': 2}, {'max_per_class': 500}, {'sampling_seed': 7}):
+        with pytest.raises(ValidationError, match='训练方案中修改'):
+            StudySpec.model_validate({'folds': 2, **forbidden})
+
+    # 2. Mentioning "步长/每类上限" in natural language must NOT block study_prepare,
+    #    and independent study sampling='region_mean' still works cleanly.
+    sid, base = workspace_draft(single_app, tmp_path, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    rev = base._read(sid)['revision']
+    assert card(send(single_app, sid, '第2、5张测试', Model(
+        tool('experiments.draft_update', {'expected_revision': rev, 'test_numbers': [2, 5]}))),
+        'experiments.draft_presentation')
+
+    events = send(
+        single_app, sid,
+        '寻优时步长和每类上限沿用默认吧，改用区域均值取谱，给我准备 2 折寻优预览',
+        Model(tool('experiments.study_prepare', {'folds': 2, 'sampling': 'region_mean', 'components_min': 1, 'components_max': 2})),
+    )
+    assert card(events, 'experiments.study_preview') is not None, events
+    assert base.study.latest(sid) is None  # Preview only, never starts formal study without confirmation.

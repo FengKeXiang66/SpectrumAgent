@@ -61,23 +61,8 @@ def relevant(text, machine=None, *, tools=None):
 
 
 def validate(content, call, arguments):
-    text = annotation_text(content).strip()
-    if len(call.arguments_json.encode()) > 4096 or len(text) > 4096 or re.search(r'\d{12}', text):
-        raise DataError('OPERATION_NOT_AUTHORIZED', '请缩短问题并逐项指定图片编号。')
-    numbers = [int(n) for block in NUMBERS.findall(text) for n in re.findall(r'\d+', block)]
-    letters = set(re.findall(r'(?<![a-zA-Z0-9])[ABC](?![a-zA-Z0-9])', text.upper()))
-    page = re.findall(r'第\s*(\d+)\s*页', text)
-    scopes = [kind for kind, words in (
-        ('session', '会话清单|会话图片|项目清单|绑定版本'), ('workspace', '训练清单|训练草稿|工作台清单'),
-        ('intake', '导入清单|本次导入|导入批次')) if re.search(words, text)]
-    if (re.search(
-            r'(?<![a-z0-9])[DR]\d+|旧组|上一组|第\s*\d+组|不要|除了|别用|排除第|[0-9]\s*[-至到]\s*[0-9]', text, re.I)
-            or len(letters) > 1 or letters and arguments.get('scheme') not in letters
-            or not letters and arguments.get('scheme') or numbers != arguments.get('images', [])
-            or len(scopes) > 1 or (scopes or [None])[0] != arguments.get('scope')
-            or len(page) > 1 or int((page or ['1'])[0]) != arguments.get('page', 1)
-            or '张' in text and not numbers and re.search('第|换成', text)):
-        raise DataError('OPERATION_NOT_AUTHORIZED', '请按原文指定一个方案和清单，逐项列出图片编号，如“验证方案 B 的第2、4、6张”。')
+    if len(call.arguments_json.encode()) > 4096:
+        raise DataError('OPERATION_NOT_AUTHORIZED', '请求参数过长，请精简后重试。')
 
 
 def instructions(request, tools):

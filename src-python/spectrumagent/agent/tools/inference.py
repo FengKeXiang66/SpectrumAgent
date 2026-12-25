@@ -151,11 +151,17 @@ def register_inference(registry, dialogue):
     registry.register('experiments.inference_foreground_preview', ForegroundPreview,
                       '只读查询 ENVI 分类前景、抽样建议、整图比较、换图续改和差异图。prepare 按已展示候选核对整批及草稿差异，不写入或执行。', foreground_preview)
     def cancel(args):
-        cancelled = dialogue.cancel_draft(owner_session.get())
+        from spectrumagent.data import DataError
+        from .experiments import _edit
+        owner = owner_session.get()
+        if dialogue.service.has_active(owner):
+            raise DataError('INFERENCE_RUNNING', '后台推理正在运行，停止任务请单独说“停止后台推理”或在任务卡操作。')
+        _edit()
+        cancelled = dialogue.cancel_draft(owner)
         return {'cancelled_draft': cancelled, 'inference_advice': args.advice}
 
     registry.register('experiments.inference_cancel', AdviceOnly,
-                      '只退出尚未提交的推理草稿。停止后台推理须由用户单独提出，不能调用本工具。', cancel)
+                      '只关闭当前尚未提交的推理草稿，不影响历史归档；停止后台推理须由用户单独提出，隐藏卡片仅作界面折叠，均不得调用本工具。', cancel)
     registry.register('experiments.inference_get', InferenceGet,
                       '空参读取推理草稿。查进度、是否结束或结果摘要时，query=current 核对本次，'
                       'latest 核对上次提交。只读，不打开报告、不切换焦点或执行预测。',

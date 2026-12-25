@@ -14,7 +14,19 @@ const inference = (ready, editable = true) => step('inference_presentation', {
 const study = step('study_preview', {study_confirm: '确认探索性寻优'});
 const draft = step('draft_presentation', {draft_ready: false, draft_todo: '对齐波长并补测试集\n更多细节',
   draft_revision: 3, wavelength_label: '共同波段', study_folds: 2});
-const ready = step('draft_presentation', {draft_ready: true});
+const ready = step('draft_presentation', {draft_ready: true,draft_revision:5,draft_review_token:'train'});
+const reviewed = (kind, extra={}) => {
+  const revision = kind==='inference' ? 1 : 5;
+  const review_token = {experiment:'train',study:'study',inference:'infer'}[kind];
+  const draft = {active:true,revision,review_token,run_status:'idle',ready:true};
+  return {workflow_state:{
+    stage:{experiment:'training_draft_ready',study:'study_preview',inference:'inference_draft_ready'}[kind],
+    active_confirmation:{kind,revision,review_token},
+    training_draft:kind==='experiment'?draft:{revision:5,active:true,run_status:'idle'},
+    ...(kind==='inference'?{inference:{...draft,envi:true}}:{}),
+    ...(kind==='study'?{study:{preview_pending:true,study_id:review_token,exploratory:true}}:{}),
+    ...extra}};
+};
 const archive = step('history_select', {archived_experiment_id: 'experiment-123', model_id: 'model-123', status: 'succeeded'});
 const intake = {event: 'done', data: {data_intake: {stage: 'review'}}};
 const record = workflow_status => ({workflow_status});
@@ -25,14 +37,14 @@ const get = (entries = [], options = {}, tasks) => workflowGuide({
 test('guide follows the eleven stages and the current conversation cards', () => {
   assert.equal(get([inference(true)], {projectId: null, pending: {}}).stage, 'no_project');
   assert.equal(get([inference(true)], {pending: {}}).stage, 'pending_approval');
-  const predicting = get([archive, draft, study, inference(true)]);
+  const predicting = get([archive, draft, study, inference(true)], {active:reviewed('inference')});
   assert.equal(predicting.stage, 'inference_draft');
   assert.equal(predicting.actions[0].prompt, '确认推理');
   assert.ok(predicting.actions.some(item => item.prompt === '探查前景'));
   assert.ok(predicting.actions.some(item => item.prompt === '回到训练方案编辑'));
   assert.equal(get([inference(false)]).actions[0].label, '补充推理数据目录');
   assert.equal(get([archive, draft, study, inference(true, false)]).stage, 'study_preview');
-  const tuning = get([archive, draft, study]);
+  const tuning = get([archive, draft, study], {active:reviewed('study')});
   assert.equal(tuning.stage, 'study_preview');
   assert.deepEqual(tuning.actions[0], {label:'确认探索性寻优', prompt:'确认探索性寻优'});
   assert.ok(tuning.actions.some(item => item.prompt === '回到训练方案编辑'));
@@ -129,7 +141,14 @@ test('the panel fills only the composer and preserves the original input across 
     const html = renderToStaticMarkup(createElement(S01, {session:{...session, ...initial, state:session.state,
       projects:[{id:'project',name:'塑料'}]}}));
     assert.match(html, /aria-pressed="true"[^>]*>对话/);
-    assert.match(html, /data-drawer="compact"/);
+    assert.match(html, /data-drawer="closed"/);
+    assert.match(html, /class="assistant-sidebar-frame" hidden/);
+    const {ShellPanels} = await server.ssrLoadModule('/src/shell/AppShell.tsx');
+    const expanded = renderToStaticMarkup(createElement(ShellPanels.Provider, {
+      value:{left:true,guide:true,showLeft:assert.fail,showGuide:assert.fail}
+    },createElement(S01, {session:{...session,...initial,state:session.state,projects:[{id:'project',name:'塑料'}]}})));
+    assert.match(expanded, /data-drawer="compact"/);
+    assert.match(expanded, /class="assistant-sidebar-resizer"/);
     const sidebar = html.slice(html.indexOf('<aside class="assistant-s01-right"'));
     assert.doesNotMatch(sidebar, /工作流模式|CSV \/ 回归流程/);
     const progress=sidebar.match(/<ol class="guide-progress" aria-label="工作进度">(.*?)<\/ol>/s)[1];
@@ -139,7 +158,7 @@ test('the panel fills only the composer and preserves the original input across 
     assert.doesNotMatch(sidebar, /主输入框用途|aria-label="当前工作阶段"/);
     assert.doesNotMatch(html.slice(0, html.indexOf('<aside class="assistant-s01-right"')), /算子提示词模板/);
     const render = (entries, pending, canSend) => {
-      const value = {...session, ...initial, content:'', canSend, state:{...session.state,entries,pending}};
+      const value = {...session, ...initial, active:entries.at(-1)===ready?reviewed('experiment'):null, content:'', canSend, state:{...session.state,entries,pending}};
       return renderToStaticMarkup(createElement(Panel, {session:value, onFill() {}}));
     };
     assert.doesNotMatch(sidebar,/本对话进行中的方案/);
@@ -252,12 +271,14 @@ test('session snapshot wins over stale receipts even outside the last 50 message
   assert.equal(from('csv_review',{csv_import:{ready:true}}).stage,'intake_active');
   assert.equal(from('csv_imported').projectCsv,true);
   assert.equal(from('training_draft_incomplete',{training_draft:{input_kind:'csv',needs_test:true}}).actions[0].label,'按 20% 划分测试集');
-  assert.equal(from('training_draft_ready',{training_draft:{revision:5,ready:true}}).actions[0].prompt,'确认训练');
-  assert.equal(from('study_preview',{study:{exploratory:true}}).actions[0].prompt,'确认探索性寻优');
+  assert.equal(from('training_draft_ready',reviewed('experiment').workflow_state).actions[0].prompt,'确认训练');
+  assert.equal(from('study_preview',reviewed('study').workflow_state).actions[0].prompt,'确认探索性寻优');
+  assert.ok(!from('training_draft_ready',{training_draft:{revision:5,ready:true}}).actions.some(a=>a.prompt==='确认训练'));
+  assert.ok(!from('inference_draft_ready').actions.some(a=>a.prompt==='确认推理'));
   for(const stage of ['study_running','training_running','inference_running'])assert.equal(from(stage).actions.length,0);
   assert.equal(from('study_completed').actions[0].label,'查询寻优结果');
   assert.equal(from('experiment_archived',{latest_experiment_id:'real-experiment'}).actions[0].label,'解读关键波段与模型权重');
-  assert.equal(from('inference_draft_ready').actions[0].prompt,'确认推理');
+  assert.equal(from('inference_draft_ready',reviewed('inference').workflow_state).actions[0].prompt,'确认推理');
   assert.equal(from('inference_draft_incomplete').actions[0].label,'补充推理数据目录');
   assert.equal(from('inference_completed').actions[0].label,'查看推理结果');
 });

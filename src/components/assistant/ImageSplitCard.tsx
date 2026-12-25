@@ -142,7 +142,7 @@ export default function ImageSplitCard({card, current, disabled, send}:{
   const {proposed, current:before, missing, covered} = data;
   const active = current && !expired;
   const {audit, mapping, mode, images} = data;
-  const title = card.combined?'训练方案预检':mode==='audit'?'数据泄漏审计':mapping?'实物与批次映射预览':mode==='group'?'按组划分预览':'整图划分预览';
+  const title = card.combined?'方案修改预览':mode==='audit'?'数据独立性详情':mapping?'实物与批次映射预览':mode==='group'?'按组划分预览':'整图划分预览';
   const preview_id=String(card.split_preview_id);
   const risk:Record<string,string> = {blocked:'阻断',high:'高风险',unknown:'未验证',warning:'有限制',low:'低风险'};
   const kinds:Record<string,string> = {source:'重复来源',object:'相同实物',batch:'同批次'};

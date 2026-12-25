@@ -90,7 +90,8 @@ test('chat keeps the current intake decision visible and secondary tools accessi
     const entries = [{event:'done',data:{content:'进入工作台核对区域',step_count:1,data_intake:intake,task_result:'needs_input',annotation_target_cube_ids:['1']}}];
     const manual = {...session,state:{entries}};
     assert.match(render(Guide,{session:manual}),/直接在对话里编辑区域/);
-    assert.deepEqual(buttons(beforeMore(render(Bar,{session:manual}))).filter(name=>name.includes('标注')),['进入人工标注']);
+    const beforeActions = beforeMore(render(Bar,{session:manual}));
+    assert.deepEqual(buttons(beforeActions).filter(name=>name.includes('标注')),['选择已标注图片建方案','进入人工标注']);
   });
   await t.test('a confirmed label plan has one set of follow-up actions', () => {
     const entries = [

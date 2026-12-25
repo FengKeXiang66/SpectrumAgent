@@ -110,11 +110,16 @@ class ExperimentReceipts:
         if error:
             if name == 'experiments.workspace_split' and error.code in {
                     'INVALID_SPLIT', 'EXPERIMENT_INPUT_CHANGED', 'REGION_SNAPSHOT_REQUIRED', 'REGION_COUNT_INSUFFICIENT', 'SPATIAL_POSITION_INVALID', 'SPATIAL_DRAFT_REQUIRED'}:
-                yield Reply(result['detail'], True)
+                yield Reply(self.context.redact(result['detail']), True)
             elif error.code == 'STUDY_PREPARE_INVALID':
                 detail = '\n\n'.join(dict.fromkeys(filter(None,
                     (error.payload.detail, call['arguments'].get('advice'), note))))
                 yield from self.study_rejected(detail)
+            elif name == 'experiments.draft_update' and error.code in {
+                    'INVALID_SPLIT', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID',
+                    'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT', 'EXPERIMENT_STEP_NOT_FOUND',
+                    'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
+                yield Reply(self.context.redact(detail), True)
             elif name in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
                           'experiments.study_cancel', 'experiments.inference_cancel',
                           'experiments.draft_resume', 'experiments.study_adopt', 'experiments.reuse_bands',
@@ -122,6 +127,15 @@ class ExperimentReceipts:
                 yield Reply(self.context.redact(result['detail']), True)
             return
         if name in ('experiments.workspace_split', 'experiments.draft_update') and result.get('draft_changed') is False:
+            if result.get('unapplied_notes'):
+                from .draft_actions import training_review
+                view = self.dialogue.view(self.owner, include_changes=False)
+                if view['revision'] == result.get('revision'):
+                    card, answer = training_review(self.dialogue, self.owner, turn, result,
+                        check=check, redact=self.context.redact, note=note, view=view)
+                    yield DisplayStep('experiments.draft_presentation', card)
+                    yield Reply(self.context.redact(answer), True)
+                    return
             answer = result.get('unapplied_notes') or '与原草稿一致，修订和原确认未变。'
             yield Reply(self.context.redact(answer), bool(result.get('unapplied_notes')))
             return
@@ -168,10 +182,11 @@ class ExperimentReceipts:
             answer = '\n\n'.join(filter(None, (answer, summary.get('inference_advice'), note)))
             return 'experiments.inference_draft_cancelled' if cancelled else None, {}, answer, False
         if name == 'experiments.study_cancel':
+            from .workflow_rules import training_editable
             cancelled = summary['cancelled_preview']
             notice = '已取消待确认的寻优方案。' if cancelled else '当前没有待确认的寻优预览。'
             record = self.dialogue._read(self.owner) if cancelled else None
-            if not (record and record['active'] and record['run_status'] == 'idle' and record['document']):
+            if not (record and training_editable(record) and record['document']):
                 return None, {}, '\n\n'.join(filter(None, (notice, summary.get('draft_advice'), note))), False
             summary = {**summary, 'draft_changed': False, 'draft_notice': notice}
         if name in {'experiments.draft_update', 'experiments.workspace_split', 'experiments.csv_split', 'experiments.archive_split',
@@ -183,6 +198,8 @@ class ExperimentReceipts:
                                            redact=self.context.redact, note=note)
             return 'experiments.draft_presentation', card, answer, True
         if name == 'experiments.sampling_draft':
+            if summary.get('target_kind')=='regression':
+                return 'experiments.sampling_presentation', summary, '已打开回归采样卡。请在本地逐区域核对实测值和单位，确认后执行采样。', True
             return 'experiments.sampling_presentation', summary, '采样方案表单已打开，可直接在卡片中切换「像元级 / 样品级 / 聚类采样」并调整参数，核对后点击「确认执行采样」才会开始计算。', True
         if name == 'experiments.csv_import_draft':
             state = self.dialogue.csv_import.read(self.owner, summary['source_ref'])

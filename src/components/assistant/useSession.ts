@@ -369,7 +369,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const created=await agent.createSession(body);
       if (!currentTicket(ticket)) return;
       updateSessionRow(created.id,newSessionSummary(created));
-      await openSession(created.id);
+      if (await openSession(created.id)) return created.id;
     } catch (error) {
       if (currentTicket(ticket)) setSessionsError(requestError(error));
     } finally {
@@ -456,6 +456,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     finally {setLoading(false);endSessionChange(operation);}
   };
   const startNew = () => { void createSession(); };
+  async function prepareSelection(ids: string[], inNewSession: boolean) {
+    const project = projectRef.current;
+    if (!project || state.pending || activeRef.current?.id !== active?.id) return;
+    if (inNewSession) {
+      const id = await createSession();
+      if (!id || id !== sessionId.current || project !== projectRef.current) return;
+    }
+    await request({ui_action:{kind:'annotation_complete',cube_ids:ids}}, {preserveComposer:true});
+  }
   const archiveSession = async (id: string): Promise<boolean> => {
     if (submitted.current.has(id) || sessionRows.current.some(row=>row.id===id && row.request?.status==='running') ||
         (id===sessionId.current && (state.busy || inFlight.current || activeRef.current?.request?.status==='running'))) return false;
@@ -827,8 +836,11 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       // catalog reload first so that it cannot be replaced by that narrow read.
       await catalogRefresh;
       if (epoch.current !== requestEpoch || callbacks.current.generation !== requestGeneration) return;
-      const inlineEntry=result.events.some(event=>event.event==='done' &&
-        !!event.data.data_intake && !!event.data.annotation_target_cube_ids?.length);
+      // Only the manual annotation action can open a canvas for this exact intake.
+      const intakeId = 'ui_action' in body && body.ui_action.kind === 'intake_enter_annotation'
+        ? body.ui_action.intake_id : undefined;
+      const annotationEntry = intakeId ? result.events.filter(event => event.event === 'done'
+        && event.data.data_intake?.id === intakeId && !!event.data.annotation_target_cube_ids?.length).at(-1) : undefined;
       for (const event of result.events) if (event.event === 'workspace') validateWorkspaceEvent(event.data);
       dispatch({ type: 'events', events: buffered, requestId });
       for (const event of result.events) if(event.event==='step'&&event.data.status==='ok') {
@@ -856,7 +868,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
         onWorkspaceChange?.({ cube_id: event.data.cube_id, ...(event.data.gesture_ref ? { gesture_ref: event.data.gesture_ref } : {}) });
         onWorkspaceDisplayChange?.(event.data);
         lastWorkspace = event.data;
-        if (!inlineEntry && (needsCanvas || event.data.stage === 'preprocess' || result.events.some(item => item.event === 'done'
+        if (!annotationEntry && (needsCanvas || event.data.stage === 'preprocess' || result.events.some(item => item.event === 'done'
             && item.data.data_intake?.stage === 'imported'))) onWorkspaceNavigate?.(event.data);
       }
       if (cards.length) {
@@ -870,9 +882,6 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       if (bandAction) reconcileBand(requestSessionId,requestId,result.events);
       const changed = bandAction ? [] : changedCubes(result.events, requestWorkspace);
       if (changed.length) onDataChanged?.(changed);
-      // Only the validated intake receipt may select this batch for editing.
-      const annotationEntry = result.events.filter(event => event.event === 'done' && !!event.data.data_intake
-        && !!event.data.annotation_target_cube_ids?.length).at(-1);
       const reviewImages=result.events.find(event=>event.event==='step' && event.data.status==='ok' &&
         event.data.result_summary.review_images===true);
       const id=requestSessionId;
@@ -1044,7 +1053,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return next;
   });
   return { inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
-    editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
+    prepareSelection, editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,

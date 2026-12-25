@@ -6,24 +6,30 @@ from spectrumagent.data import DataError
 from . import observations as obs, route_trace
 from .effects import decide_group
 from .experiment_receipts import observation_reply
-from .tool_policy import validated_arguments
+from .tool_policy import ENABLE_KIT, TRIAL_READS, validated_arguments
 
 LABELS = {obs.DRAFT:'训练草稿', obs.WORKSPACE:'工作台', obs.TASKS:'任务', obs.ANNOTATION:'标注',
           obs.INFERENCE:'推理', obs.SUMMARY:'会话'}
 # Only catalogue reads with no input binding or draft effects can share an observation batch.
 CATALOG_READS = {'datasets.list': '数据集清单', 'experiments.tables_list': '光谱表清单',
-                 'experiments.history_list': '实验清单'}
+                 'experiments.history_list': '实验清单', 'preprocess.operators': '预处理算子',
+                 ENABLE_KIT: '工具目录'}
 LABELS.update(CATALOG_READS)
+# These tools have no selection, mutation or execution effect. Keep their
+# observations provisional until the model chooses a concrete operation.
+DISCOVERY_READS = frozenset(CATALOG_READS) | {'datasets.describe'}
 # Standalone operations that can follow a verified read. Keep cancellation,
 # submission and approval out of this path. Normal preflight still applies.
 FOLLOW_UP = frozenset({
     'experiments.inference_inspect', 'experiments.inference_update',
     'experiments.sampling_draft', 'experiments.data_profile',
     'experiments.workspace_training_prepare', 'experiments.csv_training_prepare',
-    'experiments.paired_training_prepare',
-})
+    'experiments.paired_training_prepare', 'experiments.pairing_preview',
+    'experiments.group_split_preview', 'automatic.plan', 'annotation.guide',
+    'labels.plan', 'mapping.plan',
+}) | TRIAL_READS
 FOLLOW = ('已核实项无需重查。按原目标补充必要查询，纠正缺参。未执行同批其他操作。'
-          '仅当原请求明确要求建稿或修改时，按回执单独提出对应操作。没有现成草稿不妨碍新建。查询不授权执行。')
+          '原请求明确要求预览、建稿或修改时，可根据回执单独提出对应操作。没有现成草稿不妨碍新建。查询不授权执行。')
 
 
 def _task_query(machine, args, previous):
@@ -149,6 +155,7 @@ class ReadPlan:
         self.cache = {}
         self.answers = {}
         self.issues = {}
+        self.argument_errors = set()
         self.stalls = 0
         self.primary_done = False
         self.local = False
@@ -176,6 +183,14 @@ class ReadPlan:
                 if name not in offer.names:
                     obs.deny('scope')
                 args = validated_arguments(self.machine.tools, name, raw.arguments_json)
+                if name == ENABLE_KIT:
+                    # Expand only against the original offer. Sibling calls
+                    # cannot acquire capabilities from this same batch.
+                    _, group = offer.expansion(args)
+                    if group:
+                        args['group'] = group
+                if name == 'preprocess.operators' and single:
+                    single.prepare(name, args, content, offer)
                 if name == obs.DRAFT and args.get('query') and single:
                     from .experiment_arguments import validate_arguments
                     validate_arguments(single.context, name, args, content)
@@ -237,7 +252,7 @@ class ReadPlan:
                         self.cache[key] = result
             yield batch, bindings
 
-    def run(self, row, calls, bindings, primary, execute, facts):
+    def run(self, row, calls, bindings, primary, execute, facts, *, on_expand=None):
         machine = self.machine
         before = len(self.cache)
         failed = set()
@@ -248,6 +263,8 @@ class ReadPlan:
                 machine.control.check()
             if isinstance(q,str):
                 failed.add(name)
+                if q == 'TOOL_ARGS_INVALID':
+                    self.argument_errors.add(name)
                 step = machine.store.add_step(row,name,{},'rejected',{'error':q},0,tool_call_id=cid)
                 route_trace.observation('denied',tool=name,reason='arguments' if q=='TOOL_ARGS_INVALID' else 'target')
                 self.issues[name] = LABELS[name]+('的查询条件不完整。' if q=='TOOL_ARGS_INVALID' else '的对象或可用范围需重新核对。')
@@ -277,6 +294,8 @@ class ReadPlan:
             else:
                 result = json.loads(step['result_summary'])
                 self.cache[key] = result
+                if name == ENABLE_KIT and on_expand:
+                    on_expand((args['kit'], args.get('group')))
                 self.record(name, result, q, corrected=name not in failed)
                 self.primary_done |= q == primary
             yield machine._step_event(step)
@@ -291,6 +310,7 @@ class ReadPlan:
         self.answers[(name,q.topic,q.target,obs.digest(q.params),q.detail)] = (text,outcome)
         if corrected:
             self.issues.pop(name,None)
+            self.argument_errors.discard(name)
         route_trace.observation('executed',tool=name,topic=q.topic,conclusion=conclusion)
 
     def final(self, note=''):

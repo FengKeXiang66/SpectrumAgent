@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from spectrumagent.agent.single_loop import SingleLoop
 from spectrumagent.agent.tools.experiments import DraftUpdate
-from spectrumagent.agent.workflow import CORE_TOOLS
+from spectrumagent.agent.tool_policy import CORE_TOOLS
 
 from test_csv_primary_store import application, commit, csv_env, external, workspace
 from test_experiment_conversation import ChatResult, ScriptedModel, enable_kit, machine_for, patch_for, tool, wait_task

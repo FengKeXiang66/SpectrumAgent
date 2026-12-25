@@ -211,7 +211,7 @@ V2_POLICIES = index_policies((
     ToolPolicy("preprocess.draft_save", "public", "save_recipe", ("preprocess_recipe",)),
     ToolPolicy("preprocess.draft_update", "public", "write", ("preprocess_recipe",)),
     ToolPolicy("preprocess.operators", "public", "read", ("experiment", "preprocess_recipe"),
-               groups=("draft",)),
+               groups=("inputs", "draft")),
     ToolPolicy("preprocess.recipe_create", "public", "write", ("preprocess_recipe",)),
     ToolPolicy("preprocess.recipe_delete", "public", "write", ("preprocess_recipe",)),
     ToolPolicy("preprocess.recipe_ensure", "public", "write", ("preprocess_recipe",)),
@@ -330,6 +330,33 @@ HIDDEN_NAMES = frozenset(name for name, p in V2_POLICIES.items() if p.hidden)
 # Static queries only. Dynamic calls and UI guidance have separate rules.
 READ_TOOLS = frozenset(name for name, p in V2_POLICIES.items() if p.count_as == "read")
 NUMERICAL_RUNS = frozenset(name for name, p in V2_POLICIES.items() if p.numerical)
+
+
+def call_effect(call) -> Effect:
+    """Evaluate a raw model tool call against its dynamic ToolPolicy without static read assumptions."""
+    import json
+
+    policy = V2_POLICIES.get(call.name)
+    if policy is None:
+        return Effect.WRITE
+    if policy.count_as == "read" and call.name != "experiments.workspace_split_preview":
+        return Effect.READ
+    try:
+        args = json.loads(call.arguments_json) if isinstance(call.arguments_json, str) else call.arguments_json
+    except ValueError:
+        return Effect.WRITE
+    if not isinstance(args, dict):
+        return Effect.WRITE
+    if policy.count_as == "task" and "action" not in args:
+        return Effect.CONTROL
+    return policy.effect(args)
+
+
+def call_is_read_only(call, *, exclude=()) -> bool:
+    """True only when the call is outside excluded reads and its dynamic effect never writes."""
+    if call.name in exclude or call.name not in V2_POLICIES:
+        return False
+    return not call_effect(call).writes
 
 
 def validated_arguments(tools, name, raw):

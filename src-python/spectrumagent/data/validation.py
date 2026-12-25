@@ -137,6 +137,7 @@ def safe_error(error):
         'SESSION_SCOPE_MISMATCH': ('check_scope', '当前会话没有此操作权限，请核对项目和会话。'),
         'EXPERIMENT_BUSY': ('wait', '训练或寻优正在运行，请等待任务结束。'),
         'EXPERIMENT_DRAFT_REQUIRED': ('check_draft', '请先核对当前会话的活动训练草稿。'),
+        'INVALID_SPLIT': ('check_split', '划分无效或无法覆盖所需类别，请核对测试比例、组号及各类可用分组。'),
     }
     if error.code in recovery:
         action, detail = recovery[error.code]
@@ -158,8 +159,14 @@ def safe_error(error):
     if error.code == 'CNN1D_RUNTIME_UNAVAILABLE':
         from spectrumagent.experiments.cnn1d import RUNTIME_UNAVAILABLE
         return {**result, 'detail': RUNTIME_UNAVAILABLE}
-    if error.code == 'STUDY_PREPARE_INVALID':
+    if error.code in {'STUDY_PREPARE_INVALID', 'EXPERIMENT_CONFIG_INVALID', 'EXPERIMENT_SAMPLING_INVALID'}:
         return {**result, 'detail': error.payload.detail}
+    if error.code == 'INVALID_SPLIT':
+        raw_detail = (error.payload.detail or '').strip()
+        if raw_detail:
+            from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT
+            result['detail'] = ABSOLUTE_FRAGMENT.sub('本地输入源', raw_detail)[:400]
+        return result
     if error.code in BAND_REUSE_ERRORS:
         return {**result, 'detail': BAND_REUSE_ERRORS[error.code]}
     if error.code == 'BAND_REUSE_INSUFFICIENT':

@@ -5,6 +5,26 @@ import re
 from backend.database import connect_database
 
 
+def unsupported_reply(answer):
+    """Output-only guard for unbacked receipts. Never choose or authorize a tool."""
+    from .annotation_dialogue import CONFIRM
+    from .automatic_dialogue import COMMANDS
+
+    visible = ''.join(c for c in (answer or '') if c.isalnum())
+    if any(key in visible for key in (*CONFIRM, *COMMANDS) if key.startswith('确认')):
+        return True
+    # A promise to act on a bare confirmation is not a server review.
+    # Clarifying an ambiguous object or asking for a missing value is fine.
+    if '请确认后我' in visible or '是否按此执行' in visible:
+        return True
+    # The provider can also invent a completed mutation without a call.
+    # Keep status questions, proposed actions and prior results out of this check.
+    return bool(re.search(
+        r'(?:^|[。！!，,\n])(?:我|本轮|系统)?(?:已(?:经)?(?:为你|帮你)?)'
+        r'(?:成功)?(?:修改|更新|写入|保存|创建|添加|启动|提交|删除|撤销|应用|完成了?|确认)'
+        r'(?!过|的|了的)(?=[^？?。！!\n]*(?:[。！!\n]|$))', (answer or '').strip()))
+
+
 def artifacts(database, session_id, turn_id, state, *, last_status, batch_status):
     result = dict(run_status=None, preprocess_batch=None, last_status=last_status,
                   batch_prepare_status=batch_status)

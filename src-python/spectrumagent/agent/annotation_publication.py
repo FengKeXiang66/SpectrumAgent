@@ -38,7 +38,7 @@ def _verify(turn, db, review):
             raise invalid('映射来源已变化，请重新预览。')
     elif review.kind == 'labels':
         if (dialogue.labels_snapshot(db, project) != data['stamp'] or
-                dialogue.scope_ref(db, turn.service, turn.sid, turn.check)[0] != data['selection']):
+                dialogue.scope_ref(db, turn.service, turn.sid, turn.check, project_labels=True)[0] != data['selection']):
             raise invalid('标签或选择已变化，请重新预览。')
     elif review.kind == 'permission':
         reference_dialogue.check_sources(turn.service, db, turn.sid, data['cubes'], turn.check)

@@ -165,7 +165,9 @@ def test_saved_split_to_baseline_http(tmp_path, application, monkeypatch):
         updated = dialogue.update(second, DraftUpdate(expected_revision=revision,
                                   train={'kind':'roi_images', 'sampling_stride':2}))
         assert updated['plan'].count('采样步长：2') == 2
-        assert '没有有效的待确认方案' in chat('确认执行', second)
+        stale = chat('确认执行', second)
+        assert 'event: clarify' in stale and '确认' in stale and 'experiment_task_id' not in stale, stale
+        assert dialogue.tasks.latest(second) is None
         dialogue.presented(second, str(uuid4()))
         annotation = Path(rows[0]['annotation'])
         annotation.write_bytes(annotation.read_bytes() + b'\n')

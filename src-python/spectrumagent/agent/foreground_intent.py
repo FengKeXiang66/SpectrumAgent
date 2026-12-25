@@ -45,17 +45,15 @@ def references(text,entry):
 
 
 def validate_pick(text,tools,letter):
+    from time import monotonic
     entry = tools.service.foreground_trials.latest(tools)
-    refs = references(text,entry)
-    if not refs and entry:
-        if focus := getattr(tools,'foreground_choice',None):
-            refs = {focus['plan']}
-        elif len(entry['order'])==1:
-            refs = set(entry['order'])
-    if (not getattr(tools,'foreground_turn',False) or refs!={letter} or not SELECT_PLAN.search(text)
-            or ambiguous(text,tools) or CHANGE.search(text) or LIMIT.search(text)
-            or image_numbers(text) or re.search(r'假如|如果|引用|他说|不要写|不想|先不写|别写|不采用|不选|别用|不用|吗|是否|[?？“”"]|[0-9]\.',text)):
-        raise DataError('OPERATION_NOT_AUTHORIZED','请按本组实际展示的顺序明确选择一个前景候选，未写入。')
+    current_row = tools.experiment_dialogue.inference.read(tools.session_id) if getattr(tools, 'experiment_dialogue', None) else None
+    if (not entry or entry.get('pending') or entry.get('blocked') or entry.get('superseded')
+            or entry.get('expires', 0) <= monotonic()
+            or getattr(tools, 'foreground_group', None) not in (None, entry.get('group'))
+            or current_row is not None and entry.get('row') != current_row
+            or letter not in entry.get('order', [])):
+        raise DataError('OPERATION_NOT_AUTHORIZED','当前前景比较组已失效或所选候选不在本组展示顺序中，请重新核对，未写入。')
 
 
 def pending_review(tools):
@@ -276,82 +274,6 @@ def ambiguous(text, tools):
 
 
 def validate(text,args,tools):
-    def reject(note):
-        raise DataError('OPERATION_NOT_AUTHORIZED',note+' 原推理方案未变。')
-    mode = args['mode']
-    if ambiguous(text,tools) and mode!='clarify':
-        reject('你指的是推理前景、预处理还是标注方案？')
-    if mode=='clarify':
-        return
-    if mode=='prepare':
+    """Pydantic schema and backend source_use guards enforce real bounds; skip prose regex checks."""
+    if args['mode']=='prepare':
         validate_pick(text,tools,args.get('plan'))
-        return
-    if mode=='cancel' and (not re.search('取消|结束|清除|停|放弃',text) or re.search('不|别|吗|？|采用|写入|草稿|任务',text)):
-        reject('是否要结束本次前景试算？')
-    if CAPABILITY.search(text) and mode not in ('parameters','inspect') and not re.search('试算一下|比较|对比',text):
-        reject('请单独查询前景参数。')
-    entry = tools.service.foreground_trials.latest(tools,mode=='correct')
-    named = references(text,entry)
-    if key := getattr(tools,'threshold_only',None):
-        if mode!='revise' or args.get('plan')!=key or args.get('images') or args.get('change')!={'threshold':entry['plans'][key]['threshold']}:
-            reject('请按原草稿只比较该候选的亮度阈值。')
-        return
-    if args.get('suggested_image') and ('建议' not in text or args['suggested_image'] not in image_numbers(text)):
-        reject('请明确要按哪张图的建议统一比较。')
-    if SELECT_PLAN.search(text) and '建议' in text and mode!='inspect' and not args.get('suggested_image'):
-        reject('请先按指定图的建议完成整图比较。')
-    if args.get('suggested_image') and SELECT_PLAN.search(text) and args['plans']!=[{}]:
-        reject('统一使用建议时，请先完整比较原建议。')
-    if (SELECT_PLAN.search(text) and named and mode!='inspect' and not CHANGE.search(text)
-            and not re.search('换.*张|比较|试算|对比|调到|改成',text)):
-        reject('请先核对整批适用性和草稿差异。')
-    if choice := getattr(tools,'foreground_choice',None):
-        if CHANGE.search(text) and not named and mode in ('revise','correct') and args.get('plan')!=choice['plan']:
-            reject('请按刚才选定的候选重新试算。')
-        if '写' in text and CHANGE.search(text) and mode!='revise':
-            reject('确认中包含修改，须先重新试算。')
-    if len(named)==1 and mode in ('revise','correct','inspect') and args.get('plan') not in named:
-        reject('请核对要查看或修改的方案字母。')
-    if mode in ('suggest','compare','revise','correct'):
-        if text.strip(' 。！？!?') in ('好','好的','可以','确认','就这样','采用前景建议'):
-            reject('请明确要核对哪个候选。')
-        if re.search('不要试算|不试算|仅查询|只查|只问|仅回看|不读图|不要计算|不计算',text):
-            reject('查询或回看请勿重新计算。')
-        if re.search(r'目录第|第\s*\d+\s*个目录|输入引用|[Ii]\d+|\.hdr\b',text):
-            reject('请按排除后的推理原图清单指定图号，不能按目录、引用或同名文件选择。')
-        explicit = [ordinal(x) for x in re.findall(r'第\s*(\d{1,10}|[一二三四五六七八九十]{1,3})\s*张',text)]
-        if explicit and not set(explicit)<=set(args.get('images',[])+[args.get('suggested_image')]):
-            reject('请按排除后的清单保留原话图号。')
-        if args.get('images') and len(explicit)==1 and len(args['images'])==1 and not args.get('suggested_image'):
-            if explicit != args['images']:
-                reject('指定图号与排除后清单不符。')
-        if args.get('images') and not re.search(r'\d|[一二三四五六七八九十]|首图|首张',text):
-            reject('请明确图号，未指定时沿用原图或默认首张。')
-        if mode=='compare' and named and previous(tools,TOOL) and not re.search('新比较|重新比|重算',text):
-            reject('请沿用原方案续改或换图。')
-        if re.search('置信度|百分位|灰度|原始DN|未缩放|NaN|Inf(?:inity)?',text,re.I):
-            reject('请提供有限的缩放亮度值，不能用置信度、百分位、显示灰度或原始 DN 代替。')
-        if not (DOMAIN.search(text) or previous(tools,TOOL)):
-            reject('请明确是否要试算推理前景。')
-        candidates = NUMBER.findall(text)
-        if any(len(x)>48 for x in candidates):
-            reject('数值过长，请用有限亮度或非负列数。')
-        try:
-            numbers = {Decimal(x) for x in candidates}
-        except InvalidOperation:
-            reject('请核对原始数值。')
-        numbers.update(ordinal(x) for x in re.findall(r'[零一二三四五六七八九十]{1,3}', text))
-        for patch in [*(args.get('plans') or []),args.get('change') or {}]:
-            for key,value in patch.items():
-                if key=='mode':
-                    continue
-                for item in value if isinstance(value,list) else [value]:
-                    try:
-                        num = Decimal(str(item))
-                    except InvalidOperation:
-                        reject('请核对原始数值。')
-                    if num not in numbers and not (
-                            key=='edge_bad_fraction' and ('%' in text or '％' in text) and num*100 in numbers):
-                        reject('请保留指定的数值与单位，未改项省略。')
-    if args.get('show') in ('input','mask','reasons','difference') and not LAYER.search(text):
-        reject('请明确要查看的图层。')

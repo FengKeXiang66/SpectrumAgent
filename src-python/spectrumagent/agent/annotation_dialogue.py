@@ -152,7 +152,7 @@ def live(service, sid, facts, memory, base):
                     target['target_id']==(memory.get('annotation_pending_target') or {}).get('target_id') else None)
 
 
-def scope_ref(db, service, sid, check=lambda:None, *, required=False):
+def scope_ref(db, service, sid, check=lambda:None, *, required=False, project_labels=False):
     row = db.execute('''SELECT context_json FROM agent_session s WHERE id=? AND project_id=?
                         AND NOT EXISTS (SELECT 1 FROM agent_session_archive WHERE session_id=s.id)''',
                      (sid,projects.current(db))).fetchone()
@@ -160,6 +160,10 @@ def scope_ref(db, service, sid, check=lambda:None, *, required=False):
         raise projects.denied()
     memory = json.loads(row[0])
     selection = memory.get('annotation_chosen') or memory.get('annotation_selection')
+    if project_labels and not required and not selection:
+        # A project label is independent of any expired image scope.
+        # A real selection, when present, is still resolved and pinned.
+        return None, []
     if memory.get('annotation_scope_expired'):
         raise invalid('原范围已失效，请重新查询选择，或明确回复“选择整个导入批次”。')
     if not selection:
@@ -281,8 +285,7 @@ def labels_plan(session,args):
                                 +'、'.join(mapping_tools.clean(r['name']) for r in page))
         if session.machine.tools.work:
             raise invalid('项目标签需要在全局会话中设置。')
-        ref,_ = scope_ref(db,session.service,session.sid,session.check) if (
-            session.memory.get('annotation_selection') or session.memory.get('annotation_chosen')) else (None,[])
+        ref,_ = scope_ref(db,session.service,session.sid,session.check,project_labels=True)
         marks = []
         for name in names:
             matches = [r for r in active if r['name'].casefold()==name.casefold()]
@@ -304,8 +307,7 @@ def apply_labels(session,data):
     def guard(db):
         if labels_snapshot(db,data['project']) != data['stamp'] or session.intake.get('id')!=data['intake']:
             raise invalid('标签或导入批次已变化，请重新预览。')
-        if (data['selection'] or session.memory.get('annotation_selection') or session.memory.get('annotation_chosen')) and (
-                scope_ref(db,session.service,session.sid,session.check)[0]!=data['selection']):
+        if scope_ref(db,session.service,session.sid,session.check,project_labels=True)[0]!=data['selection']:
             raise invalid()
         session.check()
     rows = LabelStore(session.service.database).ensure_names(data['project'],data['names'],guard=guard)
@@ -636,9 +638,10 @@ class Turn:
                 raise invalid('预览在规划期间已变化，请核对新方案。')
             if self.state.editing:
                 raise invalid('界面有未预览的修改。请重新预览，或重新选择整个导入批次。')
-            if name=='labels.plan' and args.get('names') and explicit_labels is None and (
-                    not re.search('新建|添加|创建|建立|增加|新增',self.text)
-                    or not all(isinstance(n,str) and n in self.text for n in args['names'])):
+            # The model proposes a preview. Require the actual names in the
+            # request and a separate bound review before any label is written.
+            if (name=='labels.plan' and args.get('names') and explicit_labels is None
+                    and not all(isinstance(n,str) and n in self.text for n in args['names'])):
                 raise invalid('请明确提供要创建的标签名称。')
             read_only = (name=='labels.plan' and not validated.names
                          or name=='mapping.plan' and validated.operation in ('view','clarify'))
@@ -664,6 +667,7 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
         if expected_intake is not None and (expected_intake != turn.intake.get('id')
                                              or turn.intake.get('stage') == 'cancelled'):
             raise invalid('导入卡片已失效，请重新查看项目标签。')
+        turn.model_planned = planned is not None and not ui_action
         if ui_action:
             from .annotation_actions import resolve
             turn.ui_action = ui_action
@@ -727,7 +731,7 @@ def generate(machine,text,decision=None,explicit_labels=None,*,turn=None,planned
                       **reply_state(steps[-1][1]), **projection)
 
 
-def route(machine,content):
+def route(machine, content, *, online=False):
     """Called only on the original composer input, before step-plan substitution."""
     if not content or not getattr(machine.tools,'data_intake',None) or not hasattr(machine.tools,'annotation_epoch'):
         return None
@@ -758,9 +762,9 @@ def route(machine,content):
     # Structured controls carry references or have a single, bounded meaning.
     # Free text (including natural variants of these controls) is planned later.
     from . import automatic_chat
-    if (text.strip(' 。！!') in automatic_chat.RESULTS | automatic_chat.PROGRESS
-            or automatic_chat.parse(text, machine.tools.service.annotation_dialogue.get(machine.session_id)) is not None):
-        # The exact shortcuts only build a preview. A separate live confirmation is required.
+    command = text.strip(' 。！!')
+    if not online and (command in automatic_chat.RESULTS | automatic_chat.PROGRESS or
+                       automatic_chat.parse(text, machine.tools.service.annotation_dialogue.get(machine.session_id)) is not None):
         return generate(machine,text)
     if auto.TASK_CONTROL.fullmatch(text) or text in {'选择整个导入批次','关闭参考目录',
                 '打开参考目录','打开参考轮次列表','更换参考样本'}:

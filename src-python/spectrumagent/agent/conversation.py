@@ -49,18 +49,38 @@ _SAMPLE_STATUS = {'need_annotation': '待保存标注', 'need_preprocess': '已�
 def _workbench_summary(tool, result):
     """Project both live and legacy receipts without rewriting the local approval evidence."""
     if tool in ('tasks.observe','annotations.observe') or 'task_window' in result:
-        return {k:v for k,v in result.items() if k in {
+        summary = {k:v for k,v in result.items() if k in {
             'topic','detail','query_domain','page','pages','conclusion','choices','status','total',
             'ready','failed','empty','completed','running','error'} and type(v) in (str,int,bool)}
+        if tool == 'annotations.observe':
+            counts = {k:v for k,v in result.items() if k in {'saved','dirty','review','unverified'}
+                      and type(v) is int and v >= 0}
+            if counts:
+                summary.update(counts, saved_basis='本批已有正式版本的图片数，含以往保存。可用性由采样或建稿工具核实。')
+        return summary
     if tool in ('experiments.draft_get','experiments.inference_get'):
         # Local plan text can include sample names, sources and review references.
-        return {k:v for k,v in result.items() if k in {
+        summary = {k:v for k,v in result.items() if k in {
             'revision','run_status','state','active','ready','fields_complete','can_run','task_type',
             'target','status','error','outcome','topic','current_model','field','issue_code',
             'minimum','maximum','increment','value_type','required','clearable','current','default','choices'}}
+        if (tool == 'experiments.inference_get' and summary.get('fields_complete')
+                and summary.get('can_run') is False and summary.get('ready') is False):
+            summary['verification'] = '字段齐全，但尚未通过可执行性核验。请先核对模型与输入，不可请求确认执行。'
+        return summary
     if tool == 'workspace.current':
-        return {k:v for k,v in result.items() if k in {'sample_count','annotated_count','truncated',
+        summary = {k:v for k,v in result.items() if k in {'sample_count','annotated_count','truncated',
             'next_offset','offset','current_recipe_result_count','requires_recipe_before_training','error'}}
+        # Project only known status codes, never sample names, IDs, recipe contents
+        # or arbitrary historical text that happens to use the same field names.
+        for key, value in result.items():
+            if (re.fullmatch(r'sample_[1-9][0-9]{0,2}_status', key)
+                    and isinstance(value, str) and value in _SAMPLE_STATUS):
+                summary[key] = _SAMPLE_STATUS[value]
+        if 'training_entry' in result:
+            summary['training_entry'] = ('建稿时核验标注和前景类别，回归需关联连续目标'
+                                         if summary.get('annotated_count') else '当前没有已确认标注的工作台样品')
+        return summary
     if tool in ANNOTATION_LOCAL:
         return {k: v for k, v in result.items() if k in {
             'stage', 'kind', 'total', 'affected', 'target_count', 'purification', 'skipped', 'ready',
@@ -95,11 +115,7 @@ def _workbench_summary(tool, result):
                     key.startswith('recipe_') and key.endswith(('_code', '_version_id', '_version_no', '_version'))):
                 summary[key] = value
         return summary
-    if tool == 'workspace.current':
-        result = {k: v for k, v in result.items() if not k.startswith('recipe_')
-                  and not (k.endswith('_run_id') and not v)}
-        prefix, suffix = 'sample_', '_status'
-    elif tool == 'datasets.list':
+    if tool == 'datasets.list':
         prefix, suffix = 'dataset_', '_workflow_status'
     else:
         return result
@@ -141,6 +157,19 @@ def _scalar_summary(value):
             and not _egress_blocked({key: item})}
 
 
+def _historical_result(tool, result):
+    """A previous tool call is evidence of a lookup, not of today's saved masks."""
+    if tool == 'workspace.current' and 'error' not in result:
+        # Saving through the canvas changes annotation state without a chat event.
+        return {'historical': True, 'refresh': 'workspace.current'}
+    if tool == 'datasets.list':
+        result = {k:v for k,v in result.items() if not k.endswith('_workflow_status')}
+    if tool == 'annotations.observe':
+        result = {k:v for k,v in result.items() if k not in {'saved','saved_basis','dirty','review','unverified'}}
+        result['historical'] = True
+    return _scalar_summary(result)
+
+
 def _message(kind, payload):
     if kind in {'user', 'done', 'clarify'}:
         content = payload.get('question' if kind == 'clarify' else 'content')
@@ -153,7 +182,7 @@ def _message(kind, payload):
             return None
         return {'role': 'system', 'content': _json({'recorded_tool_result': {
             'tool': payload.get('tool'), 'status': payload.get('status'),
-            'summary': _scalar_summary(_workbench_summary(payload.get('tool'), payload.get('result_summary') or {}))}})}
+            'summary': _historical_result(payload.get('tool'), _workbench_summary(payload.get('tool'), payload.get('result_summary') or {}))}})}
     elif kind == 'decision' and 'recover_request_id' in payload:
         return None
     elif kind in {'error', 'decision', 'human_check', 'plan'}:
@@ -162,6 +191,40 @@ def _message(kind, payload):
             summary['execution_policy'] = '已完成结果保留；未知结果先核对，不得自动重复写操作。'
         return {'role': 'system', 'content': _json({'conversation_event': kind, 'summary': summary})}
     return None
+
+
+def _pending_configuration(db, sid, current_request, machine):
+    """Recall a bounded user goal, never an executable call or an old confirmation."""
+    from .llm import _hide_user_paths
+    from .request_recovery import scope_hash
+
+    tools = getattr(machine, 'tools', None)
+    if not getattr(tools, 'service', None) or getattr(tools, 'work', True):
+        return None
+    row = db.execute("""
+        SELECT p.scope_hash, p.revision, u.payload_json, s.arguments_json
+        FROM agent_request_progress p
+        JOIN experiment_dialogue d ON d.session_id=p.session_id AND d.revision=p.revision
+        JOIN agent_session_event u ON u.session_id=p.session_id AND u.request_id=p.request_id
+        JOIN agent_session_event e ON e.session_id=p.session_id AND e.request_id=p.request_id
+        JOIN agent_step s ON s.session_id=e.session_id AND s.seq=json_extract(e.payload_json,'$.seq')
+        WHERE p.session_id=? AND p.phase='draft' AND p.stopped=0
+          AND (? IS NULL OR p.request_id<>?) AND d.active=1 AND d.run_status='idle'
+          AND u.origin='live' AND u.kind='user' AND e.origin='live' AND e.kind='step'
+          AND s.status='ok' AND s.tool=json_extract(e.payload_json,'$.tool')
+          AND s.tool IN ('experiments.csv_training_prepare','experiments.workspace_training_prepare')
+        ORDER BY e.seq DESC LIMIT 1""", (sid, current_request, current_request)).fetchone()
+    if not row or json.loads(row[3]).get('continue_planning') is not True:
+        return None
+    if scope_hash(db, sid, tools.service) != row[0]:
+        return None
+    goal = _message('user', json.loads(row[2]))
+    if not goal:
+        return None
+    goal, = _hide_user_paths([goal])
+    if len(goal['content']) > 512 or _egress_blocked(goal):
+        return None
+    return goal, {'role':'system', 'content':f'历史目标关联训练草稿第 {row[1]} 版。仅建稿已核实，后续配置待核对。以最新请求为准，历史消息不授予执行权限。'}
 
 
 def journal_messages(database, session_id, current_request=None, *, budget=HISTORY_CHAR_BUDGET, machine=None):
@@ -217,9 +280,12 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
                     if row[0] in included_rounds:continue
                     included_rounds.add(row[0])
                     projected = machine._round_messages({'id': row[0]})
+                    names = {call['id']: call['function']['name'] for msg in projected
+                             for call in msg.get('tool_calls', [])}
                     for message in projected:
                         if message['role'] == 'tool':
-                            message['content'] = _json(_scalar_summary(json.loads(message['content'])))
+                            name = names.get(message['tool_call_id'])
+                            message['content'] = _json(_historical_result(name, json.loads(message['content'])))
             message = _message(kind, payload) if projected is None else None
             batch = projected if projected is not None else [message] if message else []
             if not batch:
@@ -234,8 +300,20 @@ def journal_messages(database, session_id, current_request=None, *, budget=HISTO
             size += length
         if group:
             groups.append(list(reversed(group)))
+        pending = _pending_configuration(db, session_id, current_request, machine) if truncated else None
     if not found:
         return None
+    # Keep the newest complete exchange, including corrections or cancellation.
+    if pending and not any(pending[0] in group for group in groups):
+        remaining = budget - len(_json(pending))
+        retained = []
+        for recent in groups:
+            remaining -= len(_json(recent))
+            if remaining < 0:
+                break
+            retained.append(recent)
+        if retained or (not groups and remaining >= 0):
+            groups = [*retained, list(pending)]
     messages = [message for request in reversed(groups) for message in request]
     if truncated:
         messages.insert(0, {'role': 'system', 'content': '较早对话超出上下文预算；当前任务引用与实时状态另行提供。缺少的信息应查询或澄清，不得猜测。'})

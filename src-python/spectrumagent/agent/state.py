@@ -646,7 +646,8 @@ class StateMachine:
                 annotation = control_events(self,original.strip(),auto_control)
                 trial,query = False,None
             else:
-                annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(self, kwargs.get('content'))
+                annotation = None if edit_reply or bound or query or eligibility or sam or image else annotation_route(
+                    self, kwargs.get('content'), online=online)
             configuration = None if query else active_configuration(self)[1]
             direct_turn = bool(query) or trial or configuration is not None or bound is not None or annotation is not None
             plan_busy = busy or bool(dialogue and dialogue.inference.service.has_active(self.session_id))
@@ -982,6 +983,11 @@ class StateMachine:
         for message in messages:
             text = message.get('content')
             if not isinstance(text, str):
+                continue
+            # A legacy sensitive value can resemble a local handle. Leave it for
+            # the audited gateway to reject, before the provider is contacted.
+            # Injected clients have the same preflight in _chat.
+            if message['role'] == 'user' and sensitive(text):
                 continue
             if message['role'] == 'user' and PRIVATE_HANDLE.search(text):
                 message['content'] = '此前输入包含本地引用，请按当前授权重新核对。'

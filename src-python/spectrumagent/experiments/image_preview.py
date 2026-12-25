@@ -58,12 +58,15 @@ def latest(db, owner, preview_id=None):
 def _state(dialogue, db, owner, *, inspect=False, querying=False, prior_to_preview=None):
     _require_session(db, owner)
     dialogue._check_training_change(db, owner)
-    record, claimed, study, _ = dialogue._training_state(owner, db)
-    from spectrumagent.agent.workflow_rules import training_inspectable
-    if record and (record['run_status'] == 'running' or claimed and record['active'] and not inspect):
+    record, _, study, _ = dialogue._training_state(owner, db)
+    from spectrumagent.agent.workflow_rules import training_editable, training_inspectable
+    if record and record['run_status'] == 'running':
         raise DataError('EXPERIMENT_BUSY', BUSY)
-    if not (record and training_inspectable(active=record['active'], status=record['run_status'])
-            and (inspect or record['run_status'] == 'idle') and record['document'].get('workspace_selection')):
+    if not inspect and (dialogue.tasks.active(owner) or dialogue.study.has_active(owner)):
+        raise DataError('EXPERIMENT_BUSY', BUSY)
+    allowed = (training_inspectable(active=record['active'], status=record['run_status'])
+               if inspect else training_editable(record)) if record else False
+    if not (record and allowed and record['document'].get('workspace_selection')):
         raise DataError('EXPERIMENT_DRAFT_REQUIRED' if querying else 'INVALID_SPLIT', REQUIRED)
     annotations = evidence.check_versions(db, record['document'])
     used = evidence.history(db, record['document'])
@@ -342,7 +345,8 @@ def preview(dialogue, owner, test_numbers=None, check=None, *, mode=None, goal=N
         elif mode in ('images', 'group') and not reason:
             card['no_change'] = (not details['shared'] and not details['added'] and not details['removed']
                                  and details['audit']['goal'] == record['document'].get('isolation_goal', 'object'))
-        if record['run_status'] != 'idle':
+        from spectrumagent.agent.workflow_rules import training_editable
+        if not training_editable(record):
             card['inspect_only'] = True
         card.update(preview_mode=mode, split_binding=_binding(state, files, details),
                     continuation_binding=_continuation(state, files, details))

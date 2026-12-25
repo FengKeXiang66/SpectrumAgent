@@ -227,34 +227,19 @@ def instructions(request, tools, domain):
 
 
 def validate_selection(tools,text,args):
-    source = args.get('source','image')
-    focus = getattr(tools,'adoption_focus',{})
-    named = letters(text)
     name = args.get('output_name')
-    if (not getattr(tools,'adoption_turn',False) or source != tools.adoption_source
-            or not (tools.adoption_select or focus.get('needs_name') and name)
-            or re.search('假如|如果|他说|引用|别写|不要写|先不写|是否|能否|吗|[?？]',text)):
-        raise DataError('OPERATION_NOT_AUTHORIZED','请明确要预览哪个来源的预处理方案，未写入。')
-    if name:
-        supplied = text.strip(' 。！!').strip('“”「」"')
-        parts = re.split(r'(?:命名为|取名为?|叫做?|名为|名字用|名称是)', supplied)
-        if name != parts[-1].strip(' “'+'”「」"') or len(parts)==1 and not focus.get('needs_name'):
-            raise DataError('OPERATION_NOT_AUTHORIZED','请单独给出要使用的输出名。')
-    if (len(named)>1 or named and args.get('plan') and args['plan'] not in named
-            or name and (name not in text or not name.strip() or re.search(r'[/\\:\r\n]',name))):
-        raise DataError('OPERATION_NOT_AUTHORIZED','请按展示顺序明确一个方案和所需的新名称。')
-    if re.search('改成|改为|再调|加大|减小|[大小]一?点|换表|换图|另一个|另一张', text):
-        raise DataError('OPERATION_NOT_AUTHORIZED','先重新试算修改后的方案，原授权不能沿用。')
-    if source=='table':
-        from .spectral_snapshot import inventory
-        with reading(tools) as db:
-            tables,_,_ = inventory(db,tools)
-        entry = tools.service.preprocess_trials.latest(tools,source=source)
-        phrase = text.removesuffix(name) if name else text
-        numbers = [int(i) for i in re.findall(r'第\s*(\d{1,6})\s*张表',phrase)]
-        numbers += [i for i,(_,label) in enumerate(tables,1) if label and label in phrase and label not in ('A','B','C')]
-        if not entry or any(i!=entry['table_number'] for i in numbers):
-            raise DataError('OPERATION_NOT_AUTHORIZED','换表需要重新试算，请明确开发表。')
+    if name is not None and (not name.strip() or re.search(r'[/\\:\r\n]',name)):
+        raise DataError('OPERATION_NOT_AUTHORIZED','输出名不能为空或包含路径分隔符。')
+    source = args.get('source', 'image')
+    plan = args.get('plan')
+    cache = getattr(getattr(tools, 'service', None), 'preprocess_trials', None)
+    if cache is not None:
+        entry = cache.latest(tools, source=source)
+        if (not entry or 'outputs' not in entry or entry.get('blocked')
+                or cache.latest(tools, source=source, correction=True)
+                or monotonic() >= entry.get('expires', 0)
+                or plan not in entry.get('order', entry.get('plans', {}))):
+            raise DataError('OPERATION_NOT_AUTHORIZED', '当前预处理比较组已失效或所选候选不存在，请按最新展示的方案重新核对。')
 
 
 def live(tools,entry):
@@ -372,10 +357,11 @@ def prepare(tools,args,inspection=None):
     refs = letters(text)
     if inspection and refs - {focus['plan']}:
         return inspection
-    letter = next(iter(refs)) if len(refs)==1 else focus.get('plan') if focus.get('source')==source else None
+    letter = getattr(args, 'plan', None) or (
+        next(iter(refs)) if len(refs)==1 else focus.get('plan') if focus.get('source')==source else None)
     if not letter and len(entry['order'])==1:
         letter = entry['order'][0]
-    require(letter and (not args.plan or args.plan==letter),'想选刚才展示的哪个方案？')
+    require(letter and letter in entry['order'], '想选刚才展示的哪个方案？')
     if inspection:
         return propose(tools,entry,letter,focus['name'],inspection,focus)
     name = getattr(args,'output_name',None)

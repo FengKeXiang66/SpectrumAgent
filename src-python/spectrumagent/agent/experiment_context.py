@@ -148,7 +148,8 @@ def _draft_header(facts):
     train = facts.training
     return dict(revision=facts.training_revision, state=draft_status(train),
                 active=bool(train and train.active), ready=bool(train and train.ready),
-                run_status=train.run_status if train else 'idle')
+                run_status=train.run_status if train else 'idle',
+                **({'experiment_id': train.experiment_id} if train and train.experiment_id else {}))
 
 
 def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), refs=(), workspace=False):
@@ -201,6 +202,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         if train:
             summary['task_type'] = train['task_type']
             summary['input_kind'] = train['input_kind']
+            if train['active'] and dialogue.can_undo_draft(dialogue._read(owner)):
+                summary['can_undo'] = True
         if 'preprocessing' in summary:
             summary['preprocessing'] = _pipeline(summary['preprocessing'])
         summary.update(_training_fields(document, refs))
@@ -220,6 +223,16 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         waves = dialogue.native_wavelengths(document)
     if waves is not None and len(waves):
         summary.update(wavelength_range_nm=[float(min(waves)), float(max(waves))], wavelength_count=len(waves))
+        if csv and len(waves) > 1:
+            from spectrumagent.experiments.schema import grid_hint
+            uniform = not grid_hint(waves)
+            summary['wavelength_uniform'] = uniform
+            if uniform:
+                last_grid = next((op for op in reversed(csv.get('axis_operations', []))
+                                  if op['kind'] == 'resample'), None)
+                summary['current_grid'] = dict(kind='grid', start_nm=float(waves[0]), stop_nm=float(waves[-1]),
+                    step_nm=last_grid['step_nm'] if last_grid else float(waves[1] - waves[0]),
+                    method=last_grid['method'] if last_grid else 'linear')
     return redact_values(summary, lambda value: ABSOLUTE_FRAGMENT.sub('本地输入源', value))
 
 
@@ -296,6 +309,8 @@ class ExperimentContext:
         workspace = bool(document.get('workspace_selection'))
         inspectable = train and training_inspectable(active=train.active, status=train.run_status)
         busy = {t.domain for t in facts.tasks if t.status in ('queued', 'running')}
+        if train and train.run_status in ('queued', 'running'):
+            busy.add('training')
         if workspace and inspectable and IMAGE_PREVIEW in self.names:
             from spectrumagent.experiments import image_preview
             self.workspace_revision = train.revision
@@ -346,11 +361,17 @@ class ExperimentContext:
             self.blocked.update({'experiments.workspace_split', 'experiments.reuse_bands'})
         if not train or not train.active:
             self.blocked.add('experiments.draft_cancel')
-        if not document and not (facts.focus and facts.focus[0] == 'experiment') and not (
-                self.initial_training and self.initial_training['selected']):
+        selected_archive = (self.initial_training['selected'][0]
+                            if self.initial_training and self.initial_training['selected'] else None)
+        has_explicit_uuid = bool(re.search(
+            r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', PATHS.sub(' ', self.raw)))
+        if (not document and not (facts.focus and facts.focus[0] == 'experiment')
+                and not selected_archive and not has_explicit_uuid):
             self.blocked.add('experiments.draft_resume')
         if not facts.preview:
             self.blocked.add('experiments.study_cancel')
+        if not self.infer or self.closed_inference or 'inference' in busy:
+            self.blocked.add('experiments.inference_cancel')
         if self.image_read_only:
             self.reasons.add('workspace_preview')
 
@@ -359,6 +380,10 @@ class ExperimentContext:
             self.reasons.add(reason)
 
         focus = facts.focus and facts.focus[0] == 'experiment'
+        if (focus or selected_archive) and not document:
+            # A selected archive is an editable source in its own right. The
+            # service still validates ownership and restores a new revision.
+            select('draft', 'archive_focus')
         if train and train.active:
             select('draft', 'training')
             if workspace:
@@ -367,6 +392,8 @@ class ExperimentContext:
                 select('inputs', 'csv_draft')
         if train and document and not train.active:
             select('draft', 'inactive_training')
+        if editable and document.get('train') and document.get('model') and not busy & {'training','study'}:
+            select('study', 'training')
         if facts.preview or facts.latest_study:
             select('study', 'study')
         if facts.sampling == 'review' or facts.pairing_pending or facts.split_pending:
@@ -377,6 +404,11 @@ class ExperimentContext:
             select('inputs', 'inspection')
         if self.paths:
             select('inputs', 'attachment')
+        # Pairs of external sources can be images and annotations. Offer both
+        # workflows; only the model can choose pairing or grouped splitting.
+        if ((self.paths or not document)
+                and len(set(self.paths) | set(self.sources['experiment'].values())) >= 2):
+            select('sampling', 'attachment')
         if self.groups:
             self.kits.add('experiment')
         if self.form or facts.focus or train and train.experiment_id and not train.active:
@@ -394,7 +426,7 @@ class ExperimentContext:
         # checks still decide whether a particular mode, source or revision is valid.
         if not workspace and not (focus and not document):
             self.blocked.add('experiments.workspace_split')
-        if not (editable and train.run_status == 'idle' and document.get('csv_selection')):
+        if not (editable and document.get('csv_selection')):
             self.blocked.add('experiments.csv_split')
         if not facts.pairing_ready:
             self.blocked.add('experiments.paired_training_prepare')
@@ -412,7 +444,9 @@ class ExperimentContext:
                 self.sources['experiment'] = source_aliases(self.sources['experiment'], self.paths, 'S')
             if 'inference' in kits and 'inference' not in self.captured and (self.paths or not self.infer):
                 if self.closed_inference:
-                    self.sources['inference'] = source_aliases(self.sources['inference'], self.paths, 'I')
+                    # Restart creates a separate source namespace. Its staged
+                    # references must match the IDs restart() will actually save.
+                    self.sources['inference'] = source_aliases({}, self.paths, 'I')
                 else:
                     self.projected = self.inference.projected_input(self.owner, self.raw, self.infer)
                     self.sources['inference'] = self.projected['sources']
@@ -431,7 +465,7 @@ class ExperimentContext:
                 if path not in self.paths:
                     return
                 if self.closed_inference:
-                    self.inference.request_restart(self.owner, self.raw)
+                    self.inference.request_restart(self.owner, self.raw, online=True)
                     return {'restart_requested': True}
             if self.projected:
                 if name == 'experiments.inference_update' and arguments['expected_revision'] != self.projected['revision']:
@@ -478,7 +512,10 @@ class ExperimentContext:
         data.update(current=draft['image_split'], workspace_selection=draft['workspace_selection'],
                     parameters=plan_summary(document), test_usage=draft.get('test_usage'))
         data.update(_pick(draft, 'axis', 'wavelength_range_nm'))
-        if facts.training and facts.training.run_status != 'idle':
+        from .workflow_rules import training_editable
+        if facts.training and not training_editable(dict(
+                active=facts.training.active, run_status=facts.training.run_status,
+                revision=facts.training.revision, document=document)):
             data['inspect_only'] = True
         if facts.training_missing:
             data['missing'] = list(facts.training_missing)
@@ -546,7 +583,7 @@ class ExperimentContext:
                                           split_available=facts.split_available)
             if facts.sampling_spec and 'experiments.sampling_draft' in names:
                 spec = facts.sampling_spec
-                plan = _pick(spec, 'method', 'step', 'patch_size', 'max_per_class', 'max_per_region',
+                plan = _pick(spec, 'target_kind', 'method', 'step', 'patch_size', 'max_per_class', 'max_per_region',
                              'seed', 'finite_spectrum', 'radius', 'minimum_retained_pixels', 'n_clusters',
                              'metric', 'representative', 'image_refs', 'annotation_refs')
                 if spec.get('cube_ids'):
@@ -587,6 +624,9 @@ class ExperimentContext:
         data = {}
         if facts.focus and facts.focus[0] == 'inference':
             data['inference_focus'] = dict(model_id=facts.focus[1], run_id=facts.focus[2])
+            identifier = self.dialogue.selected(self.owner) or (facts.training.experiment_id if facts.training else None)
+            if archive := self._archive(identifier):
+                data['session_experiment_id'] = archive['experiment_id']
         else:
             identifier = facts.focus[1] if facts.focus else self.dialogue.selected(self.owner)
             if not identifier and facts.training:
@@ -638,7 +678,24 @@ class ExperimentContext:
                     else:
                         view['input'][key + '_count'] = len(spec[key])
                         view['input']['columns_note'] = '未列出完整列定义，保留原绑定，不能按列序号补造波长。'
+            if self.closed_inference and self.paths:
+                # The previous run remains immutable. Do not associate its
+                # source selectors with the new request's local aliases.
+                view['input'].pop('source_refs', None)
+                view['input'].pop('path_refs', None)
+                view['input'].pop('exclusions_ref', None)
+                view['input']['state'] = '只读历史输入。本轮 I 编号仅指新输入。'
         data = {'inference_draft': view}
+        # Report each source separately. A selected report and the last
+        # training run need not identify the same model.
+        choices = {}
+        if facts.focus:
+            choices['focused'] = facts.focus[1]
+        if facts.training and facts.training.experiment_id:
+            choices['session_training'] = facts.training.experiment_id
+        if choices:
+            data['model_references'] = {role: identifier for role, identifier in choices.items()
+                                        if self._archive(identifier)}
         if self.projected:
             data['input_revision'] = self.projected['revision']
             if (projected_model := self.projected['document'].get('model_id')) != view['model_id']:

@@ -244,7 +244,7 @@ class AnnotationAuthorization:
             return target
         return None
 
-    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False):
+    def capture(self, sid, content, workspace, request_id, state, *, selected_cube_ids=None, denials_only=False, training_active=False):
         from backend.database import connect_database
         registry = self.service.registry
         if registry is None:
@@ -369,6 +369,8 @@ class AnnotationAuthorization:
                 state['annotation_pending_target'] = {'target_id': target['target_id'], 'member_count': 0}
             return
         if not ids or any(cube not in all_ids for cube in ids):
+            if training_active and ops == {'undo'} and not ids and not canvas_requested(content):
+                return
             actions = '、'.join(ACTION_TEXT[op] for op in sorted(ops) if op in ACTION_TEXT)
             message = f'请明确要{actions}的数据范围' if actions else '请明确要处理的数据范围'
             raise DataError('TASK_TARGET_REQUIRED', message)

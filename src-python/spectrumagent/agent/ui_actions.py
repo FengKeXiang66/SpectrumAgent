@@ -21,7 +21,8 @@ LabelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 
 class IntakeAction(ToolInput):
     kind: Literal['intake_check_same_dir', 'intake_use_paired', 'intake_adjust_annotations', 'intake_view_issues',
-                  'intake_enter_annotation', 'intake_start_training', 'intake_cancel']
+                  'intake_enter_annotation', 'intake_start_training', 'intake_cancel',
+                  'intake_preview_auto', 'intake_preview_folders']
     intake_id: Uuid
 
 
@@ -315,6 +316,7 @@ UiAction = Annotated[
 
 INTAKE_COMMANDS = {
     'intake_check_same_dir': '检查同目录标注', 'intake_use_paired': '使用已配对标注',
+    'intake_preview_auto': '预览本批自动标注', 'intake_preview_folders': '按文件夹创建标签',
     'intake_adjust_annotations': '调整标注路径', 'intake_view_issues': '查看导入异常',
     'intake_enter_annotation': '进入人工标注', 'intake_start_training': '配置预处理与训练',
     'intake_cancel': '取消数据导入', 'intake_select_mode': '选择导入方式', 'intake_create_labels': 'create_labels',
@@ -504,6 +506,11 @@ def dispatch(machine, action):
         intake = machine.tools.data_intake
         if not intake:
             raise DataError('TOOL_NOT_IMPLEMENTED', '数据接入暂不可用')
+        if kind in {'intake_preview_auto','intake_preview_folders'}:
+            from .annotation_dialogue import generate
+            if machine.tools.work:
+                raise DataError('SESSION_SCOPE_MISMATCH','请在原项目的全局会话预览导入批次。')
+            return generate(machine, content, expected_intake=action['intake_id'], ui_action=action)
         if kind=='intake_create_labels':
             from .annotation_dialogue import generate
             current = intake.read(machine.session_id)
@@ -538,8 +545,9 @@ def dispatch(machine, action):
         ref = 'training' if category == 'entry' else action.get('study_preview_id') or action.get('study_id')
         target = next((n.target for n in subjects(facts) if n.target.domain == domain
                        and n.target.kind == category and (ref is None or ref == n.target.reference)), None)
+        explicit_revision = action.get('revision')
         if target:
-            if action.get('revision') is not None and action['revision'] != target.revision:
+            if explicit_revision is not None and explicit_revision != target.revision:
                 return _answer(machine, content, '原修订已变化，请重新查看对应方案。')
             gate = decide(facts, operation, target)
             if gate.phase in ('blocked', 'needs_input', 'choose'):
@@ -548,12 +556,13 @@ def dispatch(machine, action):
                 action = {**action, 'revision': target.revision}
                 if domain == 'study':
                     action['study_preview_id'] = target.reference
-        elif not (kind == 'study_adopt' or kind == 'experiment_resume' and action.get('revision') is None):
+        elif not (kind == 'study_adopt' or kind == 'experiment_resume' and explicit_revision is None):
             return _answer(machine, content, '原方案已变化或关闭，请核对当前卡片。')
         if kind in ('experiment_resume', 'study_adopt'):
             from .workflow import generate
             from .experiment_authorization import RESUME, ADOPT
-            edit = (RESUME, {'revision': action.get('revision')}) if kind == 'experiment_resume' else (ADOPT, {
+            resume_args = {'revision': explicit_revision} if explicit_revision is not None else {}
+            edit = (RESUME, resume_args) if kind == 'experiment_resume' else (ADOPT, {
                 'study_id': action['study_id'], 'candidate_id': action.get('candidate_id')})
             return generate(machine, content=content, edit_action=edit)
         # Older Study archives are outside the live window. Their exact ID
