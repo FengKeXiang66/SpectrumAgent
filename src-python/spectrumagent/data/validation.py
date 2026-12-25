@@ -155,11 +155,17 @@ def safe_error(error):
         return {**result, 'detail': error.payload.detail, 'workspace_sample_error': True}
     if error.code in {'INFERENCE_INPUT_INVALID', 'EXPERIMENT_SOURCE_INVALID'}:
         prefix = 'I' if error.code == 'INFERENCE_INPUT_INVALID' else 'S'
+        has_refs_ctx = 'available_refs' in error.payload.context
         refs = error.payload.context.get('available_refs', '')
         if not isinstance(refs, str):
             refs = ''
         refs = '、'.join(ref for ref in refs.split('、')[:12] if re.fullmatch(prefix + r'[1-9][0-9]{0,8}', ref))
-        result['detail'] = '输入源引用不存在或不可读，请核对已绑定的输入引用。'
+        raw_detail = (error.payload.detail or '').strip()
+        if has_refs_ctx or not raw_detail:
+            result['detail'] = '输入源引用不存在或不可读，请核对已绑定的输入引用。'
+        else:
+            from spectrumagent.agent.llm import ABSOLUTE_FRAGMENT
+            result['detail'] = ABSOLUTE_FRAGMENT.sub('本地输入源', raw_detail)[:400]
         if refs:
             result['available_refs'] = refs
         return result

@@ -586,8 +586,44 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     assert envi_inspect['available'] is False and envi_inspect['kind'] == 'envi_directory'
     assert 'inference' in envi_inspect['detail'] and 'experiments.inference_inspect' in envi_inspect['detail']
 
-    # 4. Foreground probe and official ENVI model_holdout inference work on region_mean models with transparent note.
+    # 3b. Path-free inference: reserved_images on a holdout-only model surfaces its real error (not masked);
+    #     ENVI region=model_holdout without attached paths auto-binds the archived model's original images.
     inf = dialogue.inference
+    wrong_reserved = list(machine_for(application, owner, ScriptedModel(
+        enable_kit('inference'),
+        tool('experiments.inference_update', {
+            'expected_revision': 0, 'reset': True, 'model_id': model_id,
+            'input': {'kind': 'reserved_images'},
+        }),
+    )).message(content='用该模型对预留仅推理图片准备推理草稿'))
+    assert wrong_reserved[-1][0] == 'clarify' and '没有预留仅推理整图' in wrong_reserved[-1][1]['question'], wrong_reserved
+    assert not (inf.read(owner) or {}).get('document')
+
+    def check_holdout_facts(messages):
+        facts = next(json.loads(m['content']) for m in messages
+                     if m['role'] == 'system' and '"model_inference_sources"' in m['content'])
+        src = facts['model_inference_sources']['session_training']
+        assert src['model_holdout_available'] is True and src['spatial_holdout_regions'] == 8
+        return tool('experiments.inference_update', {
+            'expected_revision': 0, 'model_id': model_id,
+            'input': {'kind': 'envi', 'region': {'mode': 'model_holdout'}, 'foreground': {'mode': 'none'}},
+        })
+
+    path_free = list(machine_for(application, owner, ScriptedModel(
+        enable_kit('inference'), check_holdout_facts,
+    )).message(content='OK，就用这批留出区域建推理草稿'))
+    pres_step = next(d['result_summary'] for e, d in path_free
+                     if e == 'step' and d['tool'] == 'experiments.inference_presentation')
+    pres_card = json.loads(pres_step['inference_card_json'])
+    assert pres_card['ready'] is True and pres_card['checked_files'] == 2, pres_card
+    bound = inf.read(owner)
+    assert bound and len(bound['sources']) == 2 and bound['document']['input']['region'] == {'mode': 'model_holdout'}
+    inf.cancel_draft(owner)
+    inf.restart(owner)
+    with connect_database(dialogue.database) as db:
+        db.execute('DELETE FROM inference_draft WHERE session_id=?', (owner,))
+
+    # 4. Foreground probe and official ENVI model_holdout inference work on region_mean models with transparent note.
     model = ScriptedModel(
         tool('experiments.inference_get', {}),
         enable_kit('inference'),
@@ -643,10 +679,19 @@ def test_region_mean_train_only_spatial_split_envi_holdout_inference_and_draft_f
     explanation = explain_result(dialogue, owner, '解释推理结果', inference_only=True)
     assert inf_result['training_unit_note'] in explanation
 
-    # 5. Pure tabular/NPZ spectrum models remain strictly rejected from ENVI pixel staining.
+    # 5. Pure tabular/NPZ spectrum models remain strictly rejected from ENVI pixel staining,
+    #    and tampering an archived source image blocks path-free prepare_holdout with INFERENCE_SOURCE_CHANGED.
     npz_dir = tmp_path / 'npz_spectrum_model'
     npz_dir.mkdir()
     npz_model_id = dialogue.service.run(ExperimentConfig.model_validate(config_for(npz_dir)))['experiment_id']
     rejected_view, _ = _run_official_envi_inference(dialogue, owner, npz_model_id, header)
     assert rejected_view['can_run'] is False
     assert '不能直接冒充整图像元分类模型' in rejected_view['question']
+    with pytest.raises(DataError, match='未记录图内空间分界线留出区'):
+        inf.prepare_holdout(owner, npz_model_id)
+
+    header.write_text(header.read_text('utf-8') + '\n', encoding='utf-8')
+    tamper_owner, _ = session(application)
+    with pytest.raises(DataError) as tampered:
+        inf.prepare_holdout(tamper_owner, model_id)
+    assert tampered.value.code == 'INFERENCE_SOURCE_CHANGED' and inf.read(tamper_owner) is None

@@ -622,10 +622,20 @@ class ExperimentContext:
             if result.get('status') != 'succeeded':
                 return {}
             config = result['config']
+            train = config.get('train') or {}
+            members = train.get('members') if train.get('kind') == 'roi_images' else ()
+            holdout_regions = sum(
+                len((m.get('region_split') or {}).get('test_ids') or ())
+                for m in (members or ())
+                if isinstance(m, dict) and (m.get('region_split') or {}).get('spatial')
+            )
+            reserved_images = len((config.get('workspace_evidence') or {}).get('inference_reserve') or ())
             self.archive_info[identifier] = dict(
                 experiment_id=result['experiment_id'], kind=config['model'].get('kind', 'plsda'),
                 task_type=config.get('task_type', 'classification'),
-                train=_pick(config.get('train') or {}, 'neighborhood', 'evaluation_unit', 'input_stage',
+                spatial_holdout_regions=holdout_regions,
+                reserved_image_count=reserved_images,
+                train=_pick(train, 'neighborhood', 'evaluation_unit', 'input_stage',
                             'wavelength_unit', 'mapping_window_nm', 'nearest_tolerance_nm', 'quality'))
         return self.archive_info[identifier]
 
@@ -703,8 +713,25 @@ class ExperimentContext:
         if facts.training and facts.training.experiment_id:
             choices['session_training'] = facts.training.experiment_id
         if choices:
-            data['model_references'] = {role: identifier for role, identifier in choices.items()
-                                        if self._archive(identifier)}
+            refs, capabilities = {}, {}
+            for role, identifier in choices.items():
+                info = self._archive(identifier)
+                if not info:
+                    continue
+                refs[role] = identifier
+                cap = {}
+                if info.get('spatial_holdout_regions'):
+                    cap['model_holdout_available'] = True
+                    cap['spatial_holdout_regions'] = info['spatial_holdout_regions']
+                if info.get('reserved_image_count'):
+                    cap['reserved_images_available'] = True
+                    cap['reserved_image_count'] = info['reserved_image_count']
+                if cap:
+                    capabilities[role] = cap
+            if refs:
+                data['model_references'] = refs
+            if capabilities:
+                data['model_inference_sources'] = capabilities
         if self.projected:
             data['input_revision'] = self.projected['revision']
             if (projected_model := self.projected['document'].get('model_id')) != view['model_id']:

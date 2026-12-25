@@ -481,6 +481,109 @@ class InferenceDialogue:
                        (json.dumps(sources, ensure_ascii=False), owner))
         return len(sources)
 
+    def prepare_holdout(self, owner, model_id, args=None, *, check=None, revision=None):
+        """Bind the archived model's verified original ENVI images for spatial model_holdout inference."""
+        from .workspace_evidence import pin, registry_version
+        from spectrumagent.data.readers import open_envi
+
+        before = self.read(owner)
+        if revision is not None and (before or {}).get('revision', 0) != revision:
+            raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。',
+                            latest_revision=(before or {}).get('revision', 0))
+        if self.service.has_active(owner):
+            raise DataError('EXPERIMENT_BUSY', '推理正在运行，不能修改其方案')
+        if before and (before['run_id'] or not before['active']) and not (args and args.reset):
+            raise DataError('INFERENCE_DRAFT_READ_ONLY', READ_ONLY)
+        if not self.archived_model(owner, model_id):
+            raise DataError('INFERENCE_INPUT_INVALID', '请指定本项目已归档的模型。')
+        record = self.base.service.get(model_id)
+        config = record['config']
+        train = config.get('train') or {}
+        members = train.get('members') if train.get('kind') == 'roi_images' else []
+        saved = config.get('workspace_evidence') or {}
+        by_ref = {r['roi_ref']: r for r in saved.get('selection', [])}
+        train_refs = saved.get('sides', {}).get('train', [])
+        if len(train_refs) == len(members):
+            paired = [(by_ref.get(ref), member) for ref, member in zip(train_refs, members)]
+        else:
+            paired = [(None, member) for member in members]
+        holdout = [(item, member) for item, member in paired
+                   if isinstance(member, dict) and (member.get('region_split') or {}).get('spatial')]
+        if not holdout:
+            raise DataError('INFERENCE_INPUT_INVALID', '此模型未记录图内空间分界线留出区，无法使用 model_holdout 自动绑定原图。')
+        try:
+            sources_json = read_json(self.base.service.artifact(model_id, 'sources.json', check=check))
+        except (DataError, OSError, ValueError):
+            sources_json = {}
+        paths, stamps, checked_cubes = [], {}, []
+
+        def verify_cube(db, cube_id, reg_version):
+            projects.require(db, 'cube', cube_id)
+            if reg_version and registry_version(db, cube_id) != reg_version:
+                raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图的登记信息已变化，请重新核对。')
+
+        with connect_database(self.database) as db:
+            for item, member in holdout:
+                if check:
+                    check()
+                if item and item.get('cube_id') and getattr(self, 'registry', None) is not None:
+                    verify_cube(db, item['cube_id'], item.get('registry_version'))
+                    checked_cubes.append((item['cube_id'], item.get('registry_version')))
+                    dataset, _ = self.registry.readable(item['cube_id'], raw=True, db=db)
+                    header, data = Path(dataset.header_path), Path(dataset.data_path)
+                    if not header.is_file() or Path(open_envi(header, raw=True).data_path).resolve() != data.resolve():
+                        raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图配对与登记记录不一致。')
+                    for path, field in ((header, 'header_hash'), (data, 'source_hash')):
+                        stamps[path], digest = pin(path, check)
+                        if item.get(field) and digest != item[field]:
+                            raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图与模型训练时不同，未替换推理输入。')
+                else:
+                    header = Path(member['header_path'])
+                    if not header.is_file():
+                        raise DataError('INFERENCE_SOURCE_CHANGED', '模型归档记录的训练原图文件不存在或不可读。')
+                    opened = open_envi(header, raw=True)
+                    data = Path(member.get('data_path') or opened.data_path)
+                    if Path(opened.data_path).resolve() != data.resolve():
+                        raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图配对与模型归档记录不一致。')
+                    for path in (header, data):
+                        stamps[path], digest = pin(path, check)
+                        expected_sha = (sources_json.get(str(path)) or {}).get('sha256')
+                        if expected_sha and digest != expected_sha:
+                            raise DataError('INFERENCE_SOURCE_CHANGED', '留出区域原图与模型训练时不同，未替换推理输入。')
+                hdr_str = str(header)
+                if hdr_str not in paths:
+                    paths.append(hdr_str)
+        sources = source_aliases({}, paths, 'I')
+        input_doc = dict(kind='envi', source_refs=list(sources), region={'mode': 'model_holdout'})
+        advice = None
+        if args is not None:
+            patch = provided(args.model_dump(mode='json', exclude_unset=True))
+            advice = patch.pop('advice', None)
+            extra = dict(patch.get('input') or {})
+            for key in ('kind', 'source_refs', 'region'):
+                extra.pop(key, None)
+            input_doc = merge(input_doc, extra)
+        document = dict(model_id=model_id, input=input_doc)
+        with self.lock, connect_database(self.database) as db:
+            from .inputs import file_snapshot
+            db.execute('BEGIN IMMEDIATE')
+            projects.require(db, 'session', owner)
+            projects.require(db, 'experiment', model_id)
+            for cube_id, reg_version in checked_cubes:
+                verify_cube(db, cube_id, reg_version)
+            if any(file_snapshot(path) != stamp for path, stamp in stamps.items()):
+                raise DataError('INFERENCE_SOURCE_CHANGED', '核对期间留出区域原图已变化。')
+            if self.read(owner, db) != before:
+                raise DataError('INFERENCE_DRAFT_CONFLICT', '推理草稿已变化，请重新核对。')
+            db.execute('INSERT OR IGNORE INTO inference_draft(session_id) VALUES (?)', (owner,))
+            self.replace_document(db, owner, self.read(owner, db), document)
+            db.execute('UPDATE inference_draft SET sources_json=? WHERE session_id=?',
+                       (json.dumps(sources, ensure_ascii=False), owner))
+        view = self.view(owner)
+        if advice:
+            view['inference_advice'] = self.redact(owner, advice)
+        return view
+
     def prepare_csv(self, owner, table_id, model_id=None, *, check=None):
         from spectrumagent.csv_store.store import CsvStore
         from .csv_inference import alignment
@@ -759,6 +862,19 @@ class InferenceDialogue:
         if args.input and args.input.kind == 'reserved_images':
             self.prepare_reserved(owner, args.model_id, revision=args.expected_revision)
             return self.view(owner)
+        if (args.input and args.input.kind == 'envi'
+                and args.input.region and args.input.region.mode == 'model_holdout'
+                and not args.input.source_refs):
+            existing = self.read(owner)
+            existing_doc = (existing or {}).get('document') or {}
+            existing_refs = (existing_doc.get('input') or {}).get('source_refs') or []
+            effective_model = args.model_id or (existing_doc.get('model_id') if not args.reset else None)
+            model_changed = bool(args.model_id and existing_doc.get('model_id')
+                                 and args.model_id != existing_doc.get('model_id'))
+            if not existing or args.reset or not existing_refs or model_changed:
+                if not effective_model:
+                    raise DataError('INFERENCE_INPUT_INVALID', '使用模型留出区域推理请先指定已归档的模型编号。')
+                return self.prepare_holdout(owner, effective_model, args, revision=args.expected_revision)
         with self.lock:
             row = self.read(owner)
             if not row or args.expected_revision != row['revision']:

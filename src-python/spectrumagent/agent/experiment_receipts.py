@@ -120,6 +120,10 @@ class ExperimentReceipts:
                     'SPLIT_MEMBERS_FIXED', 'SPLIT_EXTRACTION_CONFLICT', 'EXPERIMENT_STEP_NOT_FOUND',
                     'EXPERIMENT_INPUT_CHANGED'} and (detail := error.payload.detail or result.get('detail')):
                 yield Reply(self.context.redact(detail), True)
+            elif name == 'experiments.inference_update' and error.code in {
+                    'INFERENCE_INPUT_INVALID', 'INFERENCE_SOURCE_CHANGED', 'INFERENCE_REGION_INVALID'} and (
+                    detail := result.get('detail') or error.payload.detail):
+                yield Reply(self.context.redact(detail), True)
             elif name in {'experiments.draft_cancel', 'experiments.csv_training_prepare',
                           'experiments.workspace_training_prepare',
                           'experiments.study_cancel', 'experiments.inference_cancel',
