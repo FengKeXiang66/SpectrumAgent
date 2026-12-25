@@ -68,7 +68,37 @@ class Assessment:
     reuse: bool = False
 
 
-def inspect(db, tools, project, text, *, selected=None, resume=False):
+def named_selection(db, project, *, class_names=None, folder_names=None):
+    """Resolve names only against this project's registered images, never scan the filesystem."""
+    from pathlib import Path
+    from spectrumagent.annotation.folders import norm
+    from .experiment_authorization import require
+
+    names = class_names if class_names is not None else folder_names
+    wanted = {norm(name): set() for name in names}
+    require(bool(wanted) and '' not in wanted and len(wanted) == len(names), '请提供非空、不重复的类别或文件夹名称。')
+    if class_names is not None:
+        rows = db.execute("""SELECT d.id,l.name,l.id FROM dataset_registry d
+            JOIN annotation_confirmation_state c ON c.cube_id=d.id
+            JOIN annotation a ON a.version_id=c.annotation_version_id AND a.pixel_count>0
+            JOIN label l ON l.id=a.label_id AND l.project_id=d.project_id AND l.deleted_at IS NULL AND l.is_background=0
+            WHERE d.project_id=? ORDER BY d.rowid""", (project,))
+    else:
+        headers = db.execute("""SELECT id,json_extract(payload,'$.header_path') FROM dataset_registry
+            WHERE project_id=? AND json_valid(payload) ORDER BY rowid""", (project,))
+        rows = ((cube, Path(header).parent.name, str(Path(header).parent)) for cube,header in headers if header)
+    ids = {}
+    for cube, name, identity in rows:
+        key = norm(name)
+        if key in wanted:
+            wanted[key].add(identity)
+            ids[cube] = None
+    require(all(wanted.values()), '所选类别或文件夹未全部匹配当前项目，请核对名称或逐张选图。')
+    require(all(len(matches)==1 for matches in wanted.values()), '存在同名类别或文件夹，请使用图片编号明确范围。')
+    return list(ids)
+
+
+def inspect(db, tools, project, text, *, selected=None, resume=False, class_names=None, folder_names=None):
     from spectrumagent.experiments.session_state import _intake_document
     from .experiment_authorization import snapshot
     sid = tools.session_id
@@ -91,6 +121,9 @@ def inspect(db, tools, project, text, *, selected=None, resume=False):
                tools.engine.source_identity(c)[0]!=key for c,key in members):
             raise DataError('SESSION_SOURCE_MISMATCH','工作会话的图片来源已变化，请先核对原范围。')
         ids = project_ids = [c for c,_ in members]
+    elif class_names is not None or folder_names is not None:
+        source = '指定类别' if class_names is not None else '指定文件夹'
+        ids = named_selection(db, project, class_names=class_names, folder_names=folder_names)
     elif selected is not None:
         source,ids = '所选范围',list(selected)
     elif resume:

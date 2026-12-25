@@ -202,6 +202,8 @@ def draft_metadata(dialogue, owner, *, facts=None, compact=False, requested=(), 
         if train:
             summary['task_type'] = train['task_type']
             summary['input_kind'] = train['input_kind']
+            if train['active'] and dialogue.can_undo_draft(dialogue._read(owner)):
+                summary['can_undo'] = True
         if 'preprocessing' in summary:
             summary['preprocessing'] = _pipeline(summary['preprocessing'])
         summary.update(_training_fields(document, refs))

@@ -324,12 +324,15 @@ def draft_changes(previous, current):
         if old.get('kind')==new.get('kind')=='roi_images':
             fields = {'sampling_stride':f'{title}采样步长','neighborhood':f'{title}空间邻域',
                       'non_overlapping':f'{title}无重叠邻域',
+                      'region_method':f'{title}区域取谱','erosion_radius':f'{title}腐蚀半径',
+                      'evaluation_unit':f'{title}评价单位',
                       'wavelength_unit':f'{title}原图波长单位','mapping_window_nm':f'{title}映射窗口（nm）',
                       'nearest_tolerance_nm':f'{title}最近通道容差（nm）'}
             if role=='train':
                 fields.update(max_per_class='每类上限',sampling_seed='抽样种子')
             defaults = {'sampling_stride':(1,'未设置'),'max_per_class':(None,'不限'),'sampling_seed':(42,'未设置'),
-                        'non_overlapping':(False,'关闭')}
+                        'non_overlapping':(False,'关闭'),'region_method':(None,'关闭'),'erosion_radius':(None,'未设置'),
+                        'evaluation_unit':('center_pixel','中心像元')}
             fields_changed(old.get('quality') or {},new.get('quality') or {},
                            {key:title+label for key,label in {'min_mean':'最低均值','min_std':'最低标准差',
                               'max_zero_fraction':'零值比例上限','saturation':'饱和上限'}.items()},
@@ -1938,12 +1941,110 @@ class ExperimentDialogue:
         steps.insert(index, selection.model_dump(exclude_none=True))
         return self.update(session_id, DraftUpdate(expected_revision=record['revision'], preprocessing=steps), check=check)
 
+    def can_undo_draft(self, record):
+        """Return True only when previous_document_json can be restored reliably without broken snapshots."""
+        if not (record and training_editable(record) and record.get('previous_document_json')):
+            return False
+        current = record.get('document') or {}
+        if current.get('resume_pending_revision') == record['revision']:
+            return False
+        try:
+            previous = json.loads(record['previous_document_json'])
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(previous, dict) or not previous or previous == current:
+            return False
+        if current.get('csv_selection') or previous.get('csv_selection'):
+            if previous.get('csv_snapshot') != current.get('csv_snapshot'):
+                return False
+        sources = record.get('sources') or {}
+        for role in ('train', 'test'):
+            spec = previous.get(role) or {}
+            for ref in spec.get('source_refs') or ():
+                if ref not in sources:
+                    return False
+            for member in spec.get('members') or ():
+                for key in ('header_ref', 'data_ref', 'roi_ref', 'centers_ref'):
+                    ref = member.get(key)
+                    if ref and ref not in sources:
+                        return False
+        return True
+
+    def _undo_update(self, session_id, original, revision, *, advice=None, check=None, verify=None):
+        if not training_editable(original):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前训练草稿不可编辑，无法撤销上一步修改。')
+        if (original.get('document') or {}).get('resume_pending_revision') == original['revision']:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '原实验恢复后尚未修改，没有可撤销的草稿变更。')
+        raw_previous = original.get('previous_document_json')
+        if not raw_previous:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前草稿没有可撤销的上一版修改记录。')
+        try:
+            restored = json.loads(raw_previous)
+        except (TypeError, ValueError):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿记录不可读，无法撤销。') from None
+        if not isinstance(restored, dict) or not restored:
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '当前草稿没有可撤销的上一版修改记录。')
+        current_doc = original['document']
+        if current_doc.get('csv_selection') or restored.get('csv_selection'):
+            if restored.get('csv_snapshot') != current_doc.get('csv_snapshot'):
+                raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版修改涉及项目 CSV 重采样、裁剪或重新切分，无法单步撤销，请直接指定目标波段或划分。')
+        if not self.can_undo_draft(original):
+            raise DataError('EXPERIMENT_CONFIG_INVALID', '上一版草稿引用已不可用，无法直接撤销。')
+        # Restoring back to an unedited resumed archive preserves its edit-before-retrain guard.
+        was_resumed_unmodified = bool(restored.get('resume_pending_revision') is not None)
+        if was_resumed_unmodified:
+            restored['resume_pending_revision'] = original['revision'] + 1
+        else:
+            restored.pop('resume_pending_revision', None)
+        if restored.get('workspace_selection'):
+            from . import workspace_audit, workspace_evidence
+            workspace_evidence.check_stamps({**original, 'document': restored})
+            with connect_database(self.database) as db:
+                workspace_audit.refresh(restored, exposed=workspace_evidence.history(db, restored))
+        if check:
+            check()
+        with connect_database(self.database) as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._check_training_change(db, session_id)
+            if verify:
+                verify(db, restored)
+            current = self._read(session_id, db)
+            self._check_update_revision(current, revision)
+            if any(current[key] != original[key] for key in ('run_status', 'experiment_id', 'active', 'previous_document_json')):
+                raise DataError('EXPERIMENT_DRAFT_CONFLICT', '实验草稿状态已变化，请重新查看当前方案',
+                                latest_revision=current['revision'])
+            if restored.get('workspace_selection'):
+                from .workspace_evidence import check_versions, recheck
+                check_versions(db, restored)
+                before = restored['workspace_audit']['use_binding']
+                if recheck(db, restored)['use_binding'] != before:
+                    raise DataError('INVALID_SPLIT', '分组或用途变化，请重新核对。')
+            db.execute("UPDATE experiment_dialogue SET document_json=?,sources_json=?,revision=revision+1,reviewed_revision=NULL,"
+                       "review_turn=NULL,review_sources_json=NULL,run_status='idle',experiment_id=NULL,active=1,"
+                       "previous_document_json=?,base_experiment_id=? WHERE session_id=?",
+                       (json.dumps(restored, ensure_ascii=False, allow_nan=False),
+                        json.dumps(original['sources'], ensure_ascii=False),
+                        json.dumps(current_doc, ensure_ascii=False),
+                        current['base_experiment_id'], session_id))
+            invalidated_study = self.study.discard_preview(db, session_id)
+            self.clear_confirmation(db, session_id, ('experiment', 'study'))
+        view = self.view(session_id, include_changes=True)
+        view.pop('review_token', None)
+        view['draft_changed'] = True
+        view['draft_notice'] = '已撤销上一步修改，恢复为上一版草稿配置。未启动训练或寻优。'
+        if advice:
+            view['draft_advice'] = self.redact(session_id, advice)
+        if invalidated_study:
+            view['study_preview_invalidated'] = True
+        return view
+
     def update(self, session_id, arguments, *, check=None, resume_focused=False, verify=None):
         if self.tasks.active(session_id) or self.study.has_active(session_id):
             raise DataError('EXPERIMENT_BUSY', '实验已提交，不能修改正在运行的方案')
         patch = arguments.model_dump(mode='json', exclude_unset=True)
         revision = patch.pop('expected_revision')
         reset = patch.pop('reset', False)
+        undo = patch.pop('undo', False)
         patch.pop('replace_preprocessing', False)
         test_numbers = patch.pop('test_numbers', None)
         isolation_goal = patch.pop('isolation_goal', None)
@@ -1955,8 +2056,10 @@ class ExperimentDialogue:
         with connect_database(self.database) as db:
             original = self._read(session_id, db)
             saved = (db.execute('SELECT document FROM experiment_wavelength_proposal WHERE session_id=? AND revision=?',
-                                (session_id, revision)).fetchone() if crop and not reset else None)
+                                (session_id, revision)).fetchone() if crop and not reset and not undo else None)
         self._check_update_revision(original, revision)
+        if undo:
+            return self._undo_update(session_id, original, revision, advice=advice, check=check, verify=verify)
         record = self.focused_training(session_id, original) if resume_focused and not reset else original
         csv_grid = None
         grid = patch.get('axis') or {}

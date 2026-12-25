@@ -360,7 +360,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
       const created=await agent.createSession(body);
       if (!currentTicket(ticket)) return;
       updateSessionRow(created.id,newSessionSummary(created));
-      await openSession(created.id);
+      if (await openSession(created.id)) return created.id;
     } catch (error) {
       if (currentTicket(ticket)) setSessionsError(requestError(error));
     } finally {
@@ -447,6 +447,15 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     finally {setLoading(false);endSessionChange(operation);}
   };
   const startNew = () => { void createSession(); };
+  async function prepareSelection(ids: string[], inNewSession: boolean) {
+    const project = projectRef.current;
+    if (!project || state.pending || activeRef.current?.id !== active?.id) return;
+    if (inNewSession) {
+      const id = await createSession();
+      if (!id || id !== sessionId.current || project !== projectRef.current) return;
+    }
+    await request({ui_action:{kind:'annotation_complete',cube_ids:ids}}, {preserveComposer:true});
+  }
   const archiveSession = async (id: string): Promise<boolean> => {
     if (submitted.current.has(id) || sessionRows.current.some(row=>row.id===id && row.request?.status==='running') ||
         (id===sessionId.current && (state.busy || inFlight.current || activeRef.current?.request?.status==='running'))) return false;
@@ -1020,7 +1029,7 @@ export default function useSession({ enabled, generation, bootId, workspace = {}
     return next;
   });
   return { inferenceEdit, setInferenceEdit, editorBuffers, projects, projectId, projectError, changeProject, createProject, deleteProject, refreshProjects, refreshProjectCounts, tableSaved, state, dispatch, content, setContent, runtime, request, sendAction: (uiAction: UiAction) => request({ui_action: uiAction}), choices, selected, selectedChoice, startNew,
-    editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
+    prepareSelection, editComposer, submitComposer: (text: string) => request({content:text}, {fromComposer:true}),
     enabled: enabled && !loading, canSend:sendBlockedReason===null, sendBlockedReason,
     active, activeSessionId:sessionId.current, historyBefore, loading, sessions, sessionsCursor, sessionsLoading, sessionsError, archivingSessionId,
     refreshSessions, loadMoreSessions, archiveSession, clearSessionsError,

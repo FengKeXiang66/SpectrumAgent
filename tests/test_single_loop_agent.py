@@ -1615,55 +1615,163 @@ def test_parameter_consultation_stays_read_only(single_app, tmp_path):
     assert events[-1][1].get('content') == '参数说明'
     assert base._read(sid) == before
 
-    # 2. P0-1 negative: a buggy write right after a successful parameter consultation
-    #    cannot silently mutate the persisted draft; it becomes a review proposal.
-    bad_write = tool('experiments.draft_update', {
-        'expected_revision': before['revision'], 'name': '越权改名',
-    })
-    events = send_request(single_app, sid, '模型参数有哪些？', Model(query, bad_write))
-    assert events[-1][0] == 'clarify' and '确认修改训练草稿' in events[-1][1]['question'], events
-    assert base._read(sid)['revision'] == before['revision']
-    assert base._read(sid)['document'].get('name') == before['document'].get('name')
+    # 2. High-impact operations remain protected even after parameter consultation:
+    #    - destructive cancel is blocked from offered tools after a read;
+    #    - active draft reset still requires explicit confirmation.
+    cancel_after_query = Model(query, tool('experiments.draft_cancel', {}))
+    cancel_events = send_request(single_app, sid, '模型参数有哪些？', cancel_after_query)
+    assert 'experiments.draft_cancel' not in names(cancel_after_query.requests[1][1])
+    assert base._read(sid)['active'] == 1 and base._read(sid)['revision'] == before['revision']
 
-    # 3. P0-1 positive: when the user actually asked to check parameters then modify,
-    #    confirming the proposal applies the exact bound change (not confiscated by a consulting lock).
+    reset_after_query = tool('experiments.draft_update', {
+        'expected_revision': before['revision'], 'reset': True,
+    })
+    reset_events = send_request(single_app, sid, '查看模型参数并重置草稿', Model(query, reset_after_query))
+    assert reset_events[-1][0] == 'clarify' and '确认修改训练草稿' in reset_events[-1][1]['question'], reset_events
+    assert base._read(sid)['revision'] == before['revision']
+    assert base._read(sid)['document'] == before['document']
+
+    # 3. Ordinary reversible draft edits after parameter consultation apply directly in one turn
+    #    without nagging for a second "确认修改训练草稿" confirmation, and never start training.
     good_write = tool('experiments.draft_update', {
         'expected_revision': before['revision'], 'model': {'n_components': 3},
     })
     events = send_request(single_app, sid, '查一下模型参数范围，并把潜变量改成 3', Model(query, good_write))
-    assert events[-1][0] == 'clarify' and '确认修改训练草稿' in events[-1][1]['question'], events
-    assert base._read(sid)['revision'] == before['revision']
-    confirmed = send_request(single_app, sid, '确认修改训练草稿', Model())
-    assert card(confirmed, 'experiments.draft_presentation') is not None, confirmed
+    assert card(events, 'experiments.draft_presentation') is not None, events
+    assert '确认修改训练草稿' not in str(events[-1]), events
     assert base._read(sid)['revision'] == before['revision'] + 1
     assert base._read(sid)['document']['model']['n_components'] == 3
+    assert base.tasks.latest(sid) is None
 
-    # 4. Failed unknown_parameter query on a workspace draft (coffee-bean scenario: querying axis)
-    #    must NOT confiscate direct draft_update in the same turn.
+    # 4. Real-world workspace scenario ("数据改为9×9像元取平均"):
+    #    querying neighborhood & non_overlapping first must NOT force extra confirmation;
+    #    ordinary edit updates directly with clear change summary, and undo=True reverts reliably.
     ws_dir = tmp_path / 'ws_consult'
     ws_dir.mkdir()
     ws_sid, ws_base = workspace_draft(single_app, ws_dir, count=4)
     single_app.state.agent_sessions.activate(ws_sid)
     ws_before = ws_base._read(ws_sid)
-    # 4a. On workspace draft, successful parameter consultation ALSO protects against silent write.
-    ws_bad = tool('experiments.draft_update', {
-        'expected_revision': ws_before['revision'], 'name': '越权改名',
-    })
-    ws_events = send_request(single_app, ws_sid, '模型参数有哪些？', Model(query, ws_bad))
-    assert ws_events[-1][0] == 'clarify' and '确认修改训练草稿' in ws_events[-1][1]['question'], ws_events
-    assert ws_base._read(ws_sid)['revision'] == ws_before['revision']
-    assert ws_base._read(ws_sid)['document'].get('name') == ws_before['document'].get('name')
+    assert ws_before['document']['train']['neighborhood'] == 1
+    assert not ws_base.can_undo_draft(ws_before)
 
-    # 4b. Unknown parameter lookup (field='axis') lets direct draft_update succeed in one turn.
+    q_neighbor = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'neighborhood'}})
+    q_non_overlap = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'non_overlapping'}})
+    apply_9x9 = tool('experiments.draft_update', {
+        'expected_revision': ws_before['revision'],
+        'train': {'kind': 'roi_images', 'neighborhood': 9, 'non_overlapping': True},
+    })
+    ws_events = send_request(
+        single_app, ws_sid, '数据改为9×9像元取平均',
+        Model(q_neighbor, q_non_overlap, apply_9x9),
+    )
+    pres_9x9 = card(ws_events, 'experiments.draft_presentation')
+    assert pres_9x9 is not None, ws_events
+    assert '确认修改训练草稿' not in str(ws_events[-1]), ws_events
+    assert '训练空间邻域 · 1 → 9' in pres_9x9.get('draft_changes', ''), pres_9x9
+    assert '训练无重叠邻域 · 关闭 → 开启' in pres_9x9.get('draft_changes', ''), pres_9x9
+    ws_after_9x9 = ws_base._read(ws_sid)
+    assert ws_after_9x9['revision'] == ws_before['revision'] + 1
+    assert ws_after_9x9['document']['train']['neighborhood'] == 9
+    assert ws_after_9x9['document']['train']['non_overlapping'] is True
+    assert ws_base.can_undo_draft(ws_after_9x9) is True
+    assert ws_base.tasks.latest(ws_sid) is None
+
+    # 4a. Reliable one-step undo restores previous_document_json cleanly and shows revert diff.
+    def check_can_undo_fact(messages, _tools):
+        assert '"can_undo":true' in system_messages(messages), system_messages(messages)
+        return tool('experiments.draft_update', {'expected_revision': ws_after_9x9['revision'], 'undo': True})
+
+    undo_events = send_request(single_app, ws_sid, '撤销刚才的修改', Model(check_can_undo_fact))
+    pres_undo = card(undo_events, 'experiments.draft_presentation')
+    assert pres_undo is not None, undo_events
+    assert '训练空间邻域 · 9 → 1' in pres_undo.get('draft_changes', ''), pres_undo
+    assert '训练无重叠邻域 · 开启 → 关闭' in pres_undo.get('draft_changes', ''), pres_undo
+    ws_reverted = ws_base._read(ws_sid)
+    assert ws_reverted['revision'] == ws_after_9x9['revision'] + 1
+    assert ws_reverted['document']['train']['neighborhood'] == 1
+    assert ws_reverted['document']['train'].get('non_overlapping', False) is False
+    assert ws_base.tasks.latest(ws_sid) is None
+
+    # 4b. Unknown parameter lookup (field='axis') also lets direct draft_update succeed in one turn.
     bad_query = tool('experiments.draft_get', {'query': {'topic': 'extraction', 'field': 'axis'}})
     edit = tool('experiments.draft_update', {
-        'expected_revision': ws_before['revision'],
+        'expected_revision': ws_reverted['revision'],
         'axis': {'kind': 'grid', 'start_nm': 1105.0, 'stop_nm': 1135.0, 'step_nm': 5.0},
     })
     events = send_request(single_app, ws_sid, '波段用1105-1135', Model(bad_query, edit))
     assert card(events, 'experiments.draft_presentation') is not None, events
     assert '参数查询未授权修改' not in str(events[-1]), events
-    assert ws_base._read(ws_sid)['revision'] == ws_before['revision'] + 1
+    assert ws_base._read(ws_sid)['revision'] == ws_reverted['revision'] + 1
+
+
+def test_draft_undo_guards_and_boundaries(single_app, tmp_path, monkeypatch):
+    from pydantic import ValidationError
+    from spectrumagent.agent.tools.experiments import DraftUpdate
+    from spectrumagent.data import DataError
+
+    # 1. Structural guard: undo=True cannot be combined with other edits or reset.
+    with pytest.raises(ValidationError, match='撤销上一步修改须单独提交'):
+        DraftUpdate.model_validate({'expected_revision': 1, 'undo': True, 'model': {'n_components': 2}})
+    with pytest.raises(ValidationError, match='撤销上一步修改须单独提交'):
+        DraftUpdate.model_validate({'expected_revision': 1, 'undo': True, 'reset': True})
+
+    # 2. Fresh draft with no previous_document_json rejects undo cleanly without mutating revision.
+    ws_dir = tmp_path / 'ws_undo'
+    ws_dir.mkdir()
+    sid, base = workspace_draft(single_app, ws_dir, count=6)
+    single_app.state.agent_sessions.activate(sid)
+    fresh = base._read(sid)
+    assert not base.can_undo_draft(fresh)
+    no_hist = send_request(single_app, sid, '撤销上一步', Model(
+        tool('experiments.draft_update', {'expected_revision': fresh['revision'], 'undo': True}),
+    ))
+    assert no_hist[-1][0] == 'clarify' and '没有可撤销' in no_hist[-1][1]['question'], no_hist
+    assert base._read(sid)['revision'] == fresh['revision']
+
+    # 3. Undo while a real training task is running is blocked with EXPERIMENT_BUSY.
+    assert card(send_request(single_app, sid, '第 2、5 张测试', Model(
+        tool('experiments.draft_update', {'expected_revision': fresh['revision'], 'test_numbers': [2, 5]}),
+    )), 'experiments.draft_presentation')
+    edited = base._read(sid)
+    assert base.can_undo_draft(edited)
+    with monkeypatch.context() as mp:
+        mp.setattr(base.tasks, 'active', lambda _sid: True)
+        with pytest.raises(DataError) as busy_err:
+            base.update(sid, DraftUpdate(expected_revision=edited['revision'], undo=True))
+        assert busy_err.value.code == 'EXPERIMENT_BUSY'
+
+    # 4. Undo on an already-resumed draft after its first edit restores original parameters
+    #    AND preserves the edit-before-retrain guard (cannot re-submit an unchanged archive).
+    started = send_request(single_app, sid, '确认训练', Model())
+    task = wait_task(base.tasks, sid, card(started, 'experiments.run')['experiment_task_id'])
+    assert task['status'] == 'succeeded'
+    assert card(send_request(single_app, sid, '回到训练方案编辑', Model(
+        tool('experiments.draft_resume', {}),
+    )), 'experiments.draft_presentation')
+    resumed = base._read(sid)
+    assert not base.can_undo_draft(resumed)
+
+    # First edit after resume: 1 -> 5x5 neighborhood.
+    assert card(send_request(single_app, sid, '改为 5×5 邻域', Model(
+        tool('experiments.draft_update', {
+            'expected_revision': resumed['revision'],
+            'train': {'kind': 'roi_images', 'neighborhood': 5, 'non_overlapping': True},
+        }),
+    )), 'experiments.draft_presentation')['draft_ready'] is True
+    after_first = base._read(sid)
+    assert base.can_undo_draft(after_first) is True
+
+    # Undo back to the unedited resumed archive state -> neighborhood reverts to 1,
+    # AND resume_pending_revision is preserved so duplicate training remains blocked!
+    reverted_ev = send_request(single_app, sid, '撤回刚才的修改', Model(
+        tool('experiments.draft_update', {'expected_revision': after_first['revision'], 'undo': True}),
+    ))
+    reverted_card = card(reverted_ev, 'experiments.draft_presentation')
+    assert reverted_card is not None and reverted_card['draft_ready'] is False, reverted_ev
+    reverted = base._read(sid)
+    assert reverted['document']['train']['neighborhood'] == 1
+    assert reverted['document'].get('resume_pending_revision') == reverted['revision']
+    assert card(send_request(single_app, sid, '确认训练', Model()), 'experiments.run') is None
 
 
 def test_read_does_not_replay_mixed_draft_or_admit_cancellation(single_app):

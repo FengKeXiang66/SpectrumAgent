@@ -1133,7 +1133,7 @@ def generate(machine, *, content=None, workspace=None, continuation=None, decisi
                                           '仅可修正版本号后重试一次，其他参数保持原样。')
                             calls = None
                             continue
-                    needs_proposal = (recovering_edit or reads.parameter_consulted
+                    needs_proposal = (recovering_edit
                                       or edits.is_high_impact(calls[0]['name'], calls[0]['arguments'], single.context))
                     edit = edits.Edit(machine, single.context, calls[0], content, preview_only=needs_proposal)
                     if range_options:

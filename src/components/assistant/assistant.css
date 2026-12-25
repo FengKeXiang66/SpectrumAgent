@@ -336,6 +336,31 @@
 .welcome-sources .source-heading button { display: grid; padding: 6px; border-color: transparent; }
 .welcome-sources > button { padding: 11px; text-align: left; font-size: 12px; overflow-wrap: anywhere; }
 .welcome-sources p { margin: 0; padding: 3px; color: #566e7d; font-size: 12px; line-height: 1.7; }
+.training-selection {
+  box-sizing: border-box; width: min(540px,94vw); max-height: 90vh; padding: 22px;
+  border: 1px solid #d5e3eb; border-radius: 16px; color: #203d4e; text-align: left;
+  font-size: 13px; box-shadow: 0 14px 48px #0c324525;
+}
+.training-selection::backdrop { background: #102d4145; }
+.training-selection h3 { margin: 0; font-size: 17px; }
+.training-selection p { margin: 8px 0; font-size: 12px; line-height: 1.65; color: #556d7d; }
+.training-toolbar, .training-selection footer { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 16px; }
+.training-toolbar button:last-child { margin-left: auto; }
+.training-selection button[aria-pressed=true] { color: #075c73; background: #e7f5f7; border-color: #99ced7; }
+.training-groups { max-height: 45vh; overflow: auto; margin: 10px 0; border-block: 1px solid #dce6ed; }
+.training-group { display: grid; grid-template-columns: 24px 1fr; align-items: start; padding: 0 6px; }
+.training-group + .training-group { border-top: 1px solid #eef2f5; }
+.training-group input { accent-color: #087c88; width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }
+.training-group > input { margin: 13px 0; }
+.training-group summary { line-height: 21px; padding: 10px 0; font-weight: 600; cursor: pointer; }
+.training-group summary span, .training-group small { color: #60798b; font-size: 12px; font-weight: 400; }
+.training-group summary span { float: right; }
+.training-group label { display: flex; align-items: center; gap: 7px; padding: 6px; cursor: pointer; }
+.training-group label:hover { background: #f2f8fa; }
+.training-group small { margin-left: auto; text-align: right; }
+.training-selection footer { justify-content: flex-end; }
+.training-selection footer button:last-child { background: #0e6e8c; color: white; border-color: #0e6e8c; }
+.training-selection footer button:last-child:hover:not(:disabled) { background: #09546d; color: white; }
 .assistant-conversation > form {
   gap: 12px; padding: 16px; border: 1px solid #bfd4df; border-radius: 18px;
   box-shadow: 0 6px 24px #1644630c, 0 2px 5px #16446308;

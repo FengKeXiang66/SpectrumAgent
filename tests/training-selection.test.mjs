@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+
+test('training picker preserves project order and only shows saved, usable class members',async()=>{
+  const server=await createServer({server:{middlewareMode:true,watch:null,hmr:false},appType:'custom'});
+  try {
+    const {trainingImages,TrainingChoices}=await server.ssrLoadModule('/src/components/assistant/TrainingSelection.tsx');
+    const {default:Welcome}=await server.ssrLoadModule('/src/components/assistant/ProjectWelcome.tsx');
+    const records=Array.from({length:8},(_,i)=>({id:String(i),display_name:'图'+i}));
+    const summaries=records.map(({id})=>({
+      cube_id:id,status:'saved',available:true,folder:{id:'a',name:'红波旁'},
+      directory:'原始数据/第一批',directory_ref:'f1',stamp:'v1',
+    }));
+    summaries[1].folder={id:'b',name:'卡蒂姆'};
+    summaries[2].directory_ref='f2';
+    summaries[2].directory='原始数据/第二批';
+    summaries[3].status='pending';
+    summaries[4].dirty=true;
+    summaries[5].available=false;
+    summaries[6].needs_review=true;
+    summaries[7].folder=null;
+    const images=trainingImages(records,summaries.reverse());
+    assert.deepEqual(images.map(row=>row.id),['0','1','2']);
+    const html=renderToStaticMarkup(createElement(TrainingChoices,{images,selected:new Set(['1','2'])}));
+    assert.match(html,/按类别.*按文件夹.*全选可用图片/s);
+    assert.match(html,/红波旁.*1 \/ 2 张.*图0.*图2.*第二批.*卡蒂姆.*1 \/ 1 张.*图1/s);
+    assert.doesNotMatch(html,/图[3-7]/);
+    const session={records,projectId:'coffee',projects:[{id:'coffee',name:'咖啡豆'}],canSend:true,state:{}};
+    for (const conversationTitle of [undefined,'对话']) {
+      const header=renderToStaticMarkup(createElement(Welcome,{session,conversationTitle,onSelectTraining(){}}));
+      assert.match(header,/选择已标注图片建方案/);
+      assert.doesNotMatch(header,/training-groups/);
+    }
+  } finally {await server.close();}
+});

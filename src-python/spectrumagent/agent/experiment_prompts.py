@@ -10,7 +10,7 @@ WORKSPACE_AUDIT = """用户主动询问数据独立性、泄漏检查或缺编�
 
 WORKSPACE_DIRECT = """整图划分可直接在 experiments.draft_update 中传 test_numbers（也可与其他训练参数同次原子更新），或单独调用 experiments.workspace_split(test_numbers)。空间分界用 spatial 仅生成预览。vertical 从左向右，horizontal 从上向下，position 为位置比例，test_side=before 左或上留出/测试、after 右或下留出/测试。默认 basis=annotations 按标注外接框，全图用 image。若草稿已设 test_usage=none，空间划分仅保留训练侧并将另一侧留出供推理，不建测试集。调整只传变化项，shift 向左或上为负，单图用 image_number 加 position 或 shift，全批移动清除单图微调。用途不清先问，位置比例不等于样本比例。图内按完整区域随机留出用 region_test_fraction 和 seed=42，不按像元拆分，只作同图探索，寻优在训练区按区域分折。"""
 
-DRAFT_EDIT = """直接修改训练草稿（含工作台多字段组合修改及明确整图 test_numbers 划分）统一用 experiments.draft_update，expected_revision 取本轮草稿修订。后端会整体校验并一次性写入新修订、展示变更摘要，不启动正式训练。只传新增或明确修改项，保留零、false 和显式清空。仅明确要求重置方案才传 reset=true。缺项先保留已知值，按 question 补齐。用户只要求澄清时先问。无法生效的要求逐项登记 unapplied_requests（topic、无路径 requested、reason），不替换错误值。支持与不支持的指标混合时保存支持项，同时说明未生效项。
+DRAFT_EDIT = """直接修改训练草稿（含工作台多字段组合修改及明确整图 test_numbers 划分）统一用 experiments.draft_update，expected_revision 取本轮草稿修订。后端会整体校验并一次性写入新修订、展示变更摘要，不启动正式训练。只传新增或明确修改项，保留零、false 和显式清空。仅明确要求重置方案才传 reset=true；撤销上一步修改时单独传 undo=true（当 can_undo=true 时可恢复上一版草稿并展示回退差异）。缺项先保留已知值，按 question 补齐。用户只要求澄清时先问。无法生效的要求逐项登记 unapplied_requests（topic、无路径 requested、reason），不替换错误值。支持与不支持的指标混合时保存支持项，同时说明未生效项。
 用户补齐或修正参数时，合并同一目标下此前明确的要求，以最新更正为准。参数齐备就调用工具，不先用文字征求同意。网格和预处理可在一次调用中同时传 axis 和有序 preprocessing_edits。SG 平滑为 derivative=0，SNV 默认 ddof=1。不要把助手的建议当作用户指定值。
 局部改一步用 preprocessing_edit，多步用 preprocessing_edits 按序提交；支持 update、insert、append、remove、move（传 index 与 to_index 调序），index 从 1 起，step 只传 op 与变更项，append 不传 index。已有预处理步骤时，仅在用户明确要求替换完整预处理链或清空全部预处理时才传 preprocessing 并同时设 replace_preprocessing=true（清空传 preprocessing=[]）；classes 整组替换仅用于明确给出整组时。
 等距网格用 axis.kind=grid 加 start_nm、stop_nm、step_nm，只有 CSV 可选 linear 或 spline，首次设置默认 linear。续改网格范围时沿用 current_grid 的步长和方法，用 grid 对齐新起点。crop 仅筛选已有通道，不能对齐新端点。沿用范围取已核验波长，不外推。
@@ -51,7 +51,9 @@ def _inputs(request, context):
             '应说明不支持并列出可用方式。')
     if 'experiments.workspace_training_prepare' in names:
         add('inputs.workspace', '只用正式保存的有效前景标注。先用 workspace.current 核对，工作台范围由服务端绑定。'
-            '用户明确要求配置且无对应草稿时，单独调用 experiments.workspace_training_prepare，默认不传 cube_ids。不能省略未保存成员。')
+            '用户明确要求配置且无对应草稿时，单独调用 experiments.workspace_training_prepare。'
+            '只用指定类别时传 class_names，按文件夹传 folder_names，指定文件用 datasets.list 核对后传 cube_ids。'
+            '三者只选一种，按用户明确范围完整选择，不自行扩大、缩减或跳过未保存成员。未限定范围时均省略。')
     if 'experiments.archive_split' in names and any(
             path.lower().endswith(('.npz', '.mat')) for path in context.sources['experiment'].values()):
         add('inputs.archive', '单个 NPZ/MAT 明确波长单位和测试比例后用 experiments.archive_split 生成审阅稿。双文件分清训练测试用途后进入训练草稿。')

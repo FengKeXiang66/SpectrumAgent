@@ -206,6 +206,8 @@ def _describe(name, args, state):
         detail = LABELS[name]
         if name == UPDATE and patch.get('reset'):
             detail += '，重置原方案'
+        if name == UPDATE and patch.get('undo'):
+            detail += '，撤销上一步修改'
         if name == UPDATE and patch.get('test_usage') == 'none':
             detail += '，移除留出测试集，仅训练'
         if name == STUDY and not args.get('edit'):
@@ -232,7 +234,8 @@ def describe_fields(patch):
               'preprocessing': '替换预处理', 'replace_preprocessing': '完整替换预处理',
               'test_numbers': '测试图片', 'isolation_goal': '隔离目标',
               'train': '训练侧', 'test': '测试侧', 'sampling': '取谱',
-              'region_method': '区域取谱', 'index': '步骤', 'folds': '折数', 'test_usage': '测试用途'}
+              'region_method': '区域取谱', 'index': '步骤', 'folds': '折数', 'test_usage': '测试用途',
+              'undo': '撤销上一步'}
     values = {('op', 'savgol'): 'SG 滤波（savgol）', ('op', 'snv'): '标准正态变量变换（SNV）',
               ('kind', 'grid'): '等间隔网格', ('action', 'append'): '追加', ('action', 'move'): '调整顺序',
               ('action', 'insert'): '插入', ('action', 'update'): '修改', ('action', 'remove'): '移除'}
@@ -360,8 +363,8 @@ class Edit:
             from .workflow_rules import training_editable
             require(not state['record'].get('document') or training_editable(state['record']) or args.get('reset'),
                     '当前训练方案已停用，请先恢复原方案。')
-            require(args.get('reset') or (state['record'].get('document') and args.get('unapplied_requests'))
-                    or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset'},
+            require(args.get('reset') or args.get('undo') or (state['record'].get('document') and args.get('unapplied_requests'))
+                    or args.keys() - {'expected_revision', 'advice', 'unapplied_requests', 'reset', 'undo'},
                     '未收到具体变更，草稿保持原样。')
             document = state['record'].get('document') or {}
             if (document.get('csv_selection') and not args.get('reset')
@@ -381,12 +384,19 @@ class Edit:
         if self.name == 'experiments.workspace_training_prepare':
             from .training_handoff import inspect
             from .task_index import reading
+            self.handoff_scope = {key: tuple(args[field]) for field, key in (
+                ('cube_ids', 'selected'), ('class_names', 'class_names'), ('folder_names', 'folder_names'))
+                if args.get(field) is not None}
+            require(len(self.handoff_scope) <= 1, '请按类别、文件夹或指定图片中的一种方式选择训练范围。')
+            # Offline handoffs already have a checked source (batch/project). Keep its original stamp.
+            stamp = getattr(self.tools, 'handoff_stamp', None)
+            if stamp:
+                self.handoff_scope = {}
             with reading(self.tools) as (db,project):
-                checked = inspect(db,self.tools,project,context.raw)
+                checked = inspect(db,self.tools,project,context.raw,**self.handoff_scope)
             require(checked.ready,checked.answer)
-            require(not args.get('cube_ids') or args['cube_ids']==checked.ids,
-                    '所选图片与当前标注范围不一致，请指定要使用的图片。')
-            args['cube_ids'] = checked.ids
+            require(not stamp or (stamp == checked.stamp and args.get('cube_ids') == checked.ids))
+            self.handoff_ids = tuple(checked.ids)
             self.handoff = checked.stamp
         self.arguments = digest(args)
         self.binding = digest([self.name, self.arguments, self.baseline, self.selection, self.resume, self.tools.binding,
@@ -402,7 +412,8 @@ class Edit:
             # Proposal path for high-impact destructive operations, post-consultation
             # edits, or text-only recovery. Ordinary direct edits stay immediate.
             require(self.name in LABELS and not (review or ui), DENIED)
-            self.question = _describe(self.name, args, state) + '。' + invitation(LABELS[self.name])
+            shown = dict(args, cube_ids=self.handoff_ids) if self.handoff else args
+            self.question = _describe(self.name, shown, state) + '。' + invitation(LABELS[self.name])
             self.proposal = dict(name=self.name, arguments=args, request=self.tools.request_id,
                                  binding=self.binding, expires=self.expires, shown=digest(self.question))
             route_trace.experiment('proposed', self.name, self.revision)
@@ -435,7 +446,7 @@ class Edit:
         require(self.baseline == digest(snapshot(db, self.dialogue, self.owner)))
         if self.handoff:
             from .training_handoff import inspect
-            current = inspect(db,self.tools,projects.current(db),self.context_text)
+            current = inspect(db,self.tools,projects.current(db),self.context_text,**self.handoff_scope)
             require(current.ready and current.stamp==self.handoff)
 
     def sources_bound(self, db):

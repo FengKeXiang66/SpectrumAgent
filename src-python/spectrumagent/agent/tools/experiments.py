@@ -271,6 +271,10 @@ class DraftUpdate(ToolInput):
     target_unit: str | None = None
     expected_revision: Annotated[int, Field(ge=0)]
     reset: bool = False
+    undo: bool = Field(
+        default=False,
+        description='仅当用户明确要求撤销上一步训练草稿修改时设为 true，恢复上一版已保存草稿；不可与其他修改字段或 reset 同传。',
+    )
     name: str | None = None
     train: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
     test: Annotated[Union[ArchiveDraft, ImageDraft], Field(discriminator='kind')] | None = None
@@ -300,6 +304,8 @@ class DraftUpdate(ToolInput):
 
     @model_validator(mode='after')
     def one_preprocessing_operation(self):
+        if self.undo and (self.model_fields_set - {'expected_revision', 'undo', 'advice'}):
+            raise ValueError('撤销上一步修改须单独提交，不能同时修改其他参数或重置方案')
         if self.test_numbers is not None and self.test_usage == 'none':
             raise ValueError('同时指定测试图片编号时不能将测试用途设为 none')
         if self.isolation_goal is not None and self.test_numbers is None:
@@ -861,7 +867,7 @@ def register_experiments(registry, dialogue):
         return dialogue.update(owner, args, resume_focused=True, verify=_edit().verify_update)
 
     registry.register('experiments.draft_update', DraftUpdate,
-                      '直接原子更新正式训练草稿，须核对 expected_revision；支持同时修改预处理、模型、波段、取谱、抽样上限及工作台整图划分（test_numbers），无需额外工作台预检。'
+                      '直接原子更新正式训练草稿，须核对 expected_revision；支持同时修改预处理、模型、波段、取谱、抽样上限及工作台整图划分（test_numbers），无需额外工作台预检；撤销上一步修改可单独传 undo=true。'
                       '局部改预处理用 preprocessing_edit 或按序提交 preprocessing_edits（支持 update、insert、append、remove、move）；'
                       '仅当明确要求替换完整预处理链或清空全部预处理时，才传 preprocessing 并同时设 replace_preprocessing=true。'
                       '已有 current_grid 时，改范围用 axis.kind=grid 继承步长。非等距轴添加 SG 时，收齐网格步长、窗口和多项式阶数后同时提交网格与全部预处理。'

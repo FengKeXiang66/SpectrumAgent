@@ -90,8 +90,13 @@ class ScopedToolRegistry:
                 task_control = re.search(r'重试|继续|停止|取消',direct) and re.search(r'任务|失败项|未完成项',direct)
                 read_only = (self.annotation_delegate in ('status','other') or csv_review or task_control
                              or _recipe_only(state, direct, canvas_requested))
+                dialogue = getattr(self, 'experiment_dialogue', None)
+                training_active = bool(
+                    not self.work and workspace is None and dialogue is not None
+                    and (draft := dialogue._read(self.session_id)) and draft.get('active') and draft.get('document')
+                )
                 AnnotationAuthorization(self.service).capture(self.session_id, content, workspace, self.request_id, state,
-                    denials_only=read_only)
+                    denials_only=read_only, training_active=training_active)
                 grant = state.get('operation_authorization') or {}
                 if not read_only and grant.get('source_request_id') == self.request_id:
                     self.annotation_grant = grant.get('authorization_id')

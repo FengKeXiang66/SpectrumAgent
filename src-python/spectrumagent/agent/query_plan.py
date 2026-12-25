@@ -162,7 +162,6 @@ class ReadPlan:
         self.split = set()
         self.previous = {}
         self.target_changed = False
-        self.parameter_consulted = False
 
     def prior_summary(self):
         # This is the only part of the prior local selection sent to the model.
@@ -290,8 +289,6 @@ class ReadPlan:
                 step,error = execute(call, query=q)
             if error:
                 failed.add(name)
-                if name == obs.DRAFT and args.get('query'):
-                    self.parameter_consulted = True
                 self.issues[name] = LABELS[name]+'未核实，请检查原对象及可用范围。'
                 route_trace.observation('error',tool=name,reason='execution')
             else:
@@ -310,8 +307,6 @@ class ReadPlan:
         else:
             text,outcome,conclusion = observation_reply(name,result)
         self.local |= bool(q.tool and q.topic not in ('workspace','draft','inference_draft','session'))
-        if name == obs.DRAFT and q.params.get('query') and result.get('issue_code') != 'unknown_parameter':
-            self.parameter_consulted = True
         self.answers[(name,q.topic,q.target,obs.digest(q.params),q.detail)] = (text,outcome)
         if corrected:
             self.issues.pop(name,None)

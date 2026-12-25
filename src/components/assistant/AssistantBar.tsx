@@ -39,6 +39,7 @@ import SamTrialCard from './SamTrialCard';
 import SpectrumCurves from './SpectrumCurves';
 import ImageSplitCard from './ImageSplitCard';
 import DataProfileCard from './DataProfileCard';
+import TrainingSelection from './TrainingSelection';
 import CsvImportCard from './CsvImportCard';
 import { labelCommandText } from './label-names.ts';
 import { formInputLabel } from './preprocessing-form';
@@ -92,10 +93,10 @@ function UserText({value}:{value:string}){
   return <>{attachments.length>0&&<Chips items={attachments}/>}{text}</>;
 }
 
-function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess}:{
+function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onEdit,onPreprocess,onSelectTraining}:{
   canConfirm:boolean;note?:string;
   card:Scalars;details:string;active:boolean;canAct:boolean;send:SendAction;
-  onViewer:(target:ViewerTarget)=>void;onEdit:()=>void;onPreprocess:()=>void;
+  onViewer:(target:ViewerTarget)=>void;onEdit:()=>void;onPreprocess:()=>void;onSelectTraining:()=>void;
 }) {
   let spectrum:WavelengthDetails|null = null;
   if(typeof card.wavelength_details==='string'){
@@ -152,6 +153,8 @@ function DraftCard({card,details,active,canAct,canConfirm,note,send,onViewer,onE
     {split ? <SplitDetailPanel detail={split}/> : pictures&&<details className="draft-details" open={card.draft_ready!==true}><summary>{card.csv_selection?'分组清单与编号':'图片清单与编号'}</summary>
       {typeof card.draft_workspace_notes==='string'&&card.draft_workspace_notes&&<p>{card.draft_workspace_notes}</p>}
       <pre>{pictures}</pre>
+      {active&&!!card.draft_workspace_notes&&<button type="button" disabled={!canAct}
+        onClick={onSelectTraining}>另选图片建新方案</button>}
     </details>}
     {independenceDetail&&<details className="draft-details"><summary>查看划分与独立性详情</summary>
       <pre>{independenceDetail}</pre>
@@ -172,6 +175,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   const showInference:OpenInferenceView=(result,fileIndex)=>onViewer({kind:'inference',result,fileIndex});
   const [pickerError,setPickerError] = useState('');
   const [editorOpen,setEditorOpen] = useState<string|null>(null);
+  const [trainingPicker,setTrainingPicker] = useState<string|null>(null);
   const editorOwner = session.projectId+':'+session.selectionEpoch;
   const localInput = useRef<HTMLTextAreaElement>(null);
   const input = composerRef ?? localInput;
@@ -351,8 +355,11 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
   return <section className="assistant-bar assistant-conversation" ref={container} data-welcome={welcome || undefined} data-drag-over={dragOver || undefined} aria-label="S01 助手">
     {dragOver && <p className="assistant-drop-banner" role="status">松开即可添加附件（不会自动发送）</p>}
     <ProjectWelcome key={editorOwner} session={session} pickerId={pickerId}
+      onSelectTraining={()=>setTrainingPicker(editorOwner)}
       conversationTitle={welcome ? undefined : session.loading ? '正在加载…' : session.active?.title || '新对话'}
       onImport={() => void pickPath(true, welcome)} onImportFile={() => void pickPath(false,welcome)} onEdit={editDraft}/>
+    {trainingPicker===editorOwner&&<TrainingSelection session={session} onClose={()=>setTrainingPicker(null)}
+      hasInput={!!content.trim()||pendingAttachments.length>0}/>}
     {!welcome && <>
     <div className="assistant-scroll-frame">
     <div className="assistant-content assistant-messages" ref={scrollRoot}
@@ -547,6 +554,7 @@ export default function AssistantBar({session,onHistory,onViewer,composerRef,onT
                     revision:inference.revision,probeId:inference.probe_id,values:{}});}}
                   canConfirm={access.confirm} note={currentDraft?row?.note:undefined} send={sendAction}/>
               : card ? <><DraftCard card={currentDraft && awaitingEdit ? {...card,draft_changes:''} : card} details={readableText(actualText, choices, records)} active={currentDraft}
+                    onSelectTraining={()=>setTrainingPicker(editorOwner)}
                     canConfirm={access.confirm} note={awaitingEdit && !card.draft_awaiting_edit ? row?.note ?? '原实验已完成，修改方案后可重新确认训练。'
                       : row?.status==='input'&&typeof card.draft_todo==='string'?undefined:row?.note}
                     canAct={currentDraft&&draftEnabled} send={sendAction} onViewer={onViewer} onEdit={()=>editDraft('把实验方案改为')}
