@@ -258,6 +258,12 @@ class SessionHistory:
         if receipt := self.inference_receipt(sid, request):
             return iter(receipt)
         if old['status'] not in {'completed','failed'} or not old['events_complete']:
+            if old['status'] != 'running' and old['input_kind'] == 'content':
+                from .request_recovery import interrupted_receipt
+                with connect_database(self.database) as db:
+                    db.execute('BEGIN')
+                    if receipt := interrupted_receipt(db,sid,request,self.service):
+                        return iter([receipt])
             recovered = self.project_receipts(sid, request)
             if recovered:
                 return iter(recovered)
@@ -375,7 +381,8 @@ class SessionHistory:
                 with connect_database(self.database) as db:
                     root = db.execute('SELECT root FROM agent_request_progress WHERE session_id=? AND request_id=?',
                                       (sid,request)).fetchone()[0]
-                if root!=request:
+                restore = root != request
+                if restore:
                     shown['recover_request_id'] = root
             # Persist admission before the first generator advance: disconnects
             # during setup must not erase the user's interrupted instruction.

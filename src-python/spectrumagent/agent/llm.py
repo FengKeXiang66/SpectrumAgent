@@ -442,10 +442,11 @@ class OpenAICompatibleClient(LLMClient):
                             response.read()
                             result = _parse_result(response.json())
             result.tool_calls = [call.model_copy(update={"name": reverse_names.get(call.name, call.name)}) for call in result.tool_calls]
+            # A provider can bill a response even when tool protocol checks fail.
+            usage = result.usage
             validate_tool_response(result)
             if result.reasoning_content is not None:
                 result.reasoning_content = redact_reasoning(result.reasoning_content)
-            usage = result.usage
             status, error = "ok", None
             return result
         except RequestCancelled:

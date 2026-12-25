@@ -249,6 +249,17 @@ def test_workspace_then_operator_lookup_then_isolated_trial(application, owner):
     assert not application.state.agent_tools.experiment_dialogue._read(owner)
 
 
+def test_export_requires_a_verified_inference_and_no_model_destination(application, owner):
+    from spectrumagent.agent.observations import allowed, INFERENCE
+    assert not allowed(INFERENCE, dict(query='draft',export_card=True))
+    assert not allowed(INFERENCE, dict(query='latest',export_card=True,destination='unsafe'))
+    model = ScriptedModel(tool(INFERENCE, dict(query='latest',export_card=True)), end())
+    events = run(application, owner, '导出最近的推理结果', model)
+    assert INFERENCE in steps(events)
+    assert not any(k=='step' and v['result_summary'].get('inference_run_id') for k,v in events)
+    assert not application.state.agent_tools.experiment_dialogue.inference.read(owner)
+
+
 def test_inference_progress_read_does_not_admit_cancellation(application, owner):
     model = ScriptedModel(tool('tasks.observe', {'domain': 'inference'}),
                           enable_kit('inference'), tool('experiments.inference_cancel', {}), end())

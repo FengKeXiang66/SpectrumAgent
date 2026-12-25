@@ -84,3 +84,57 @@ def test_annotation_history_cannot_reinstate_old_save_status():
     assert not {'review','unverified','job_ref','query_binding','local_answer'} & current.keys()
     prior = historical('annotations.observe', raw)
     assert prior['historical'] and not {'dirty','saved','saved_basis'} & prior.keys()
+
+
+def test_cost_breakdown_and_older_goals_have_separate_privacy_boundaries():
+    import json
+    from types import SimpleNamespace
+    from spectrumagent.agent.conversation import _older_exchange
+    from spectrumagent.agent.workflow_messages import RequestMessages
+    from spectrumagent.agent.request_cost import inputs
+
+    history = [
+        dict(role='user', content='窗口 7 改为 5，先 SG 后 SNV，不训练。'),
+        dict(role='assistant', tool_calls=[dict(id='1', function=dict(name='experiments.draft_get',
+             arguments='{}'))]),
+        dict(role='tool', tool_call_id='1', content=json.dumps(dict(revision=4, details='hidden'*100))),
+    ]
+    compact = _older_exchange(history)
+    assert compact[0]==history[0] and 'hidden' not in str(compact)
+    assert json.loads(compact[1]['content'])['historical_steps']==[dict(tool='experiments.draft_get', revision=4)]
+    request = RequestMessages(SimpleNamespace(names=set()))
+    request.add('core','不训练','core')
+    request.add('draft.edit','保留零值')
+    request.fact('project',dict(experiment_draft={'revision':4},inference_draft={'revision':3}))
+    request.extend(history,'history')
+    seen=set()
+    first, second = [inputs(request,[],previous=seen) for _ in range(2)]
+    assert first['repeated_across_rounds']==0 < second['repeated_across_rounds']
+    assert sum(first['parts'].values()) == first['input_estimate']
+    assert first['rules_by_block']['draft.edit'] > 0
+    assert {'training','inference','historical_calls','historical_results'} <= first['parts'].keys()
+    assert all(term not in str(second) for term in ('窗口','hidden','不训练','保留零值'))
+
+
+def test_paired_training_then_edit(single_app, tmp_path):
+    from test_single_loop_agent import pairing_inputs
+    fields = pairing_inputs(tmp_path)
+    sid = owner(single_app)
+    base = single_app.state.agent_tools.experiment_dialogue
+    text = '检查外部 ENVI ROI 配对，' + '，'.join(f'{k} "{v[0]}"' for k,v in fields.items())
+    preview = send(single_app,sid,text,Model(tool('experiments.pairing_preview', {
+        'train_images':['S1'],'train_annotations':['S2'],'test_images':['S3'],'test_annotations':['S4']})))
+    assert card(preview,'experiments.pairing_preview')['paired_training_available']
+    def edit(messages,tools):
+        record = base._read(sid)
+        assert record['document']['split_id']
+        return tool('experiments.draft_update',dict(expected_revision=record['revision'],
+                                                    additional_metrics=['weighted_f1']))
+    model = Model(tool('experiments.paired_training_prepare',dict(continue_planning=True)),edit)
+    events = send(single_app,sid,'用核对过的配对建稿，加加权F1，别训练。',model)
+    result = card(events,'experiments.paired_training_prepare')
+    assert result and card(events,'experiments.draft_update'),events[-1]
+    record = base._read(sid)
+    assert record['revision']==result['revision']+1
+    assert record['document']['additional_metrics']==['weighted_f1']
+    assert not base.tasks.latest(sid)

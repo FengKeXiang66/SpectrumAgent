@@ -19,6 +19,8 @@ def intent(content):
         return None
     if re.fullmatch(r'(?:请)?继续(?:之前|上次|原来|刚才)?的?训练方案(?:继续)?|接着上次的训练方案继续', text):
         return 'resume'
+    if text in ('打开训练草稿卡开始配置', '请打开训练草稿卡开始配置'):
+        return 'prepare'
     parts = text.split('，')
     status = re.fullmatch(r'(?:现在|我|已经|已|都|全部|全都)*(?:对(?:这批)?数据)?标注?(?:完成|完毕|完|好)了?|(?:请)?(?:检查|核对|看看)(?:一下)?标注情况',parts[0])
     if status and (len(parts)==1 or len(parts)==2 and parts[1].rstrip('？?') in ('接下来呢','下一步呢')):
@@ -129,7 +131,7 @@ def inspect(db, tools, project, text, *, selected=None, resume=False, class_name
         source,ids = '所选范围',list(selected)
     elif resume:
         source,ids = '原方案',prior
-    elif '整个项目' in text or '当前项目全部' in text:
+    elif re.search(r'整个项目|当前项目(?:中|内)?的?(?:全部|所有)', re.sub(r'\s+', '', text)):
         source,ids = '当前项目',project_ids
     elif batch and '本次标注范围' in text:
         source,ids = '本次标注',batch

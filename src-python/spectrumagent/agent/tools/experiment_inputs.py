@@ -43,6 +43,11 @@ class ExplainResult(ToolInput):
     topic: Literal['result', 'coefficients', 'inference'] = 'result'
 
 
+class PairedTrainingPrepare(ToolInput):
+    continue_planning: bool = Field(default=False, strict=True,
+        description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
+
+
 class WorkspaceTrainingPrepare(ToolInput):
     continue_planning: bool = Field(default=False, strict=True,
         description='同一请求还要求调整预处理、波段或模型时设为 true，建稿后读取新修订继续配置。')
@@ -103,8 +108,12 @@ def register_tools(registry, dialogue):
                 **({'center_action': 'verify_centers'} if '可发送“核验中心取谱”' in answer else {})}
 
     def paired_training(_):
-        dialogue.prepare_paired_baseline(owner_session.get())
-        return {'status': 'draft'}
+        from ..tool_context import request_control, experiment_inputs
+        control = request_control.get()
+        edit = experiment_inputs.get().edit
+        revision = dialogue.prepare_paired_baseline(owner_session.get(), control.check if control else None,
+                                                    edit=edit)
+        return {'status': 'draft', 'revision': revision}
 
     def workspace_training(args):
         from spectrumagent.experiments.workspace_training import prepare
@@ -212,7 +221,7 @@ def register_tools(registry, dialogue):
 
     registry.register('experiments.pairing_preview', PairingPreview,
                       '预览用户给定的训练和测试 ENVI / ROI 配对。只接收当前 S 引用，不启动计算。', pair)
-    registry.register('experiments.paired_training_prepare', NoArguments,
+    registry.register('experiments.paired_training_prepare', PairedTrainingPrepare,
                       '用用户核对过的当前配对结果新建训练草稿，等待用户另行确认。', paired_training)
     registry.register('experiments.workspace_training_prepare', WorkspaceTrainingPrepare,
                       '使用当前项目已确认的区域标注新建草稿。限定范围用 class_names、folder_names 或 cube_ids 之一；未限定才省略。'

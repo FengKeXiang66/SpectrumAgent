@@ -1,7 +1,7 @@
 """Typed conversational patches; spectra and local paths stay in the service."""
 from typing import Annotated, Literal, Union
 
-from pydantic import Field, FiniteFloat, ValidationError, model_validator
+from pydantic import Field, FiniteFloat, ValidationError, field_validator, model_validator
 
 from . import ToolInput, NoArguments, Reference
 from ..tool_context import owner_session, owner_turn, request_control, experiment_inputs
@@ -68,7 +68,12 @@ class StudyResultQuery(ToolInput):
     show_card: bool = False
 
 
-class StudyAdoptDraft(AdviceOnly):
+class ContinueEdit(AdviceOnly):
+    continue_planning: bool = Field(default=False, strict=True,
+        description='同一请求还明确要求修改参数时，按返回的修订继续配置，不启动任务。')
+
+
+class StudyAdoptDraft(ContinueEdit):
     study_id: ExperimentId | None = None
     candidate_id: Annotated[int, Field(ge=1)] | None = None
 
@@ -132,6 +137,9 @@ class ImageDraft(ToolInput):
     evaluation_unit: Literal['center_pixel','region'] | None = None
 
 
+SG_OPERATIONS = {'smooth': 0, 'first_derivative': 1, 'second_derivative': 2}
+
+
 class SGDraft(ToolInput):
     """新增 SG 默认平滑（derivative=0），局部更新省略 derivative 时沿用原阶数。"""
     op: Literal['savgol']
@@ -140,6 +148,13 @@ class SGDraft(ToolInput):
     derivative: int | None = Field(default=None, description='求导次数。平滑取 0，只有明确要求求导时才取正数。')
     delta_nm: FiniteFloat | None = None
     mode: Literal['interp', 'mirror', 'constant', 'nearest', 'wrap'] | None = None
+
+    @field_validator('derivative', mode='before')
+    @classmethod
+    def operation_order(cls, value):
+        # The wire uses semantic choices. Persist the same numeric draft as
+        # native editors and earlier journals. Omitted updates stay omitted.
+        return SG_OPERATIONS.get(value, value) if isinstance(value, str) else value
 
 
 class ModelDraft(ToolInput):
@@ -850,8 +865,9 @@ def register_experiments(registry, dialogue):
                       '单独准备训练侧寻优预览，不启动任务。新建 edit=false，调整现有预览用 edit=true 和变化项。会替换旧确认，可能恢复训练方案。',
                       lambda args: study_prepare(dialogue, args))
     from spectrumagent.extraction.sampling import SamplingDraft
-    registry.register('experiments.sampling_draft', SamplingDraft, '工作台回归采样用 target_kind=regression，实测值仅在本地卡片填写。参数不全也直接传已明确项或 {} 打开交互式采样表单，不要长篇追问。工作台默认全部已保存标注，可选 cube_ids，外部配对用 image_refs 和 annotation_refs 的 S 引用。仅供审阅调整，不得启动采样。',
-                      lambda args: dialogue.sampling.draft(owner_session.get(), args))
+    registry.register('experiments.sampling_draft', SamplingDraft, '工作台或外部配对回归用 target_kind=regression，实测值仅在本地卡片填写。参数不全可传 {} 开卡。默认全部已保存标注，可选 cube_ids，外部用 image_refs 和 annotation_refs。仅审阅。',
+                      lambda args: dialogue.sampling.draft(owner_session.get(), args,
+                          request_id=getattr(request_control.get(), 'request_id', None)))
     registry.register('experiments.csv_probe', CsvProbe, '只读核对 S 引用的 CSV，返回结构摘要和待确认列',
                       lambda args: dialogue.csv_import.inspect(owner_session.get(), args))
     registry.register('experiments.csv_import_draft', CsvImportDraft, '增量更新 CSV 导入审阅卡，只填用户明确的声明，不发布',

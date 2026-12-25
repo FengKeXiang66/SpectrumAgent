@@ -34,7 +34,7 @@ export function draftAccess(s:WorkflowState|undefined, c:Cards, view?:WorkflowAc
   const primary = auth?.kind === kind ? auth : undefined;
   const expected = draft?.review_token === undefined ? primary?.review_token : draft.review_token;
   const incomplete = s.stage === (c.infer ? 'inference_draft_incomplete' : 'training_draft_incomplete');
-  const confirm = current && review && draft.ready && (view ? showInteraction(row,'confirm') : !incomplete) && !!expected && expected === token
+  const confirm = current && review && !c.infer?.probe_id && draft.ready && (view ? showInteraction(row,'confirm') : !incomplete) && !!expected && expected === token
     && (!primary || (primary.revision === revision && primary.review_token === expected));
   return {current:current && (!review || !!expected && expected===token), confirm};
 }
@@ -64,7 +64,7 @@ export function deriveActiveDock(s:WorkflowState|undefined,c:Cards,busy:boolean,
   if(c.infer&&i&&access.current){
     if(access.confirm)
       buttons.push({label:'确认推理',action:{kind:'inference_confirm',revision:i.revision,review_token:c.infer.review_token!}});
-    return dock('推理方案 · '+(objectFor(view,'inference','draft',i.revision)?.note??(buttons.length?'待确认':'待核对')));
+    return dock('推理方案 · 修订 '+i.revision+' · '+(c.infer.probe_id?'待选择前景':objectFor(view,'inference','draft',i.revision)?.note??(buttons.length?'待确认':'待核对')));
   }
   if(c.study&&s.study&&access.current){
     if(access.confirm)

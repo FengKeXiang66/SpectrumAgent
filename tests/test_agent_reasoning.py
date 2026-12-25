@@ -15,6 +15,7 @@ from spectrumagent.agent.state import AgentStore
 def test_reasoning_replays_only_within_current_user_turn(application, monkeypatch, tool):
     database = application.state.experiments.paths.database
     session = AgentStore(database).create_session()['id']
+    application.state.agent_sessions.activate(session)
     dialogue = application.state.agent_tools.experiment_dialogue
     if tool == 'experiments.draft_get':
         dialogue.capture(session, '训练数据')

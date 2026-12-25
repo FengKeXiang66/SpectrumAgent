@@ -251,7 +251,7 @@ def generate(machine, content, *, pairing=False, group_split=False, study=False,
             outcome = receipt_outcome(status)
             yield from finish(f'本方案已有训练任务，状态为 {status}。请查看原任务卡，未重复提交。', outcome=outcome)
             return
-        yield from finish('实验任务已受理，可问进度或说“停止这次训练”。停止回复不会取消训练。', outcome='working')
+        yield from finish('实验任务已受理，最新进度和结果见任务卡。可说“停止这次训练”。停止回复不会取消训练。', outcome='working')
 
     try:
         from spectrumagent.experiments.pairing import TRAIN_COMMAND

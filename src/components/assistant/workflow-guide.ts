@@ -17,6 +17,31 @@ type TaskStatus = { status: string; experimentId?: string };
 export type GuideTaskStatuses = Record<string, TaskStatus>;
 export type GuideTaskUpdate = (sessionId: string, taskId: string, status: string, experimentId?: string | null) => void;
 
+/** Restore only the user's own message to the editor. Never replay an operation or copy a model proposal. */
+export function unsavedWorkspacePrompt(entries: readonly ChatEntry[], workflow?: WorkflowState | null) {
+  if (!workflow || workflow.training_draft || workflow.active_confirmation || workflow.stage.endsWith('_running')) return;
+  const reply = entries.at(-1);
+  const text = reply?.event === 'done' ? reply.data.content : reply?.event === 'clarify' ? reply.data.question : '';
+  if (!/尚未建立训练草稿|上一轮只有文字方案|本轮没有对应的操作回执/.test(text)) return;
+  let checked = false, skippedContinuation = false;
+  for (let i = entries.length - 2; i >= 0; i--) {
+    const row = entries[i];
+    if (row.event === 'user') {
+      if (!skippedContinuation && /^继续[。！!、\s]*$/.test(row.data.content.trim())) {
+        skippedContinuation = true;
+        continue;
+      }
+      if (checked && /训练(?:草稿|方案)/.test(row.data.content)) return row.data.content;
+      return;
+    }
+    if (row.event === 'step') {
+      if (row.data.status !== 'ok' || !['workspace.current', 'datasets.list', 'experiments.draft_get',
+        'experiments.session_summary', 'tools.enable_kit'].includes(row.data.tool)) return;
+      if (row.data.tool === 'workspace.current') checked = true;
+    } else if (row.event !== 'done' && row.event !== 'clarify' && row.event !== 'progress') return;
+  }
+}
+
 export function guideCards(entries: readonly ChatEntry[], tasks: GuideTaskStatuses = {}) {
   let latestTrainingDraft = -1, latestInferenceDraft = -1, latestStudyPreview = -1, latestIntake = -1;
   let experimentId: string | undefined, modelId: string | undefined, studyId: string | undefined;

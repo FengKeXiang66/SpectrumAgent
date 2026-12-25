@@ -29,7 +29,7 @@ def ready(read, key):
     raise AssertionError('background task timed out')
 
 
-def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=False):
+def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=False, fault=False):
     app, _, caller = csv_env
     sid = caller.session_id
     sessions = app.state.agent_sessions
@@ -51,7 +51,7 @@ def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=Fal
     original = {f:f.stat().st_mtime_ns for f in images.rglob('*') if f.is_file()}
 
     def local(text):
-        events = run(app, sid, text, None)
+        events = run(app, sid, text, ScriptedModel() if fault and text.startswith('导入') else None)
         assert events[-1][0] in ('done','clarify'), events[-1]
         return events[-1][1]
 
@@ -63,7 +63,7 @@ def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=Fal
                                method='screen', polarity='bright', radius=2)))
     preview = run(app, sid, '核对工作台后给本批预览单波段自动标注，亮目标，剪边2像素', planner or model)
     card = sessions.annotation_dialogue[sid].card
-    assert card['total'] == 12 and not card['blocked'], preview[-1]
+    assert card and card['total'] == 12 and not card['blocked'], preview[-1][0]
     assert not sessions.preparation.read(None, owner=sid)
     action = dict(kind='annotation_card', operation='start', card_ref=card['review_ref'])
     submitted = list(stream(app, sid, {'ui_action':action}, ScriptedModel(), str(uuid4())))
@@ -98,14 +98,26 @@ def extracted(csv_env, tmp_path, regression=False, planner=None, *, measured=Fal
     spec = dict(method='patch_mean', patch_size=5, max_per_region=8)
     if measured:
         spec['target_kind']='regression'
-    model = ScriptedModel(tool('workspace.current', {}), verify_after_save, check_versions,
-                          tool('experiments.sampling_draft', spec))
+    def repair(messages):
+        assert 'annotations.observe 查询参数未通过校验' in str(messages)
+        assert 'private-missing-field' not in str(messages)
+        assert any(m['role']=='user' and '每个区域最多8条' in m['content'] for m in messages)
+        return verify_after_save([m for m in messages if m['role']!='tool' or
+                                  'TOOL_ARGS_INVALID' not in m['content']])
+    sequence = [tool('workspace.current', {}),verify_after_save]
+    if fault:
+        sequence = [tool('workspace.current', {}),tool('annotations.observe',{'unknown':'private-missing-field'}),repair]
+    model = ScriptedModel(*sequence, check_versions, tool('experiments.sampling_draft', spec))
     goal = '查看已保存标注，按5像素方块均值提取，每个区域最多8条光谱。'
     events = run(app,sid,goal+('做涤棉含量回归，在卡片填实测值。' if measured else ''),planner or model)
     sampling = app.state.extraction.sampling
     owner = sampling.caller(sid)
     review = sampling.read(owner).get('card')
     assert review and review['images']==12 and review['status']=='review', events[-1]
+    if fault:
+        assert sum(k=='step' and v['tool']=='workspace.current' for k,v in events)==1
+        assert sum(k=='step' and v['tool']=='experiments.sampling_draft' for k,v in events)==1
+        assert 'experiments.sampling_draft' in {t['function']['name'] for t in model.requests[3][1]}
     confirm = dict(kind='sampling_confirm',review_token=review['review_token'],ordinary_without_complete_batches=True)
     if measured:
         from spectrumagent.data import DataError
@@ -165,10 +177,14 @@ def test_measured_envi_regression_without_csv_reimport(csv_env,tmp_path):
     roundtrip(csv_env,tmp_path,regression=True,measured=True)
 
 
-def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False):
+def test_plastic_recovers_invalid_annotation_query(csv_env,tmp_path):
+    roundtrip(csv_env,tmp_path,False,fault=True)
+
+
+def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False, fault=False):
     app, _, caller = csv_env
     sid = caller.session_id
-    table = extracted(csv_env,tmp_path,regression,planner,measured=measured)
+    table = extracted(csv_env,tmp_path,regression,planner,measured=measured,fault=fault)
     base = app.state.agent_tools.experiment_dialogue
     def configure(messages):
         record = base._read(sid)
@@ -187,6 +203,7 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False):
     doc = record['document']
     assert doc.get('task_type','classification') == ('regression' if regression else 'classification')
     assert [p['op'] for p in doc['preprocessing']] == ['savgol','snv','band_select']
+    assert tuple(doc['preprocessing'][0][k] for k in ('window','polyorder','derivative'))==(5,2,0)
     assert doc['preprocessing'][-1]['method']=='vip' and doc['preprocessing'][-1]['top_k']==10
     assert covered(record,'train')[0] and covered(record,'test')[0]
     assert covered(record,'train')[0].isdisjoint(covered(record,'test')[0])
@@ -205,8 +222,20 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False):
         study = base.study.result(sid,study_id)
         assert study['best'] and len(study['candidates'])>=2
         choice = dict(study_id=study_id,candidate_id=study['best'])
-        adopted = run(app,sid,'采用刚才排名第一的候选，只更新草稿。',ScriptedModel(tool('experiments.study_adopt',choice)))
-        assert step(adopted,'experiments.draft_presentation')['adopted_candidate_id']==study['best']
+        if fault:
+            def after_adoption(messages):
+                current = base._read(sid)
+                assert current['document']['study_selection']['candidate_id']==study['best']
+                assert current['revision']>record['revision']
+                return tool('experiments.draft_update', dict(expected_revision=current['revision'],name='塑料验证'))
+            adopted = run(app,sid,'采用第一名并把方案命名为塑料验证，先不运行。',ScriptedModel(
+                tool('experiments.study_adopt',dict(choice,continue_planning=True)),after_adoption))
+            assert step(adopted,'experiments.study_adopt')['adopted_candidate_id']==study['best']
+            assert step(adopted,'experiments.draft_update')['revision']==record['revision']+2
+            assert base._read(sid)['document']['name']=='塑料验证'
+        else:
+            adopted = run(app,sid,'采用刚才排名第一的候选，只更新草稿。',ScriptedModel(tool('experiments.study_adopt',choice)))
+            assert step(adopted,'experiments.draft_presentation')['adopted_candidate_id']==study['best']
         record = base._read(sid)
         assert record['review_turn'] and not base.tasks.latest(sid)
         assert record['document']['csv_selection']['table_id']==table
@@ -236,6 +265,13 @@ def roundtrip(csv_env, tmp_path, regression, planner=None, *, measured=False):
     run_id = step(predicted,'experiments.inference_run')['inference_run_id']
     service = base.inference.service
     assert wait(service,identifier,run_id)['status']=='succeeded'
+    if fault:
+        requested = run(app,sid,'导出最近一次推理的预测结果。',ScriptedModel(
+            tool('experiments.inference_get', dict(query='latest', export_card=True))))
+        receipt = step(requested,'experiments.inference_get')
+        assert receipt['export_card'] and receipt['result_verified']
+        assert (receipt['model_id'], receipt['inference_run_id']) == (identifier, run_id)
+        assert '尚未写入文件' in str(requested) and 'destination' not in str(requested)
     output = BytesIO()
     service.export(identifier,run_id,output=output)
     with ZipFile(output) as archive:

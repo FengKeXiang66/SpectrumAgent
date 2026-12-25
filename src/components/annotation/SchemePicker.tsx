@@ -8,6 +8,7 @@ type Props = {
   ids: string[]; source: SchemeSource; refs: boolean; single: boolean; radius: number; minimum: number;
   active?: Scheme; previous?: Scheme; locked: boolean;
   open:boolean; setOpen(open:boolean):void;
+  purifying?: boolean;
   purify?(): void;
   apply(value?: Scheme): void;
 };
@@ -113,7 +114,7 @@ function ProbeRows({probe,choose,disabled,action}:{probe:Probe;choose(i:number):
 }
 
 export default function SchemePicker(props: Props) {
-  const {id,project,ids,source,single,radius,minimum,locked,active,previous,records,refs}=props;
+  const {id,project,ids,source,single,radius,minimum,locked,active,previous,records,refs,purifying}=props;
   const {open,setOpen}=props;
   const dialog=useRef<HTMLDialogElement>(null);
   const [page,setPage]=useState<'params'|'preview'>('params');
@@ -255,7 +256,7 @@ export default function SchemePicker(props: Props) {
   return <div className="ap-picker">
     <div className="ap-picker-bar">
       <label className="ap-field"><span>轮廓方案</span>
-        <select aria-label="轮廓方案" disabled={locked || open} value={source==='folder_spectral'?'sam_purify':active?.id??'sam_default'}
+        <select aria-label="轮廓方案" disabled={locked || open} value={purifying?'sam_purify':active?.id??'sam_default'}
           onChange={e=>{
             const key=e.target.value;
             if(key==='sam_purify')props.purify?.();
@@ -270,7 +271,7 @@ export default function SchemePicker(props: Props) {
           {options(active)}
         </select>
       </label>
-      {source!=='folder_spectral' && <button type="button" disabled={!catalog || locked} onClick={begin}>{active?'调整与试运行':'试选光谱方案'}</button>}
+      {!purifying && <button type="button" disabled={!catalog || locked} onClick={begin}>{active?'调整与试运行':'试选光谱方案'}</button>}
     </div>
     {catalogError && <p role="alert">{catalogError} <button type="button" onClick={()=>setAttempt(n=>n+1)}>重新读取</button></p>}
     {!active && catalog && !catalog.sam_available && <small className="ap-caption">未检测到完整 SAM 环境，可选择光谱方案。</small>}

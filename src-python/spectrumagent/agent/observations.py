@@ -204,6 +204,13 @@ def is_read(name, arguments):
 
 
 def allowed(name, args):
+    if name == INFERENCE:
+        from .tools.inference import InferenceGet
+        try:
+            InferenceGet.model_validate(args)
+            return True
+        except ValueError:
+            return False
     if name in (WORKSPACE, DRAFT):
         from .tools.current import CurrentPage
         from .tools.experiments import DraftGet
@@ -226,8 +233,7 @@ def allowed(name, args):
         except ValueError:
             return False
         return True
-    return (name == SUMMARY and args == {} or
-            name == INFERENCE and args in ({}, {'query': 'draft'}, {'query': 'current'}, {'query': 'latest'}))
+    return name == SUMMARY and args == {}
 
 
 def check_group(calls, effective, effects):

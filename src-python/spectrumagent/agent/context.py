@@ -125,8 +125,12 @@ def _index(content):
 
 def version_reference_content(content):
     """Explicit batch-version references are not global D/cube references."""
-    content = re.sub(r'(?<![a-zA-Z0-9_-])D\d+\s*[-–—~～至到]\s*D?\d+(?![a-zA-Z0-9_-])',
-                     '明确数据范围', content, flags=re.I)
+    # A partition or list has no single canvas target. Preserve the original
+    # message for the model and for the server's per-member scope checks.
+    content, ranges = re.subn(r'(?<![a-zA-Z0-9_-])D\d+\s*[-–—~～至到]\s*D?\d+(?![a-zA-Z0-9_-])',
+                              '明确数据范围', content, flags=re.I)
+    if ranges or len({m[2] for m in _REF.finditer(content) if m[1].upper() == 'D'}) > 1:
+        content = _REF.sub(lambda m: '范围成员' if m[1].upper() == 'D' else m[0], content)
     if re.search(r'建模|训练|模型|推理|系数|预检|历史\s*run', content, re.I):
         # Model-domain references never implicitly select a canvas cube. Recipe
         # P references are verified against the execution catalogue by the binder.

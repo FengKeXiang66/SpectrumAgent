@@ -31,6 +31,33 @@ def test_explicit_inference_request_offers_inference_tools(application, tmp_path
     assert draft['document']['model_id'] == model_id and draft['document']['input']['kind'] == 'envi'
 
 
+def test_result_card_with_directory_and_explicit_off_reviews_without_probe_or_run(application, tmp_path):
+    import json
+    model_id, dialogue = train(application, tmp_path, image=True)
+    owner = AgentStore(dialogue.database).create_session()['id']
+    folder = tmp_path / '9-17'
+    (folder / '红波旁').mkdir(parents=True)
+    envi_scene(folder / '红波旁' / 'a.hdr', np.arange(1100, 1145, 5))
+    scripted = ScriptedModel(tool('experiments.inference_update', {
+        'expected_revision': 1, 'model_id': model_id,
+        'input': dict(kind='envi', source_refs=['I1'], wavelength_unit='nm', mapping_window_nm=5.,
+                      nearest_tolerance_nm=2., quality=dict(min_mean=0., min_std=0., max_zero_fraction=1.,
+                                                          saturation=None), foreground=dict(mode='none'))}),
+        ChatResult(content='已生成推理方案，请核对。', finish_reason='stop'))
+    events = list(machine_for(application, owner, scripted).message(
+        content=f'使用模型 {model_id} 对所附数据建立推理方案，仅建稿，等待我确认。不启用前景筛选。 "{folder}"'))
+    system = '\n'.join(m['content'] for m in scripted.requests[0][0] if m['role'] == 'system')
+    assert 'input.foreground={"mode":"none"}' in system and '不追问导出模式' in system
+    assert '关闭前景筛选省略 foreground' not in system
+    receipts = [step for kind, step in events if kind == 'step']
+    assert not any(s['tool'] in {'experiments.foreground_probe','experiments.inference_run'} for s in receipts)
+    cards = [json.loads(s['result_summary']['inference_card_json']) for s in receipts
+             if s['tool'] == 'experiments.inference_presentation']
+    assert len(cards) == 1 and cards[0]['ready'] and cards[0]['review_token']
+    assert not cards[0]['foreground_enabled'] and cards[0]['checked_files'] == 1
+    assert dialogue.read(owner)['run_id'] is None
+
+
 def test_inference_parameter_reply_is_not_routed_to_band_trial(application, tmp_path):
     model_id, dialogue = train(application, tmp_path)
     owner = AgentStore(dialogue.database).create_session()['id']

@@ -78,13 +78,12 @@ def test_cancel_at_initial_boundary_leaves_queryable_status(application, tmp_pat
         service.run(ExperimentConfig.model_validate(config_for(tmp_path)), progress=cancel)
     result = service.get(caught.value.payload.context['experiment_id'])
     assert result['status'] == 'cancelled'
-def test_task_id_and_results_survive_backend_reopening(application, tmp_path):
+def _prepare_restart(workspace, tmp_path, channel):
     from uuid import uuid4
-    from fastapi.testclient import TestClient
     from backend.identity import EngineIdentity
     from spectrumagent.app import create_app
-    from spectrumagent.agent.state import AgentStore
 
+    application = create_app(workspace, EngineIdentity())
     dialogue, owner = prepared(application, tmp_path)
     task = dialogue.tasks.submit(owner, '确认执行', 'restart-test-submit')
     done = wait_task(dialogue.tasks, owner, task['task_id'])
@@ -94,14 +93,44 @@ def test_task_id_and_results_survive_backend_reopening(application, tmp_path):
     interrupted = {**dialogue.tasks.rows[task['task_id']], 'task_id':interrupted_id, 'session_id':other,
                    'status':'running', 'phase':'preparing', 'finished_at':None, 'experiment_id':None}
     dialogue.tasks._persist(interrupted)
+    # A second application in a live process must not steal the task.
+    peer = create_app(workspace, EngineIdentity())
+    assert not peer.state.agent_sessions.exclusive_startup
+    assert peer.state.agent_tools.experiment_dialogue.tasks.view(other, interrupted_id)['status']=='running'
+    channel.send((owner, task['task_id'], done['experiment_id'], other, interrupted_id))
+    channel.close()
+
+
+def test_task_id_and_results_survive_backend_reopening(workspace, tmp_path):
+    from multiprocessing import get_context
+    from fastapi.testclient import TestClient
+    from backend.identity import EngineIdentity
+    from spectrumagent.app import create_app
+
+    ctx = get_context('spawn')
+    reader, writer = ctx.Pipe(duplex=False)
+    engine = ctx.Process(target=_prepare_restart, args=(workspace,tmp_path,writer))
+    engine.start()
+    writer.close()
+    try:
+        engine.join(timeout=90)
+        assert engine.exitcode == 0
+        owner, task_id, experiment_id, other, interrupted_id = reader.recv()
+    finally:
+        reader.close()
+        if engine.is_alive():
+            engine.terminate()
+            engine.join()
+        engine.close()
     identity = EngineIdentity()
-    fresh = create_app(dialogue.service.paths, identity)
+    fresh = create_app(workspace, identity)
+    assert fresh.state.agent_sessions.exclusive_startup
     prefix = '/api/v1/agent/sessions'
     with TestClient(fresh) as client:
         client.headers['Authorization'] = 'Bearer ' + identity.token
-        receipt = prefix + f'/{owner}/experiments/{task["task_id"]}'
+        receipt = prefix + f'/{owner}/experiments/{task_id}'
         assert client.get(receipt).json()['status'] == 'succeeded'
-        assert client.get(receipt+'/result').json()['experiment_id'] == done['experiment_id']
+        assert client.get(receipt+'/result').json()['experiment_id'] == experiment_id
         broken = client.get(prefix + f'/{other}/experiments/{interrupted_id}').json()
         assert broken['status'] == 'interrupted' and broken['failed_phase'] == 'preparing'
 
